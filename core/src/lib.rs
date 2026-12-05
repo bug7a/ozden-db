@@ -14,7 +14,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod export;
+mod import;
 mod mysql;
+mod mysql_import;
 mod mysql_schema;
 mod sql;
 #[cfg(any(test, feature = "test-ssh-server"))]
@@ -23,9 +25,10 @@ mod tunnel;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::io::Write;
+use std::io::{BufRead, Write};
 
 pub use export::{ExportFormat, ExportWriter, SqlNames};
+pub use import::{preview as csv_preview, CsvImport, CsvOptions, CsvPreview, PREVIEW_ROWS};
 pub use sql::{check_condition, is_one_statement, one_statement};
 pub use tunnel::{SshTrust, Tunnel, UNKNOWN_HOST_KEY};
 
@@ -422,6 +425,13 @@ pub trait Driver: Send + Sync {
         request: &PageRequest,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
+    ) -> DbResult<u64>;
+    /// Writes the rows of a CSV file into a table, all or none (one transaction, a strict sql_mode); the error names
+    /// the line of the file. Returns the count of the rows.
+    async fn import_csv(
+        &self,
+        import: &CsvImport,
+        input: &mut (dyn BufRead + Send),
     ) -> DbResult<u64>;
     /// Runs again one statement that reads rows (in a read-only transaction: it can not change data) and writes all
     /// its rows to out, not only the first QUERY_ROW_LIMIT

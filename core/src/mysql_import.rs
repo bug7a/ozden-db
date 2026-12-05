@@ -1,0 +1,204 @@
+// Bismillah
+//
+// mysql_import.rs - Ozden DB v0.3
+// A CSV FILE INTO A MYSQL TABLE: its rows as INSERT statements of many rows, all in one transaction and in a strict
+// sql_mode, so a value the server would change (a text in a number, a text too long) stops the import and nothing is
+// written. The error names the line of the file. A table that can not take changes back (MyISAM...) gets one row a
+// statement, so the error can say exactly how many rows stay written. Not LOAD DATA LOCAL: it is off in MySQL 8, and
+// it can not refuse a value the way a strict INSERT does.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
+use crate::mysql::{describe, quote};
+use crate::{DbResult, TableInfo};
+use mysql_async::prelude::*;
+use mysql_async::{Conn, Value};
+use std::io::BufRead;
+
+/// The rows of one INSERT (fewer when the table has many columns: a statement takes at most 65 535 values)
+const ROWS_PER_INSERT: usize = 500;
+const VALUES_PER_STATEMENT: usize = 65_535;
+const AT_ROW: &str = " at row ";
+
+/// The columns of the table the values go into: (the place of the value in a row of the file, is it binary)
+struct Target {
+    insert_sql: String,
+    places: Vec<(usize, bool)>,
+    field_count: usize,
+    rows_per_insert: usize,
+}
+
+fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<Target> {
+    let mut names = Vec::new();
+    let mut places = Vec::new();
+    for (place, column) in import.columns.iter().enumerate() {
+        let Some(name) = column else {
+            continue;
+        };
+        let Some(found) = info.columns.iter().find(|item| &item.name == name) else {
+            return Err(format!("There is no column \"{name}\" in {}.", info.table));
+        };
+        if names.contains(&quote(name)) {
+            return Err(format!(
+                "Two values of the file go into the column \"{name}\"."
+            ));
+        }
+        names.push(quote(name));
+        places.push((place, found.kind == "binary"));
+    }
+    if names.is_empty() {
+        return Err(
+            "Choose the column of the table at least one value of the file goes into.".to_string(),
+        );
+    }
+    let rows_per_insert = if info.is_transactional {
+        ROWS_PER_INSERT
+            .min(VALUES_PER_STATEMENT / names.len())
+            .max(1)
+    } else {
+        1
+    };
+    Ok(Target {
+        insert_sql: format!(
+            "INSERT INTO {}.{} ({}) VALUES ",
+            quote(&info.database),
+            quote(&info.table),
+            names.join(", ")
+        ),
+        places,
+        field_count: import.columns.len(),
+        rows_per_insert,
+    })
+}
+
+/// The values of a row as the statement sends them: a text as its bytes, a binary value from its 0x hex
+fn row_values(target: &Target, record: CsvRecord) -> DbResult<Vec<Value>> {
+    if record.values.len() != target.field_count {
+        return Err(format!(
+            "Line {}: it has {} values, the first row has {}.",
+            record.line,
+            record.values.len(),
+            target.field_count
+        ));
+    }
+    let mut values: Vec<Option<String>> = record.values;
+    Ok(target
+        .places
+        .iter()
+        .map(|(place, is_binary)| match values[*place].take() {
+            None => Value::NULL,
+            Some(text) if *is_binary => match hex_bytes(&text) {
+                Some(bytes) => Value::Bytes(bytes),
+                None => Value::Bytes(text.into_bytes()),
+            },
+            Some(text) => Value::Bytes(text.into_bytes()),
+        })
+        .collect())
+}
+
+fn insert_sql(target: &Target, row_count: usize) -> String {
+    let one_row = format!("({})", vec!["?"; target.places.len()].join(", "));
+    format!(
+        "{}{}",
+        target.insert_sql,
+        vec![one_row; row_count].join(", ")
+    )
+}
+
+/// The error of a statement of an import, with the line of the file it came from. WHY " at row" is cut: it is the row
+/// of the statement, not of the file, and the line says it better.
+fn error_at_lines(error: mysql_async::Error, lines: &[u64]) -> String {
+    let text = describe(error);
+    let first = lines.first().copied().unwrap_or(0);
+    let last = lines.last().copied().unwrap_or(0);
+    if let Some(at) = text.rfind(AT_ROW) {
+        let row: Option<usize> = text[at + AT_ROW.len()..].trim().parse().ok();
+        if let Some(line) = row.and_then(|row| lines.get(row.wrapping_sub(1))) {
+            return format!("Line {line}: {}", &text[..at]);
+        }
+    }
+    if first == last {
+        return format!("Line {first}: {text}");
+    }
+    format!("A row of the lines {first}-{last}: {text}")
+}
+
+/// Writes the rows of the file; returns their count. conn is in a strict sql_mode (its caller sets and restores it).
+pub(crate) async fn import_rows(
+    conn: &mut Conn,
+    info: &TableInfo,
+    import: &CsvImport,
+    input: &mut (dyn BufRead + Send),
+) -> DbResult<u64> {
+    if info.kind != "table" {
+        return Err(format!(
+            "{} is a view: rows are imported into a table.",
+            info.table
+        ));
+    }
+    let target = make_target(info, import)?;
+    let mut reader = CsvReader::new(input, import.options.delimiter_byte()?);
+    if import.options.has_header {
+        reader.next_record()?;
+    }
+    conn.query_drop("START TRANSACTION")
+        .await
+        .map_err(describe)?;
+    let written = write_all_rows(conn, &target, &mut reader).await;
+    match written {
+        Ok(count) => {
+            conn.query_drop("COMMIT").await.map_err(describe)?;
+            Ok(count)
+        }
+        Err((error, count)) => {
+            let _ = conn.query_drop("ROLLBACK").await;
+            Err(with_written_rows(info, error, count))
+        }
+    }
+}
+
+/// Err: the error and the rows written before it
+async fn write_all_rows(
+    conn: &mut Conn,
+    target: &Target,
+    reader: &mut CsvReader<'_>,
+) -> Result<u64, (String, u64)> {
+    let mut count: u64 = 0;
+    loop {
+        let mut values = Vec::new();
+        let mut lines = Vec::new();
+        while lines.len() < target.rows_per_insert {
+            let record = match reader.next_record() {
+                Ok(Some(record)) => record,
+                Ok(None) => break,
+                Err(error) => return Err((error, count)),
+            };
+            lines.push(record.line);
+            values.extend(row_values(target, record).map_err(|error| (error, count))?);
+        }
+        if lines.is_empty() {
+            return Ok(count);
+        }
+        conn.exec_drop(insert_sql(target, lines.len()), values)
+            .await
+            .map_err(|error| (error_at_lines(error, &lines), count))?;
+        count += lines.len() as u64;
+    }
+}
+
+fn with_written_rows(info: &TableInfo, error: String, count: u64) -> String {
+    if info.is_transactional || count == 0 {
+        return format!("{error}\n\nNothing is imported.");
+    }
+    let what = if count == 1 { "row" } else { "rows" };
+    format!(
+        "{error}\n\nThe table is {}: it can not take changes back, so the {count} {what} before this line stay written.",
+        info.engine
+    )
+}

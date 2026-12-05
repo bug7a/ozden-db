@@ -1,0 +1,379 @@
+// Bismillah
+//
+// import.rs - Ozden DB v0.3
+// A CSV FILE READ ROW BY ROW (RFC 4180), for an import: a value in quotes may hold the delimiter, a quote written
+// twice and lines; an empty value without quotes is NULL and "" is an empty text (as export.rs writes them), so a
+// file of an export comes back as it was. The file is never held whole in memory. Only UTF-8 text is read (the mark
+// of Excel at its start is skipped): a file of another encoding is refused, never read wrong.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::DbResult;
+use serde::{Deserialize, Serialize};
+use std::io::BufRead;
+
+/// The rows a preview shows under the names of the columns
+pub const PREVIEW_ROWS: usize = 10;
+const QUOTE: u8 = b'"';
+const UTF8_MARK: &[u8] = b"\xEF\xBB\xBF";
+/// The delimiters a file may have: the first line chooses among them
+const DELIMITERS: &[u8] = b",;\t|";
+const NOT_UTF8_TEXT: &str =
+    "the file is not UTF-8 text. Save it as \"CSV UTF-8\" (Excel: Save As, CSV UTF-8) and import it again.";
+
+/// How a file is read
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CsvOptions {
+    /// ",", ";", "\t" or "|"
+    pub delimiter: String,
+    /// The first row holds the names of the columns (it is not imported)
+    pub has_header: bool,
+}
+
+impl CsvOptions {
+    pub fn delimiter_byte(&self) -> DbResult<u8> {
+        match self.delimiter.as_bytes() {
+            [byte] if DELIMITERS.contains(byte) => Ok(*byte),
+            _ => Err(format!(
+                "\"{}\" is not a delimiter of a CSV file (a comma, a semicolon, a tab or |).",
+                self.delimiter
+            )),
+        }
+    }
+}
+
+/// The first rows of a file, as the dialog of an import shows them
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CsvPreview {
+    /// The delimiter it was read with (the one the first line has most, when none was given)
+    pub delimiter: String,
+    /// The values of the first row when it holds the names ([] when it does not)
+    pub header: Vec<String>,
+    /// The first PREVIEW_ROWS rows after it
+    pub rows: Vec<Vec<Option<String>>>,
+}
+
+/// What an import writes: the file is read with options, and its value i goes into the column columns[i] of the table
+/// (None: that value is not imported)
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CsvImport {
+    pub database: String,
+    pub table: String,
+    pub options: CsvOptions,
+    pub columns: Vec<Option<String>>,
+}
+
+/// A row of a file: the line it starts on (from 1) and its values (None: NULL)
+#[derive(Debug, PartialEq)]
+pub struct CsvRecord {
+    pub line: u64,
+    pub values: Vec<Option<String>>,
+}
+
+pub struct CsvReader<'a> {
+    input: &'a mut (dyn BufRead + Send),
+    delimiter: u8,
+    line: u64,
+    is_started: bool,
+}
+
+impl<'a> CsvReader<'a> {
+    pub fn new(input: &'a mut (dyn BufRead + Send), delimiter: u8) -> Self {
+        Self {
+            input,
+            delimiter,
+            line: 1,
+            is_started: false,
+        }
+    }
+
+    fn peek_byte(&mut self) -> DbResult<Option<u8>> {
+        let buffer = self.input.fill_buf().map_err(read_error)?;
+        Ok(buffer.first().copied())
+    }
+
+    fn next_byte(&mut self) -> DbResult<Option<u8>> {
+        let byte = self.peek_byte()?;
+        if let Some(byte) = byte {
+            self.input.consume(1);
+            if byte == b'\n' {
+                self.line += 1;
+            }
+        }
+        Ok(byte)
+    }
+
+    fn skip_utf8_mark(&mut self) -> DbResult<()> {
+        let buffer = self.input.fill_buf().map_err(read_error)?;
+        if buffer.starts_with(UTF8_MARK) {
+            self.input.consume(UTF8_MARK.len());
+        }
+        Ok(())
+    }
+
+    /// The next row (a blank line is skipped); None at the end of the file
+    pub fn next_record(&mut self) -> DbResult<Option<CsvRecord>> {
+        if !self.is_started {
+            self.is_started = true;
+            self.skip_utf8_mark()?;
+        }
+        loop {
+            match self.read_record()? {
+                None => return Ok(None),
+                Some(record) if record.values == [None] => continue,
+                Some(record) => return Ok(Some(record)),
+            }
+        }
+    }
+
+    fn read_record(&mut self) -> DbResult<Option<CsvRecord>> {
+        let line = self.line;
+        let mut values = Vec::new();
+        let mut field: Vec<u8> = Vec::new();
+        let mut is_quoted = false;
+        let mut is_in_quotes = false;
+        let mut is_empty = true;
+        loop {
+            let Some(byte) = self.next_byte()? else {
+                if is_empty {
+                    return Ok(None);
+                }
+                if is_in_quotes {
+                    return Err(format!(
+                        "Line {line}: a quote is not closed before the end of the file."
+                    ));
+                }
+                values.push(field_value(field, is_quoted, line)?);
+                return Ok(Some(CsvRecord { line, values }));
+            };
+            is_empty = false;
+            if is_in_quotes {
+                if byte != QUOTE {
+                    field.push(byte);
+                } else if self.peek_byte()? == Some(QUOTE) {
+                    self.next_byte()?;
+                    field.push(QUOTE);
+                } else {
+                    is_in_quotes = false;
+                }
+                continue;
+            }
+            if byte == QUOTE && field.is_empty() && !is_quoted {
+                is_quoted = true;
+                is_in_quotes = true;
+                continue;
+            }
+            if byte == self.delimiter {
+                values.push(field_value(std::mem::take(&mut field), is_quoted, line)?);
+                is_quoted = false;
+                continue;
+            }
+            if byte == b'\r' && self.peek_byte()? == Some(b'\n') {
+                continue;
+            }
+            if byte == b'\n' {
+                values.push(field_value(field, is_quoted, line)?);
+                return Ok(Some(CsvRecord { line, values }));
+            }
+            if is_quoted {
+                return Err(format!(
+                    "Line {line}: a value in quotes goes on after its closing quote."
+                ));
+            }
+            field.push(byte);
+        }
+    }
+}
+
+fn read_error(error: std::io::Error) -> String {
+    format!("The file could not be read: {error}")
+}
+
+/// None: an empty value without quotes (NULL)
+fn field_value(bytes: Vec<u8>, is_quoted: bool, line: u64) -> DbResult<Option<String>> {
+    if bytes.is_empty() && !is_quoted {
+        return Ok(None);
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| format!("Line {line}: {NOT_UTF8_TEXT}"))
+}
+
+/// The delimiter the first line has most (outside quotes); a comma when it has none
+fn find_delimiter(input: &mut (dyn BufRead + Send)) -> DbResult<u8> {
+    let buffer = input.fill_buf().map_err(read_error)?;
+    let first_line = buffer.split(|byte| *byte == b'\n').next().unwrap_or(&[]);
+    let mut counts = [0usize; DELIMITERS.len()];
+    let mut is_in_quotes = false;
+    for byte in first_line {
+        if *byte == QUOTE {
+            is_in_quotes = !is_in_quotes;
+            continue;
+        }
+        if is_in_quotes {
+            continue;
+        }
+        if let Some(at) = DELIMITERS.iter().position(|delimiter| delimiter == byte) {
+            counts[at] += 1;
+        }
+    }
+    let most = counts
+        .iter()
+        .enumerate()
+        .max_by_key(|(at, count)| (**count, std::cmp::Reverse(*at)))
+        .map(|(at, _)| at)
+        .unwrap_or(0);
+    Ok(if counts[most] == 0 {
+        DELIMITERS[0]
+    } else {
+        DELIMITERS[most]
+    })
+}
+
+/// The first rows of a file. delimiter: "" finds it.
+pub fn preview(
+    input: &mut (dyn BufRead + Send),
+    delimiter: &str,
+    has_header: bool,
+) -> DbResult<CsvPreview> {
+    let delimiter = if delimiter.is_empty() {
+        find_delimiter(input)?
+    } else {
+        CsvOptions {
+            delimiter: delimiter.to_string(),
+            has_header,
+        }
+        .delimiter_byte()?
+    };
+    let mut reader = CsvReader::new(input, delimiter);
+    let mut header = Vec::new();
+    if has_header {
+        if let Some(record) = reader.next_record()? {
+            header = record
+                .values
+                .into_iter()
+                .map(Option::unwrap_or_default)
+                .collect();
+        }
+    }
+    let mut rows = Vec::new();
+    while rows.len() < PREVIEW_ROWS {
+        match reader.next_record()? {
+            Some(record) => rows.push(record.values),
+            None => break,
+        }
+    }
+    Ok(CsvPreview {
+        delimiter: (delimiter as char).to_string(),
+        header,
+        rows,
+    })
+}
+
+/// The bytes of a value of a binary column written as 0x and its hex (as an export writes them); None: it is not
+pub fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    let digits = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))?;
+    if digits.len() % 2 != 0 || !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..digits.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn records(text: &str, delimiter: u8) -> DbResult<Vec<CsvRecord>> {
+        let mut input: &[u8] = text.as_bytes();
+        let mut reader = CsvReader::new(&mut input, delimiter);
+        let mut found = Vec::new();
+        while let Some(record) = reader.next_record()? {
+            found.push(record);
+        }
+        Ok(found)
+    }
+
+    fn text(value: &str) -> Option<String> {
+        Some(value.to_string())
+    }
+
+    #[test]
+    fn a_file_is_read_as_an_export_writes_it() {
+        let file = "\u{FEFF}id,name,note\r\n1,\"Ayşe, the \"\"first\"\"\",\"two\nlines\"\r\n2,,\"\"\n\n3,x,\n";
+        let found = records(file, b',').unwrap();
+        assert_eq!(found.len(), 4);
+        assert_eq!(
+            found[0].values,
+            vec![text("id"), text("name"), text("note")]
+        );
+        assert_eq!(found[1].line, 2);
+        assert_eq!(
+            found[1].values,
+            vec![text("1"), text("Ayşe, the \"first\""), text("two\nlines")]
+        );
+        assert_eq!(
+            found[2].line, 4,
+            "the line of a row after a value of two lines"
+        );
+        assert_eq!(found[2].values, vec![text("2"), None, text("")]);
+        assert_eq!(found[3].line, 6, "a blank line is skipped");
+        assert_eq!(found[3].values, vec![text("3"), text("x"), None]);
+    }
+
+    #[test]
+    fn a_broken_file_is_refused_with_its_line() {
+        assert!(records("a,\"b\n", b',')
+            .unwrap_err()
+            .starts_with("Line 1: a quote is not closed"));
+        assert!(records("a\n\"b\"c\n", b',')
+            .unwrap_err()
+            .starts_with("Line 2: a value in quotes goes on"));
+        let latin = *b"a\n\xFE\n";
+        let mut input: &[u8] = &latin;
+        let mut reader = CsvReader::new(&mut input, b',');
+        reader.next_record().unwrap();
+        assert!(reader
+            .next_record()
+            .unwrap_err()
+            .starts_with("Line 2: the file is not UTF-8 text"));
+    }
+
+    #[test]
+    fn the_preview_finds_the_delimiter() {
+        let mut input: &[u8] = b"name;city;\"a;b,c\"\nAy\xC5\x9Fe;\xC4\xB0zmir;1,5\n";
+        let found = preview(&mut input, "", true).unwrap();
+        assert_eq!(found.delimiter, ";");
+        assert_eq!(found.header, vec!["name", "city", "a;b,c"]);
+        assert_eq!(
+            found.rows,
+            vec![vec![text("Ayşe"), text("İzmir"), text("1,5")]]
+        );
+        let mut tabs: &[u8] = b"a\tb\n1\t2\n";
+        assert_eq!(preview(&mut tabs, "", false).unwrap().rows.len(), 2);
+        let mut one: &[u8] = b"a\n1\n";
+        assert_eq!(preview(&mut one, "", true).unwrap().delimiter, ",");
+        let mut wrong: &[u8] = b"a\n";
+        assert!(preview(&mut wrong, "x", true).is_err());
+    }
+
+    #[test]
+    fn bytes_come_back_from_their_hex() {
+        assert_eq!(hex_bytes("0x89504E47"), Some(vec![0x89, 0x50, 0x4E, 0x47]));
+        assert_eq!(hex_bytes("0x"), Some(vec![]));
+        assert_eq!(hex_bytes("0x123"), None);
+        assert_eq!(hex_bytes("abc"), None);
+    }
+}

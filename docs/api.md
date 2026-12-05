@@ -68,6 +68,10 @@ SchemaChange    { action: "addColumn", column: ColumnDefinition, after }   after
                 | { action: "dropTable" }
                 | { action: "createTable" }   table is the new name: one column, id (INT UNSIGNED AUTO_INCREMENT,
                                               its primary key)
+CsvPreview      { delimiter, header: [names], rows: [[text or null]] }   header: [] when the first row is not names;
+                  rows: the first 10 after it
+CsvImport       { database, table, options: { delimiter, hasHeader }, columns: [column name or null] }
+                  columns[i]: the column of the table value i of a row goes into (null: it is not imported)
 HistoryItem     { connectionId, database, sql, ranAt }       ranAt: milliseconds since 1970
 QueryResult     { hasRows, columns: [Column], rows: [[Cell]], rowCount, affectedRows, lastInsertId, warnings }
                   rows: the first 1000; rowCount: all the rows the server sent; warnings: their count
@@ -123,6 +127,8 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `cancel_query` | `handle` | `true`: the running query was asked to stop; `false`: none was running yet |
 | `export_table` | `handle`, `request: PageRequest`, `format`, `path` | the count of the rows written |
 | `export_query` | `handle`, `database`, `sql`, `format`, `path` | the count of the rows written |
+| `preview_csv` | `path`, `delimiter` (`""`: found from the first line), `hasHeader` | `CsvPreview` |
+| `import_csv` | `handle`, `import: CsvImport`, `path` | the count of the rows written |
 
 - `open_connection` with `password: null` uses the kept password. The page asks the person when there is none.
   With an SSH server, the core opens a tunnel first (`core/src/tunnel.rs`): it listens on a free port of 127.0.0.1
@@ -165,6 +171,13 @@ closed or unknown gives the error "The connection is closed: open it again."
 - `export_query` runs `sql` again, all its rows, not only the 1000 a run keeps. It must be **one statement that reads**
   (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, `VALUES`), and it runs in a read-only transaction, so it
   can not change data.
+- `import_csv` reads the file row by row (`core/src/import.rs`, RFC 4180: an empty value without quotes is NULL, `""`
+  an empty text, a value of a binary column `0x...` its bytes, as `export_table` writes them; only UTF-8 text) and
+  writes its rows with `INSERT` statements of 500 rows, **all in one transaction and in a strict `sql_mode`**: a
+  value the column can not take stops it, nothing is written, and the error names the line of the file. A table that
+  can not take changes back (MyISAM) gets one row a statement, and the error says how many rows stay written (the
+  page says so before). Not `LOAD DATA LOCAL`: it is off in MySQL 8 and it can not refuse a value.
+  `core/tests/import.rs` exports tables and imports them again: their checksums are the same.
 - `cancel_query` sends `KILL QUERY` on a second connection. **Its `false` is normal**: a Stop pressed right after Run
   can come before the query reached the server. The page asks again every 100 ms while it waits for the answer, at
   most 20 times (`QueryTab.stop` in `ui/query-tab.js`). The stopped query answers with its error ("Query execution was

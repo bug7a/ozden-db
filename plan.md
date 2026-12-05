@@ -80,8 +80,11 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
    girmez), diyalog onu gösterir, düğmeyle çalışır. Katı `sql_mode`'da: değeri kesecek bir tür değişikliği hata verir,
    veri kalır. Tam yazılamayan sütun (generated, başka ifade varsayılanı, spatial) kilitli: SQL sekmesinde değişir.
    Kanıt: örnek tabloların her sütunu yeniden yazılınca tablo hiç değişmiyor (`core/tests/schema.rs`).
-4. **CSV içe alma**: dosya, ilk satır başlık mı, sütun eşleme, ilk 10 satırın önizlemesi; tek transaction'da toplu
-   `INSERT` (hatalı satırın numarası söylenir, hiçbiri yazılmaz). `LOAD DATA LOCAL` değil: MySQL 8'de kapalı gelir.
+4. **CSV içe alma** (bitti, 2026-12-05): tablonun altında "Import": dosya, ilk satır başlık mı, ayraç (ilk satırdan
+   bulunur), ilk 10 satırın önizlemesi, her değerin gideceği sütun (adına göre eşlenir). Tek transaction'da 500'lük
+   `INSERT`'ler, katı `sql_mode`: kötü bir değer hepsini durdurur, satırının numarası söylenir, hiçbiri yazılmaz.
+   MyISAM'da satır satır yazılır, kaç satırın kaldığı söylenir. Sadece UTF-8 (Excel'de "CSV UTF-8"). Kanıt: dışa
+   aktarılan tablolar geri alınınca sağlama toplamları aynı (`core/tests/import.rs`). `LOAD DATA LOCAL` değil.
 5. **Yabancı anahtarlar**: Structure'da ilişkiler; bir hücreden bağlı satıra gitmek (yeni sekmede, koşuluyla).
 6. **Sekmeleri hatırlamak** (küçük): uygulama yeniden açılınca açık tablolar ve yazılmış sorgular geri gelir.
 

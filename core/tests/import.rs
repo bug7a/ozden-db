@@ -1,0 +1,175 @@
+// Bismillah
+//
+// import.rs - Ozden DB v0.3
+// A CSV FILE INTO A TABLE, on the test server of the project, in tables of their own (ozden_safety): a table exported
+// and imported again comes back the same (its checksum), a bad value or a key that is there already writes nothing
+// and names its line, and a MyISAM table says how many rows stay written.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+mod common;
+
+use common::{n_of, open, run_safely, safety_table, SAFETY_DATABASE};
+use ozden_db_core::{CellValue, CsvImport, CsvOptions, Driver, ExportFormat, PageRequest};
+
+fn import_of(table: &str, columns: &[&str]) -> CsvImport {
+    CsvImport {
+        database: SAFETY_DATABASE.to_string(),
+        table: table.to_string(),
+        options: CsvOptions {
+            delimiter: ",".to_string(),
+            has_header: true,
+        },
+        columns: columns.iter().map(|name| Some(name.to_string())).collect(),
+    }
+}
+
+async fn import_text(driver: &dyn Driver, import: &CsvImport, text: &str) -> Result<u64, String> {
+    let mut input: &[u8] = text.as_bytes();
+    driver.import_csv(import, &mut input).await
+}
+
+async fn count_of(driver: &dyn Driver, table: &str) -> String {
+    let run = run_safely(driver, &format!("SELECT COUNT(*) FROM `{table}`")).await;
+    match &run.results[0].rows[0][0] {
+        CellValue::Text(text) => text.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn checksum(driver: &dyn Driver, table: &str) -> CellValue {
+    let run = driver
+        .run_query("", &format!("CHECKSUM TABLE {table}"), false)
+        .await
+        .unwrap();
+    run.results[0].rows[0][1].clone()
+}
+
+#[tokio::test]
+async fn an_exported_table_comes_back_the_same() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "import_holder", "InnoDB").await;
+    for table in ["customers", "products", "odd `name"] {
+        let quoted = table.replace('`', "``");
+        let copy = format!("import {quoted}");
+        let made = run_safely(
+            driver.as_ref(),
+            &format!("DROP TABLE IF EXISTS `{copy}`; CREATE TABLE `{copy}` LIKE shop.`{quoted}`"),
+        )
+        .await;
+        assert_eq!(made.error, None, "{table}");
+        let request = PageRequest {
+            database: "shop".to_string(),
+            table: table.to_string(),
+            filter: String::new(),
+            order_by: String::new(),
+            descending: false,
+            offset: 0,
+            limit: 0,
+        };
+        let mut file: Vec<u8> = Vec::new();
+        let exported = driver
+            .export_table(&request, ExportFormat::Csv, &mut file)
+            .await
+            .unwrap();
+        let info = driver.table_info("shop", table).await.unwrap();
+        let names: Vec<&str> = info
+            .columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect();
+        let import = import_of(&copy.replace("``", "`"), &names);
+        let mut input: &[u8] = &file;
+        let imported = driver.import_csv(&import, &mut input).await.unwrap();
+        assert_eq!(imported, exported, "{table}");
+        assert_eq!(
+            checksum(driver.as_ref(), &format!("shop.`{quoted}`")).await,
+            checksum(driver.as_ref(), &format!("{SAFETY_DATABASE}.`{copy}`")).await,
+            "{table} came back the same"
+        );
+        run_safely(driver.as_ref(), &format!("DROP TABLE `{copy}`")).await;
+    }
+    run_safely(driver.as_ref(), "DROP TABLE import_holder").await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_bad_row_writes_nothing_and_names_its_line() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "import_bad", "InnoDB").await;
+    let import = import_of("import_bad", &["id", "n"]);
+
+    let error = import_text(driver.as_ref(), &import, "id,n\n3,30\n4,abc\n5,50\n")
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("Line 3: Error 1366 "), "{error}");
+    assert!(error.ends_with("Nothing is imported."), "{error}");
+    assert!(!error.contains(" at row "), "{error}");
+    assert_eq!(count_of(driver.as_ref(), "import_bad").await, "2");
+
+    let error = import_text(driver.as_ref(), &import, "id,n\n3,30\n1,99\n")
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("A row of the lines 2-3: Error 1062 "),
+        "{error}"
+    );
+    assert_eq!(n_of(driver.as_ref(), "import_bad", 1).await, "10");
+    assert_eq!(count_of(driver.as_ref(), "import_bad").await, "2");
+
+    let error = import_text(driver.as_ref(), &import, "id,n\n3,30\n4,40,x\n")
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("Line 3: it has 3 values, the first row has 2."),
+        "{error}"
+    );
+
+    let mut wrong_column = import_of("import_bad", &["id", "nope"]);
+    assert!(import_text(driver.as_ref(), &wrong_column, "a,b\n")
+        .await
+        .is_err());
+    wrong_column.columns = vec![None, None];
+    assert!(import_text(driver.as_ref(), &wrong_column, "a,b\n")
+        .await
+        .is_err());
+
+    let mut skipped = import_of("import_bad", &["id", "n"]);
+    skipped.columns.push(None);
+    let imported = import_text(
+        driver.as_ref(),
+        &skipped,
+        "id,n,note\n3,30,not imported\n4,40,\n",
+    )
+    .await
+    .unwrap();
+    assert_eq!(imported, 2);
+    assert_eq!(n_of(driver.as_ref(), "import_bad", 4).await, "40");
+    run_safely(driver.as_ref(), "DROP TABLE import_bad").await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_myisam_import_says_what_stays_written() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "import_myisam", "MyISAM").await;
+    let import = import_of("import_myisam", &["id", "n"]);
+    let error = import_text(driver.as_ref(), &import, "id,n\n3,30\n4,40\nx,50\n")
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("Line 4: Error 1366 "), "{error}");
+    assert!(
+        error.contains(
+            "MyISAM: it can not take changes back, so the 2 rows before this line stay written."
+        ),
+        "{error}"
+    );
+    assert_eq!(count_of(driver.as_ref(), "import_myisam").await, "4");
+    run_safely(driver.as_ref(), "DROP TABLE import_myisam").await;
+    driver.close().await;
+}

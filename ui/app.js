@@ -111,6 +111,7 @@ const ICON_PATHS = {
     done: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
     dot: '<circle cx="12" cy="12" r="5" fill="CURRENT" stroke="none"/>',
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    upload: '<path d="M12 20V9M7 14l5-5 5 5M5 4h14"/>',
     history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"/><path d="M3.5 3.5v5h5"/><path d="M12 7.5V12l3 2"/>',
 };
 const BUTTON_ICON_COLOR = "#1F1F1F";

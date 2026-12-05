@@ -152,6 +152,26 @@ const EXPORT_FILTERS = {
     sql: { name: "SQL", extensions: ["sql"] },
 };
 
+// The open dialog of the system for a CSV file. The answer: its path, null when the person closed the dialog
+Backend.chooseCsvFile = function () {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/customers.csv");
+    return window.__TAURI__.dialog.open({ multiple: false, directory: false, filters: [{ name: "CSV", extensions: ["csv", "tsv", "txt"] }] });
+};
+
+// *** IMPORT (path: a file the person chose with Backend.chooseCsvFile)
+
+// The first rows of the file: { delimiter, header: [names] ([] when hasHeader is false), rows: [[text or null]] }.
+// delimiter: "" finds it from the first line
+Backend.previewCsv = function (path, delimiter, hasHeader) {
+    return Backend.call("preview_csv", { path: path, delimiter: delimiter, hasHeader: hasHeader });
+};
+
+// request: { database, table, options: { delimiter, hasHeader }, columns: [the column of each value of a row, or
+// null] }. All the rows or none; the answer: their count
+Backend.importCsv = function (handle, request, path) {
+    return Backend.call("import_csv", { handle: handle, import: request, path: path });
+};
+
 // The open dialog of the system, in ~/.ssh. The answer: the path of the key file, null when they closed the dialog
 Backend.chooseKeyFile = async function () {
     if (!Backend.isInApp()) return "~/.ssh/id_ed25519";

@@ -46,6 +46,8 @@ fn main() {
             connections::cancel_query,
             connections::export_table,
             connections::export_query,
+            connections::preview_csv,
+            connections::import_csv,
             history::list_history,
             history::add_history,
             history::clear_history

@@ -19,8 +19,8 @@ mod common;
 
 use common::{n_of, open, run_safely, safety_table, SAFETY_DATABASE};
 use ozden_db_core::{
-    CellEdit, CellValue, ColumnDefault, ColumnDefinition, Driver, RowChange, SchemaChange,
-    TableEdits,
+    CellEdit, CellValue, ColumnDefault, ColumnDefinition, CsvImport, CsvOptions, Driver, RowChange,
+    SchemaChange, TableEdits,
 };
 
 #[tokio::test]
@@ -30,6 +30,7 @@ async fn the_data_is_kept_on_a_server_set_otherwise() {
     let mut checked = tokio::spawn(async {
         check_the_save().await;
         check_a_change_of_type().await;
+        check_an_import().await;
     })
     .await;
     if checked.is_ok() {
@@ -74,6 +75,35 @@ async fn check_a_change_of_type() {
     assert!(error.starts_with("Error 1264 "), "{error}");
     assert_eq!(n_of(driver.as_ref(), "not_strict_type", 2).await, "300");
     run_safely(driver.as_ref(), "DROP TABLE not_strict_type").await;
+    driver.close().await;
+}
+
+/// Without a strict mode the server would import "abc" as 0 and a long number as its largest value: the import
+/// must fail and write nothing
+async fn check_an_import() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "not_strict_import", "InnoDB").await;
+    let import = CsvImport {
+        database: SAFETY_DATABASE.to_string(),
+        table: "not_strict_import".to_string(),
+        options: CsvOptions {
+            delimiter: ",".to_string(),
+            has_header: false,
+        },
+        columns: vec![Some("id".to_string()), Some("n".to_string())],
+    };
+    for file in ["3,30\n4,abc\n", "3,99999999999\n"] {
+        let mut input: &[u8] = file.as_bytes();
+        let error = driver.import_csv(&import, &mut input).await.unwrap_err();
+        assert!(error.contains("Nothing is imported."), "{error}");
+        let count = run_safely(driver.as_ref(), "SELECT COUNT(*) FROM not_strict_import").await;
+        assert_eq!(
+            count.results[0].rows[0][0],
+            CellValue::Text("2".to_string()),
+            "{file}"
+        );
+    }
+    run_safely(driver.as_ref(), "DROP TABLE not_strict_import").await;
     driver.close().await;
 }
 

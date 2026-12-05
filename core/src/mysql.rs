@@ -12,13 +12,14 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::mysql_import::import_rows;
 use crate::mysql_schema::{definition_of, statement_of, ColumnRow, SchemaContext};
 use crate::{
     check_condition, is_one_statement, one_statement, CellEdit, CellValue, ColumnDetail,
-    ColumnInfo, ConnectionSettings, DbResult, Driver, ExportFormat, ExportWriter, IndexInfo,
-    PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlNames, TableColumn, TableEdits,
-    TableInfo, TablePage, TableStructure, TreeNode, Tunnel, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX,
-    QUERY_ROW_LIMIT,
+    ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter,
+    IndexInfo, PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlNames, TableColumn,
+    TableEdits, TableInfo, TablePage, TableStructure, TreeNode, Tunnel, COLUMN_NAMES_MAX,
+    PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use mysql_async::consts::{ColumnType, StatusFlags};
@@ -26,7 +27,7 @@ use mysql_async::prelude::*;
 use mysql_async::{
     Column, Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, TxOpts, Value,
 };
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -205,7 +206,7 @@ async fn get_conn(pool: &Pool) -> DbResult<Conn> {
 }
 
 /// The error of the server as the person reads it: "Error 1054 (42S22): Unknown column ..."
-fn describe(error: mysql_async::Error) -> String {
+pub(crate) fn describe(error: mysql_async::Error) -> String {
     match error {
         mysql_async::Error::Server(server) => {
             format!(
@@ -1140,6 +1141,24 @@ impl Driver for MySqlDriver {
         let mut writer = ExportWriter::start(out, format, &info.columns, names)?;
         write_rows(&mut result, &mut writer).await?;
         writer.finish()
+    }
+
+    async fn import_csv(
+        &self,
+        import: &CsvImport,
+        input: &mut (dyn BufRead + Send),
+    ) -> DbResult<u64> {
+        let info = self.table_info(&import.database, &import.table).await?;
+        let mut conn = get_conn(&self.pool).await?;
+        let session_mode = read_session_mode(&mut conn).await?;
+        // WHY strict: out of a strict mode the server writes 0 for "abc" in a number and cuts a long text, with only a
+        // warning; an import refuses such a value and writes nothing
+        conn.query_drop(STRICT_SESSION).await.map_err(describe)?;
+        let imported = import_rows(&mut conn, &info, import, input).await;
+        let _ = conn
+            .exec_drop("SET SESSION sql_mode = ?", (session_mode,))
+            .await;
+        imported
     }
 
     async fn export_query(

@@ -14,13 +14,14 @@
 
 use crate::settings;
 use ozden_db_core::{
-    ConnectionSettings, DbResult, Driver, ExportFormat, PageRequest, QueryRun, SchemaChange,
-    Secrets, SshTrust, TableColumn, TableEdits, TablePage, TableStructure, TreeNode,
+    csv_preview, ConnectionSettings, CsvImport, CsvPreview, DbResult, Driver, ExportFormat,
+    PageRequest, QueryRun, SchemaChange, Secrets, SshTrust, TableColumn, TableEdits, TablePage,
+    TableStructure, TreeNode,
 };
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{BufReader, BufWriter};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State};
@@ -263,6 +264,36 @@ pub async fn export_table(
     let mut file = ExportFile::create(&path)?;
     let exported = driver.export_table(&request, format, &mut file.out).await;
     file.finish(exported)
+}
+
+/// The first rows of a CSV file the person chose. delimiter: "" finds it from the first line.
+#[tauri::command(async)]
+pub fn preview_csv(
+    path: String,
+    delimiter: String,
+    has_header: bool,
+) -> Result<CsvPreview, String> {
+    let mut input = open_csv(&path)?;
+    csv_preview(&mut input, &delimiter, has_header)
+}
+
+/// Writes the rows of a CSV file into a table, all or none; the count of the rows
+#[tauri::command]
+pub async fn import_csv(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    import: CsvImport,
+    path: String,
+) -> Result<u64, String> {
+    let driver = open.get(handle)?;
+    let mut input = open_csv(&path)?;
+    driver.import_csv(&import, &mut input).await
+}
+
+fn open_csv(path: &str) -> Result<BufReader<File>, String> {
+    let file =
+        File::open(path).map_err(|error| format!("The file could not be opened: {error}"))?;
+    Ok(BufReader::new(file))
 }
 
 /// Runs again one statement that reads rows (it can not change data) and writes all its rows to the file at path

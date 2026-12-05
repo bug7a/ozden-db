@@ -427,6 +427,32 @@ WindowCheck.run = async function () {
     await WindowCheck.until(function () { return findTableTab("shop", schemaTable) == null && !(App.tablesOf.get("shop") || []).some(function (item) { return item.name == schemaTable; }); }, "the table goes");
     WindowCheck.expect(true, "Drop the table: its tab closes, the tree has it no more");
 
+    // IMPORT: the export of the rows of İzmir comes back into a table of the check, the same; a second import of the
+    // same rows meets their keys and writes nothing. WHY ImportDialog.open and not the button: the open dialog of the
+    // system waits for a person
+    const csvPath = WindowCheck.exportPath("izmir.csv");
+    await Backend.runQuery(App.open.handle, "shop", "DROP TABLE IF EXISTS check_import; CREATE TABLE check_import LIKE customers;");
+    const importView = await WindowCheck.openTable("check_import");
+    const csvPreview = await Backend.previewCsv(csvPath, "", true);
+    WindowCheck.expect(csvPreview.delimiter == "," && csvPreview.header[0] == "id" && csvPreview.rows.length == 10, "Import: the preview finds the comma, the names and the first 10 rows");
+    const importAll = async function () {
+        ImportDialog.open(importView, csvPath, csvPreview);
+        await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Import rows into check_import"); }, "the dialog of the import");
+        WindowCheck.pressDialogButton("Import");
+    };
+    await importAll();
+    await WindowCheck.until(function () { return Dialog.getTop() == null && importView.total == WindowCheck.IZMIR_COUNT && !importView.isLoading(); }, "the imported rows");
+    const sameRows = await WindowCheck.firstValue("SELECT COUNT(*) FROM check_import i JOIN customers c ON c.id = i.id AND c.name = i.name AND c.email <=> i.email AND c.balance = i.balance AND c.external_id <=> i.external_id AND c.preferences <=> i.preferences AND c.avatar <=> i.avatar");
+    WindowCheck.expect(sameRows == String(WindowCheck.IZMIR_COUNT), "Import: the " + importView.total + " rows of the export come back, every value the same: " + sameRows);
+    await importAll();
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Nothing is imported."); }, "the error of the second import");
+    const afterTwice = await WindowCheck.firstValue("SELECT COUNT(*) FROM check_import");
+    WindowCheck.expect(afterTwice == String(WindowCheck.IZMIR_COUNT) && WindowCheck.dialogText().includes("Error 1062"), "Import: rows whose keys are there already write nothing, and the dialog says why: " + afterTwice);
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the dialog closes");
+    closeTab(findTableTab("shop", "check_import"));
+    await Backend.runQuery(App.open.handle, "shop", "DROP TABLE check_import;");
+
     // AN SSH TUNNEL: the SSH server of the check (check.rs) reaches the test MySQL; the host of the database is then
     // 127.0.0.1 as the SSH server sees it
     const sshServer = { host: "127.0.0.1", port: CHECK.ssh.port, user: CHECK.ssh.user, keyFile: "" };

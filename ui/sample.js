@@ -400,6 +400,24 @@ Sample.commands = {
         return Sample.later({ database: args.database, table: args.table, kind: table.kind, columns: columns, indexes: indexes, createSql: createSql, engine: isTable ? "InnoDB" : "" });
     },
 
+    preview_csv: function (args) {
+        const header = ["id", "name", "Email", "city", "note"];
+        const rows = [
+            ["1285", "Ada Lovelace", "ada@example.com", "London", "the first"],
+            ["1286", "Cahit Arf", null, "İzmir", "a \"quoted\" word"],
+            ["1287", "Emmy Noether", "emmy@example.com", "Erlangen", ""],
+        ];
+        const delimiter = args.delimiter || ",";
+        if (!args.hasHeader) rows.unshift(header);
+        return Sample.later({ delimiter: delimiter, header: args.hasHeader ? header : [], rows: rows });
+    },
+
+    import_csv: function (args) {
+        const table = Sample.findTable(args.import.database, args.import.table);
+        if (!table) return Sample.fail("Error 1146 (42S02): Table doesn't exist");
+        return Sample.later(3, 400);
+    },
+
     database_columns: function (args) {
         if (args.database != "shop") return Sample.later([]);
         const columns = [];
