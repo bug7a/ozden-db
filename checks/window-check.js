@@ -116,6 +116,9 @@ WindowCheck.run = async function () {
 
     // THE PAGE IN THE APP, WITH THE SECURITY POLICY OF tauri.conf.json
     WindowCheck.expect(Backend.isInApp(), "the page runs in the app (window.__TAURI__)");
+    // WHY in a later task: WebView2 (Windows) runs this script through its DevTools, which let a text run as code while
+    // the script runs; the policy of the page holds the code that runs after it
+    await new Promise(function (resolve) { setTimeout(resolve, 0); });
     WindowCheck.expect(!WindowCheck.canRunTextAsCode(), "the security policy is on (a text does not run as code)");
     WindowCheck.expect(WindowCheck.isCodeStyleApplied(), "a style made by the code is applied (style-src of the security policy)");
     await WindowCheck.until(function () { return App.firstStart.visible == 1; }, "the first start");
