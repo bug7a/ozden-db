@@ -1,0 +1,83 @@
+# Ozden DB
+
+A small, free editor of MySQL databases for macOS, Windows and Linux. Open a connection, look through the tables,
+change a cell, run a query: nothing more, in a quiet window that follows the light or dark look of the system.
+
+![Ozden DB: the rows of a table](docs/images/table-light.png)
+
+## What it does (v0.1)
+
+- **Connections**: a list of servers (host, port, user, a database or all of them, TLS). A password is kept in the
+  store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux), or asked
+  each time: it is never written to a file.
+- **The tree**: the databases of the server, their tables and views, with a filter.
+- **The rows of a table**: 100 rows a page, a `WHERE` condition, sorting by a column. Big numbers, decimals and dates
+  are shown exactly as the server wrote them; `NULL` and binary values are marked.
+- **Editing**: double-click a cell (or right-click it: edit, set to NULL, undo, copy). The changed cells are colored
+  until **Save** writes them all in one transaction, each row found by its primary key. A view or a table with no
+  primary key is read only, and the window says why.
+- **SQL**: a tab with an editor of SQL; it runs the selected text or all of it (⌘↵ / Ctrl+Enter), shows a result
+  for each statement and the error of the one that failed. **Stop** ends a long query.
+- **Keys**: ⌘R or F5 refresh, ⌘S save, ⌘T a new query (Ctrl on Windows and Linux).
+
+![The SQL tab](docs/images/query-light.png)
+
+Not in v0.1: an SSH tunnel, import / export, changing the structure of a table, other databases. The plan is in
+[plan.md](plan.md) (Turkish).
+
+## Getting it
+
+No release yet. To build it from the source:
+
+1. [Rust](https://rustup.rs/) 1.90 or newer, and the Tauri CLI: `cargo install tauri-cli --version "^2"`.
+2. On Linux, the packages of Tauri: <https://tauri.app/start/prerequisites/>.
+3. In the folder of the project:
+
+```sh
+cargo tauri dev      # the app, opened from the source
+cargo tauri build    # the installer of this system, in target/release/bundle/
+```
+
+**The app is not signed** with a certificate yet, so the system asks once before it opens it:
+
+- **macOS**: "Ozden DB can't be opened": open System Settings → Privacy & Security, and press **Open Anyway** under
+  the message about Ozden DB.
+- **Windows**: SmartScreen says "Windows protected your PC": press **More info**, then **Run anyway**.
+- **Linux**: the AppImage needs the right to run: `chmod +x Ozden*.AppImage`.
+
+## How it is made
+
+| Part | What |
+|---|---|
+| `ui/` | The window: a page written with [basic.js](https://bug7a.github.io/basic.js/) and the [OzdenUI](https://bug7a.github.io/js-components/) components in their minimal look. Plain JavaScript, no npm, no build step. |
+| `core/` | `ozden-db-core`: the databases, without a window. Each kind of database is a driver (`core/src/mysql.rs`, on [mysql_async](https://crates.io/crates/mysql_async)). |
+| `src-tauri/` | The app ([Tauri 2](https://tauri.app/)): the commands the page calls, the saved connections, the passwords. |
+| `docs/api.md` | The commands between the page and the app, and how another database or a web version would join. |
+
+The page talks to the other side in one place, `ui/backend.js`, with JSON only; the core does not know Tauri. So a
+new kind of database is a new driver, and a web version is a web server over the same core with one changed function
+in the page ([docs/api.md](docs/api.md)).
+
+In a browser (any local web server), the page runs with sample answers (`ui/sample.js`): its look can be tried without
+Rust and without a database.
+
+## The checks
+
+The tests that use a database need **the test server of the project**: a MySQL of its own, on port 3307, with its own
+data folder and the sample data of `tools/sample-shop.sql`. It never touches another MySQL server of the computer.
+
+```sh
+./tools/test-mysql.sh start            # MySQL 8.4 (Homebrew: brew install mysql@8.4), port 3307
+cargo test --workspace                 # the code, the driver on the test server, the page and the app together
+cd src-tauri && cargo run --features window-check   # the page played in its real window: WINDOW CHECK: ALL PASS
+./tools/test-mysql.sh stop
+```
+
+`OZDEN_DB_TEST_MYSQL=host:port` points the tests at another server that holds the same sample data. The GitHub
+workflow `tests.yml` runs them on Linux and macOS (a MySQL 8.4 of its own) and the tests without a server on Windows.
+
+## License
+
+Apache License 2.0: [LICENSE](LICENSE), [NOTICE](NOTICE). Free to use, change and share.
+
+Made by [Bugra Ozden](https://bug7a.github.io/). Developed with the help of Claude Code (Anthropic).

@@ -1,0 +1,129 @@
+# Bismillah
+#
+# tests.yml - Ozden DB v0.1
+# At every push and pull request: the code is formatted (cargo fmt), clippy finds no mistake, the tests pass
+# (cargo test) and the page works in its real window (cargo run --features window-check).
+# The tests of the database need the test server (tools/test-mysql.sh, port 3307, the data of tools/sample-shop.sql):
+# - Linux: MySQL 8.4 in a container of GitHub, filled with the sample data; everything runs.
+# - macOS: MySQL 8.4 of Homebrew, started by tools/test-mysql.sh; everything runs.
+# - Windows: no server (GitHub gives no container there): the tests that need none (cargo test of the code and of the
+#   project); the window of Windows is tried by hand.
+#
+# Started Date: December 2026
+# Webpage: https://bug7a.github.io/
+#
+# Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+# Licensed under the Apache License, Version 2.0
+# SPDX-License-Identifier: Apache-2.0
+
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    # WHY: a change of the texts can not break the app
+    paths-ignore: ["docs/**", "**.md"]
+  pull_request:
+  workflow_dispatch:
+
+# WHY: a newer push of a branch stops the run of the older one
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  OZDEN_DB_TEST_MYSQL: 127.0.0.1:3307
+
+jobs:
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+        ports: ["3307:3306"]
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+
+      - uses: actions/checkout@v7
+
+      # What Tauri needs on Linux (https://tauri.app/start/prerequisites/), xvfb: a screen for the window check,
+      # the client of MySQL: the sample data
+      - name: The packages of the system
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xvfb mysql-client
+
+      - name: The sample data
+        run: mysql -h 127.0.0.1 -P 3307 -u root --default-character-set=utf8mb4 < tools/sample-shop.sql
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # WHY: the compiled crates are kept, so the next run takes a few minutes less
+      - uses: Swatinem/rust-cache@v2
+
+      - name: The code is formatted
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --features ozden-db/window-check -- -D warnings
+
+      - name: The tests
+        run: cargo test --workspace
+
+      - name: The window check
+        working-directory: src-tauri
+        run: xvfb-run --auto-servernum cargo run --features window-check
+        env:
+          # WHY: the runner has no graphics card; WebKitGTK draws the page without it
+          WEBKIT_DISABLE_DMABUF_RENDERER: 1
+          LIBGL_ALWAYS_SOFTWARE: 1
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+
+      - uses: actions/checkout@v7
+
+      - name: The test server
+        run: |
+          brew install mysql@8.4
+          ./tools/test-mysql.sh start
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: The tests
+        run: cargo test --workspace
+
+      - name: The window check
+        working-directory: src-tauri
+        run: cargo run --features window-check
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # WHY not tests/mysql.rs of core: it needs the test server
+      - name: The tests that need no server
+        run: cargo test --workspace --lib --test project

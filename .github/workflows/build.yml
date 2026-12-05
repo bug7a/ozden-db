@@ -1,0 +1,86 @@
+# Bismillah
+#
+# build.yml - Ozden DB v0.1
+# A tag builds the app for every system: push a tag that is the version of src-tauri/Cargo.toml (0.1.0 -> v0.1.0),
+# and GitHub makes a draft release with the installers of macOS (Apple Silicon and Intel), Windows and Linux.
+# Look at the draft on the Releases page of the repository, then publish it.
+#     git tag v0.1.0
+#     git push origin v0.1.0
+# "Run workflow" on the Actions page builds the same files without a release (they are kept with the run).
+# The apps are not signed with a certificate: the system of a user asks once before it opens them (README.md).
+#
+# Started Date: December 2026
+# Webpage: https://bug7a.github.io/
+#
+# Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+# Licensed under the Apache License, Version 2.0
+# SPDX-License-Identifier: Apache-2.0
+
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# WHY write: the workflow makes the release and puts the files into it
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS (Apple Silicon), os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macOS (Intel), os: macos-latest, target: x86_64-apple-darwin }
+          # WHY a fixed Ubuntu: an app built on a newer Linux does not start on an older one. When GitHub retires
+          # this one, write the oldest Ubuntu of its list (https://github.com/actions/runner-images).
+          - { name: Linux, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { name: Windows, os: windows-latest, target: x86_64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag is the version of Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version="$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but the version of src-tauri/Cargo.toml is $version. Write ${GITHUB_REF_NAME#v} as the version there and commit (or tag the commit of v$version instead), then delete the tag $GITHUB_REF_NAME and push it again."
+            exit 1
+          fi
+
+      # What Tauri needs on Linux to build the app and its installers (https://tauri.app/start/prerequisites/)
+      - name: The packages of the system (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: ${{ matrix.target }}
+
+      # The action of Tauri runs "tauri build" (it brings the Tauri CLI itself) and puts the installers into a
+      # draft release named after the tag. Without a tag ("Run workflow") it only builds.
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseBody: "Download the file of your system below. macOS: the .dmg (aarch64: Apple Silicon, x64: Intel). Windows: the -setup.exe or the .msi. Linux: the .AppImage, the .deb or the .rpm."
+          releaseDraft: true
+          prerelease: false
+          args: --target ${{ matrix.target }}
+          uploadWorkflowArtifacts: ${{ !startsWith(github.ref, 'refs/tags/') }}

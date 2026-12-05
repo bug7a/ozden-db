@@ -1,0 +1,107 @@
+# Ozden DB: rules for an AI assistant
+
+A small editor of MySQL databases: a **Tauri 2** desktop app whose window is a page written with **basic.js** and the
+**OzdenUI** components in their minimal look (plain JavaScript, no npm, no build step), and whose work is done in
+**Rust**. Do not guess from React, Vue, Vite or a web framework: there is no `package.json`, no bundler, no HTML
+markup to write, no CSS file. The page reaches Tauri through `window.__TAURI__` (`withGlobalTauri: true`), and only
+in `ui/backend.js`.
+
+What is done and what comes next: `plan.md` (Turkish). The commands between the page and Rust: `docs/api.md`.
+
+## Never
+
+- **Never connect to a MySQL server of the computer** (port 3306, its data folder, its databases): it holds the
+  person's own data. Every test, check and try uses **the test server of the project**, `./tools/test-mysql.sh`
+  (port 3307, its data in `.test-mysql/`, user root without a password, only 127.0.0.1). Nothing that changes data
+  runs anywhere else.
+- **Never a password in a file**, a log or a test: it goes to the store of the system (`keyring` in `settings.rs`).
+  The window check keeps none (it gives the page the empty password of the test server in memory).
+- **Never `cargo tauri dev` as a check**: it opens the app and waits for a person to close it. The window check does
+  the same work and ends by itself. Say in a line before a check opens a window.
+- **Never loosen the security policy** (`csp` of `tauri.conf.json`, `capabilities/default.json`) to make an error go
+  away: find the one permission it needs.
+
+## The files
+
+```text
+ui/index.html            the page: the scripts in order (basic.js, components.min.js, backend.js, sample.js, app.js, ...)
+ui/backend.js            the ONLY file that calls Rust (Backend.call); in a browser it gets the answers of sample.js
+ui/sample.js             the sample answers (a copy of tools/sample-shop.sql in small): the page without Rust
+ui/app.js                the window: the tool bar, the tree, the tabs, the status bar, the shortcut keys (start())
+ui/table-tab.js          the rows of a table: pages, WHERE, sorting, editing a cell, Save
+ui/query-tab.js          the SQL tab: CodeEditor, Run / Stop, the results
+ui/connection-dialog.js  the dialog of a connection and the question of a password
+ui/basic/, ui/comp/      the library and the components (minified copies: never edit them)
+core/src/lib.rs          ozden-db-core: the shapes of the data and the Driver trait (no Tauri in it)
+core/src/mysql.rs        the MySQL driver (mysql_async, text protocol: every value is the text the server wrote)
+core/src/sql.rs          the check of a WHERE condition (one expression, no ";")
+src-tauri/src/           main.rs (the commands in generate_handler!), connections.rs (the open connections and
+                         their commands), settings.rs (connections.json and the passwords), check.rs (the window check)
+src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
+core/tests/mysql.rs      the driver on the test server
+checks/window-check.js   the page played in its real window
+tools/test-mysql.sh      the test server; tools/sample-shop.sql its data
+```
+
+## Running and checking
+
+```sh
+./tools/test-mysql.sh start                       # once: the test server (MySQL 8.4 of Homebrew), port 3307
+cargo fmt --all --check                           # the code is formatted (cargo fmt --all writes it)
+cargo clippy --workspace --all-targets --features ozden-db/window-check -- -D warnings
+cargo test --workspace                            # the core, the driver on the test server, the project tests
+cd src-tauri && cargo run --features window-check # the page in its real window (under a minute)
+```
+
+- The window check prints a line for every step and ends with `WINDOW CHECK: ALL PASS` (exit code 0). It keeps its
+  connections in a folder of its own (`OZDEN_DB_CONFIG_DIR`), so the person's list is not touched. A new feature gets
+  a step in `checks/window-check.js`: `await WindowCheck.until(() => ..., "what it waits for")`, then
+  `WindowCheck.expect(isTrue, "what it saw")`. A step must not open a dialog of the system (it would wait for a person).
+- The look: the page in a browser with the sample answers. From the root of js-components (Live Server, port 5505):
+  `node test/screenshot.js __projects/ozden-db/ui/index.html` (`?dark` / `?light` force the theme, `?empty` no
+  connection; `--run` code is the body of an async function: `await` at the top level, no IIFE).
+- `OZDEN_DB_TEST_MYSQL=host:port` points the tests and the window check at another server with the same sample data
+  (the Linux job of `tests.yml`).
+
+## The rules of the code
+
+- **A command**: the function in `src-tauri/src/` (`#[tauri::command]`, `async` when it waits for a server), its
+  line in `generate_handler!` of `main.rs`, one function in `ui/backend.js`, its answer in `ui/sample.js`, its line in
+  `docs/api.md`. The arguments are camelCase from the page (`keep_password` is `keepPassword`); an `Err` is a text for
+  the person. `cargo test` names a command missing on one side.
+- **The core knows no Tauri** and no window: a web version calls the same functions. The SQL of a kind (quoting the
+  names, the pages, the types) stays in its driver; the page never builds SQL, it sends the text the person wrote.
+- **A value of a cell is a text** (or null, or `{ binary, hex }`): never parse a number of the server into a
+  JavaScript number.
+- **Text from the server or from the person goes in with `plainText`**, never `text` (that is HTML): the names of
+  tables and columns too. The window check opens a table named ``odd `name`` with a column `<b>html</b>` to prove it.
+- **An answer that comes late is dropped**: a load or a run carries a number (`loadNumber`, `runNumber`) and a handle
+  (`isOpenHandle`); an answer of an older one changes nothing.
+- **Unsaved changes are asked about** before anything that would lose them (another page, a sort, a filter, closing a
+  tab, another connection): `confirmDiscard()`.
+- The page follows the rules of js-components (`CLAUDE.md` and `context/basic-js-code-rules.md` there): named
+  constants at the top, short functions, `// WHY:` comments only, the house header (`Bismillah` on the first line, the
+  license block at the end). Read the header of a component before its first use; never invent a param.
+
+## The components
+
+`ui/comp/components.min.js` holds the components listed in `ui/comp/_sources.txt`, made from `comp/` of js-components.
+To add one or to take a newer copy, change that list and run, from the root of js-components:
+
+```sh
+./_make-standalone.sh __projects/ozden-db/ui --in-place
+```
+
+The window uses the `minimal` / `minimalDark` packages (`STYLE_NAME` in `app.js`), chosen once at the start from the
+look of the system.
+
+## Reading the files of the project
+
+The headers of some files (`ui/basic/*.min.*`, the `.rs` and `.yml` files) hold the e-mail address of the author. A
+tool of this computer refuses a command that prints it: read those files with `grep -v "@" <file>`, and change them
+with an edit of the lines you need, not by printing the whole file.
+
+## Git
+
+This folder is a git repository of its own (it lives in the gitignored `__projects/` of js-components). Small
+commits on `main`, no Claude credit line. It has no remote yet: a GitHub repository is made only when the person asks.

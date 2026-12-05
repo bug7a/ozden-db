@@ -1,0 +1,120 @@
+# Ozden DB: the commands of the page
+
+The page talks to the other side only through `Backend.call(command, args)` in `ui/backend.js`. A command takes one
+JSON object and answers with JSON; an error rejects the promise with **a text for the person** (the page shows it as
+it is: `"Error 1054 (42S22): Unknown column 'emial' in 'where clause'"`).
+
+The same list is three things that must stay together:
+
+| Where | What |
+|---|---|
+| `ui/backend.js` | the functions the page calls (`Backend.tablePage()`...) |
+| `src-tauri/src/connections.rs`, `settings.rs` | the commands of the app (`#[tauri::command]`, in `generate_handler!` of `main.rs`) |
+| `core/src/lib.rs` | the shapes of the data and the `Driver` of a kind of database (no Tauri in it) |
+
+`cargo test` (`src-tauri/tests/project.rs`) checks that every command the page calls is a command of the app, and that
+every command of the app is called by the page. `ui/sample.js` answers the same commands in a browser.
+
+## The names
+
+- The keys are **camelCase** in JSON (`useTls`, `hasChildren`, `orderBy`); Rust names them in snake_case and serde
+  changes them. The arguments of a command too: `keep_password` in Rust is `keepPassword` from the page.
+- **Every number and date of a cell is a text**: the server writes it, so a `BIGINT` over 2^53 or a `DECIMAL` reaches
+  the page without a change (a JavaScript number would round `9007199254740993` to `...992`).
+
+## The shapes
+
+```text
+Connection      { id, name, kind, host, port, user, database, useTls, keepPassword }
+                  id: "" for a new one; kind: "mysql"; database: "" = all the databases of the server
+Settings        { kind, host, port, user, database, useTls }          (a Connection without id, name, keepPassword)
+TreeNode        { name, kind: "database" | "table" | "view", hasChildren }
+Column          { name, kind: "number" | "text" | "date" | "json" | "binary", typeName, isKey, isNullable }
+                  typeName: as the server names it ("int unsigned", "decimal(12,2)")
+Cell            null | "text" | { binary: <count of bytes>, hex: "<the first bytes>" }
+TableInfo       { database, table, kind: "table" | "view", columns: [Column], key: [column names],
+                  canEdit, readOnlyReason }                         readOnlyReason: "" when canEdit
+PageRequest     { database, table, filter, orderBy, descending, offset, limit }
+                  filter: the text after WHERE ("" = all rows); orderBy: "" = the order of the key; limit <= 1000
+TablePage       { info: TableInfo, rows: [[Cell]], total, offset, millis }
+RowChange       { key: [the values of info.key, as the page got them], values: [{ column, value }] }
+                  value: null = NULL
+QueryResult     { hasRows, columns: [Column], rows: [[Cell]], rowCount, affectedRows, lastInsertId }
+                  rows: the first 1000; rowCount: all the rows the server sent
+QueryRun        { results: [QueryResult], error, millis }
+                  error: null, or the error of the statement that stopped the run (the results before it are kept)
+```
+
+## The commands
+
+### The saved connections
+
+| Command | Arguments | Answer |
+|---|---|---|
+| `list_connections` | | `[Connection]` |
+| `save_connection` | `connection`, `password` | the saved `Connection` (a new one gets its `id`) |
+| `delete_connection` | `id` | `null` (its kept password is forgotten too) |
+| `test_connection` | `settings`, `password`, `id` | the version of the server (`"8.4.3"`) |
+
+- The list is `connections.json` in the folder of the settings of the app (`OZDEN_DB_CONFIG_DIR` puts it elsewhere).
+  **A password is never in that file**: when `keepPassword` is true it is in the store of the system (the Keychain of
+  macOS, the Credential Manager of Windows, the Secret Service of Linux), under the name `io.github.bug7a.ozden-db`.
+- `password: null` keeps a kept password as it is (an edit that does not change it); `keepPassword: false` forgets it.
+- `test_connection` opens a connection and closes it. `password: null` with the `id` of a saved connection uses its
+  kept password; `id: ""` is a connection not saved yet.
+
+### An open connection
+
+`open_connection` gives a **handle**, a number that names the connection in every other command. A handle that is
+closed or unknown gives the error "The connection is closed: open it again."
+
+| Command | Arguments | Answer |
+|---|---|---|
+| `open_connection` | `id`, `password` | `{ handle, serverVersion }` |
+| `close_connection` | `handle` | `null` |
+| `tree_children` | `handle`, `path` | `[TreeNode]`: `path: []` the databases, `[database]` its tables and views |
+| `table_page` | `handle`, `request: PageRequest` | `TablePage` |
+| `save_changes` | `handle`, `database`, `table`, `changes: [RowChange]` | the count of the changed rows |
+| `run_query` | `handle`, `database`, `sql` | `QueryRun` |
+| `cancel_query` | `handle` | `true`: the running query was asked to stop; `false`: none was running yet |
+
+- `open_connection` with `password: null` uses the kept password. The page asks the person when there is none.
+- `table_page`: `filter` is **one expression**. A `;` outside a text, a name or a comment is refused before anything
+  runs (`core/src/sql.rs`), so the field of the condition can never start another statement.
+- `save_changes` writes **all the changes or none** (one transaction). A row is found by the values of its primary
+  key; when one is not found (changed or deleted since it was read), nothing is saved and the error says so. A table
+  with no primary key, and a view, can not be changed: `info.canEdit` is false and `readOnlyReason` says why.
+- `run_query` runs the statements of `sql` one after the other in `database` (`""`: the default of the connection).
+  An error of a statement does not reject the promise: it is `error` of the answer, after the results before it (an
+  `INSERT` before a failed `SELECT` was done). Only an error before the first statement rejects it (a lost
+  connection, a database that is not there).
+- `cancel_query` sends `KILL QUERY` on a second connection. **Its `false` is normal**: a Stop pressed right after Run
+  can come before the query reached the server. The page asks again every 100 ms while it waits for the answer, at
+  most 20 times (`QueryTab.stop` in `ui/query-tab.js`). The stopped query answers with its error ("Query execution was
+  interrupted").
+
+## Another kind of database
+
+A kind is a struct that implements `Driver` (`core/src/lib.rs`), like `MySqlDriver` in `core/src/mysql.rs`:
+
+1. Write the driver: the quoting of the names, the pages of rows, the names of the types and the stop of a query are
+   its own. The page never sees the SQL of a kind.
+2. Add its name to `KINDS` and its line to `connect()` in `core/src/lib.rs`.
+3. Give the page its choice: a field of the kind in `ui/connection-dialog.js` (today a new connection is always
+   `"mysql"`: `ConnectionDialog.NEW`) and its default port.
+4. Its tests in `core/tests/` with a test server of its own (never the server of the computer).
+
+The commands, the shapes and the page stay as they are.
+
+## A web version
+
+The core has no window and no Tauri in it, so a web server can call the same functions:
+
+- **The server**: a small Rust web server (Ex: axum) with one route per command, `POST /api/<command>` with the same
+  JSON, that calls `ozden_db_core` and keeps the open connections per session (the `OpenConnections` of
+  `connections.rs` is the model).
+- **The page**: only `Backend.call()` changes, to a `fetch("/api/" + command, ...)` that rejects with the text of an
+  error.
+- **What is not the same on the web**: the passwords (no store of the system on a server: a session, or a vault of
+  the server), who may reach which database (a login of the site), and the security of a server open to a network.
+  These are decisions of that version, not of this list.
