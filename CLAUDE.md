@@ -14,12 +14,17 @@ What is done and what comes next: `plan.md` (Turkish). The commands between the 
   person's own data. Every test, check and try uses **the test server of the project**, `./tools/test-mysql.sh`
   (port 3307, its data in `.test-mysql/`, user root without a password, only 127.0.0.1); on Windows its twin
   `tools\test-mysql.ps1` (the ZIP of MySQL 8.4, `MYSQL_BIN`). Nothing that changes data runs anywhere else.
-- **Never a password in a file**, a log or a test: it goes to the store of the system (`keyring` in `settings.rs`).
-  The window check keeps none (it gives the page the empty password of the test server in memory).
+- **Never a password in a file**, a log or a test: it goes to the store of the system (`keyring` in `settings.rs`),
+  the SSH secret too (`<id>:ssh`). The window check keeps none (it gives the page the secrets of its test servers in
+  memory). The query history never writes a query that may hold a password (`history.rs`).
+- **Never trust an SSH server without its key**: the key is checked against `~/.ssh/known_hosts` (only read, never
+  written) and `known_hosts` of the folder of the settings; an unknown one is asked to the person
+  (`SSH_UNKNOWN_HOST_KEY`), a changed one is refused. No check, test or setting skips it.
 - **Never `cargo tauri dev` as a check**: it opens the app and waits for a person to close it. The window check does
   the same work and ends by itself. Say in a line before a check opens a window.
 - **Never loosen the security policy** (`csp` of `tauri.conf.json`, `capabilities/default.json`) to make an error go
-  away: find the one permission it needs.
+  away: find the one permission it needs. The page has `core:default`, `dialog:allow-save` (an export) and
+  `dialog:allow-open` (an SSH key file); the dialogs are called only in `ui/backend.js`.
 
 ## The files
 
@@ -28,15 +33,20 @@ ui/index.html            the page: the scripts in order (basic.js, components.mi
 ui/backend.js            the ONLY file that calls Rust (Backend.call); in a browser it gets the answers of sample.js
 ui/sample.js             the sample answers (a copy of tools/sample-shop.sql in small): the page without Rust
 ui/app.js                the window: the tool bar, the tree, the tabs, the status bar, the shortcut keys (start())
-ui/table-tab.js          the rows of a table: pages, WHERE, sorting, editing a cell, Save
-ui/query-tab.js          the SQL tab: CodeEditor, Run / Stop, the results
-ui/connection-dialog.js  the dialog of a connection and the question of a password
+ui/table-tab.js          the rows of a table: pages, WHERE, sorting, editing a cell, new and deleted rows, Save,
+                         Rows / Structure, Export
+ui/query-tab.js          the SQL tab: CodeEditor, Run / Stop, the results, Export, the history of a run
+ui/connection-dialog.js  the dialog of a connection (its SSH server too) and the question of its secrets
 ui/basic/, ui/comp/      the library and the components (minified copies: never edit them)
 core/src/lib.rs          ozden-db-core: the shapes of the data and the Driver trait (no Tauri in it)
 core/src/mysql.rs        the MySQL driver (mysql_async, text protocol: every value is the text the server wrote)
-core/src/sql.rs          the check of a WHERE condition (one expression, no ";")
+core/src/sql.rs          the check of a WHERE condition (one expression, no ";") and of the statement of an export
+core/src/export.rs       the rows into a CSV file or SQL INSERT statements, one row at a time
+core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the login, a port of 127.0.0.1
+core/src/ssh_test_server.rs  an SSH server for the tests and the window check only (feature test-ssh-server)
 src-tauri/src/           main.rs (the commands in generate_handler!), connections.rs (the open connections and
-                         their commands), settings.rs (connections.json and the passwords), check.rs (the window check)
+                         their commands, export), settings.rs (connections.json, the passwords, known_hosts),
+                         history.rs (history.json), check.rs (the window check)
 src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
 core/tests/mysql.rs      the driver on the test server
 checks/window-check.js   the page played in its real window
@@ -60,6 +70,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
 - The look: the page in a browser with the sample answers. From the root of js-components (Live Server, port 5505):
   `node test/screenshot.js __projects/ozden-db/ui/index.html` (`?dark` / `?light` force the theme, `?empty` no
   connection; `--run` code is the body of an async function: `await` at the top level, no IIFE).
+- The SSH tunnel needs no SSH server of the computer: the tests of `tunnel.rs` and the window check start their own
+  (`ssh_test_server.rs`, a free port of 127.0.0.1, one user, forwarding only to 127.0.0.1).
 - **On Windows** (winpc of the author: `%USERPROFILE%\claude\ozden-db`, MySQL in `%USERPROFILE%\claude\mysql-8.4.11`):
   `powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start` (`MYSQL_BIN` = the bin folder of the MySQL
   ZIP), `cargo test --workspace`, and the window check built with `cargo build --features window-check` in

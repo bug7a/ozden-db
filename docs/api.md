@@ -9,7 +9,7 @@ The same list is three things that must stay together:
 | Where | What |
 |---|---|
 | `ui/backend.js` | the functions the page calls (`Backend.tablePage()`...) |
-| `src-tauri/src/connections.rs`, `settings.rs` | the commands of the app (`#[tauri::command]`, in `generate_handler!` of `main.rs`) |
+| `src-tauri/src/connections.rs`, `settings.rs`, `history.rs` | the commands of the app (`#[tauri::command]`, in `generate_handler!` of `main.rs`) |
 | `core/src/lib.rs` | the shapes of the data and the `Driver` of a kind of database (no Tauri in it) |
 
 `cargo test` (`src-tauri/tests/project.rs`) checks that every command the page calls is a command of the app, and that
@@ -25,12 +25,17 @@ every command of the app is called by the page. `ui/sample.js` answers the same 
 ## The shapes
 
 ```text
-Connection      { id, name, kind, host, port, user, database, useTls, keepPassword }
+Connection      { id, name, kind, host, port, user, database, useTls, keepPassword, ssh }
                   id: "" for a new one; kind: "mysql"; database: "" = all the databases of the server
-Settings        { kind, host, port, user, database, useTls }          (a Connection without id, name, keepPassword)
+                  ssh: null, or the SSH server it goes through (host and port are then the database server as
+                  the SSH server sees it: 127.0.0.1 is the SSH server itself)
+Ssh             { host, port, user, keyFile }          keyFile: a private key file ("~/" = the home folder); "": a password
+Settings        { kind, host, port, user, database, useTls, ssh }     (a Connection without id, name, keepPassword)
 TreeNode        { name, kind: "database" | "table" | "view", hasChildren }
-Column          { name, kind: "number" | "text" | "date" | "json" | "binary", typeName, isKey, isNullable }
-                  typeName: as the server names it ("int unsigned", "decimal(12,2)")
+Column          { name, kind: "number" | "text" | "date" | "json" | "binary", typeName, isKey, isNullable,
+                  defaultValue, isAuto }
+                  typeName: as the server names it ("int unsigned", "decimal(12,2)"); defaultValue: null = none
+                  (a column of a query result has none); isAuto: the server gives the value (AUTO_INCREMENT)
 Cell            null | "text" | { binary: <count of bytes>, hex: "<the first bytes>" }
 TableInfo       { database, table, kind: "table" | "view", columns: [Column], key: [column names],
                   canEdit, readOnlyReason }                         readOnlyReason: "" when canEdit
@@ -39,6 +44,11 @@ PageRequest     { database, table, filter, orderBy, descending, offset, limit }
 TablePage       { info: TableInfo, rows: [[Cell]], total, offset, millis }
 RowChange       { key: [the values of info.key, as the page got them], values: [{ column, value }] }
                   value: null = NULL
+TableEdits      { updates: [RowChange], inserts: [[{ column, value }]], deletes: [[the values of info.key]] }
+                  a new row names only the columns it was given (the others take their defaults)
+TableStructure  { database, table, kind, columns: [{ name, typeName, isNullable, isKey, defaultValue, extra,
+                  comment }], createSql }                      createSql: SHOW CREATE TABLE (its indexes are in it)
+HistoryItem     { connectionId, database, sql, ranAt }       ranAt: milliseconds since 1970
 QueryResult     { hasRows, columns: [Column], rows: [[Cell]], rowCount, affectedRows, lastInsertId }
                   rows: the first 1000; rowCount: all the rows the server sent
 QueryRun        { results: [QueryResult], error, millis }
@@ -52,16 +62,23 @@ QueryRun        { results: [QueryResult], error, millis }
 | Command | Arguments | Answer |
 |---|---|---|
 | `list_connections` | | `[Connection]` |
-| `save_connection` | `connection`, `password` | the saved `Connection` (a new one gets its `id`) |
-| `delete_connection` | `id` | `null` (its kept password is forgotten too) |
-| `test_connection` | `settings`, `password`, `id` | the version of the server (`"8.4.3"`) |
+| `save_connection` | `connection`, `password`, `sshSecret` | the saved `Connection` (a new one gets its `id`) |
+| `delete_connection` | `id` | `null` (its kept secrets and its history are forgotten too) |
+| `test_connection` | `settings`, `password`, `sshSecret`, `id`, `acceptedHostKey` | the version of the server (`"8.4.3"`) |
 
 - The list is `connections.json` in the folder of the settings of the app (`OZDEN_DB_CONFIG_DIR` puts it elsewhere).
   **A password is never in that file**: when `keepPassword` is true it is in the store of the system (the Keychain of
   macOS, the Credential Manager of Windows, the Secret Service of Linux), under the name `io.github.bug7a.ozden-db`.
 - `password: null` keeps a kept password as it is (an edit that does not change it); `keepPassword: false` forgets it.
+  `sshSecret` is the password of the SSH user, or the passphrase of the key file: kept with the same box, under
+  `<id>:ssh` in the store of the system.
 - `test_connection` opens a connection and closes it. `password: null` with the `id` of a saved connection uses its
-  kept password; `id: ""` is a connection not saved yet.
+  kept password (`sshSecret: null` its kept SSH secret); `id: ""` is a connection not saved yet.
+- **The key of an SSH server** is checked before anything is sent: it must be in `~/.ssh/known_hosts` (only read) or
+  in `known_hosts` of the folder of the settings (the keys the person accepted in the app). An unknown key is the
+  error `"SSH_UNKNOWN_HOST_KEY <fingerprint> <algorithm>"`: the page shows the fingerprint, and when the person
+  trusts it, it calls the command again with `acceptedHostKey: "<fingerprint>"`, which writes it to that file. A key
+  that is not the one written there is refused (someone may stand between the app and the server).
 
 ### An open connection
 
@@ -70,28 +87,63 @@ closed or unknown gives the error "The connection is closed: open it again."
 
 | Command | Arguments | Answer |
 |---|---|---|
-| `open_connection` | `id`, `password` | `{ handle, serverVersion }` |
+| `open_connection` | `id`, `password`, `sshSecret`, `acceptedHostKey` | `{ handle, serverVersion }` |
 | `close_connection` | `handle` | `null` |
 | `tree_children` | `handle`, `path` | `[TreeNode]`: `path: []` the databases, `[database]` its tables and views |
 | `table_page` | `handle`, `request: PageRequest` | `TablePage` |
-| `save_changes` | `handle`, `database`, `table`, `changes: [RowChange]` | the count of the changed rows |
+| `table_structure` | `handle`, `database`, `table` | `TableStructure` |
+| `save_changes` | `handle`, `database`, `table`, `edits: TableEdits` | the count of the changed, new and deleted rows |
 | `run_query` | `handle`, `database`, `sql` | `QueryRun` |
 | `cancel_query` | `handle` | `true`: the running query was asked to stop; `false`: none was running yet |
+| `export_table` | `handle`, `request: PageRequest`, `format`, `path` | the count of the rows written |
+| `export_query` | `handle`, `database`, `sql`, `format`, `path` | the count of the rows written |
 
 - `open_connection` with `password: null` uses the kept password. The page asks the person when there is none.
+  With an SSH server, the core opens a tunnel first (`core/src/tunnel.rs`): it listens on a free port of 127.0.0.1
+  and sends each connection of the driver through the SSH session; it checks at once that the SSH server reaches
+  the database server. TLS through a tunnel checks the certificate against the real host.
 - `table_page`: `filter` is **one expression**. A `;` outside a text, a name or a comment is refused before anything
   runs (`core/src/sql.rs`), so the field of the condition can never start another statement.
-- `save_changes` writes **all the changes or none** (one transaction). A row is found by the values of its primary
-  key; when one is not found (changed or deleted since it was read), nothing is saved and the error says so. A table
-  with no primary key, and a view, can not be changed: `info.canEdit` is false and `readOnlyReason` says why.
+- `save_changes` writes **all the edits or none** (one transaction): the changed cells, then the deleted rows, then
+  the new rows. A row is found by the values of its primary key; when one is not found (changed or deleted since it
+  was read), or a new row is refused (a value it needs), nothing is saved and the error says so. A table with no
+  primary key, and a view, can not be changed: `info.canEdit` is false and `readOnlyReason` says why.
 - `run_query` runs the statements of `sql` one after the other in `database` (`""`: the default of the connection).
   An error of a statement does not reject the promise: it is `error` of the answer, after the results before it (an
   `INSERT` before a failed `SELECT` was done). Only an error before the first statement rejects it (a lost
   connection, a database that is not there).
+- `export_table` writes every row of the condition of `request`, in its order (its `offset` and `limit` are not
+  used), to the file at `path` (chosen by the person in the save dialog of `Backend.chooseSaveFile`). `format`:
+  `"csv"` (the UTF-8 mark for Excel, a header row, NULL an empty cell and an empty text `""`, bytes `0x...`) or `"sql"`
+  (`INSERT` statements of 100 rows, the escapes of mysqldump, bytes `X'...'`). The rows are streamed: a table of
+  millions of rows is not held in memory. The file is written as `<path>.part` and moved at the end, so an export cut
+  in the middle leaves no half file.
+- `export_query` runs `sql` again, all its rows, not only the 1000 a run keeps. It must be **one statement that reads**
+  (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, `VALUES`), and it runs in a read-only transaction, so it
+  can not change data.
 - `cancel_query` sends `KILL QUERY` on a second connection. **Its `false` is normal**: a Stop pressed right after Run
   can come before the query reached the server. The page asks again every 100 ms while it waits for the answer, at
   most 20 times (`QueryTab.stop` in `ui/query-tab.js`). The stopped query answers with its error ("Query execution was
   interrupted").
+
+### The query history
+
+| Command | Arguments | Answer |
+|---|---|---|
+| `list_history` | `connectionId` | `[HistoryItem]`, the newest first |
+| `add_history` | `connectionId`, `database`, `sql` | `false` when it is not kept (empty, or it may hold a password) |
+| `clear_history` | `connectionId` | `null` |
+
+- `history.json` in the folder of the settings, next to `connections.json`: the last 300 queries of all the
+  connections. A query run again moves to the top.
+- **A query that may hold a password is never written** (the words `IDENTIFIED` or `PASSWORD`: `CREATE USER ...
+  IDENTIFIED BY`, `SET PASSWORD`).
+
+### The dialogs of the system (in the page, through Tauri's dialog plugin)
+
+`Backend.chooseSaveFile(name, format)` (the save dialog of an export) and `Backend.chooseKeyFile()` (the open dialog,
+in `~/.ssh`). They are not commands of the app: `capabilities/default.json` gives the page only `dialog:allow-save` and
+`dialog:allow-open`, not the message or ask dialogs of the plugin.
 
 ## Another kind of database
 

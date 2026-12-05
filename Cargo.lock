@@ -3285,7 +3285,7 @@ dependencies = [
 
 [[package]]
 name = "ozden-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "keyring",
  "ozden-db-core",
@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "ozden-db-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "mysql_async",

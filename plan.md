@@ -19,6 +19,13 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-05 | Windows'ta test sunucusu **MySQL 8.4 ZIP'i** + `tools/test-mysql.ps1` | winget'in MySQL paketlerinin indirme adresleri 404 (Oracle eski sürümleri arşive taşıyor); ZIP kurulum ve servis istemiyor, tek klasörde duruyor. |
 | 2026-12-05 | Pencere ortada açılır (`"center": true`) | winpc'de sol üst köşede açılıyordu. |
 | 2026-12-05 | Stop: `cancel_query` true / false döner, sayfa 100 ms arayla 20 kez sorar | Run'dan hemen sonra basılan Stop sorgu sunucuya varmadan gelebiliyordu ve kayboluyordu (pencere kontrolü buldu). |
+| 2026-12-05 | Yeni / silinen satırlar da **aynı tek transaction**'da (önce değişen hücreler, sonra silinenler, sonra yeniler) | Biri başarısız olursa hiçbiri yazılmaz; yeni satır yalnız verilen sütunları yazar, kalanlar sunucunun varsayılanını alır. |
+| 2026-12-05 | Dışa aktarma **Rust'ta, satır satır dosyaya** (tablo: koşulun bütün sayfaları; sorgu: tek okuma ifadesi, salt okunur transaction'da yeniden çalışır) | Milyonlarca satır belleğe alınmaz; sorgu sonucunun ilk 1000 satırıyla sınırlı kalmaz; bir UPDATE iki kez çalışamaz. Dosya `.part` olarak yazılıp sonda taşınır. |
+| 2026-12-05 | Kaydetme / açma penceresi: `tauri-plugin-dialog`, yalnız `dialog:allow-save` ve `dialog:allow-open` | Eklentinin mesaj / soru pencereleri sayfaya açılmaz. Eklenti Tauri'yi 2.13.0'a çekti. |
+| 2026-12-05 | Sorgu geçmişi `history.json`'da (ayarlar klasörü), sayfanın localStorage'ında değil | Pencere kontrolü kendi klasörünü kullanır, kişinin geçmişine yazmaz; şifre içerebilecek sorgu (`IDENTIFIED`, `PASSWORD`) hiç yazılmaz. |
+| 2026-12-05 | SSH tüneli **russh** (saf Rust, `ring`) ile, çekirdekte | aws-lc-rs CMake ister; OpenSSH programına bağlı kalınmaz, üç sistemde aynı kod. |
+| 2026-12-05 | SSH sunucu anahtarı: `~/.ssh/known_hosts` (yalnız okunur) + uygulamanın `known_hosts`'u; bilinmeyen anahtar parmak iziyle kişiye sorulur, değişen anahtar reddedilir | Ortadaki adam saldırısına karşı; kişinin kendi `known_hosts` dosyası değiştirilmez. |
+| 2026-12-05 | SSH testleri **projenin kendi test SSH sunucusuyla** (`ssh_test_server.rs`, yalnız testlerde ve pencere kontrolünde) | Bilgisayarın SSH sunucusu (Uzak Oturum Açma) açılmaz, kimsenin `authorized_keys`'ine dokunulmaz; Windows'ta da aynı test çalışır. |
 
 ## v0.1 (2026-12-05): bitti
 
@@ -35,6 +42,21 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
   kontrolü MySQL 8.4.11 ile ALL PASS. Pencere kontrolünün güvenlik politikası denemesi WebView2'de yanlış FAIL
   veriyordu (kontrol betiği DevTools ile çalışır, o sürece metin kod olarak çalışabilir): deneme sonraki bir göreve alındı.
 
+## v0.2 (2026-12-05): bitti
+
+- **Satır ekleme ve silme**: Add row (gerekli hücreler kırmızı "required", otomatik / varsayılan değerler soluk),
+  Delete tuşu ya da menü; yeni satır yeşil, silinen kırmızı ve üstü çizili; hepsi tek Save'de.
+- **Tablo yapısı**: Rows / Structure düğmesi; sütunlar (tip, null, anahtar, varsayılan, extra, yorum) ve `CREATE`
+  ifadesi (indeksleriyle).
+- **Dışa aktarma**: tablonun (koşulun bütün sayfaları) ya da sorgu sonucunun CSV'si (Excel için UTF-8 işareti) veya
+  SQL `INSERT` ifadeleri.
+- **Sorgu geçmişi**: araç çubuğunda History; bağlantının son 25 sorgusu, yaşlarıyla; seçilen sorgu boş sekmeye ya da
+  yeni sekmeye gelir; bağlantının geçmişi silinebilir.
+- **SSH tüneli**: anahtar dosyası (parolalı ya da parolasız) veya şifreyle; SSH sırrı Keychain'de; bilinmeyen sunucu
+  anahtarı için "Trust this SSH server?" sorusu; TLS tünel üstünden gerçek sunucu adıyla doğrulanır.
+- Kontroller: `cargo test` (18 birim, 10 sürücü, 5 proje testi; tünel testleri kendi SSH sunucusuyla), clippy temiz,
+  pencere kontrolü macOS ve Windows'ta (winpc) ALL PASS.
+
 ## Sırada
 
 1. **Linux'ta denemek**: pencere kontrolü Linux sanal makinesinde. macOS ve Windows'ta denendi.
@@ -42,10 +64,9 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
    `build.yml` (etiketle sürüm) yazıldı ama **hiç çalışmadı**: depo açılınca ilk koşuda düzeltilecekler çıkabilir.
 3. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization, Windows'ta kod imzalama sertifikası.
    İmzasız sürümde kullanıcı bir kez "yine de aç" der (README'de yazıyor).
-4. **SSH tüneli**: uzak sunuculara güvenli bağlanmak için en çok istenecek özellik.
-5. **İçe / dışa aktarma**: bir tabloyu ya da sonucu CSV / SQL olarak dışa vermek; CSV içe almak.
-6. **Şema düzenleme**: tablo oluşturma, sütun ekleme / değiştirme, indeksler.
-7. **Satır ekleme ve silme**: v0.1 yalnız var olan hücreleri değiştirir.
-8. **Başka veritabanları**: PostgreSQL ve SQLite ilk adaylar (`docs/api.md` "Another kind of database").
-9. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
+4. **CSV içe alma**: bir CSV dosyasını tabloya satır olarak eklemek (dışa aktarmanın tersi).
+5. **Şema düzenleme**: tablo oluşturma, sütun ekleme / değiştirme, indeksler (Structure görünümü bunun yeri).
+6. **SSH agent**: anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux soketi, Windows'ta OpenSSH agent).
+7. **Başka veritabanları**: PostgreSQL ve SQLite ilk adaylar (`docs/api.md` "Another kind of database").
+8. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
    (`docs/api.md` "A web version").

@@ -5,25 +5,33 @@ change a cell, run a query: nothing more, in a quiet window that follows the lig
 
 ![Ozden DB: the rows of a table](docs/images/table-light.png)
 
-## What it does (v0.1)
+## What it does (v0.2)
 
 - **Connections**: a list of servers (host, port, user, a database or all of them, TLS). A password is kept in the
   store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux), or asked
   each time: it is never written to a file.
 - **The tree**: the databases of the server, their tables and views, with a filter.
+- **An SSH tunnel**: a connection can go through an SSH server, with a key file (and its passphrase) or a password.
+  The key of the SSH server is checked against `~/.ssh/known_hosts` and the keys you accepted in the app; a server met
+  for the first time shows its fingerprint and waits for your yes, a changed key is refused.
 - **The rows of a table**: 100 rows a page, a `WHERE` condition, sorting by a column. Big numbers, decimals and dates
-  are shown exactly as the server wrote them; `NULL` and binary values are marked.
-- **Editing**: double-click a cell (or right-click it: edit, set to NULL, undo, copy). The changed cells are colored
-  until **Save** writes them all in one transaction, each row found by its primary key. A view or a table with no
-  primary key is read only, and the window says why.
+  are shown exactly as the server wrote them; `NULL` and binary values are marked. **Structure** shows the columns
+  (type, null, key, default, extra, comment) and the `CREATE` statement with its indexes.
+- **Editing**: double-click a cell (or right-click it: edit, set to NULL, undo, copy). **Add row** puts a new row at
+  the end (the cells it still needs are marked *required*); **Delete** (or the menu) marks a row. The changed, new and
+  deleted rows are colored until **Save** writes them all in one transaction, each row found by its primary key. A
+  view or a table with no primary key is read only, and the window says why.
 - **SQL**: a tab with an editor of SQL; it runs the selected text or all of it (⌘↵ / Ctrl+Enter), shows a result
-  for each statement and the error of the one that failed. **Stop** ends a long query.
+  for each statement and the error of the one that failed. **Stop** ends a long query. **History** lists the queries
+  you ran on the connection (a query that may hold a password is never written).
+- **Export**: the rows of a table (every page of its condition) or the result of a query, into a CSV file or SQL
+  `INSERT` statements. A query is run again for it, read only, so all its rows are written and nothing can change.
 - **Keys**: ⌘R or F5 refresh, ⌘S save, ⌘T a new query (Ctrl on Windows and Linux).
 
 ![The SQL tab](docs/images/query-light.png)
 
-Not in v0.1: an SSH tunnel, import / export, changing the structure of a table, other databases. The plan is in
-[plan.md](plan.md) (Turkish).
+Not in v0.2: changing the structure of a table, importing a CSV file, an SSH agent (a key file is read instead),
+other databases. The plan is in [plan.md](plan.md) (Turkish).
 
 ## Getting it
 
@@ -50,8 +58,8 @@ cargo tauri build    # the installer of this system, in target/release/bundle/
 | Part | What |
 |---|---|
 | `ui/` | The window: a page written with [basic.js](https://bug7a.github.io/basic.js/) and the [OzdenUI](https://bug7a.github.io/js-components/) components in their minimal look. Plain JavaScript, no npm, no build step. |
-| `core/` | `ozden-db-core`: the databases, without a window. Each kind of database is a driver (`core/src/mysql.rs`, on [mysql_async](https://crates.io/crates/mysql_async)). |
-| `src-tauri/` | The app ([Tauri 2](https://tauri.app/)): the commands the page calls, the saved connections, the passwords. |
+| `core/` | `ozden-db-core`: the databases, without a window. Each kind of database is a driver (`core/src/mysql.rs`, on [mysql_async](https://crates.io/crates/mysql_async)); the SSH tunnel (`core/src/tunnel.rs`, on [russh](https://crates.io/crates/russh)); the export (`core/src/export.rs`). |
+| `src-tauri/` | The app ([Tauri 2](https://tauri.app/)): the commands the page calls, the saved connections, the passwords, the query history. |
 | `docs/api.md` | The commands between the page and the app, and how another database or a web version would join. |
 
 The page talks to the other side in one place, `ui/backend.js`, with JSON only; the core does not know Tauri. So a
@@ -80,6 +88,9 @@ folder in `MYSQL_BIN`):
 $env:MYSQL_BIN = "C:\mysql-8.4.11\bin"
 powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start
 ```
+
+The SSH tunnel is tested without an SSH server of the computer: the tests and the window check start a small SSH
+server of their own (`core/src/ssh_test_server.rs`, on a free port of 127.0.0.1, only while they run).
 
 `OZDEN_DB_TEST_MYSQL=host:port` points the tests at another server that holds the same sample data. The GitHub
 workflow `tests.yml` runs them on Linux and macOS (a MySQL 8.4 of its own) and the tests without a server on Windows.
