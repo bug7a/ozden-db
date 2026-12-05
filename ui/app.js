@@ -111,6 +111,7 @@ const ICON_PATHS = {
     done: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
     dot: '<circle cx="12" cy="12" r="5" fill="CURRENT" stroke="none"/>',
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"/><path d="M3.5 3.5v5h5"/><path d="M12 7.5V12l3 2"/>',
 };
 const BUTTON_ICON_COLOR = "#1F1F1F";
 
@@ -190,6 +191,8 @@ const createToolBar = function () {
 
         App.btnRefresh = createIconButton("refresh", "Refresh (F5)", refreshAll);
         App.btnNewQuery = createQuietButton("New query", "query", function () { openQueryTab(); });
+        App.btnHistory = createQuietButton("History", "history", openHistoryMenu);
+        App.historyMenu = ContextMenu({ styleName: STYLE_NAME, items: [], maxWidth: HISTORY.menuWidth, onClick: function (self, item) { onHistoryChosen(item); } });
 
         // BOX: The room that pushes Run to the right
         Box({ width: 1, height: 1, color: "transparent", grow: 1 });
@@ -246,6 +249,88 @@ const exportToFile = async function (fileName, format, writeFile) {
     try {
         const count = await writeFile(path);
         setStatus("Exported " + formatCount(count) + (count == 1 ? " row" : " rows") + " to " + shownName, "success", EXPORT_DONE_MS);
+    } catch (error) {
+        showError(error);
+    }
+};
+
+// *** THE QUERY HISTORY: the queries of the open connection, the newest first (history.json, next to connections.json)
+
+const HISTORY = { shownCount: 25, textLength: 80, menuWidth: 560 };
+const TIME_UNITS = [
+    { ms: 86400000, name: "d" },
+    { ms: 3600000, name: "h" },
+    { ms: 60000, name: "min" },
+];
+
+const openHistoryMenu = async function () {
+    if (!App.open) return;
+    const connectionId = App.open.connection.id;
+    let items;
+    try {
+        items = await Backend.listHistory(connectionId);
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    if (!App.open || App.open.connection.id != connectionId) return;
+    App.historyMenu.setItems(makeHistoryMenuItems(items));
+    App.historyMenu.openBelow(App.btnHistory);
+};
+
+const makeHistoryMenuItems = function (items) {
+    if (!items.length) return [{ key: "none", text: "No query yet: the queries you run come here", enabled: false }];
+    const now = Date.now();
+    const queries = items.slice(0, HISTORY.shownCount).map(function (item) {
+        return { key: "query", text: shortenQuery(item.sql), shortcut: timeAgoText(now - item.ranAt), data: item };
+    });
+    return queries.concat(["-", { key: "clear", text: "Clear the history of this connection" }]);
+};
+
+// The query on one line, cut at its end
+const shortenQuery = function (sql) {
+    const line = sql.replace(/\s+/g, " ").trim();
+    if (line.length <= HISTORY.textLength) return line;
+    return line.slice(0, HISTORY.textLength - 1) + "…";
+};
+
+const timeAgoText = function (ms) {
+    for (const unit of TIME_UNITS) {
+        if (ms >= unit.ms) return Math.floor(ms / unit.ms) + " " + unit.name;
+    }
+    return "now";
+};
+
+const onHistoryChosen = function (menuItem) {
+    if (menuItem.key == "clear") return clearHistory();
+    if (menuItem.key == "query") return useHistoryQuery(menuItem.data);
+    return null;
+};
+
+// WHY a new tab unless the query tab in front is empty: a text the person is writing is never replaced
+const useHistoryQuery = function (item) {
+    const tab = App.activeTab;
+    const isEmptyQuery = Boolean(tab && tab.kind == "query" && tab.view.database == item.database && !tab.view.editor.getValue().trim());
+    const target = isEmptyQuery ? tab : openQueryTab(item.database);
+    if (!target) return null;
+    target.view.editor.setValue(item.sql);
+    target.view.editor.focusEditor();
+    return target;
+};
+
+const clearHistory = async function () {
+    const connection = App.open.connection;
+    const isSure = await Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Clear the history?",
+        messageText: "The queries of " + connection.name + " are forgotten. The other connections keep theirs.",
+        confirmText: "Clear",
+        danger: 1,
+    });
+    if (!isSure) return;
+    try {
+        await Backend.clearHistory(connection.id);
+        setStatus("The history of " + connection.name + " is cleared", "success", EXPORT_DONE_MS);
     } catch (error) {
         showError(error);
     }
@@ -475,10 +560,9 @@ const openTableTab = function (database, table) {
     return addTab("table", table, function () { return TableTab(database, table); });
 };
 
-const openQueryTab = function () {
+const openQueryTab = function (database = getChosenDatabase()) {
     if (!App.open) return null;
     App.queryCount++;
-    const database = getChosenDatabase();
     return addTab("query", "Query " + App.queryCount, function () { return QueryTab(database); });
 };
 
@@ -679,6 +763,7 @@ const paintConnectionState = function () {
     App.btnEditConnection.setEnabled(App.connections.length > 0 ? 1 : 0);
     App.btnRefresh.setEnabled(isOpen ? 1 : 0);
     App.btnNewQuery.setEnabled(isOpen ? 1 : 0);
+    App.btnHistory.setEnabled(isOpen ? 1 : 0);
     App.txtFilter.visible = isOpen ? 1 : 0;
     if (isOpen) {
         setStatus("Connected · MySQL " + App.open.serverVersion + " · " + describeConnection(App.open.connection), "success");

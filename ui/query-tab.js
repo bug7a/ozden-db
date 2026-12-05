@@ -153,6 +153,7 @@ QueryTab.run = async function (view) {
     paintRunButton();
     view.lastSql = sql;
     QueryTab.showRun(view, run);
+    QueryTab.keepInHistory(view, sql);
 
 };
 
@@ -222,6 +223,13 @@ QueryTab.showRowsSummary = function (view, run, result) {
     const shownText = (result.rows.length < result.rowCount) ? " (the first " + formatCount(result.rows.length) + " shown)" : "";
     QueryTab.showSummary(view, "done", QueryTab.countText(result.rowCount, "row") + shownText, run.millis + " ms");
     view.numbersText = QueryTab.countText(result.rowCount, "row") + " · " + run.millis + " ms";
+};
+
+// WHY no error on the screen: the history is a help, and a file that can not be written must not cover the result
+QueryTab.keepInHistory = function (view, sql) {
+    Backend.addHistory(App.open.connection.id, view.database, sql).catch(function (error) {
+        console.warn("The history: " + error);
+    });
 };
 
 // *** EXPORT

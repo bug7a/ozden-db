@@ -1,6 +1,6 @@
 // Bismillah
 //
-// settings.rs - Ozden DB v0.1
+// settings.rs - Ozden DB v0.2
 // THE SAVED CONNECTIONS: a JSON file in the folder of the settings of the app (connections.json), and the passwords
 // in the store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux),
 // never in the file. A connection without a kept password asks it each time it opens.
@@ -39,7 +39,7 @@ pub struct SavedConnection {
     pub keep_password: bool,
 }
 
-fn settings_folder(app: &AppHandle) -> Result<PathBuf, String> {
+pub fn settings_folder(app: &AppHandle) -> Result<PathBuf, String> {
     if let Ok(folder) = std::env::var("OZDEN_DB_CONFIG_DIR") {
         return Ok(PathBuf::from(folder));
     }
@@ -161,5 +161,6 @@ pub fn delete_connection(app: AppHandle, id: String) -> Result<(), String> {
     let mut list = read_list(&app)?;
     list.retain(|connection| connection.id != id);
     write_list(&app, &list)?;
+    crate::history::clear_history(app, id.clone())?;
     forget_password(&id)
 }

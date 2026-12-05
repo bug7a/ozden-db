@@ -18,6 +18,7 @@
 #[cfg(feature = "window-check")]
 mod check;
 mod connections;
+mod history;
 mod settings;
 
 fn main() {
@@ -41,7 +42,10 @@ fn main() {
             connections::run_query,
             connections::cancel_query,
             connections::export_table,
-            connections::export_query
+            connections::export_query,
+            history::list_history,
+            history::add_history,
+            history::clear_history
         ]);
 
     // cargo run --features window-check: the page is played in its real window, then the app closes (check.rs)

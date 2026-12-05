@@ -100,6 +100,22 @@ Backend.cancelQuery = function (handle) {
     return Backend.call("cancel_query", { handle: handle });
 };
 
+// *** THE QUERY HISTORY (the newest first; a query that may hold a password is never kept)
+
+// The answer: [{ connectionId, database, sql, ranAt }] (ranAt: milliseconds since 1970)
+Backend.listHistory = function (connectionId) {
+    return Backend.call("list_history", { connectionId: connectionId });
+};
+
+// The answer: false when the query is not kept (empty, or it may hold a password)
+Backend.addHistory = function (connectionId, database, sql) {
+    return Backend.call("add_history", { connectionId: connectionId, database: database, sql: sql });
+};
+
+Backend.clearHistory = function (connectionId) {
+    return Backend.call("clear_history", { connectionId: connectionId });
+};
+
 // *** EXPORT (format: "csv" or "sql"; path: a file the person chose with Backend.chooseSaveFile)
 
 // Every row of the condition of request, in its order (its offset and limit are not used). The answer: the count of the rows

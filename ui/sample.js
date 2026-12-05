@@ -36,6 +36,14 @@ Sample.connections = (location.search.includes("empty")) ? [] : [
     { id: "c1", name: "local", kind: "mysql", host: "127.0.0.1", port: 3306, user: "root", database: "", useTls: false, keepPassword: true },
 ];
 
+const SAMPLE_MINUTE = 60000;
+Sample.history = [
+    { connectionId: "c1", database: "shop", sql: "SELECT city, COUNT(*) AS customers\nFROM customers\nGROUP BY city\nORDER BY customers DESC;", ranAt: Date.now() - 4 * SAMPLE_MINUTE },
+    { connectionId: "c1", database: "shop", sql: "UPDATE products SET stock = stock + 10 WHERE category = 'book';", ranAt: Date.now() - 52 * SAMPLE_MINUTE },
+    { connectionId: "c1", database: "shop", sql: "SELECT o.id, c.name, o.ordered_on, o.status FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'new' ORDER BY o.ordered_on DESC LIMIT 50;", ranAt: Date.now() - 3 * 60 * SAMPLE_MINUTE },
+    { connectionId: "c1", database: "shop", sql: "SHOW CREATE TABLE order_items;", ranAt: Date.now() - 2 * 24 * 60 * SAMPLE_MINUTE },
+];
+
 Sample.later = function (value, ms = Sample.WAIT) {
     return new Promise(function (resolve) { setTimeout(function () { resolve(value); }, ms); });
 };
@@ -290,6 +298,23 @@ Sample.commands = {
 
     cancel_query: function () {
         return Sample.later(true);
+    },
+
+    list_history: function (args) {
+        return Sample.later(Sample.history.filter(function (item) { return item.connectionId == args.connectionId; }));
+    },
+
+    add_history: function (args) {
+        const sql = args.sql.trim();
+        if (!sql || /identified|password/i.test(sql)) return Sample.later(false);
+        Sample.history = Sample.history.filter(function (item) { return !(item.connectionId == args.connectionId && item.database == args.database && item.sql == sql); });
+        Sample.history.unshift({ connectionId: args.connectionId, database: args.database, sql: sql, ranAt: Date.now() });
+        return Sample.later(true);
+    },
+
+    clear_history: function (args) {
+        Sample.history = Sample.history.filter(function (item) { return item.connectionId != args.connectionId; });
+        return Sample.later(null);
     },
 
     // No file is written in a browser: the answer is the count of the rows an export would write

@@ -112,6 +112,17 @@ WindowCheck.exportPath = function (fileName) {
     return CHECK.exportFolder + "/" + fileName;
 };
 
+// The history of the open connection once it has count queries (a run keeps its query without waiting for it)
+WindowCheck.historyWith = async function (count) {
+    let items = [];
+    for (let waited = 0; waited < WindowCheck.WAIT_LIMIT; waited += WindowCheck.WAIT_STEP) {
+        items = await Backend.listHistory(App.open.connection.id);
+        if (items.length >= count) break;
+        await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP); });
+    }
+    return items;
+};
+
 // The text of the error of a promise ("" when it did not fail)
 WindowCheck.errorOf = function (promise) {
     return promise.then(function () { return ""; }, String);
@@ -222,6 +233,7 @@ WindowCheck.run = async function () {
     WindowCheck.expect(asSql === WindowCheck.IZMIR_COUNT, "Export as SQL INSERT statements: " + asSql);
     const noFolder = await WindowCheck.errorOf(Backend.exportTable(App.open.handle, request, "csv", WindowCheck.exportPath("no-folder/a.csv")));
     WindowCheck.expect(noFolder.startsWith("The file could not be made"), "Export into a folder that is not there is an error: " + noFolder);
+    WindowCheck.expect(typeof window.__TAURI__.dialog.save == "function", "the save dialog of the system is there (tauri-plugin-dialog)");
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "1 = 1; DROP TABLE customers"); });
     WindowCheck.expect(view.lblError.visible == 1 && view.lblError.elem.textContent.includes(";"), "a second statement in WHERE is refused: " + view.lblError.elem.textContent);
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, ""); });
@@ -267,6 +279,19 @@ WindowCheck.run = async function () {
     await running;
     const millis = Date.now() - started;
     WindowCheck.expect(millis < WindowCheck.STOP_LIMIT && Boolean(query.lastRun.error), "Stop ends the query in " + millis + " ms: " + query.lastRun.error);
+
+    // THE HISTORY: every run, the newest first (history.json of the folder of the check)
+    const history = await WindowCheck.historyWith(3);
+    const firstWords = history.map(function (item) { return item.sql.replace(/\s+/g, " ").slice(0, 16); }).join(" | ");
+    WindowCheck.expect(history.length == 3 && history[0].sql.startsWith("SELECT SLEEP(5)") && history[1].sql.startsWith("-- the cities"), "History: the 3 runs, the newest first: " + firstWords);
+    const isSecretKept = await Backend.addHistory(App.open.connection.id, "shop", "CREATE USER 'a'@'%' IDENTIFIED BY 'secret'");
+    WindowCheck.expect(isSecretKept === false, "a query with a password is not kept in the history");
+    WindowCheck.expect(makeHistoryMenuItems(history).length == history.length + 2, "the menu of the history: the queries, then Clear");
+    const historyTab = useHistoryQuery(history[1]);
+    WindowCheck.expect(historyTab && historyTab != queryTab && historyTab.view.editor.getValue() == history[1].sql, "a query of the history opens in a new tab (the one in front has a text)");
+    await Backend.clearHistory(App.open.connection.id);
+    const cleared = await Backend.listHistory(App.open.connection.id);
+    WindowCheck.expect(cleared.length == 0, "Clear forgets the queries of the connection");
 
     // CLOSE
     await closeConnection();
