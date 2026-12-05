@@ -63,7 +63,8 @@ core/src/ssh_test_server.rs  an SSH server for the tests and the window check on
 src-tauri/src/           main.rs (the commands in generate_handler!), connections.rs (the open connections and
                          their commands, export), settings.rs (connections.json, the passwords, known_hosts),
                          history.rs (history.json), tabs.rs (tabs.json: the open tabs of each connection),
-                         check.rs (the window check)
+                         menu.rs (macOS: the menu of the app, its Quit asks the page first), check.rs (the window
+                         check)
 src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
 core/tests/mysql.rs      the driver on the test server (common/: what the test files share)
 core/tests/schema.rs     the changes of the structure; a column written again changes nothing

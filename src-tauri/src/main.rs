@@ -19,6 +19,9 @@
 mod check;
 mod connections;
 mod history;
+// WHY the window check too: it presses the Quit of the menu on every system
+#[cfg(any(target_os = "macos", feature = "window-check"))]
+mod menu;
 mod settings;
 mod tabs;
 
@@ -64,6 +67,10 @@ fn main() {
             tabs::load_tabs,
             tabs::save_tabs
         ]);
+
+    // macOS: the menu of the app, its Quit (⌘Q) asks the page first, as the close button of the window (menu.rs)
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu::make).on_menu_event(menu::on_event);
 
     // cargo run --features window-check: the page is played in its real window, then the app closes (check.rs)
     #[cfg(feature = "window-check")]

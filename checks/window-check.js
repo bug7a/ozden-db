@@ -426,6 +426,15 @@ WindowCheck.run = async function () {
     await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Roll back the open transaction?"); }, "the question before the window closes");
     WindowCheck.pressDialogButton("Cancel");
     WindowCheck.expect(!(await isWindowClosing), "Session: Cancel keeps the window open");
+    // QUIT of the menu (⌘Q on macOS, src-tauri/src/menu.rs): Rust presses it, the page asks as for the close button
+    let quitMenu = null;
+    const stopQuitAnswer = await window.__TAURI__.event.listen("check-quit-menu", function (event) { quitMenu = event.payload; });
+    await window.__TAURI__.event.emit("check-quit");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Roll back the open transaction?"); }, "the question before Quit closes the window");
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return quitMenu !== null; }, "the menu of the app read by Rust");
+    stopQuitAnswer();
+    WindowCheck.expect(quitMenu.hasOwnQuit == quitMenu.isMac, "Session: Quit of the menu asks first, Cancel keeps the window open" + (quitMenu.isMac ? " (the Quit of the app menu is ours, not the one of the system)" : ""));
     WindowCheck.expect(askToCloseTab(closingTab.key) === false, "Session: a tab with a transaction open is not closed at once");
     await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Commit the open transaction?"); }, "the question of the tab");
     WindowCheck.pressDialogButton("Roll back");

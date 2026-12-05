@@ -107,9 +107,10 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
    görünür. Sekme, bağlantı veya pencere kapanırken sorulur (pencere için `core:window:allow-destroy`); oturumu
    bitiren her şey açık transaction'ı geri alır, asla commit etmez. Sunucunun kapattığı oturum: transaction yoksa
    sessizce yeniden açılır, varsa o Run hiçbir şey çalıştırmaz ve kaybı söyler. Açık transaction varken sorgunun
-   dışa aktarımı reddedilir (başka bağlantıdan okur, değişiklikleri görmez). Not: macOS'ta ⌘Q pencereyi sormadan
-   kapatır (Tauri'de durdurulamıyor); sunucu transaction'ı geri alır. Kanıt: `core/tests/sessions.rs` (5 test),
-   pencere kontrolünde sekme, bağlantı ve pencere soruları.
+   dışa aktarımı reddedilir (başka bağlantıdan okur, değişiklikleri görmez). macOS'ta ⌘Q da sorar: uygulama
+   menüsünün Quit'i bizim (`src-tauri/src/menu.rs`), pencereyi kapatma düğmesi gibi kapatır; sistemin Quit'i
+   durdurulamıyordu. Dock'un Quit'i ve oturum kapatma hâlâ sormaz (sistem beklemez); sunucu transaction'ı geri alır.
+   Kanıt: `core/tests/sessions.rs` (5 test), pencere kontrolünde sekme, bağlantı, pencere ve menünün Quit soruları.
 9. **Logo** (bitti, 2026-12-05): Codex çizdi (gpt-6.1-sol): koyu kare içinde bir veritabanı silindiri, orta katmanı
    sarı (düzenlenen hücre, minimal temanın değişiklik rengi). Yuvarlak köşeli 824 px gövde, 1024 tuval;
    `cargo tauri icon` ile `src-tauri/icons/`; sayfada `ui/images/logo.png`, README'de `docs/images/logo.png`.

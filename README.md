@@ -67,9 +67,10 @@ Ozden DB writes only what you ask it to write, and it is careful with it:
   again exactly (a generated column, a default that is another expression) is locked: change it in the SQL tab.
 - **The SQL tab** stops an `UPDATE` or a `DELETE` with no key in its `WHERE` and no `LIMIT` before it runs, and runs it
   only after your yes. Each SQL tab has a session of its own: a transaction you open stays open from one run to the
-  next, is shown with Commit and Roll back, and is asked about before the tab, the connection or the window closes.
-  Whatever ends it takes it back, never commits it (on macOS ⌘Q quits without the question: the server takes it
-  back). A lost connection is said, never hidden. The warnings of the server are shown.
+  next, is shown with Commit and Roll back, and is asked about before the tab, the connection or the window closes
+  (⌘Q on macOS too). Whatever ends it takes it back, never commits it (the Quit of the Dock or a log out do not wait
+  for a question: the server takes it back). A lost connection is said, never hidden. The warnings of the server are
+  shown.
 - Reading, the tree and an export never write.
 
 A database is precious all the same: **back it up before you change the data of a live server**, and try a change on

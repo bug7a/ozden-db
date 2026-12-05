@@ -24,8 +24,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
+use tauri::menu::{MenuEvent, MenuId, MenuItemKind};
 use tauri::webview::PageLoadEvent;
-use tauri::Listener;
+use tauri::{Emitter, Listener};
 
 const SCRIPT: &str = include_str!("../../checks/window-check.js");
 const DEFAULT_SERVER: &str = "127.0.0.1:3307";
@@ -79,6 +80,8 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
             app.listen("check-done", move |event| {
                 end_check(&handle, event.payload())
             });
+            let quit_handle = app.clone();
+            app.listen("check-quit", move |_| press_quit(&quit_handle));
             std::thread::spawn(stop_at_the_time_limit);
             let server = tauri::async_runtime::block_on(TestSshServer::start())?;
             server.write_client_key(&ssh_key_file(), None)?;
@@ -146,6 +149,44 @@ fn end_check(app: &tauri::AppHandle, payload: &str) {
         println!("WINDOW CHECK: {} FAILED", report.failed);
     }
     app.exit(if report.failed == 0 { 0 } else { 1 });
+}
+
+// The Quit of the menu pressed (menu.rs): the page must ask before the window closes. The page is told first if the
+// menu of the app holds that Quit and no Quit of the system (on macOS; the other systems have no menu of the app).
+fn press_quit(app: &tauri::AppHandle) {
+    let answer = serde_json::json!({
+        "isMac": cfg!(target_os = "macos"),
+        "hasOwnQuit": has_own_quit(app),
+    });
+    let _ = app.emit("check-quit-menu", answer);
+    let event = MenuEvent {
+        id: MenuId::new(crate::menu::QUIT_ID),
+    };
+    crate::menu::on_event(app, event);
+}
+
+fn has_own_quit(app: &tauri::AppHandle) -> bool {
+    let Some(menu) = app.menu() else {
+        return false;
+    };
+    let mut has_own = false;
+    for item in menu.items().unwrap_or_default() {
+        let MenuItemKind::Submenu(submenu) = item else {
+            continue;
+        };
+        for inner in submenu.items().unwrap_or_default() {
+            if inner.id() == crate::menu::QUIT_ID {
+                has_own = true;
+            }
+            let MenuItemKind::Predefined(predefined) = inner else {
+                continue;
+            };
+            if predefined.text().unwrap_or_default().starts_with("Quit") {
+                return false;
+            }
+        }
+    }
+    has_own
 }
 
 fn stop_at_the_time_limit() {
