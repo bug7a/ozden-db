@@ -90,9 +90,6 @@ AboutDialog.createLinkRow = function (item) {
         Label({ text: item.name, width: ABOUT.nameWidth, fontSize: SIZE.text, fontFamily: "opensans-bold", textColor: COLORS.text, shrink: 0 });
         // WHY width 1 and grow: the text takes the room the name and the arrow leave, never the width of its text
         row.textBox = ScrollingText({ width: 1, grow: 1, labelText: item.text, mode: "hover", style: { label: { fontSize: SIZE.small, textColor: COLORS.softText } } });
-        // WHY: the place of the text has the 16 px of basic.css, so its line was higher than the text and the text sat
-        // over the middle of the row
-        row.textBox.viewport.css = { fontSize: SIZE.small + "px" };
         const arrow = Icon({ width: SIZE.iconSize, height: SIZE.iconSize, shrink: 0 });
         arrow.load(lineIcon("external", COLORS.icon));
     endGroup();
