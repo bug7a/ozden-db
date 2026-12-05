@@ -55,11 +55,11 @@ jobs:
       - uses: actions/checkout@v7
 
       # What Tauri needs on Linux (https://tauri.app/start/prerequisites/), xvfb: a screen for the window check,
-      # the client of MySQL: the sample data
+      # gnome-keyring: a store of passwords (the Secret Service) for it, the client of MySQL: the sample data
       - name: The packages of the system
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xvfb mysql-client
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xvfb gnome-keyring mysql-client
 
       - name: The sample data
         run: mysql -h 127.0.0.1 -P 3307 -u root --default-character-set=utf8mb4 < tools/sample-shop.sql
@@ -82,7 +82,10 @@ jobs:
 
       - name: The window check
         working-directory: src-tauri
-        run: xvfb-run --auto-servernum cargo run --features window-check
+        # WHY dbus-run-session and gnome-keyring-daemon: the passwords go to the Secret Service of Linux, which the runner
+        # does not run; --unlock makes its keyring with a password of this run (it is thrown away with the runner)
+        run: |
+          dbus-run-session -- bash -c 'echo -n "window-check" | gnome-keyring-daemon --unlock --components=secrets > /dev/null; xvfb-run --auto-servernum cargo run --features window-check'
         env:
           # WHY: the runner has no graphics card; WebKitGTK draws the page without it
           WEBKIT_DISABLE_DMABUF_RENDERER: 1

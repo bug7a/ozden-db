@@ -87,30 +87,43 @@ fn new_id() -> String {
     format!("c{millis}")
 }
 
-fn keychain_entry(id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, id)
-        .map_err(|error| format!("The password store: {error}"))
+/// Runs work on the entry of id in the store of the system, in a thread of its own
+// WHY a thread: on Linux the store is the Secret Service, reached through zbus, which blocks on a tokio runtime of its
+// own; on a thread of the runtime of Tauri (an async command) that panics ("Cannot start a runtime from within a
+// runtime") and the command never answers
+fn in_keychain<T: Send>(
+    id: &str,
+    work: impl FnOnce(keyring::Entry) -> keyring::Result<T> + Send,
+) -> Result<keyring::Result<T>, String> {
+    std::thread::scope(|scope| {
+        let thread = scope.spawn(|| keyring::Entry::new(KEYCHAIN_SERVICE, id).and_then(work));
+        thread
+            .join()
+            .map_err(|_| "The password store stopped.".to_string())
+    })
+}
+
+fn store_error(error: keyring::Error) -> String {
+    format!("The password store: {error}")
 }
 
 /// The kept password of a connection (None: it has none)
 pub fn kept_password(id: &str) -> Result<Option<String>, String> {
-    match keychain_entry(id)?.get_password() {
+    match in_keychain(id, |entry| entry.get_password())? {
         Ok(password) => Ok(Some(password)),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(format!("The password store: {error}")),
+        Err(error) => Err(store_error(error)),
     }
 }
 
 fn keep_password(id: &str, password: &str) -> Result<(), String> {
-    keychain_entry(id)?
-        .set_password(password)
-        .map_err(|error| format!("The password store: {error}"))
+    in_keychain(id, |entry| entry.set_password(password))?.map_err(store_error)
 }
 
 fn forget_password(id: &str) -> Result<(), String> {
-    match keychain_entry(id)?.delete_credential() {
+    match in_keychain(id, |entry| entry.delete_credential())? {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(error) => Err(format!("The password store: {error}")),
+        Err(error) => Err(store_error(error)),
     }
 }
 
