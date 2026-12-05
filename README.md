@@ -39,9 +39,11 @@ No release yet. To build it from the source:
 
 1. [Rust](https://rustup.rs/) 1.90 or newer, and the Tauri CLI: `cargo install tauri-cli --version "^2"`.
 2. On Linux, the packages of Tauri: <https://tauri.app/start/prerequisites/>.
-3. In the folder of the project:
+3. The source, and in its folder:
 
 ```sh
+git clone https://github.com/bug7a/ozden-db.git
+cd ozden-db
 cargo tauri dev      # the app, opened from the source
 cargo tauri build    # the installer of this system, in target/release/bundle/
 ```
