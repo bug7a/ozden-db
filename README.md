@@ -33,6 +33,24 @@ change a cell, run a query: nothing more, in a quiet window that follows the lig
 Not in v0.2: changing the structure of a table, importing a CSV file, an SSH agent (a key file is read instead),
 other databases. The plan is in [plan.md](plan.md) (Turkish).
 
+## Your data
+
+Ozden DB writes only what you ask it to write, and it is careful with it:
+
+- **A Save is one transaction**: each row is found by its primary key (one row, never more), and when one change
+  fails, none is written. The values are sent as the text you typed, so a number is not rounded on the way.
+- **A Save refuses a value the server would change** (`"abc"` in a number, a text too long for its column), also on
+  a server whose `sql_mode` is not strict.
+- **A table that can not take changes back** (MyISAM, MEMORY...): the app asks before it saves more than one change,
+  and when one fails it says how many stay written.
+- **The SQL tab** stops an `UPDATE` or a `DELETE` with no key in its `WHERE` and no `LIMIT` before it runs, and runs it
+  only after your yes. A transaction a run leaves open is taken back and said, never lost without a word. The warnings
+  of the server are shown.
+- Reading, the tree and an export never write.
+
+A database is precious all the same: **back it up before you change the data of a live server**, and try a change on
+a copy first. The app is given as it is, without a warranty (the Apache License 2.0).
+
 ## Getting it
 
 No release yet. To build it from the source:

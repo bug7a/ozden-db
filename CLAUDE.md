@@ -92,6 +92,12 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   JavaScript number.
 - **Text from the server or from the person goes in with `plainText`**, never `text` (that is HTML): the names of
   tables and columns too. The window check opens a table named ``odd `name`` with a column `<b>html</b>` to prove it.
+- **The data of the person comes first**: a Save is one transaction in a strict `sql_mode`, each row found by its
+  primary key and exactly one row changed (`client_found_rows`); the SQL tab runs with `sql_safe_updates` (the page
+  asks before a statement of every row) and takes back, and says, a transaction a run leaves open; a table that can
+  not take changes back (MyISAM) is asked about. Nothing may loosen these, and a new way of writing (an import, a
+  change of the structure) gets the same care and its test in `core/tests/` (`strict.rs` for a server that is not
+  strict).
 - **An answer that comes late is dropped**: a load or a run carries a number (`loadNumber`, `runNumber`) and a handle
   (`isOpenHandle`); an answer of an older one changes nothing.
 - **Unsaved changes are asked about** before anything that would lose them (another page, a sort, a filter, closing a

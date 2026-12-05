@@ -28,6 +28,7 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-05 | Hata ayıklama derlemesinde kütüphaneler hata ayıklama bilgisiz (`[profile.dev.package."*"] debug = false`) | `target/` 12.7 GB'tan 2.2 GB'a indi; projenin kendi kodu bilgisini korur. |
 | 2026-12-05 | GitHub deposu **herkese açık**: `bug7a/ozden-db`; her push'ta `tests.yml` üç sistemde | Ücretsiz, açık kaynak bir uygulama; Linux'ta pencere kontrolü CI'da (xvfb) koşuyor. |
 | 2026-12-05 | Şifre deposu **kendi iş parçacığında** kullanılır | Linux'ta Secret Service'e zbus ile gidiliyor; async bir komutun içinden çağrılınca çöküyordu (ilk CI koşusu buldu). CI'da pencere kontrolü için gnome-keyring başlatılır. |
+| 2026-12-05 | **Veri güvenliği**: Save katı `sql_mode`'da; SQL sekmesi `sql_safe_updates` ile (her satırı değiştirebilecek ifade önce sorulur); bir Run'ın açık bıraktığı transaction geri alınır ve söylenir; MyISAM'da birden çok değişiklik önce sorulur; sunucunun uyarıları gösterilir | Buğra'nın "kullanıcının veritabanını bozabilir mi?" sorusu: kayıt yolları zaten anahtarla ve tek transaction'laydı; açıklar yanlış bir SQL'in, katı olmayan sunucunun ve MyISAM'ın sessiz zararıydı. Her biri testli (`core/tests/strict.rs` sunucuyu bir süre katı olmayan moda alır). |
 | 2026-12-05 | SSH testleri **projenin kendi test SSH sunucusuyla** (`ssh_test_server.rs`, yalnız testlerde ve pencere kontrolünde) | Bilgisayarın SSH sunucusu (Uzak Oturum Açma) açılmaz, kimsenin `authorized_keys`'ine dokunulmaz; Windows'ta da aynı test çalışır. |
 
 ## v0.1 (2026-12-05): bitti
@@ -60,10 +61,11 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 - Kontroller: `cargo test` (18 birim, 10 sürücü, 5 proje testi; tünel testleri kendi SSH sunucusuyla), clippy temiz,
   pencere kontrolü macOS ve Windows'ta (winpc) ALL PASS.
 
-## v0.3: plan (onay bekliyor)
+## v0.3: sürüyor
 
-Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm.
+Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın onayı: 2026-12-05.
 
+0. **Veri güvenliği** (bitti, 2026-12-05): yukarıdaki karar; README'de "Your data".
 1. **İlk indirilebilir sürüm**: `build.yml`'ı bir kez çalıştırıp taslak Release (macOS `.dmg`, Windows `-setup.exe` /
    `.msi`, Linux `.deb` / `.rpm` / `.AppImage`); `.deb`'i Linux sanal makinesinde kurup denemek. Yayınlamak Buğra'nın
    onayıyla. `build.yml` hiç çalışmadı: ilk koşuda düzeltilecekler çıkabilir.
@@ -79,10 +81,14 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm.
 
 ## Daha sonra
 
-1. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization (Apple Developer, yıllık ücret), Windows'ta
+1. **Aynı anda düzenleme**: iki kişi aynı hücreyi değiştirirse son kaydeden kazanır (Workbench, DBeaver da öyle);
+   değişen hücrenin eski değeri de `WHERE`'e konarak "bu satırı biri değiştirdi" denebilir (float sütunları hariç).
+2. **SQL sekmesine kendi oturumu**: bugün her Run ayrı oturum; bir sekmeye kalıcı bir bağlantı, `START TRANSACTION`
+   ile `COMMIT`'i ayrı Run'larda yazmayı sağlar.
+3. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization (Apple Developer, yıllık ücret), Windows'ta
    kod imzalama sertifikası. İmzasız sürümde kullanıcı bir kez "yine de aç" der (README'de yazıyor).
-2. **SSH agent**: anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux soketi, Windows'ta OpenSSH agent).
-3. **Başka veritabanları**: PostgreSQL ve SQLite ilk adaylar (`docs/api.md` "Another kind of database"); ölçüldü:
+4. **SSH agent**: anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux soketi, Windows'ta OpenSSH agent).
+5. **Başka veritabanları**: PostgreSQL ve SQLite ilk adaylar (`docs/api.md` "Another kind of database"); ölçüldü:
    uygulamayı SQLite yaklaşık 1 MB, PostgreSQL yaklaşık 0.3 MB büyütür.
-4. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
+6. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
    (`docs/api.md` "A web version").
