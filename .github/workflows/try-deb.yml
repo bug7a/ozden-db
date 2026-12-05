@@ -1,0 +1,73 @@
+# Bismillah
+#
+# try-deb.yml - Ozden DB v0.3
+# THE .deb OF A RELEASE, INSTALLED AND STARTED on a clean Ubuntu (24.04 and 22.04, x86_64), before the release is
+# published: apt brings every library it needs, nothing is missing for the app, and the app opens its window (on a
+# virtual screen) and is still running after 15 s. The picture of the window is kept with the run (window.png).
+#     gh workflow run try-deb.yml -f tag=v0.3.0        (a draft release too)
+#
+# Started Date: December 2026
+# Webpage: https://bug7a.github.io/
+#
+# Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+# Licensed under the Apache License, Version 2.0
+# SPDX-License-Identifier: Apache-2.0
+
+name: Try the .deb
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag of the release (Ex: v0.3.0)"
+        required: true
+
+# WHY write: a draft release is seen only with it (nothing is written)
+permissions:
+  contents: write
+
+jobs:
+  try:
+    name: Ubuntu ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+    steps:
+      - name: The .deb of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" --pattern "*_amd64.deb" --dir deb
+
+      - name: Install it with apt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./deb/*.deb xvfb imagemagick
+
+      - name: Nothing the app needs is missing
+        run: |
+          app="$(dpkg -L "$(dpkg-deb -f deb/*.deb Package)" | grep '^/usr/bin/' | head -n 1)"
+          echo "The app: $app"
+          ldd "$app" | tee ldd.txt
+          if grep -q "not found" ldd.txt; then exit 1; fi
+          echo "APP=$app" >> "$GITHUB_ENV"
+
+      - name: It opens its window and keeps running
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 &
+          sleep 2
+          DISPLAY=:99 "$APP" > app.log 2>&1 &
+          sleep 15
+          DISPLAY=:99 import -window root window.png
+          cat app.log
+          pgrep -f "$APP"
+
+      - name: The picture of the window
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-${{ matrix.os }}
+          path: |
+            window.png
+            app.log
