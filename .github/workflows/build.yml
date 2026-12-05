@@ -38,9 +38,10 @@ jobs:
         include:
           - { name: macOS (Apple Silicon), os: macos-latest, target: aarch64-apple-darwin }
           - { name: macOS (Intel), os: macos-latest, target: x86_64-apple-darwin }
-          # WHY a fixed Ubuntu: an app built on a newer Linux does not start on an older one. When GitHub retires
-          # this one, write the oldest Ubuntu of its list (https://github.com/actions/runner-images).
-          - { name: Linux, os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          # WHY the oldest Ubuntu of GitHub: an app built on a newer Linux asks for a newer glibc (24.04: 2.39) and may
+          # not start on an older one (Debian 12: 2.36). When GitHub retires this one, write the oldest Ubuntu of its
+          # list (https://github.com/actions/runner-images); try-deb.yml says the newest glibc the app needs.
+          - { name: Linux, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
           - { name: Windows, os: windows-latest, target: x86_64-pc-windows-msvc }
     steps:
       - uses: actions/checkout@v7

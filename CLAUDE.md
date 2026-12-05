@@ -159,5 +159,5 @@ This folder is a git repository of its own (it lives in the gitignored `__projec
 commits on `main`, no Claude credit line. Its repository is public, `github.com/bug7a/ozden-db`: a finished commit is
 pushed, and `tests.yml` runs on every push to `main` (Linux with the window check, macOS, Windows); a tag `v*` starts
 `build.yml`, which makes a draft release: a tag only when the person asks. Before the person publishes it,
-`gh workflow run try-deb.yml -f tag=vX.Y.Z` installs its `.deb` on a clean Ubuntu 24.04 and 22.04 (x86_64: the Linux
+`gh workflow run try-deb.yml -f from=vX.Y.Z` (or the number of a run of `build.yml`) installs its `.deb` on a clean Ubuntu 24.04 and 22.04 (x86_64: the Linux
 machine of the Mac is arm64) and starts it on a virtual screen: it must still run after 15 s.

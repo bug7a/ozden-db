@@ -5,7 +5,8 @@
 # published: apt brings every library it needs, nothing is missing for the app, and the app starts on a virtual screen
 # and is still running after 15 s (its log is kept with the run). The page in a real WebKitGTK window is checked by the
 # window check of tests.yml (Linux, built from the code).
-#     gh workflow run try-deb.yml -f tag=v0.3.0        (a draft release too)
+#     gh workflow run try-deb.yml -f from=v0.3.0         (a release, a draft too)
+#     gh workflow run try-deb.yml -f from=47559666788    (the files of a run of build.yml without a tag)
 #
 # Started Date: December 2026
 # Webpage: https://bug7a.github.io/
@@ -19,13 +20,14 @@ name: Try the .deb
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: "The tag of the release (Ex: v0.3.0)"
+      from:
+        description: "The tag of a release (Ex: v0.3.0), or the number of a run of build.yml"
         required: true
 
-# WHY write: a draft release is seen only with it (nothing is written)
+# WHY write: a draft release is seen only with it (nothing is written); actions: the files of a run
 permissions:
   contents: write
+  actions: read
 
 jobs:
   try:
@@ -36,10 +38,20 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-22.04]
     steps:
-      - name: The .deb of the release
+      - name: The .deb of the release or of the run
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" --pattern "*_amd64.deb" --dir deb
+          FROM: ${{ inputs.from }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p deb
+          if [[ "$FROM" =~ ^[0-9]+$ ]]; then
+            gh run download "$FROM" --repo "$REPO" --dir files
+            find files -name "*_amd64.deb" -exec cp {} deb/ \;
+          else
+            gh release download "$FROM" --repo "$REPO" --pattern "*_amd64.deb" --dir deb
+          fi
+          ls -l deb
 
       - name: Install it with apt
         run: |
@@ -54,6 +66,7 @@ jobs:
           cat ldd.txt
           # WHY only "=> not found": a missing library stops the app; a missing weak version of glibc does not
           if grep -q "=> not found" ldd.txt; then exit 1; fi
+          echo "The newest glibc it asks for: $(objdump -T "$app" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)"
           echo "APP=$app" >> "$GITHUB_ENV"
 
       - name: It starts and keeps running
