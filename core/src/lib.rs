@@ -346,6 +346,10 @@ pub struct RowChange {
     /// The values of TableInfo::key, in its order, as the page got them
     pub key: Vec<Option<String>>,
     pub values: Vec<CellEdit>,
+    /// The values of the changed cells as the page read them: a cell another session changed since then is not
+    /// written over (the Save fails). Empty: not checked.
+    #[serde(default)]
+    pub old: Vec<CellEdit>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

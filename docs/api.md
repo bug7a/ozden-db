@@ -50,7 +50,8 @@ ForeignKey      { name, database, table, columns, referencedDatabase, referenced
 PageRequest     { database, table, filter, orderBy, descending, offset, limit }
                   filter: the text after WHERE ("" = all rows); orderBy: "" = the order of the key; limit <= 1000
 TablePage       { info: TableInfo, rows: [[Cell]], total, offset, millis }
-RowChange       { key: [the values of info.key, as the page got them], values: [{ column, value }] }
+RowChange       { key: [the values of info.key, as the page got them], values: [{ column, value }],
+                  old: [{ column, value }: the changed cells as the page read them; may be empty] }
                   value: null = NULL
 TableEdits      { updates: [RowChange], inserts: [[{ column, value }]], deletes: [[the values of info.key]] }
                   a new row names only the columns it was given (the others take their defaults)
@@ -151,8 +152,11 @@ closed or unknown gives the error "The connection is closed: open it again."
   and bytes the page has only the first of (more than 16), point at no row it can find: an error.
 - `save_changes` writes **all the edits or none** (one transaction): the changed cells, then the deleted rows, then
   the new rows. A row is found by the values of its primary key; when one is not found (changed or deleted since it
-  was read), or a new row is refused (a value it needs), nothing is saved and the error says so. A table with no
-  primary key, and a view, can not be changed: `info.canEdit` is false and `readOnlyReason` says why.
+  was read), or a new row is refused (a value it needs), nothing is saved and the error says so. Each changed cell is
+  also compared with its value in `old` (`<=>`, a text in a binary collation, so the case of a letter counts): a cell
+  another session changed since it was read is not written over, and the error names the row and the column. A
+  float, a JSON value and bytes are not compared (the text of a float or a JSON is not always the value written). A
+  table with no primary key, and a view, can not be changed: `info.canEdit` is false and `readOnlyReason` says why.
   A Save runs in a **strict** `sql_mode` (`STRICT_ALL_TABLES` added for its time): a server without a strict mode
   would write 0 for `"abc"` in a number or cut a long text with only a warning; a Save refuses such a value.
   On a table that can not take changes back (`isTransactional` false: MyISAM, MEMORY...) each change is written at

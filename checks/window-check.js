@@ -227,6 +227,25 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return view.save(); });
     WindowCheck.expect(WindowCheck.cellText(view, 2, "name") == original, "the name is put back: " + original);
 
+    // TWO SESSIONS: a cell another session changed after the grid read it is not written over
+    const rowId = WindowCheck.cellText(view, 2, "id");
+    const nameOfRow = async function () {
+        const run = await Backend.runQuery(App.open.handle, "shop", "SELECT name FROM customers WHERE id = " + rowId + ";");
+        return run.results[0].rows[0][0];
+    };
+    TableTab.setCell(view, 2, 1, changed);
+    await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET name = 'Other Session' WHERE id = " + rowId + ";");
+    await view.save();
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Another session changed name"); }, "the error of a cell changed by another session");
+    WindowCheck.expect(WindowCheck.dialogText().includes("id = " + rowId) && view.getChangeCount() == 1, "Save says which row another session changed, and keeps the change: " + WindowCheck.dialogText());
+    WindowCheck.pressDialogButton("OK");
+    const otherName = await nameOfRow();
+    WindowCheck.expect(otherName == "Other Session", "the value of the other session stays: " + otherName);
+    TableTab.discardChanges(view);
+    await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET name = '" + original.replace(/'/g, "''") + "' WHERE id = " + rowId + ";");
+    await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
+    WindowCheck.expect(WindowCheck.cellText(view, 2, "name") == original, "the name is put back again: " + WindowCheck.cellText(view, 2, "name"));
+
     // A NEW ROW, SAVED WITH THE DEFAULTS, THEN DELETED
     const columnOf = function (name) { return view.info.columns.findIndex(function (column) { return column.name == name; }); };
     const newIndex = TableTab.addRow(view);

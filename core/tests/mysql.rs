@@ -68,6 +68,7 @@ fn name_change(id: &str, name: &str) -> RowChange {
             column: "name".to_string(),
             value: Some(name.to_string()),
         }],
+        old: Vec::new(),
     }
 }
 
@@ -549,10 +550,12 @@ async fn a_save_on_a_myisam_table_says_what_stays_written() {
             RowChange {
                 key: vec![Some("1".to_string())],
                 values: vec![edit("n", "11")],
+                old: Vec::new(),
             },
             RowChange {
                 key: vec![Some("3".to_string())],
                 values: vec![edit("n", "33")],
+                old: Vec::new(),
             },
         ],
         ..TableEdits::default()

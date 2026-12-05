@@ -49,6 +49,8 @@ Ozden DB writes only what you ask it to write, and it is careful with it:
 
 - **A Save is one transaction**: each row is found by its primary key (one row, never more), and when one change
   fails, none is written. The values are sent as the text you typed, so a number is not rounded on the way.
+- **A Save never writes over the work of another session**: a cell someone else changed after you read it stops the
+  Save, and the error names the row and the column (a float, a JSON value and bytes are not compared).
 - **A Save refuses a value the server would change** (`"abc"` in a number, a text too long for its column), also on
   a server whose `sql_mode` is not strict.
 - **A table that can not take changes back** (MyISAM, MEMORY...): the app asks before it saves more than one change,

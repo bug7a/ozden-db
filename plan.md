@@ -95,20 +95,24 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
    sekmeleri (metinleriyle) ve açık olan sekme geri gelir. `tabs.json`'da bağlantı başına (`src-tauri/src/tabs.rs`);
    değişiklik durulunca ve bağlantı kapanırken yazılır. Parola taşıyabilecek bir metin (geçmişin kuralı) yazılmaz;
    bağlantı silinince sekmeleri de silinir. Pencere kontrolünde kapatıp açınca geri geliyor.
+7. **Aynı anda düzenleme** (bitti, 2026-12-05): Save, değişen her hücreyi ızgaranın okuduğu değerle karşılaştırır
+   (`RowChange.old`, `<=>`; metin ikili collation'da, harfin büyüklüğü de sayılır). Başka bir oturum o hücreyi
+   değiştirdiyse hiçbir şey yazılmaz, hata satırı ve sütunu söyler; satır silindiyse "not in the table any more".
+   Float, JSON ve baytlar karşılaştırılmaz (metinleri yazılan değer olmayabilir). Kanıt: `core/tests/conflicts.rs`
+   (örnek tabloların her hücresi ve zor türler okunduğu değerle kaydedilince yanlış çakışma yok: float, latin1, enum,
+   en büyük BIGINT, saniye kesirleri, eski tabloların sıfır tarihleri...; büyük-küçük harf değişikliği yakalanıyor).
 - Kontroller: `cargo test` (31 birim, 23 sürücü, 5 proje testi; katı olmayan sunucu ve `NO_BACKSLASH_ESCAPES`
   kanıtları), clippy temiz, pencere kontrolü macOS'ta ve Windows'ta (winpc, 59 adım) ALL PASS, CI üç sistemde yeşil.
   winpc'de 0.3.0 kurulu.
 
 ## Daha sonra
 
-1. **Aynı anda düzenleme**: iki kişi aynı hücreyi değiştirirse son kaydeden kazanır (Workbench, DBeaver da öyle);
-   değişen hücrenin eski değeri de `WHERE`'e konarak "bu satırı biri değiştirdi" denebilir (float sütunları hariç).
-2. **SQL sekmesine kendi oturumu**: bugün her Run ayrı oturum; bir sekmeye kalıcı bir bağlantı, `START TRANSACTION`
+1. **SQL sekmesine kendi oturumu**: bugün her Run ayrı oturum; bir sekmeye kalıcı bir bağlantı, `START TRANSACTION`
    ile `COMMIT`'i ayrı Run'larda yazmayı sağlar.
-3. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization (Apple Developer, yıllık ücret), Windows'ta
+2. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization (Apple Developer, yıllık ücret), Windows'ta
    kod imzalama sertifikası. İmzasız sürümde kullanıcı bir kez "yine de aç" der (README'de yazıyor).
-4. **SSH agent**: anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux soketi, Windows'ta OpenSSH agent).
-5. **Başka veritabanları**: PostgreSQL ve SQLite ilk adaylar (`docs/api.md` "Another kind of database"); ölçüldü:
+3. **SSH agent**: anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux soketi, Windows'ta OpenSSH agent).
+4. **Başka veritabanları**: PostgreSQL ve SQLite ilk adaylar (`docs/api.md` "Another kind of database"); ölçüldü:
    uygulamayı SQLite yaklaşık 1 MB, PostgreSQL yaklaşık 0.3 MB büyütür.
-6. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
+5. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
    (`docs/api.md` "A web version").

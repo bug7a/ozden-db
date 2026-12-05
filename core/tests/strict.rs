@@ -196,6 +196,7 @@ async fn save_n(driver: &dyn Driver, value: &str) -> Result<u64, String> {
                 column: "n".to_string(),
                 value: Some(value.to_string()),
             }],
+            old: Vec::new(),
         }],
         ..TableEdits::default()
     };

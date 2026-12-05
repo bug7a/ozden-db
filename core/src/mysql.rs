@@ -59,6 +59,9 @@ const NOT_ALONE_TEXT: &str =
 const LEFT_OPEN_TEXT: &str = "The run left a transaction open (START TRANSACTION, or autocommit = 0, without \
      COMMIT): Ozden DB took it back, so its changes are not saved. Write COMMIT in the same run to keep them.";
 
+// The types the server writes back rounded: their text is not compared with the value read (a Save)
+const FLOAT_TYPES: &[&str] = &["float", "double", "real"];
+
 const NUMBER_TYPES: &[&str] = &[
     "tinyint",
     "smallint",
@@ -583,7 +586,29 @@ fn make_order(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
 }
 
 /// "UPDATE `db`.`table` SET `a` = ?, `b` = ? WHERE `id` = ? LIMIT 1" and its values (the new ones, then the key)
-fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Vec<Value>)> {
+/// How a cell is compared with the value the page read, so a change of another session is found. None: it can not be
+/// compared exactly (the server writes a float rounded, a JSON is compared as JSON, the page has only the first bytes)
+fn read_value_condition(column: &ColumnInfo) -> Option<String> {
+    let name = quote(&column.name);
+    let type_name = column.type_name.to_lowercase();
+    let is_float = FLOAT_TYPES.iter().any(|float| type_name.starts_with(float));
+    if is_float || column.kind == "json" || column.kind == "binary" {
+        return None;
+    }
+    // WHY a binary collation: in the collation of its column "a" would be taken for "A", a change missed
+    if column.kind == "text" {
+        return Some(format!(
+            "{name} <=> CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin"
+        ));
+    }
+    Some(format!("{name} <=> ?"))
+}
+
+/// The UPDATE of a changed row, and the names of the cells it compares with the values the page read
+fn make_update(
+    info: &TableInfo,
+    change: &RowChange,
+) -> DbResult<(String, Vec<Value>, Vec<String>)> {
     if change.key.len() != info.key.len() || change.key.iter().any(Option::is_none) {
         return Err("A changed row has no key: nothing is saved.".to_string());
     }
@@ -598,11 +623,28 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Vec<Va
         .iter()
         .map(|edit| format!("{} = ?", quote(&edit.column)))
         .collect();
-    let where_part: Vec<String> = info
+    let mut where_part: Vec<String> = info
         .key
         .iter()
         .map(|name| format!("{} = ?", quote(name)))
         .collect();
+    let mut values: Vec<Value> = change
+        .values
+        .iter()
+        .map(|edit| to_value(&edit.value))
+        .collect();
+    values.extend(change.key.iter().map(to_value));
+    let mut compared = Vec::new();
+    for old in &change.old {
+        let is_changed = change.values.iter().any(|edit| edit.column == old.column);
+        let column = info.columns.iter().find(|column| column.name == old.column);
+        let Some(condition) = column.filter(|_| is_changed).and_then(read_value_condition) else {
+            continue;
+        };
+        where_part.push(condition);
+        values.push(to_value(&old.value));
+        compared.push(old.column.clone());
+    }
     let sql = format!(
         "UPDATE {}.{} SET {} WHERE {} LIMIT 1",
         quote(&info.database),
@@ -610,13 +652,7 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Vec<Va
         set_part.join(", "),
         where_part.join(" AND ")
     );
-    let mut values: Vec<Value> = change
-        .values
-        .iter()
-        .map(|edit| to_value(&edit.value))
-        .collect();
-    values.extend(change.key.iter().map(to_value));
-    Ok((sql, values))
+    Ok((sql, values, compared))
 }
 
 /// "INSERT INTO `db`.`table` (`a`, `b`) VALUES (?, ?)": the columns the person gave; the others take their defaults
@@ -662,17 +698,19 @@ fn make_delete(info: &TableInfo, key: &[Option<String>]) -> DbResult<(String, Ve
 async fn write_statements(
     conn: &mut Conn,
     info: &TableInfo,
-    statements: Vec<(String, Vec<Value>, &'static str)>,
+    statements: Vec<SaveStatement>,
 ) -> DbResult<()> {
     let mut transaction = conn
         .start_transaction(TxOpts::default())
         .await
         .map_err(describe)?;
-    for (done, (sql, values, gone)) in statements.into_iter().enumerate() {
-        let written = transaction.exec_drop(sql, values).await;
+    for (done, statement) in statements.into_iter().enumerate() {
+        let written = transaction.exec_drop(statement.sql, statement.values).await;
         let error = match written {
             Err(error) => Some(describe(error)),
-            Ok(()) if transaction.affected_rows() != 1 => Some(gone.to_string()),
+            Ok(()) if transaction.affected_rows() != 1 => {
+                Some(why_not_written(&mut transaction, statement.gone, statement.changed).await)
+            }
             Ok(()) => None,
         };
         if let Some(error) = error {
@@ -681,6 +719,23 @@ async fn write_statements(
         }
     }
     transaction.commit().await.map_err(describe)
+}
+
+/// The error of a statement that changed no row: the row is there (so another session changed a cell of it) or not
+async fn why_not_written(
+    transaction: &mut mysql_async::Transaction<'_>,
+    gone: String,
+    changed: Option<(String, Vec<Value>, String)>,
+) -> String {
+    let Some((find_sql, key, changed_text)) = changed else {
+        return gone;
+    };
+    let found: Option<u8> = transaction.exec_first(find_sql, key).await.unwrap_or(None);
+    if found.is_some() {
+        changed_text
+    } else {
+        gone
+    }
 }
 
 /// The error of a Save, and on a table that can not take changes back, how many of them stay written
@@ -697,31 +752,94 @@ fn with_written_part(info: &TableInfo, error: String, done: usize) -> String {
 
 /// The statements of the edits, in the order they run: the changed rows, the deleted ones, the new ones. Each must
 /// touch exactly one row; the text is the error when it does not.
-fn make_statements(
-    info: &TableInfo,
-    edits: &TableEdits,
-) -> DbResult<Vec<(String, Vec<Value>, &'static str)>> {
-    const CHANGED_GONE: &str =
-        "A changed row is not in the table any more (another session changed or deleted it). \
-         Nothing is saved: show the rows again.";
-    const DELETED_GONE: &str =
-        "A deleted row is not in the table any more (another session changed or deleted it). \
-         Nothing is saved: show the rows again.";
+/// A statement of a Save, and what its error says when it changes no row
+struct SaveStatement {
+    sql: String,
+    values: Vec<Value>,
+    gone: String,
+    /// A changed row whose cells were compared: the statement that finds it by its key alone (the error can then say
+    /// it is still there) and the error when it is
+    changed: Option<(String, Vec<Value>, String)>,
+}
+
+fn make_statements(info: &TableInfo, edits: &TableEdits) -> DbResult<Vec<SaveStatement>> {
     const NOT_ADDED: &str = "A new row was not added. Nothing is saved.";
     let mut statements = Vec::new();
     for change in &edits.updates {
-        let (sql, values) = make_update(info, change)?;
-        statements.push((sql, values, CHANGED_GONE));
+        let (sql, values, compared) = make_update(info, change)?;
+        let row = describe_row(info, &change.key);
+        let changed = (!compared.is_empty()).then(|| {
+            let text = format!(
+                "Another session changed {} of the row {row} after it was read. Nothing is saved: show the rows \
+                 again to see the value it has now, then change it again.",
+                compared.join(", ")
+            );
+            (find_row_sql(info), change.key.iter().map(to_value).collect(), text)
+        });
+        statements.push(SaveStatement {
+            sql,
+            values,
+            gone: row_gone_text(&row),
+            changed,
+        });
     }
     for key in &edits.deletes {
         let (sql, values) = make_delete(info, key)?;
-        statements.push((sql, values, DELETED_GONE));
+        statements.push(SaveStatement {
+            sql,
+            values,
+            gone: row_gone_text(&describe_row(info, key)),
+            changed: None,
+        });
     }
     for values in &edits.inserts {
         let (sql, values) = make_insert(info, values)?;
-        statements.push((sql, values, NOT_ADDED));
+        statements.push(SaveStatement {
+            sql,
+            values,
+            gone: NOT_ADDED.to_string(),
+            changed: None,
+        });
     }
     Ok(statements)
+}
+
+fn row_gone_text(row: &str) -> String {
+    format!(
+        "The row {row} is not in the table any more (another session deleted it or changed its key). Nothing is \
+         saved: show the rows again."
+    )
+}
+
+fn find_row_sql(info: &TableInfo) -> String {
+    let where_part: Vec<String> = info
+        .key
+        .iter()
+        .map(|name| format!("{} = ?", quote(name)))
+        .collect();
+    format!(
+        "SELECT 1 FROM {}.{} WHERE {} LIMIT 1",
+        quote(&info.database),
+        quote(&info.table),
+        where_part.join(" AND ")
+    )
+}
+
+/// Ex: "id = 7", "order_id = 1, product_id = 4" (a long value cut)
+fn describe_row(info: &TableInfo, key: &[Option<String>]) -> String {
+    const SHOWN_LETTERS: usize = 40;
+    let parts: Vec<String> = info
+        .key
+        .iter()
+        .zip(key)
+        .map(|(name, value)| {
+            let text = value.as_deref().unwrap_or("NULL");
+            let shown: String = text.chars().take(SHOWN_LETTERS).collect();
+            let cut = if shown.len() < text.len() { "…" } else { "" };
+            format!("{name} = {shown}{cut}")
+        })
+        .collect();
+    parts.join(", ")
 }
 
 fn check_editable(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
@@ -1291,14 +1409,66 @@ mod tests {
                     value: None,
                 },
             ],
+            old: Vec::new(),
         };
-        let (sql, values) = make_update(&customers(), &change).unwrap();
+        let (sql, values, compared) = make_update(&customers(), &change).unwrap();
         assert_eq!(
             sql,
             "UPDATE `shop`.`odd ``name` SET `city` = ?, `email` = ? WHERE `id` = ? LIMIT 1"
         );
         assert_eq!(values.len(), 3);
         assert_eq!(values[1], Value::NULL);
+        assert!(compared.is_empty());
+    }
+
+    #[test]
+    fn an_update_compares_the_changed_cells_with_the_values_read() {
+        let mut info = customers();
+        info.columns[0].type_name = "int".to_string();
+        let mut score = info.columns[0].clone();
+        score.name = "score".to_string();
+        score.type_name = "double unsigned".to_string();
+        info.columns.push(score);
+        let edit = |column: &str, value: Option<&str>| CellEdit {
+            column: column.to_string(),
+            value: value.map(str::to_string),
+        };
+        let change = RowChange {
+            key: vec![Some("7".to_string())],
+            values: vec![edit("city", Some("Bursa")), edit("score", Some("1.5"))],
+            old: vec![
+                edit("city", Some("İzmir")),
+                edit("score", Some("0.1")),
+                edit("email", None),
+            ],
+        };
+        let (sql, values, compared) = make_update(&info, &change).unwrap();
+        assert_eq!(
+            sql,
+            "UPDATE `shop`.`odd ``name` SET `city` = ?, `score` = ? WHERE `id` = ? AND \
+             `city` <=> CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin LIMIT 1",
+            "a float is not compared, nor a cell that is not changed"
+        );
+        assert_eq!(values.len(), 4);
+        assert_eq!(compared, vec!["city"]);
+        let edits = TableEdits {
+            updates: vec![change],
+            inserts: Vec::new(),
+            deletes: vec![vec![Some("9".to_string())]],
+        };
+        let statements = make_statements(&info, &edits).unwrap();
+        let (find_sql, _, text) = statements[0].changed.clone().unwrap();
+        assert_eq!(
+            find_sql,
+            "SELECT 1 FROM `shop`.`odd ``name` WHERE `id` = ? LIMIT 1"
+        );
+        assert!(
+            text.starts_with("Another session changed city of the row id = 7 "),
+            "{text}"
+        );
+        assert!(statements[1]
+            .gone
+            .starts_with("The row id = 9 is not in the table"));
     }
 
     #[test]
@@ -1309,6 +1479,7 @@ mod tests {
                 column: column.to_string(),
                 value: value.map(str::to_string),
             }],
+            old: Vec::new(),
         };
         assert!(make_update(&customers(), &change("avatar", Some("x"))).is_err());
         assert!(make_update(&customers(), &change("city", None)).is_err());
@@ -1316,6 +1487,7 @@ mod tests {
         let no_key = RowChange {
             key: vec![None],
             values: change("city", Some("x")).values,
+            old: Vec::new(),
         };
         assert!(make_update(&customers(), &no_key).is_err());
     }
@@ -1355,6 +1527,7 @@ mod tests {
                     column: "city".to_string(),
                     value: Some("Roma".to_string()),
                 }],
+                old: Vec::new(),
             }],
             inserts: vec![Vec::new()],
             deletes: vec![vec![Some("9".to_string())]],
@@ -1362,7 +1535,14 @@ mod tests {
         let order: Vec<String> = make_statements(&customers(), &edits)
             .unwrap()
             .into_iter()
-            .map(|(sql, _, _)| sql.split(' ').next().unwrap_or_default().to_string())
+            .map(|statement| {
+                statement
+                    .sql
+                    .split(' ')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
             .collect();
         assert_eq!(order, ["UPDATE", "DELETE", "INSERT"]);
         assert_eq!(edits.count(), 3);

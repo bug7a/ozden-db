@@ -504,6 +504,11 @@ Sample.commands = {
         };
         const keys = edits.updates.map(function (change) { return change.key; }).concat(edits.deletes);
         if (!keys.every(findRow)) return Sample.fail("A changed row is not in the table any more (another session changed or deleted it). Nothing is saved: show the rows again.");
+        const changedElsewhere = edits.updates.find(function (change) {
+            const row = findRow(change.key);
+            return (change.old || []).some(function (edit) { return row[indexOf(edit.column)] != edit.value; });
+        });
+        if (changedElsewhere) return Sample.fail("Another session changed a cell of a row after it was read. Nothing is saved: show the rows again to see the value it has now, then change it again.");
         const newRows = [];
         for (const values of edits.inserts) {
             const row = Sample.makeNewRow(table, values);

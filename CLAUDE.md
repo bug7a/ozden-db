@@ -64,6 +64,8 @@ core/tests/schema.rs     the changes of the structure; a column written again ch
 core/tests/import.rs     a table exported and imported again is the same; a bad row writes nothing
 core/tests/links.rs      the foreign keys of the sample tables; a link finds exactly its row (a quote, a backslash...)
 core/tests/strict.rs     a server set otherwise (no strict sql_mode, NO_BACKSLASH_ESCAPES): the data is kept
+core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is not written over, and a cell saved with
+                         the value read never meets a conflict (a float, a collation, a zero date...)
 checks/window-check.js   the page played in its real window
 tools/test-mysql.sh      the test server (test-mysql.ps1 on Windows); tools/sample-shop.sql its data
 ```
@@ -108,7 +110,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
 - **Text from the server or from the person goes in with `plainText`**, never `text` (that is HTML): the names of
   tables and columns too. The window check opens a table named ``odd `name`` with a column `<b>html</b>` to prove it.
 - **The data of the person comes first**: a Save is one transaction in a strict `sql_mode`, each row found by its
-  primary key and exactly one row changed (`client_found_rows`); the SQL tab runs with `sql_safe_updates` (the page
+  primary key and exactly one row changed (`client_found_rows`), each changed cell compared with the value the grid
+  read (`RowChange.old`: another session's change is not written over); the SQL tab runs with `sql_safe_updates` (the page
   asks before a statement of every row) and takes back, and says, a transaction a run leaves open; a table that can
   not take changes back (MyISAM) is asked about. Nothing may loosen these, and a new way of writing (an import, a
   change of the structure) gets the same care and its test in `core/tests/` (`strict.rs` for a server that is not

@@ -925,8 +925,8 @@ TableTab.onTableKey = function (view, event) {
 
 // *** SAVE
 
-// What Save writes: the changed cells of the rows (each found by its key as the server sent it), the new rows, the
-// deleted rows
+// What Save writes: the changed cells of the rows (each found by its key as the server sent it, with the values the
+// cells had then: a cell another session changed since is not written over), the new rows, the deleted rows
 TableTab.makeEdits = function (view) {
     const keyIndexes = view.info.key.map(function (name) {
         return view.info.columns.findIndex(function (column) { return column.name == name; });
@@ -938,10 +938,21 @@ TableTab.makeEdits = function (view) {
         const edits = view.changes.get(rowIndex) || new Map();
         return Array.from(edits, function (edit) { return { column: edit[0], value: edit[1] }; });
     };
+    // WHY no bytes: Rust does not compare them (a cell of bytes is not edited in the grid)
+    const oldValuesOf = function (rowIndex) {
+        const old = [];
+        view.changes.get(rowIndex).forEach(function (value, column) {
+            const columnIndex = view.info.columns.findIndex(function (item) { return item.name == column; });
+            const read = view.rows[rowIndex][columnIndex];
+            if (read !== null && typeof read == "object") return;
+            old.push({ column: column, value: read });
+        });
+        return old;
+    };
     const edits = { updates: [], inserts: [], deletes: [] };
     view.changes.forEach(function (cells, rowIndex) {
         if (view.added.has(rowIndex) || view.deleted.has(rowIndex)) return;
-        edits.updates.push({ key: keyOf(rowIndex), values: valuesOf(rowIndex) });
+        edits.updates.push({ key: keyOf(rowIndex), values: valuesOf(rowIndex), old: oldValuesOf(rowIndex) });
     });
     view.deleted.forEach(function (rowIndex) { edits.deletes.push(keyOf(rowIndex)); });
     view.added.forEach(function (rowIndex) { edits.inserts.push(valuesOf(rowIndex)); });
