@@ -507,6 +507,25 @@ WindowCheck.run = async function () {
     closeTab(findTableTab("shop", "check_parent"));
     await Backend.runQuery(App.open.handle, "shop", "DROP TABLE check_child, check_parent;");
 
+    // THE TABS COME BACK when the connection opens again: a table with its condition, an SQL tab with its text, the
+    // tab that was shown; an SQL tab that may hold a password is not written
+    const mainConnection = App.open.connection;
+    closeAllTabs();
+    const keptTable = await WindowCheck.openTable("customers");
+    await WindowCheck.reload(keptTable, function () { return TableTab.applyFilter(keptTable, "city = 'İzmir'"); });
+    openQueryTab("shop").view.editor.setValue("SELECT COUNT(*) FROM orders;");
+    openQueryTab("shop").view.editor.setValue("CREATE USER 'check' IDENTIFIED BY 'not kept';");
+    bringTab(App.tabs[1]);
+    await closeConnection();
+    WindowCheck.expect(App.tabs.length == 0, "Tabs: they close with the connection");
+    await openConnection(mainConnection);
+    await WindowCheck.until(function () { return App.tabs.length == 2 && Boolean(App.tabs[0].view.info) && !App.tabs[0].view.isLoading(); }, "the tabs come back");
+    const tabsBack = App.tabs;
+    const isTableBack = tabsBack[0].view.table == "customers" && tabsBack[0].view.filter == "city = 'İzmir'" && tabsBack[0].view.total == WindowCheck.IZMIR_COUNT;
+    const isQueryBack = tabsBack[1].kind == "query" && tabsBack[1].view.editor.getValue() == "SELECT COUNT(*) FROM orders;";
+    WindowCheck.expect(isTableBack && isQueryBack && App.activeTab == tabsBack[1], "Tabs: customers with its condition (" + tabsBack[0].view.total + " rows) and the SQL tab come back, the shown one shown; the one with a password is not kept");
+    closeAllTabs();
+
     // AN SSH TUNNEL: the SSH server of the check (check.rs) reaches the test MySQL; the host of the database is then
     // 127.0.0.1 as the SSH server sees it
     const sshServer = { host: "127.0.0.1", port: CHECK.ssh.port, user: CHECK.ssh.user, keyFile: "" };

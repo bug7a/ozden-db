@@ -137,6 +137,9 @@ const App = {
     treeMenuNode: null, // the row of the tree of the right click
     queryCount: 0,
     tabCount: 0,
+    tabsTimer: null, // the waiting write of the open tabs (rememberTabs)
+    isRestoringTabs: false, // the tabs of the connection come back: they are not written while they are made
+    isClosingTabs: false, // the connection closes: its tabs were written before they close
 };
 
 // *** START
@@ -571,6 +574,7 @@ const addTab = function (kind, title, createView) {
     App.tabBar.setValue(tab.key, 1);
     App.tabBar.refresh();
     showTab(tab.key);
+    rememberTabs();
     return tab;
 };
 
@@ -620,6 +624,7 @@ const showTab = function (key) {
     });
     if (App.activeTab) App.activeTab.view.onShow();
     paintViews();
+    rememberTabs();
 };
 
 // The tab closes now, or after the person lets its changes go (onClose of Tabs: false keeps it for now)
@@ -689,6 +694,7 @@ const removeTabView = function (tab) {
     App.tabs = App.tabs.filter(function (item) { return item != tab; });
     if (App.activeTab == tab) App.activeTab = null;
     paintViews();
+    rememberTabs();
 };
 
 const closeAllTabs = function () {
@@ -696,6 +702,63 @@ const closeAllTabs = function () {
         removeTabView(tab);
         App.tabBar.removeTab(tab.key, 1);
     });
+};
+
+// *** THE TABS OF A CONNECTION: written when they change (tabs.rs), back when the connection is opened again
+
+const TABS_WRITE_MS = 800; // the tabs are written when the changes rest
+
+const rememberTabs = function () {
+    if (!App.open || App.isRestoringTabs || App.isClosingTabs) return;
+    const connectionId = App.open.connection.id;
+    App.tabsTimer = waitAndRun(App.tabsTimer, function () {
+        if (App.open && App.open.connection.id == connectionId) writeTabs(connectionId);
+    }, TABS_WRITE_MS);
+};
+
+const writeTabs = function (connectionId) {
+    clearTimeout(App.tabsTimer);
+    return Backend.saveTabs(connectionId, describeTabs()).catch(function (error) { console.error(error); });
+};
+
+const describeTabs = function () {
+    const tabs = App.tabs.map(function (tab) {
+        const view = tab.view;
+        if (tab.kind == "table") {
+            return { kind: "table", database: view.database, table: view.table, filter: view.filter, sql: "", isLink: tab.isLink };
+        }
+        return { kind: "query", database: view.database, table: "", filter: "", sql: view.editor.getValue(), isLink: false };
+    });
+    return { tabs: tabs, active: Math.max(0, App.tabs.indexOf(App.activeTab)) };
+};
+
+const restoreTabs = async function (handle, connectionId) {
+    let saved = null;
+    try {
+        saved = await Backend.loadTabs(connectionId);
+    } catch (error) {
+        console.error(error);
+        return;
+    }
+    if (!isOpenHandle(handle) || saved.tabs.length == 0) return;
+    App.isRestoringTabs = true;
+    try {
+        saved.tabs.forEach(restoreTab);
+    } finally {
+        App.isRestoringTabs = false;
+    }
+    const shown = App.tabs[saved.active];
+    if (shown) bringTab(shown);
+};
+
+const restoreTab = function (item) {
+    if (item.kind == "table") {
+        const tab = addTab("table", item.table, function () { return TableTab(item.database, item.table, item.filter); });
+        tab.isLink = item.isLink;
+        return;
+    }
+    const tab = openQueryTab(item.database);
+    if (tab) tab.view.editor.setValue(item.sql, 1);
 };
 
 // The empty views, the bar of the tabs and Run as the tabs are now
@@ -841,6 +904,7 @@ const openConnection = async function (connection) {
     paintConnectionState();
     fillConnectionList();
     loadDatabases();
+    restoreTabs(answer.handle, connection.id);
     return true;
 
 };
@@ -862,10 +926,16 @@ const getSecrets = async function (connection) {
     return secrets;
 };
 
-const closeConnection = async function () {
+// isForgotten: the connection was deleted, so its tabs are not written
+const closeConnection = async function (isForgotten = false) {
     if (!App.open) return;
     const handle = App.open.handle;
+    // WHY waited for below: the connection may be opened again at once, and it reads them
+    const written = isForgotten ? null : writeTabs(App.open.connection.id);
+    clearTimeout(App.tabsTimer);
+    App.isClosingTabs = true;
     closeAllTabs();
+    App.isClosingTabs = false;
     App.open = null;
     App.databases = [];
     App.tablesOf.clear();
@@ -877,6 +947,7 @@ const closeConnection = async function () {
     } catch (error) {
         console.error(error);
     }
+    await written;
 };
 
 // WHY: an answer of a connection that was closed while it came must not fill the new one
@@ -915,7 +986,7 @@ const onConnectionSaved = async function (connection) {
 const onConnectionDeleted = async function (id) {
     App.passwords.delete(id);
     App.sshSecrets.delete(id);
-    if (App.open && App.open.connection.id == id) await closeConnection();
+    if (App.open && App.open.connection.id == id) await closeConnection(true);
     await loadConnections();
 };
 

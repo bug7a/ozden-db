@@ -206,6 +206,7 @@ pub fn delete_connection(app: AppHandle, id: String) -> Result<(), String> {
     let mut list = read_list(&app)?;
     list.retain(|connection| connection.id != id);
     write_list(&app, &list)?;
+    crate::tabs::forget_tabs(&app, &id)?;
     crate::history::clear_history(app, id.clone())?;
     forget_password(&ssh_entry_name(&id))?;
     forget_password(&id)

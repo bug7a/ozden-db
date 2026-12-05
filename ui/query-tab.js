@@ -71,6 +71,7 @@ const QueryTab = function (database) {
             style: { box: { border: 0, round: 0 } },
             placeholder: "SELECT * FROM a_table LIMIT 100;   (" + MOD_KEY_NAME + "↵ runs it)",
             ariaLabel: "SQL",
+            onChange: function () { rememberTabs(); },
         });
     });
     createIn(view.split.second, function () { QueryTab.createResultArea(view); });

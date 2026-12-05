@@ -610,6 +610,8 @@ TableTab.showPage = function (view, page) {
     TableTab.paintFooter(view);
     view.numbersText = view.table + " · " + formatCount(view.total) + (view.total == 1 ? " row · " : " rows · ") + page.millis + " ms";
     if (App.activeTab && App.activeTab.view == view) setNumbers(view.numbersText);
+    // WHY here: the condition of the tab is kept once its rows came
+    rememberTabs();
 };
 
 // The page goes, after the person lets its changes go

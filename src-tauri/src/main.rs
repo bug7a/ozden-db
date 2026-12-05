@@ -20,6 +20,7 @@ mod check;
 mod connections;
 mod history;
 mod settings;
+mod tabs;
 
 fn main() {
     let builder = tauri::Builder::default()
@@ -51,7 +52,9 @@ fn main() {
             connections::import_csv,
             history::list_history,
             history::add_history,
-            history::clear_history
+            history::clear_history,
+            tabs::load_tabs,
+            tabs::save_tabs
         ]);
 
     // cargo run --features window-check: the page is played in its real window, then the app closes (check.rs)

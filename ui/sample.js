@@ -47,6 +47,7 @@ Sample.history = [
 
 // The SSH servers the sample knows, and the key every new one shows
 Sample.knownHosts = new Set();
+Sample.savedTabs = new Map(); // the id of a connection -> its tabs
 Sample.HOST_KEY = "SHA256:q3Nf8mZbV0xTqk7nL2pE1wYcR5uJ9dHs4aGiK6oBtXM";
 
 Sample.later = function (value, ms = Sample.WAIT) {
@@ -563,6 +564,16 @@ Sample.commands = {
 
     clear_history: function (args) {
         Sample.history = Sample.history.filter(function (item) { return item.connectionId != args.connectionId; });
+        return Sample.later(null);
+    },
+
+    // The tabs are kept while the page is open (a browser writes no file)
+    load_tabs: function (args) {
+        return Sample.later(Sample.savedTabs.get(args.connectionId) || { tabs: [], active: 0 });
+    },
+
+    save_tabs: function (args) {
+        Sample.savedTabs.set(args.connectionId, args.saved);
         return Sample.later(null);
     },
 

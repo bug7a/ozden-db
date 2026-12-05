@@ -57,7 +57,7 @@ fn write_items(app: &AppHandle, items: &[HistoryItem]) -> Result<(), String> {
     fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn may_hold_password(sql: &str) -> bool {
+pub fn may_hold_password(sql: &str) -> bool {
     let lower = sql.to_lowercase();
     SECRET_WORDS.iter().any(|word| lower.contains(word))
 }

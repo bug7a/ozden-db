@@ -211,6 +211,23 @@ closed or unknown gives the error "The connection is closed: open it again."
 - **A query that may hold a password is never written** (the words `IDENTIFIED` or `PASSWORD`: `CREATE USER ...
   IDENTIFIED BY`, `SET PASSWORD`).
 
+### The open tabs
+
+| Command | Arguments | Answer |
+|---|---|---|
+| `load_tabs` | `connectionId` | `SavedTabs`: the tabs of the connection when it was closed (`tabs: []` the first time) |
+| `save_tabs` | `connectionId`, `saved: SavedTabs` | `null` |
+
+```text
+SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql, isLink }], active }
+                  filter: the condition of a table; sql: the text of an SQL tab; active: the place of the shown tab
+```
+
+- `tabs.json` in the folder of the settings: the tabs of each connection, written when they change (the page waits
+  for the changes to rest) and when the connection closes; they come back when it opens again. A tab whose text may
+  hold a password (the rule of the history, on the condition too) is not written, nor an SQL text over 200 000
+  bytes, nor more than 40 tabs. Deleting a connection deletes its tabs.
+
 ### The dialogs of the system (in the page, through Tauri's dialog plugin)
 
 `Backend.chooseSaveFile(name, format)` (the save dialog of an export) and `Backend.chooseKeyFile()` (the open dialog,

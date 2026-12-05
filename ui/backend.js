@@ -141,6 +141,16 @@ Backend.clearHistory = function (connectionId) {
     return Backend.call("clear_history", { connectionId: connectionId });
 };
 
+// The tabs of a connection as they were when it was closed: { tabs: [{ kind, database, table, filter, sql, isLink }],
+// active } (Rust leaves out a text that may hold a password)
+Backend.loadTabs = function (connectionId) {
+    return Backend.call("load_tabs", { connectionId: connectionId });
+};
+
+Backend.saveTabs = function (connectionId, saved) {
+    return Backend.call("save_tabs", { connectionId: connectionId, saved: saved });
+};
+
 // *** EXPORT (format: "csv" or "sql"; path: a file the person chose with Backend.chooseSaveFile)
 
 // Every row of the condition of request, in its order (its offset and limit are not used). The answer: the count of the rows

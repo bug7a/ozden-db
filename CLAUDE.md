@@ -16,7 +16,8 @@ What is done and what comes next: `plan.md` (Turkish). The commands between the 
   `tools\test-mysql.ps1` (the ZIP of MySQL 8.4, `MYSQL_BIN`). Nothing that changes data runs anywhere else.
 - **Never a password in a file**, a log or a test: it goes to the store of the system (`keyring` in `settings.rs`),
   the SSH secret too (`<id>:ssh`). The window check keeps none (it gives the page the secrets of its test servers in
-  memory). The query history never writes a query that may hold a password (`history.rs`).
+  memory). The query history and the open tabs never write a text that may hold a password (`history.rs`,
+  `tabs.rs`).
 - **Never trust an SSH server without its key**: the key is checked against `~/.ssh/known_hosts` (only read, never
   written) and `known_hosts` of the folder of the settings; an unknown one is asked to the person
   (`SSH_UNKNOWN_HOST_KEY`), a changed one is refused. No check, test or setting skips it.
@@ -55,7 +56,8 @@ core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the logi
 core/src/ssh_test_server.rs  an SSH server for the tests and the window check only (feature test-ssh-server)
 src-tauri/src/           main.rs (the commands in generate_handler!), connections.rs (the open connections and
                          their commands, export), settings.rs (connections.json, the passwords, known_hosts),
-                         history.rs (history.json), check.rs (the window check)
+                         history.rs (history.json), tabs.rs (tabs.json: the open tabs of each connection),
+                         check.rs (the window check)
 src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
 core/tests/mysql.rs      the driver on the test server (common/: what the test files share)
 core/tests/schema.rs     the changes of the structure; a column written again changes nothing

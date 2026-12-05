@@ -91,7 +91,10 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
    (`core/src/mysql_links.rs`: tırnak, ters bölü, satır sonu, baytlar her `sql_mode`'da aynı anlamda). Silinen bir
    satıra ON DELETE CASCADE / SET NULL ile işaret eden tablo varsa Save önce sorar ("The rows of order_items ... are
    deleted too"). Kanıt: `core/tests/links.rs`, pencere kontrolünde Cancel hiçbir şey yazmıyor, Save zinciri siliyor.
-6. **Sekmeleri hatırlamak** (küçük): uygulama yeniden açılınca açık tablolar ve yazılmış sorgular geri gelir.
+6. **Sekmeleri hatırlamak** (bitti, 2026-12-05): bağlantı yeniden açılınca açık tablolar (koşullarıyla), SQL
+   sekmeleri (metinleriyle) ve açık olan sekme geri gelir. `tabs.json`'da bağlantı başına (`src-tauri/src/tabs.rs`);
+   değişiklik durulunca ve bağlantı kapanırken yazılır. Parola taşıyabilecek bir metin (geçmişin kuralı) yazılmaz;
+   bağlantı silinince sekmeleri de silinir. Pencere kontrolünde kapatıp açınca geri geliyor.
 
 ## Daha sonra
 
