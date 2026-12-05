@@ -25,6 +25,9 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-05 | Sorgu geçmişi `history.json`'da (ayarlar klasörü), sayfanın localStorage'ında değil | Pencere kontrolü kendi klasörünü kullanır, kişinin geçmişine yazmaz; şifre içerebilecek sorgu (`IDENTIFIED`, `PASSWORD`) hiç yazılmaz. |
 | 2026-12-05 | SSH tüneli **russh** (saf Rust, `ring`) ile, çekirdekte | aws-lc-rs CMake ister; OpenSSH programına bağlı kalınmaz, üç sistemde aynı kod. |
 | 2026-12-05 | SSH sunucu anahtarı: `~/.ssh/known_hosts` (yalnız okunur) + uygulamanın `known_hosts`'u; bilinmeyen anahtar parmak iziyle kişiye sorulur, değişen anahtar reddedilir | Ortadaki adam saldırısına karşı; kişinin kendi `known_hosts` dosyası değiştirilmez. |
+| 2026-12-05 | Hata ayıklama derlemesinde kütüphaneler hata ayıklama bilgisiz (`[profile.dev.package."*"] debug = false`) | `target/` 12.7 GB'tan 2.2 GB'a indi; projenin kendi kodu bilgisini korur. |
+| 2026-12-05 | GitHub deposu **herkese açık**: `bug7a/ozden-db`; her push'ta `tests.yml` üç sistemde | Ücretsiz, açık kaynak bir uygulama; Linux'ta pencere kontrolü CI'da (xvfb) koşuyor. |
+| 2026-12-05 | Şifre deposu **kendi iş parçacığında** kullanılır | Linux'ta Secret Service'e zbus ile gidiliyor; async bir komutun içinden çağrılınca çöküyordu (ilk CI koşusu buldu). CI'da pencere kontrolü için gnome-keyring başlatılır. |
 | 2026-12-05 | SSH testleri **projenin kendi test SSH sunucusuyla** (`ssh_test_server.rs`, yalnız testlerde ve pencere kontrolünde) | Bilgisayarın SSH sunucusu (Uzak Oturum Açma) açılmaz, kimsenin `authorized_keys`'ine dokunulmaz; Windows'ta da aynı test çalışır. |
 
 ## v0.1 (2026-12-05): bitti
@@ -57,16 +60,29 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 - Kontroller: `cargo test` (18 birim, 10 sürücü, 5 proje testi; tünel testleri kendi SSH sunucusuyla), clippy temiz,
   pencere kontrolü macOS ve Windows'ta (winpc) ALL PASS.
 
-## Sırada
+## v0.3: plan (onay bekliyor)
 
-1. **Linux'ta denemek**: pencere kontrolü Linux sanal makinesinde. macOS ve Windows'ta denendi.
-2. **GitHub deposu ve CI**: `tests.yml` (Linux ve macOS'ta MySQL 8.4 ile, Windows'ta sunucusuz testler) ve
-   `build.yml` (etiketle sürüm) yazıldı ama **hiç çalışmadı**: depo açılınca ilk koşuda düzeltilecekler çıkabilir.
-3. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization, Windows'ta kod imzalama sertifikası.
-   İmzasız sürümde kullanıcı bir kez "yine de aç" der (README'de yazıyor).
-4. **CSV içe alma**: bir CSV dosyasını tabloya satır olarak eklemek (dışa aktarmanın tersi).
-5. **Şema düzenleme**: tablo oluşturma, sütun ekleme / değiştirme, indeksler (Structure görünümü bunun yeri).
-6. **SSH agent**: anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux soketi, Windows'ta OpenSSH agent).
-7. **Başka veritabanları**: PostgreSQL ve SQLite ilk adaylar (`docs/api.md` "Another kind of database").
-8. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
+Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm.
+
+1. **İlk indirilebilir sürüm**: `build.yml`'ı bir kez çalıştırıp taslak Release (macOS `.dmg`, Windows `-setup.exe` /
+   `.msi`, Linux `.deb` / `.rpm` / `.AppImage`); `.deb`'i Linux sanal makinesinde kurup denemek. Yayınlamak Buğra'nın
+   onayıyla. `build.yml` hiç çalışmadı: ilk koşuda düzeltilecekler çıkabilir.
+2. **SQL tamamlama**: yazarken ve Ctrl+Space ile tablo, sütun ve anahtar kelime önerileri. CodeEditor'da öneri
+   listesi yok: önce js-components'ta CodeEditor'a eklenir (bileşen işi, davranış testiyle), Ozden DB adları verir.
+3. **Şema düzenleme**: Structure görünümünden yeni tablo, sütun ekle / değiştir / sil, indeks ekle / sil, tabloyu
+   yeniden adlandır / sil. Değişiklik önce `ALTER` ifadesi olarak gösterilir, onayla çalışır (MySQL'de yapı
+   değişikliği transaction ile geri alınamaz).
+4. **CSV içe alma**: dosya, ilk satır başlık mı, sütun eşleme, ilk 10 satırın önizlemesi; tek transaction'da toplu
+   `INSERT` (hatalı satırın numarası söylenir, hiçbiri yazılmaz). `LOAD DATA LOCAL` değil: MySQL 8'de kapalı gelir.
+5. **Yabancı anahtarlar**: Structure'da ilişkiler; bir hücreden bağlı satıra gitmek (yeni sekmede, koşuluyla).
+6. **Sekmeleri hatırlamak** (küçük): uygulama yeniden açılınca açık tablolar ve yazılmış sorgular geri gelir.
+
+## Daha sonra
+
+1. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization (Apple Developer, yıllık ücret), Windows'ta
+   kod imzalama sertifikası. İmzasız sürümde kullanıcı bir kez "yine de aç" der (README'de yazıyor).
+2. **SSH agent**: anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux soketi, Windows'ta OpenSSH agent).
+3. **Başka veritabanları**: PostgreSQL ve SQLite ilk adaylar (`docs/api.md` "Another kind of database"); ölçüldü:
+   uygulamayı SQLite yaklaşık 1 MB, PostgreSQL yaklaşık 0.3 MB büyütür.
+4. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
    (`docs/api.md` "A web version").

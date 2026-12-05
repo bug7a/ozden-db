@@ -121,4 +121,6 @@ with an edit of the lines you need, not by printing the whole file.
 ## Git
 
 This folder is a git repository of its own (it lives in the gitignored `__projects/` of js-components). Small
-commits on `main`, no Claude credit line. It has no remote yet: a GitHub repository is made only when the person asks.
+commits on `main`, no Claude credit line. Its repository is public, `github.com/bug7a/ozden-db`: a finished commit is
+pushed, and `tests.yml` runs on every push to `main` (Linux with the window check, macOS, Windows); a tag `v*` starts
+`build.yml`, which makes a draft release: a tag only when the person asks.
