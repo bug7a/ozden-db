@@ -26,8 +26,8 @@ What is done and what comes next: `plan.md` (Turkish). The commands between the 
 - **Never loosen the security policy** (`csp` of `tauri.conf.json`, `capabilities/default.json`) to make an error go
   away: find the one permission it needs. The page has `core:default`, `dialog:allow-save` (an export),
   `dialog:allow-open` (an SSH key file), `core:window:allow-destroy` (the window closes after the page asked about
-  its changes) and `opener:allow-open-url` only for the addresses of About (the sites of the author and of Tauri);
-  the dialogs, the window and the links are called only in `ui/backend.js`.
+  its changes) and `opener:allow-open-url` only for the addresses of About (the sites of the author and of Tauri,
+  the page of Claude Code); the dialogs, the window and the links are called only in `ui/backend.js`.
 
 ## The files
 
@@ -42,8 +42,9 @@ ui/table-tab.js          the rows of a table: pages, WHERE, sorting, editing a c
 ui/query-tab.js          the SQL tab: CodeEditor, Run / Stop, the results, Export, the history of a run
 ui/connection-dialog.js  the dialog of a connection (its SSH server too) and the question of its secrets
 ui/import-dialog.js      a CSV file into a table: the first rows, the delimiter, the column of each value
-ui/about-dialog.js       About (the ⓘ of the tool bar): the version, what the app is made with, the author; a row
-                         opens its address in the browser (Backend.openLink, opener: only the allowed addresses)
+ui/about-dialog.js       About (the ⓘ of the tool bar): the version, what the app is made with, the author and
+                         Claude Code; a row opens its address in the browser (Backend.openLink, opener: only the
+                         allowed addresses), a long text slides under the mouse (ScrollingText)
 ui/images/logo.png       the logo (the icons of the app: src-tauri/icons/, made by cargo tauri icon)
 ui/schema-dialog.js      the changes of the structure: a column, an index, a new table, a new name, a drop; each
                          dialog shows the statement Rust wrote (schema_sql) before it runs

@@ -5,8 +5,9 @@
 about-dialog.js - Ozden DB v0.3
 
 ABOUT: the name and the version of the app, what it is made with (basic.js, OzdenUI, OzdenUI for Tauri, the OzdenUI
-skill, Tauri and Rust), its author and its source code. A row opens its address in the browser of the system
-(Backend.openLink: only the addresses capabilities/default.json allows).
+skill, Tauri and Rust), its author, the AI that wrote the code with him (Claude Code) and its source code. A row opens
+its address in the browser of the system (Backend.openLink: only the addresses capabilities/default.json allows). A
+text longer than its row ends with "...", and slides to its end under the mouse (ScrollingText).
 
 Started Date: December 2026
 Webpage: https://bug7a.github.io/
@@ -28,9 +29,11 @@ const MADE_WITH = [
     { name: "Tauri and Rust", text: "The desktop app and the work with the database", url: "https://tauri.app/" },
 ];
 const ABOUT_AUTHOR = { name: "Buğra Özden", text: "The author · bug7a.github.io", url: "https://bug7a.github.io/" };
+const ABOUT_AI = { name: "Claude Code", text: "The AI of Anthropic that wrote the code with the author", url: "https://claude.com/product/claude-code" };
 const ABOUT_SOURCE = { name: "Source code", text: "github.com/bug7a/ozden-db", url: "https://github.com/bug7a/ozden-db" };
 
 const AboutDialog = {};
+AboutDialog.linkRows = []; // The rows of the open dialog (the window check reads them)
 
 AboutDialog.open = async function () {
     const version = await Backend.appVersion().catch(function () { return ""; });
@@ -44,6 +47,8 @@ AboutDialog.open = async function () {
 };
 
 AboutDialog.createContent = function (version) {
+
+    AboutDialog.linkRows = [];
 
     // GROUP: The app
     HGroup({ width: "100%", height: "auto", align: "left center", gap: ABOUT.gap, clipContent: 0 });
@@ -67,6 +72,7 @@ AboutDialog.createContent = function (version) {
         const line = Box({ width: "100%", height: SIZE.line, color: COLORS.line });
         line.css = { marginBottom: "6px" };
         AboutDialog.createLinkRow(ABOUT_AUTHOR);
+        AboutDialog.createLinkRow(ABOUT_AI);
         AboutDialog.createLinkRow(ABOUT_SOURCE);
     endGroup();
 
@@ -82,7 +88,11 @@ AboutDialog.createLinkRow = function (item) {
     row.tabIndex = 0;
     row.aria = { label: item.name + ": " + item.url };
         Label({ text: item.name, width: ABOUT.nameWidth, fontSize: SIZE.text, fontFamily: "opensans-bold", textColor: COLORS.text, shrink: 0 });
-        Label({ text: item.text, fontSize: SIZE.small, textColor: COLORS.softText, ellipsis: 1, grow: 1, css: { minWidth: "0px" } });
+        // WHY width 1 and grow: the text takes the room the name and the arrow leave, never the width of its text
+        row.textBox = ScrollingText({ width: 1, grow: 1, labelText: item.text, mode: "hover", style: { label: { fontSize: SIZE.small, textColor: COLORS.softText } } });
+        // WHY: the place of the text has the 16 px of basic.css, so its line was higher than the text and the text sat
+        // over the middle of the row
+        row.textBox.viewport.css = { fontSize: SIZE.small + "px" };
         const arrow = Icon({ width: SIZE.iconSize, height: SIZE.iconSize, shrink: 0 });
         arrow.load(lineIcon("external", COLORS.icon));
     endGroup();
@@ -93,6 +103,8 @@ AboutDialog.createLinkRow = function (item) {
         AboutDialog.openLink(item.url);
     });
     row.onHoverChange(function (self, isOver) { row.color = isOver ? COLORS.hover : "transparent"; });
+    row.item = item;
+    AboutDialog.linkRows.push(row);
     return row;
 };
 

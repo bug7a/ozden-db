@@ -632,6 +632,8 @@ WindowCheck.run = async function () {
     WindowCheck.expect(logo.naturalWidth > 0, "About: the logo is drawn (" + logo.naturalWidth + " px)");
     const refused = await WindowCheck.errorOf(Backend.openLink("https://example.com/"));
     WindowCheck.expect(refused != "", "About: an address the app does not allow is not opened: " + refused);
+    const aiRow = AboutDialog.linkRows.find(function (row) { return row.item.name == "Claude Code"; });
+    WindowCheck.expect(Boolean(aiRow) && aiRow.textBox.isLonger == 1 && aiRow.textBox.label.elem.textContent == aiRow.item.text, "About: Claude Code is named; a text longer than its row is a ScrollingText that holds the whole text");
     WindowCheck.pressDialogButton("Close");
 
     // CLOSE

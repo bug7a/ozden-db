@@ -15,3 +15,4 @@ components.min.js <- comp/data-table.js
 components.min.js <- comp/splitter.js
 components.min.js <- comp/status-bar.js
 components.min.js <- comp/code-editor.js
+components.min.js <- comp/scrolling-text.js
