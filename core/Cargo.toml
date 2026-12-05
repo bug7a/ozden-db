@@ -1,0 +1,21 @@
+[package]
+name = "ozden-db-core"
+version = "0.1.0"
+description = "The database side of Ozden DB: a driver for each kind of database, no window"
+authors = ["Bugra Ozden"]
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.90"
+
+[dependencies]
+async-trait = "0.1"
+# WHY the text protocol of mysql_async: the server sends every value as its text, so a BIGINT, a DECIMAL or a date
+# reaches the page exactly as the server wrote it. ring, not aws-lc-rs: aws-lc-rs needs CMake to build.
+mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-ring"] }
+serde = { version = "1", features = ["derive"] }
+# The time limit of a connection (mysql_async runs on tokio)
+tokio = { version = "1", features = ["time"] }
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

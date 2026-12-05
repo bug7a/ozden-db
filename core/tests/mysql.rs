@@ -1,0 +1,265 @@
+// Bismillah
+//
+// mysql.rs - Ozden DB v0.1
+// THE TESTS OF THE MYSQL DRIVER on the test server of the project: ./tools/test-mysql.sh start (127.0.0.1:3307, the
+// sample data of tools/sample-shop.sql). OZDEN_DB_TEST_MYSQL=host:port chooses another server with that data.
+// A test that changes a row puts its value back; each test changes its own rows (the tests run at the same time).
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use ozden_db_core::{
+    connect, CellEdit, CellValue, ConnectionSettings, Driver, PageRequest, RowChange,
+};
+use std::time::{Duration, Instant};
+
+const DEFAULT_SERVER: &str = "127.0.0.1:3307";
+
+fn settings() -> ConnectionSettings {
+    let server =
+        std::env::var("OZDEN_DB_TEST_MYSQL").unwrap_or_else(|_| DEFAULT_SERVER.to_string());
+    let (host, port) = server
+        .split_once(':')
+        .expect("OZDEN_DB_TEST_MYSQL is host:port");
+    ConnectionSettings {
+        kind: "mysql".to_string(),
+        host: host.to_string(),
+        port: port.parse().expect("a port number"),
+        user: "root".to_string(),
+        database: String::new(),
+        use_tls: false,
+    }
+}
+
+async fn open() -> Box<dyn Driver> {
+    match connect(&settings(), None).await {
+        Ok(driver) => driver,
+        Err(error) => panic!(
+            "The test server does not answer ({error}). Start it: ./tools/test-mysql.sh start"
+        ),
+    }
+}
+
+fn page(table: &str, filter: &str, offset: u64, limit: u64) -> PageRequest {
+    PageRequest {
+        database: "shop".to_string(),
+        table: table.to_string(),
+        filter: filter.to_string(),
+        order_by: String::new(),
+        descending: false,
+        offset,
+        limit,
+    }
+}
+
+fn text(value: &CellValue) -> String {
+    match value {
+        CellValue::Text(text) => text.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+async fn name_of(driver: &dyn Driver, id: u32) -> String {
+    let found = driver
+        .table_page(&page("customers", &format!("id = {id}"), 0, 1))
+        .await
+        .unwrap();
+    text(&found.rows[0][1])
+}
+
+fn name_change(id: &str, name: &str) -> RowChange {
+    RowChange {
+        key: vec![Some(id.to_string())],
+        values: vec![CellEdit {
+            column: "name".to_string(),
+            value: Some(name.to_string()),
+        }],
+    }
+}
+
+#[tokio::test]
+async fn it_connects_and_lists_the_databases_and_tables() {
+    let driver = open().await;
+    assert!(
+        driver.server_version().starts_with('8'),
+        "{}",
+        driver.server_version()
+    );
+    let databases = driver.children(&[]).await.unwrap();
+    assert!(databases
+        .iter()
+        .any(|node| node.name == "shop" && node.kind == "database"));
+    let tables = driver.children(&["shop".to_string()]).await.unwrap();
+    let kind_of = |name: &str| {
+        tables
+            .iter()
+            .find(|node| node.name == name)
+            .map(|node| node.kind.clone())
+    };
+    assert_eq!(kind_of("customers").as_deref(), Some("table"));
+    assert_eq!(kind_of("recent_orders").as_deref(), Some("view"));
+    assert_eq!(kind_of("odd `name").as_deref(), Some("table"));
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn it_knows_which_tables_can_be_changed() {
+    let driver = open().await;
+    let customers = driver.table_info("shop", "customers").await.unwrap();
+    assert_eq!(customers.key, vec!["id"]);
+    assert!(customers.can_edit);
+    assert_eq!(customers.columns[6].type_name, "decimal(12,2)");
+    let items = driver.table_info("shop", "order_items").await.unwrap();
+    assert_eq!(items.key, vec!["order_id", "product_id"]);
+    let log = driver.table_info("shop", "log_lines").await.unwrap();
+    assert!(!log.can_edit && log.read_only_reason.contains("primary key"));
+    let view = driver.table_info("shop", "recent_orders").await.unwrap();
+    assert!(!view.can_edit && view.kind == "view");
+    assert!(driver.table_info("shop", "nothing").await.is_err());
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_page_keeps_every_value_as_the_server_wrote_it() {
+    let driver = open().await;
+    let first = driver
+        .table_page(&page("customers", "", 0, 100))
+        .await
+        .unwrap();
+    assert_eq!(first.total, 1284);
+    assert_eq!(first.rows.len(), 100);
+    // id 5: a BIGINT UNSIGNED over 2^53; id 6: bytes; id 9: a NULL e-mail
+    assert_eq!(text(&first.rows[4][7]), "9007199254740998");
+    assert_eq!(
+        first.rows[5][9],
+        CellValue::Binary {
+            binary: 8,
+            hex: "89504E4700000006".to_string()
+        }
+    );
+    assert_eq!(first.rows[8][2], CellValue::Null);
+    assert_eq!(text(&first.rows[11][1]), "Ayşe Smith");
+    let last = driver
+        .table_page(&page("customers", "", 1200, 100))
+        .await
+        .unwrap();
+    assert_eq!(last.rows.len(), 84);
+    let izmir = driver
+        .table_page(&page("customers", "city = 'İzmir' -- a note", 0, 10))
+        .await
+        .unwrap();
+    assert_eq!(izmir.total, 129);
+    assert!(driver
+        .table_page(&page("customers", "1 = 1; DROP TABLE customers", 0, 10))
+        .await
+        .is_err());
+    let odd = driver
+        .table_page(&page("odd `name", "", 0, 10))
+        .await
+        .unwrap();
+    assert_eq!(odd.info.columns[2].name, "<b>html</b>");
+    assert_eq!(text(&odd.rows[0][2]), "<img src=x onerror=alert(1)>");
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn changes_are_saved_and_a_lost_row_saves_nothing() {
+    let driver = open().await;
+    let before = name_of(driver.as_ref(), 3).await;
+    let saved = driver
+        .save_changes("shop", "customers", &[name_change("3", "Çanakkale")])
+        .await
+        .unwrap();
+    assert_eq!(saved, 1);
+    assert_eq!(name_of(driver.as_ref(), 3).await, "Çanakkale");
+    // The second row is not there: the first change must be taken back
+    let lost = driver
+        .save_changes(
+            "shop",
+            "customers",
+            &[name_change("3", "Sinop"), name_change("999999", "Sinop")],
+        )
+        .await;
+    assert!(lost.is_err());
+    assert_eq!(name_of(driver.as_ref(), 3).await, "Çanakkale");
+    // The same value again still counts its row
+    let same = driver
+        .save_changes("shop", "customers", &[name_change("3", "Çanakkale")])
+        .await;
+    assert_eq!(same, Ok(1));
+    driver
+        .save_changes("shop", "customers", &[name_change("3", &before)])
+        .await
+        .unwrap();
+    let log = driver
+        .save_changes("shop", "log_lines", &[name_change("1", "x")])
+        .await;
+    assert!(log.is_err());
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_query_gives_a_result_for_each_statement() {
+    let driver = open().await;
+    let run = driver
+        .run_query(
+            "shop",
+            "SELECT 1 AS one; UPDATE products SET stock = stock WHERE id = 1; \
+             SELECT city, COUNT(*) AS customers FROM customers GROUP BY city ORDER BY city",
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    assert_eq!(run.results.len(), 3);
+    assert_eq!(run.results[0].columns[0].name, "one");
+    assert!(!run.results[1].has_rows);
+    assert_eq!(run.results[1].affected_rows, 1);
+    assert_eq!(run.results[2].row_count, 10);
+    assert_eq!(run.results[2].columns[1].kind, "number");
+    let failed = driver
+        .run_query("shop", "SELECT 1; SELECT emial FROM customers")
+        .await
+        .unwrap();
+    assert_eq!(failed.results.len(), 1);
+    assert!(failed.error.unwrap().starts_with("Error 1054 (42S22)"));
+    let many = driver
+        .run_query("shop", "SELECT * FROM order_items")
+        .await
+        .unwrap();
+    assert_eq!(many.results[0].rows.len(), 1000);
+    assert_eq!(many.results[0].row_count, 6000);
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_running_query_is_stopped() {
+    let driver: std::sync::Arc<dyn Driver> = std::sync::Arc::from(open().await);
+    let running = driver.clone();
+    let started = Instant::now();
+    let query = tokio::spawn(async move {
+        running
+            .run_query("shop", "SELECT SLEEP(5) FROM products LIMIT 2")
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        driver.cancel_query().await.unwrap(),
+        "a running query is found to stop"
+    );
+    let run = query.await.unwrap().unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "it ran {:?}",
+        started.elapsed()
+    );
+    assert!(run.error.is_some(), "{:?}", run.results);
+    assert!(
+        !driver.cancel_query().await.unwrap(),
+        "after it, no query runs"
+    );
+    driver.close().await;
+}

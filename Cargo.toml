@@ -1,0 +1,12 @@
+# The two crates of Ozden DB: core (the databases, no window) and src-tauri (the app). One Cargo.lock, one target/.
+[workspace]
+members = ["core", "src-tauri"]
+resolver = "2"
+
+# A small app (the "App Size" guide of Tauri): the release build takes longer, the app is a few MB.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

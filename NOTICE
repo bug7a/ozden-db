@@ -1,0 +1,8 @@
+Ozden DB
+Copyright 2026 Bugra Ozden
+
+This product includes basic.js and the OzdenUI components, developed by Bugra Ozden
+(https://bug7a.github.io/basic.js/, https://bug7a.github.io/js-components/).
+
+ui/basic/font/open-sans holds the Open Sans font, with its own license
+(ui/basic/font/open-sans/LICENSE.txt).

@@ -1,0 +1,207 @@
+// Bismillah
+//
+// lib.rs - Ozden DB v0.1
+// THE CORE: what the app does with a database, without a window. The app (src-tauri/) calls it through its commands;
+// a web server could call the same functions later, so nothing here knows Tauri. A kind of database is a driver: a
+// struct that implements Driver (mysql.rs). The page never sees the SQL of a kind: the quoting of the names, the pages
+// of rows and the names of the types are written in the driver. The commands and their answers: docs/api.md.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+mod mysql;
+mod sql;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+
+pub use sql::check_condition;
+
+/// The kinds of database the app can open (ConnectionSettings::kind)
+pub const KINDS: &[&str] = &["mysql"];
+/// The most rows of a page of a table
+pub const PAGE_LIMIT_MAX: u64 = 1000;
+/// The most rows a result of a query keeps (the others are only counted)
+pub const QUERY_ROW_LIMIT: usize = 1000;
+
+/// An error is a text for the person: the page shows it as it is
+pub type DbResult<T> = Result<T, String>;
+
+/// Where the server is and who connects (the password is given apart: it is never saved with these)
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionSettings {
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// "": all the databases of the server
+    #[serde(default)]
+    pub database: String,
+    #[serde(default)]
+    pub use_tls: bool,
+}
+
+/// A row of the tree of the side: a database, or a table or a view of a database
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeNode {
+    pub name: String,
+    /// "database", "table", "view"
+    pub kind: String,
+    pub has_children: bool,
+}
+
+/// A column of a table or of a result
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnInfo {
+    pub name: String,
+    /// "number", "text", "date", "json", "binary": how the page shows and edits its values
+    pub kind: String,
+    /// The type as the server names it (Ex: "int unsigned", "decimal(12,2)")
+    pub type_name: String,
+    pub is_key: bool,
+    pub is_nullable: bool,
+}
+
+/// A value of a cell. WHY a text for every number and date: the server writes it, so a BIGINT over 2^53 or a DECIMAL
+/// reaches the page without a change (a number of JavaScript would round it).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum CellValue {
+    Null,
+    Text(String),
+    /// Bytes that are not a text: their count and the hex of the first ones
+    Binary {
+        binary: usize,
+        hex: String,
+    },
+}
+
+/// What the editor knows of a table before it shows its rows
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableInfo {
+    pub database: String,
+    pub table: String,
+    /// "table" or "view"
+    pub kind: String,
+    pub columns: Vec<ColumnInfo>,
+    /// The columns of the primary key, in its order
+    pub key: Vec<String>,
+    pub can_edit: bool,
+    /// Why the rows can not be changed ("" when they can)
+    pub read_only_reason: String,
+}
+
+/// A page of the rows of a table
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageRequest {
+    pub database: String,
+    pub table: String,
+    /// The condition of the rows (the text after WHERE); "": all rows
+    #[serde(default)]
+    pub filter: String,
+    /// A column name; "": the order of the primary key
+    #[serde(default)]
+    pub order_by: String,
+    #[serde(default)]
+    pub descending: bool,
+    pub offset: u64,
+    pub limit: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TablePage {
+    pub info: TableInfo,
+    pub rows: Vec<Vec<CellValue>>,
+    /// The rows that match the condition, in all the pages
+    pub total: u64,
+    pub offset: u64,
+    pub millis: u64,
+}
+
+/// The changed cells of one row, found by the values of its primary key
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowChange {
+    /// The values of TableInfo::key, in its order, as the page got them
+    pub key: Vec<Option<String>>,
+    pub values: Vec<CellEdit>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellEdit {
+    pub column: String,
+    /// None: NULL
+    pub value: Option<String>,
+}
+
+/// The result of one statement of a query: rows (a SELECT) or the count of the rows it changed
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryResult {
+    pub has_rows: bool,
+    pub columns: Vec<ColumnInfo>,
+    /// The first QUERY_ROW_LIMIT rows
+    pub rows: Vec<Vec<CellValue>>,
+    /// All the rows the server sent
+    pub row_count: u64,
+    pub affected_rows: u64,
+    pub last_insert_id: Option<u64>,
+}
+
+/// The results of the statements of a query, in their order; an error stops at its statement and the results before
+/// it are kept (an INSERT before a failed SELECT was done)
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryRun {
+    pub results: Vec<QueryResult>,
+    pub error: Option<String>,
+    pub millis: u64,
+}
+
+/// What every kind of database does for the app
+#[async_trait]
+pub trait Driver: Send + Sync {
+    /// Ex: "8.4.11", "11.4.2-MariaDB"
+    fn server_version(&self) -> String;
+    /// The rows under a row of the tree: [] the databases, [database] its tables and views
+    async fn children(&self, path: &[String]) -> DbResult<Vec<TreeNode>>;
+    async fn table_info(&self, database: &str, table: &str) -> DbResult<TableInfo>;
+    async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage>;
+    /// Writes all the changes or none of them; returns the count of the changed rows
+    async fn save_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &[RowChange],
+    ) -> DbResult<u64>;
+    /// Runs the statements of sql in database ("": the default of the connection)
+    async fn run_query(&self, database: &str, sql: &str) -> DbResult<QueryRun>;
+    /// Stops the query that runs now (its run_query ends with an error). false: no query was running yet (a Stop
+    /// that came before its query reached the server: the page asks again while it waits for the answer)
+    async fn cancel_query(&self) -> DbResult<bool>;
+    async fn close(&self);
+}
+
+/// Opens a connection with the driver of its kind
+pub async fn connect(
+    settings: &ConnectionSettings,
+    password: Option<String>,
+) -> DbResult<Box<dyn Driver>> {
+    match settings.kind.as_str() {
+        "mysql" => Ok(Box::new(
+            mysql::MySqlDriver::connect(settings, password).await?,
+        )),
+        other => Err(format!("Ozden DB can not open a \"{other}\" database yet.")),
+    }
+}

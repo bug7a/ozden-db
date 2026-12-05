@@ -1,0 +1,786 @@
+// Bismillah
+//
+// mysql.rs - Ozden DB v0.1
+// THE DRIVER OF MYSQL (and MariaDB): a pool of connections of mysql_async. The rows are read with the text protocol,
+// so every value is the text the server wrote (see CellValue). The changes of the cells are written in one
+// transaction, each row found by its primary key.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::{
+    check_condition, CellEdit, CellValue, ColumnInfo, ConnectionSettings, DbResult, Driver,
+    PageRequest, QueryResult, QueryRun, RowChange, TableInfo, TablePage, TreeNode, PAGE_LIMIT_MAX,
+    QUERY_ROW_LIMIT,
+};
+use async_trait::async_trait;
+use mysql_async::consts::ColumnType;
+use mysql_async::prelude::*;
+use mysql_async::{
+    Column, Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, TxOpts, Value,
+};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+// WHY 4: a query that runs, the page of a table and a cancel at the same time
+const MAX_CONNECTIONS: usize = 4;
+// The character set number of the bytes (not a text) in the columns of a result
+const BINARY_CHARSET: u16 = 63;
+// The bytes of a binary value the page shows (as hex)
+const PREVIEW_BYTES: usize = 16;
+
+const NUMBER_TYPES: &[&str] = &[
+    "tinyint",
+    "smallint",
+    "mediumint",
+    "int",
+    "integer",
+    "bigint",
+    "decimal",
+    "numeric",
+    "float",
+    "double",
+    "real",
+    "year",
+];
+const DATE_TYPES: &[&str] = &["date", "datetime", "timestamp", "time"];
+const BINARY_TYPES: &[&str] = &[
+    "binary",
+    "varbinary",
+    "tinyblob",
+    "blob",
+    "mediumblob",
+    "longblob",
+    "bit",
+    "geometry",
+    "point",
+    "linestring",
+    "polygon",
+    "multipoint",
+    "multilinestring",
+    "multipolygon",
+    "geometrycollection",
+    "geomcollection",
+];
+
+pub struct MySqlDriver {
+    pool: Pool,
+    version: String,
+    // The connection id of the query that runs now: cancel_query() stops it with KILL QUERY
+    running_query: Mutex<Option<u32>>,
+}
+
+impl MySqlDriver {
+    pub async fn connect(
+        settings: &ConnectionSettings,
+        password: Option<String>,
+    ) -> DbResult<Self> {
+        let pool = Pool::new(Opts::from(make_options(settings, password)));
+        let mut conn = get_conn(&pool).await?;
+        let version: Option<String> = conn
+            .query_first("SELECT VERSION()")
+            .await
+            .map_err(describe)?;
+        drop(conn);
+        Ok(Self {
+            pool,
+            version: version.unwrap_or_default(),
+            running_query: Mutex::new(None),
+        })
+    }
+
+    fn set_running_query(&self, connection_id: Option<u32>) {
+        if let Ok(mut running) = self.running_query.lock() {
+            *running = connection_id;
+        }
+    }
+}
+
+fn make_options(settings: &ConnectionSettings, password: Option<String>) -> OptsBuilder {
+    let constraints = PoolConstraints::new(0, MAX_CONNECTIONS).unwrap_or_default();
+    let mut options = OptsBuilder::default()
+        .ip_or_hostname(settings.host.clone())
+        .tcp_port(settings.port)
+        .user(Some(settings.user.clone()))
+        .pass(password)
+        // WHY: an UPDATE that writes the value a cell already has still counts its row (save_changes wants 1)
+        .client_found_rows(true)
+        // WHY: on "localhost" the pool would move to the socket of the server, which may be another server's
+        .prefer_socket(false)
+        .pool_opts(PoolOpts::default().with_constraints(constraints));
+    if !settings.database.is_empty() {
+        options = options.db_name(Some(settings.database.clone()));
+    }
+    if settings.use_tls {
+        options = options.ssl_opts(SslOpts::default());
+    }
+    options
+}
+
+async fn get_conn(pool: &Pool) -> DbResult<Conn> {
+    match tokio::time::timeout(CONNECT_TIMEOUT, pool.get_conn()).await {
+        Ok(result) => result.map_err(describe),
+        Err(_) => Err(format!(
+            "The server did not answer in {} s.",
+            CONNECT_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// The error of the server as the person reads it: "Error 1054 (42S22): Unknown column ..."
+fn describe(error: mysql_async::Error) -> String {
+    match error {
+        mysql_async::Error::Server(server) => {
+            format!(
+                "Error {} ({}): {}",
+                server.code, server.state, server.message
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+/// A name of a database, a table or a column in backticks (a backtick in it is written twice)
+fn quote(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+fn kind_of_type(data_type: &str) -> &'static str {
+    let data_type = data_type.to_lowercase();
+    if NUMBER_TYPES.contains(&data_type.as_str()) {
+        return "number";
+    }
+    if DATE_TYPES.contains(&data_type.as_str()) {
+        return "date";
+    }
+    if BINARY_TYPES.contains(&data_type.as_str()) {
+        return "binary";
+    }
+    if data_type == "json" {
+        return "json";
+    }
+    "text"
+}
+
+/// The kind of a column of a result (the server gives a type and a character set, not the name of the type)
+fn kind_of_column(column: &Column) -> &'static str {
+    match column.column_type() {
+        ColumnType::MYSQL_TYPE_DECIMAL
+        | ColumnType::MYSQL_TYPE_NEWDECIMAL
+        | ColumnType::MYSQL_TYPE_TINY
+        | ColumnType::MYSQL_TYPE_SHORT
+        | ColumnType::MYSQL_TYPE_LONG
+        | ColumnType::MYSQL_TYPE_INT24
+        | ColumnType::MYSQL_TYPE_LONGLONG
+        | ColumnType::MYSQL_TYPE_FLOAT
+        | ColumnType::MYSQL_TYPE_DOUBLE
+        | ColumnType::MYSQL_TYPE_YEAR => "number",
+        ColumnType::MYSQL_TYPE_DATE
+        | ColumnType::MYSQL_TYPE_NEWDATE
+        | ColumnType::MYSQL_TYPE_DATETIME
+        | ColumnType::MYSQL_TYPE_DATETIME2
+        | ColumnType::MYSQL_TYPE_TIMESTAMP
+        | ColumnType::MYSQL_TYPE_TIMESTAMP2
+        | ColumnType::MYSQL_TYPE_TIME
+        | ColumnType::MYSQL_TYPE_TIME2 => "date",
+        ColumnType::MYSQL_TYPE_JSON => "json",
+        ColumnType::MYSQL_TYPE_BIT | ColumnType::MYSQL_TYPE_GEOMETRY => "binary",
+        // WHY the character set: a BLOB and a TEXT, a VARBINARY and a VARCHAR have the same type in a result
+        _ if column.character_set() == BINARY_CHARSET => "binary",
+        _ => "text",
+    }
+}
+
+fn column_of_result(column: &Column) -> ColumnInfo {
+    ColumnInfo {
+        name: column.name_str().to_string(),
+        kind: kind_of_column(column).to_string(),
+        type_name: format!("{:?}", column.column_type())
+            .trim_start_matches("MYSQL_TYPE_")
+            .to_lowercase(),
+        is_key: false,
+        is_nullable: true,
+    }
+}
+
+fn to_cell(value: Value, is_binary: bool) -> CellValue {
+    match value {
+        Value::NULL => CellValue::Null,
+        Value::Bytes(bytes) if is_binary => binary_cell(&bytes),
+        Value::Bytes(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => CellValue::Text(text),
+            Err(error) => binary_cell(error.as_bytes()),
+        },
+        // WHY: the text protocol sends only bytes; a number or a date of the binary protocol is written by the library
+        other => CellValue::Text(other.as_sql(true).trim_matches('\'').to_string()),
+    }
+}
+
+fn binary_cell(bytes: &[u8]) -> CellValue {
+    let hex: String = bytes
+        .iter()
+        .take(PREVIEW_BYTES)
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    CellValue::Binary {
+        binary: bytes.len(),
+        hex,
+    }
+}
+
+fn to_value(text: &Option<String>) -> Value {
+    match text {
+        None => Value::NULL,
+        Some(text) => Value::Bytes(text.clone().into_bytes()),
+    }
+}
+
+/// Reads the statements of sql one after the other (the text protocol). An error keeps the results before it.
+async fn read_results(conn: &mut Conn, sql: &str) -> (Vec<QueryResult>, Option<String>) {
+    let mut results = Vec::new();
+    let mut result = match conn.query_iter(sql).await {
+        Ok(result) => result,
+        Err(error) => return (results, Some(describe(error))),
+    };
+    loop {
+        let columns = result
+            .columns()
+            .map(|columns| columns.to_vec())
+            .unwrap_or_default();
+        let read = if columns.is_empty() {
+            let changed = QueryResult {
+                has_rows: false,
+                columns: Vec::new(),
+                rows: Vec::new(),
+                row_count: 0,
+                affected_rows: result.affected_rows(),
+                last_insert_id: result.last_insert_id(),
+            };
+            // WHY next(): it moves to the next statement (a statement without rows has no row to read)
+            result.next().await.map(|_| changed)
+        } else {
+            read_rows(&mut result, &columns).await
+        };
+        match read {
+            Ok(one) => results.push(one),
+            Err(error) => return (results, Some(describe(error))),
+        }
+        if result.is_empty() {
+            // WHY next() once more: the error of a later statement waits in the result, and is_empty() does not see it
+            let error = result.next().await.err().map(describe);
+            return (results, error);
+        }
+    }
+}
+
+async fn read_rows(
+    result: &mut mysql_async::QueryResult<'_, '_, mysql_async::TextProtocol>,
+    columns: &[Column],
+) -> Result<QueryResult, mysql_async::Error> {
+    let is_binary: Vec<bool> = columns
+        .iter()
+        .map(|column| kind_of_column(column) == "binary")
+        .collect();
+    let mut rows = Vec::new();
+    let mut row_count: u64 = 0;
+    while let Some(row) = result.next().await? {
+        row_count += 1;
+        if rows.len() < QUERY_ROW_LIMIT {
+            rows.push(row_to_cells(row, &is_binary));
+        }
+    }
+    Ok(QueryResult {
+        has_rows: true,
+        columns: columns.iter().map(column_of_result).collect(),
+        rows,
+        row_count,
+        affected_rows: 0,
+        last_insert_id: None,
+    })
+}
+
+fn row_to_cells(row: mysql_async::Row, is_binary: &[bool]) -> Vec<CellValue> {
+    row.unwrap()
+        .into_iter()
+        .zip(is_binary.iter())
+        .map(|(value, is_binary)| to_cell(value, *is_binary))
+        .collect()
+}
+
+/// "SELECT `a`, `b` FROM `db`.`table` WHERE (...) ORDER BY ... LIMIT ... OFFSET ..."
+fn make_page_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
+    let names: Vec<String> = info
+        .columns
+        .iter()
+        .map(|column| quote(&column.name))
+        .collect();
+    let mut sql = format!(
+        "SELECT {} FROM {}.{}{}",
+        names.join(", "),
+        quote(&info.database),
+        quote(&info.table),
+        make_where(&request.filter)
+    );
+    sql.push_str(&make_order(request, info)?);
+    let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
+    sql.push_str(&format!(" LIMIT {limit} OFFSET {}", request.offset));
+    Ok(sql)
+}
+
+// WHY the new lines: a "-- comment" at the end of the condition ends at its line, not at the end of the SELECT
+fn make_where(filter: &str) -> String {
+    if filter.trim().is_empty() {
+        return String::new();
+    }
+    format!(" WHERE (\n{filter}\n)")
+}
+
+// WHY the key when no column is chosen: the pages of a table without an order may show a row twice
+fn make_order(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
+    let direction = if request.descending { "DESC" } else { "ASC" };
+    if !request.order_by.is_empty() {
+        if !info
+            .columns
+            .iter()
+            .any(|column| column.name == request.order_by)
+        {
+            return Err(format!("The table has no column \"{}\".", request.order_by));
+        }
+        return Ok(format!(
+            " ORDER BY {} {direction}",
+            quote(&request.order_by)
+        ));
+    }
+    if info.key.is_empty() {
+        return Ok(String::new());
+    }
+    let keys: Vec<String> = info
+        .key
+        .iter()
+        .map(|name| format!("{} {direction}", quote(name)))
+        .collect();
+    Ok(format!(" ORDER BY {}", keys.join(", ")))
+}
+
+/// "UPDATE `db`.`table` SET `a` = ?, `b` = ? WHERE `id` = ? LIMIT 1" and its values (the new ones, then the key)
+fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Vec<Value>)> {
+    if change.key.len() != info.key.len() || change.key.iter().any(Option::is_none) {
+        return Err("A changed row has no key: nothing is saved.".to_string());
+    }
+    if change.values.is_empty() {
+        return Err("A changed row has no changed cell: nothing is saved.".to_string());
+    }
+    for edit in &change.values {
+        check_editable(info, edit)?;
+    }
+    let set_part: Vec<String> = change
+        .values
+        .iter()
+        .map(|edit| format!("{} = ?", quote(&edit.column)))
+        .collect();
+    let where_part: Vec<String> = info
+        .key
+        .iter()
+        .map(|name| format!("{} = ?", quote(name)))
+        .collect();
+    let sql = format!(
+        "UPDATE {}.{} SET {} WHERE {} LIMIT 1",
+        quote(&info.database),
+        quote(&info.table),
+        set_part.join(", "),
+        where_part.join(" AND ")
+    );
+    let mut values: Vec<Value> = change
+        .values
+        .iter()
+        .map(|edit| to_value(&edit.value))
+        .collect();
+    values.extend(change.key.iter().map(to_value));
+    Ok((sql, values))
+}
+
+fn check_editable(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
+    let Some(column) = info
+        .columns
+        .iter()
+        .find(|column| column.name == edit.column)
+    else {
+        return Err(format!("The table has no column \"{}\".", edit.column));
+    };
+    if column.kind == "binary" {
+        return Err(format!(
+            "\"{}\" holds bytes: it is not changed here.",
+            column.name
+        ));
+    }
+    if edit.value.is_none() && !column.is_nullable {
+        return Err(format!("\"{}\" can not be NULL.", column.name));
+    }
+    Ok(())
+}
+
+fn read_only_reason(kind: &str, key: &[String], columns: &[ColumnInfo]) -> String {
+    if kind == "view" {
+        return "A view: its rows are changed in its tables.".to_string();
+    }
+    if key.is_empty() {
+        return "The table has no primary key: a row can not be told apart from another."
+            .to_string();
+    }
+    let has_binary_key = columns
+        .iter()
+        .any(|column| column.is_key && column.kind == "binary");
+    if has_binary_key {
+        return "The primary key holds bytes: the rows are not changed here.".to_string();
+    }
+    String::new()
+}
+
+#[async_trait]
+impl Driver for MySqlDriver {
+    fn server_version(&self) -> String {
+        self.version.clone()
+    }
+
+    async fn children(&self, path: &[String]) -> DbResult<Vec<TreeNode>> {
+        let mut conn = get_conn(&self.pool).await?;
+        match path {
+            [] => {
+                let names: Vec<String> = conn.query("SHOW DATABASES").await.map_err(describe)?;
+                Ok(names
+                    .into_iter()
+                    .map(|name| TreeNode {
+                        name,
+                        kind: "database".to_string(),
+                        has_children: true,
+                    })
+                    .collect())
+            }
+            [database] => {
+                let tables: Vec<(String, String)> = conn
+                    .exec(
+                        "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
+                         WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
+                        (database,),
+                    )
+                    .await
+                    .map_err(describe)?;
+                Ok(tables
+                    .into_iter()
+                    .map(|(name, table_type)| TreeNode {
+                        name,
+                        kind: if table_type.contains("VIEW") {
+                            "view"
+                        } else {
+                            "table"
+                        }
+                        .to_string(),
+                        has_children: false,
+                    })
+                    .collect())
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    async fn table_info(&self, database: &str, table: &str) -> DbResult<TableInfo> {
+        let mut conn = get_conn(&self.pool).await?;
+        let table_type: Option<String> = conn
+            .exec_first(
+                "SELECT TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+                (database, table),
+            )
+            .await
+            .map_err(describe)?;
+        let Some(table_type) = table_type else {
+            return Err(format!("There is no table \"{table}\" in \"{database}\"."));
+        };
+        let key: Vec<String> = conn
+            .exec(
+                "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
+                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX",
+                (database, table),
+            )
+            .await
+            .map_err(describe)?;
+        let rows: Vec<(String, String, String, String)> = conn
+            .exec(
+                "SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE FROM information_schema.COLUMNS \
+                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+                (database, table),
+            )
+            .await
+            .map_err(describe)?;
+        let columns: Vec<ColumnInfo> = rows
+            .into_iter()
+            .map(|(name, column_type, data_type, nullable)| ColumnInfo {
+                is_key: key.contains(&name),
+                name,
+                kind: kind_of_type(&data_type).to_string(),
+                type_name: column_type,
+                is_nullable: nullable == "YES",
+            })
+            .collect();
+        let kind = if table_type.contains("VIEW") {
+            "view"
+        } else {
+            "table"
+        };
+        let reason = read_only_reason(kind, &key, &columns);
+        Ok(TableInfo {
+            database: database.to_string(),
+            table: table.to_string(),
+            kind: kind.to_string(),
+            can_edit: reason.is_empty(),
+            read_only_reason: reason,
+            columns,
+            key,
+        })
+    }
+
+    async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage> {
+        check_condition(&request.filter)?;
+        let info = self.table_info(&request.database, &request.table).await?;
+        let sql = make_page_sql(request, &info)?;
+        let is_binary: Vec<bool> = info
+            .columns
+            .iter()
+            .map(|column| column.kind == "binary")
+            .collect();
+        let started = Instant::now();
+        let mut conn = get_conn(&self.pool).await?;
+        let found: Vec<mysql_async::Row> = conn.query(sql).await.map_err(describe)?;
+        let rows = found
+            .into_iter()
+            .map(|row| row_to_cells(row, &is_binary))
+            .collect();
+        let count_sql = format!(
+            "SELECT COUNT(*) FROM {}.{}{}",
+            quote(&info.database),
+            quote(&info.table),
+            make_where(&request.filter)
+        );
+        let total: Option<u64> = conn.query_first(count_sql).await.map_err(describe)?;
+        Ok(TablePage {
+            info,
+            rows,
+            total: total.unwrap_or(0),
+            offset: request.offset,
+            millis: started.elapsed().as_millis() as u64,
+        })
+    }
+
+    async fn save_changes(
+        &self,
+        database: &str,
+        table: &str,
+        changes: &[RowChange],
+    ) -> DbResult<u64> {
+        let info = self.table_info(database, table).await?;
+        if !info.can_edit {
+            return Err(info.read_only_reason);
+        }
+        let updates: Vec<(String, Vec<Value>)> = changes
+            .iter()
+            .map(|change| make_update(&info, change))
+            .collect::<DbResult<_>>()?;
+        let mut conn = get_conn(&self.pool).await?;
+        let mut transaction = conn
+            .start_transaction(TxOpts::default())
+            .await
+            .map_err(describe)?;
+        for (sql, values) in updates {
+            let written = transaction.exec_drop(sql, values).await;
+            let error = match written {
+                Err(error) => Some(describe(error)),
+                Ok(()) if transaction.affected_rows() != 1 => Some(
+                    "A changed row is not in the table any more (another session changed or deleted it). \
+                     Nothing is saved: show the rows again."
+                        .to_string(),
+                ),
+                Ok(()) => None,
+            };
+            if let Some(error) = error {
+                let _ = transaction.rollback().await;
+                return Err(error);
+            }
+        }
+        transaction.commit().await.map_err(describe)?;
+        Ok(changes.len() as u64)
+    }
+
+    async fn run_query(&self, database: &str, sql: &str) -> DbResult<QueryRun> {
+        let mut conn = get_conn(&self.pool).await?;
+        if !database.is_empty() {
+            conn.query_drop(format!("USE {}", quote(database)))
+                .await
+                .map_err(describe)?;
+        }
+        let started = Instant::now();
+        self.set_running_query(Some(conn.id()));
+        let (results, error) = read_results(&mut conn, sql).await;
+        self.set_running_query(None);
+        Ok(QueryRun {
+            results,
+            error,
+            millis: started.elapsed().as_millis() as u64,
+        })
+    }
+
+    async fn cancel_query(&self) -> DbResult<bool> {
+        let running = self.running_query.lock().ok().and_then(|running| *running);
+        let Some(connection_id) = running else {
+            return Ok(false);
+        };
+        let mut conn = get_conn(&self.pool).await?;
+        conn.query_drop(format!("KILL QUERY {connection_id}"))
+            .await
+            .map_err(describe)?;
+        Ok(true)
+    }
+
+    async fn close(&self) {
+        let _ = self.pool.clone().disconnect().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn customers() -> TableInfo {
+        let column = |name: &str, kind: &str, is_key: bool, is_nullable: bool| ColumnInfo {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            type_name: String::new(),
+            is_key,
+            is_nullable,
+        };
+        TableInfo {
+            database: "shop".to_string(),
+            table: "odd `name".to_string(),
+            kind: "table".to_string(),
+            columns: vec![
+                column("id", "number", true, false),
+                column("city", "text", false, false),
+                column("email", "text", false, true),
+                column("avatar", "binary", false, true),
+            ],
+            key: vec!["id".to_string()],
+            can_edit: true,
+            read_only_reason: String::new(),
+        }
+    }
+
+    fn request(filter: &str, order_by: &str) -> PageRequest {
+        PageRequest {
+            database: "shop".to_string(),
+            table: "odd `name".to_string(),
+            filter: filter.to_string(),
+            order_by: order_by.to_string(),
+            descending: true,
+            offset: 200,
+            limit: 5000,
+        }
+    }
+
+    #[test]
+    fn a_page_quotes_the_names_and_limits_the_rows() {
+        let sql = make_page_sql(&request("", ""), &customers()).unwrap();
+        assert_eq!(
+            sql,
+            "SELECT `id`, `city`, `email`, `avatar` FROM `shop`.`odd ``name` ORDER BY `id` DESC LIMIT 1000 OFFSET 200"
+        );
+    }
+
+    #[test]
+    fn a_page_puts_the_condition_on_its_own_lines() {
+        let sql =
+            make_page_sql(&request("city = 'Bursa' -- a note", "city"), &customers()).unwrap();
+        assert!(sql.contains(" WHERE (\ncity = 'Bursa' -- a note\n) ORDER BY `city` DESC LIMIT"));
+        assert!(make_page_sql(&request("", "nothing"), &customers()).is_err());
+    }
+
+    #[test]
+    fn an_update_finds_its_row_by_the_key() {
+        let change = RowChange {
+            key: vec![Some("7".to_string())],
+            values: vec![
+                CellEdit {
+                    column: "city".to_string(),
+                    value: Some("İzmir".to_string()),
+                },
+                CellEdit {
+                    column: "email".to_string(),
+                    value: None,
+                },
+            ],
+        };
+        let (sql, values) = make_update(&customers(), &change).unwrap();
+        assert_eq!(
+            sql,
+            "UPDATE `shop`.`odd ``name` SET `city` = ?, `email` = ? WHERE `id` = ? LIMIT 1"
+        );
+        assert_eq!(values.len(), 3);
+        assert_eq!(values[1], Value::NULL);
+    }
+
+    #[test]
+    fn an_update_refuses_what_it_can_not_write() {
+        let change = |column: &str, value: Option<&str>| RowChange {
+            key: vec![Some("7".to_string())],
+            values: vec![CellEdit {
+                column: column.to_string(),
+                value: value.map(str::to_string),
+            }],
+        };
+        assert!(make_update(&customers(), &change("avatar", Some("x"))).is_err());
+        assert!(make_update(&customers(), &change("city", None)).is_err());
+        assert!(make_update(&customers(), &change("nothing", Some("x"))).is_err());
+        let no_key = RowChange {
+            key: vec![None],
+            values: change("city", Some("x")).values,
+        };
+        assert!(make_update(&customers(), &no_key).is_err());
+    }
+
+    #[test]
+    fn a_value_reaches_the_page_as_the_server_wrote_it() {
+        let big = Value::Bytes(b"9007199254740993".to_vec());
+        assert_eq!(
+            to_cell(big, false),
+            CellValue::Text("9007199254740993".to_string())
+        );
+        assert_eq!(to_cell(Value::NULL, false), CellValue::Null);
+        let bytes = Value::Bytes(vec![0x89, 0x50, 0xFF]);
+        assert_eq!(
+            to_cell(bytes, true),
+            CellValue::Binary {
+                binary: 3,
+                hex: "8950FF".to_string()
+            }
+        );
+        let not_text = Value::Bytes(vec![0xFF, 0xFE]);
+        assert_eq!(
+            to_cell(not_text, false),
+            CellValue::Binary {
+                binary: 2,
+                hex: "FFFE".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn the_kinds_of_the_types() {
+        assert_eq!(kind_of_type("BIGINT"), "number");
+        assert_eq!(kind_of_type("datetime"), "date");
+        assert_eq!(kind_of_type("varbinary"), "binary");
+        assert_eq!(kind_of_type("json"), "json");
+        assert_eq!(kind_of_type("enum"), "text");
+    }
+}

@@ -1,0 +1,14 @@
+# The compiled app and the schemas of the editor are named in src-tauri/.gitignore
+
+# The files of the systems
+.DS_Store
+Thumbs.db
+
+# Your own notes
+_notes*.md
+
+# The data of the test server (tools/test-mysql.sh)
+/.test-mysql/
+
+# Made by cargo: the compiled app (some GB)
+/target/
