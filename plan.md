@@ -61,15 +61,15 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 - Kontroller: `cargo test` (18 birim, 10 sürücü, 5 proje testi; tünel testleri kendi SSH sunucusuyla), clippy temiz,
   pencere kontrolü macOS ve Windows'ta (winpc) ALL PASS.
 
-## v0.3: sürüyor
+## v0.3 (2026-12-05): bitti
 
 Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın onayı: 2026-12-05.
 
 0. **Veri güvenliği** (bitti, 2026-12-05): yukarıdaki karar; README'de "Your data".
 1. **İlk indirilebilir sürüm** (taslak hazır, 2026-12-05): `build.yml` ilk koşusunda dört sistemde geçti; `v0.2.1`
    etiketi taslak Release'i yaptı (9 dosya: macOS `.dmg` Intel ve Apple Silicon, Windows `-setup.exe` 2.9 MB / `.msi`,
-   Linux `.deb` / `.rpm` 4.3 MB, `.AppImage` 79 MB: WebKitGTK içinde). Kalan: `.deb`'i Linux sanal makinesinde kurup
-   denemek; yayınlamak Buğra'nın onayıyla.
+   Linux `.deb` / `.rpm` 4.3 MB, `.AppImage` 79 MB: WebKitGTK içinde). Kalan, Buğra'nın onayıyla: `v0.3.0` etiketi
+   (yeni taslak Release), onun `.deb`'ini Linux sanal makinesinde kurup denemek, sonra yayınlamak.
 2. **SQL tamamlama** (bitti, 2026-12-05): CodeEditor v26.12'ye öneri listesi eklendi (js-components `ce60a69`,
    davranış testleriyle); Ozden DB sekmenin veritabanının tablolarını, sütunlarını (tek sorgu: `database_columns`) ve
    MySQL fonksiyonlarını verir. `customers.` yazınca o tablonun sütunları türleriyle; yapı değişince adlar yenilenir.
@@ -95,6 +95,9 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
    sekmeleri (metinleriyle) ve açık olan sekme geri gelir. `tabs.json`'da bağlantı başına (`src-tauri/src/tabs.rs`);
    değişiklik durulunca ve bağlantı kapanırken yazılır. Parola taşıyabilecek bir metin (geçmişin kuralı) yazılmaz;
    bağlantı silinince sekmeleri de silinir. Pencere kontrolünde kapatıp açınca geri geliyor.
+- Kontroller: `cargo test` (31 birim, 23 sürücü, 5 proje testi; katı olmayan sunucu ve `NO_BACKSLASH_ESCAPES`
+  kanıtları), clippy temiz, pencere kontrolü macOS'ta ve Windows'ta (winpc, 59 adım) ALL PASS, CI üç sistemde yeşil.
+  winpc'de 0.3.0 kurulu.
 
 ## Daha sonra
 
