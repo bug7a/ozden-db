@@ -49,8 +49,10 @@ jobs:
         run: |
           app="$(dpkg -L "$(dpkg-deb -f deb/*.deb Package)" | grep '^/usr/bin/' | head -n 1)"
           echo "The app: $app"
-          ldd "$app" | tee ldd.txt
-          if grep -q "not found" ldd.txt; then exit 1; fi
+          ldd "$app" > ldd.txt 2>&1 || true
+          cat ldd.txt
+          # WHY only "=> not found": a missing library stops the app; a missing weak version of glibc does not
+          if grep -q "=> not found" ldd.txt; then exit 1; fi
           echo "APP=$app" >> "$GITHUB_ENV"
 
       - name: It opens its window and keeps running
