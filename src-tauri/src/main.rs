@@ -46,6 +46,7 @@ fn main() {
             connections::change_schema,
             connections::run_query,
             connections::cancel_query,
+            connections::close_query_session,
             connections::export_table,
             connections::export_query,
             connections::preview_csv,

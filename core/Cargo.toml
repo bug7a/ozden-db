@@ -16,8 +16,9 @@ mysql_async = { version = "0.37", default-features = false, features = ["default
 # passphrase, hash-sha1 the hashed lines of known_hosts.
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 serde = { version = "1", features = ["derive"] }
-# The time limit of a connection; the tunnel listens on a port of 127.0.0.1 and copies its connections
-tokio = { version = "1", features = ["time", "net", "io-util", "rt"] }
+# The time limit of a connection; the tunnel listens on a port of 127.0.0.1 and copies its connections; the lock of
+# the session of an SQL tab while it runs
+tokio = { version = "1", features = ["time", "net", "io-util", "rt", "sync"] }
 # The keys of the test SSH server (only with the feature test-ssh-server)
 rand = { version = "0.10", optional = true }
 

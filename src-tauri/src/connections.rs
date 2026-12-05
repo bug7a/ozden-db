@@ -248,16 +248,41 @@ pub async fn run_query(
     database: String,
     sql: String,
     allow_every_row: Option<bool>,
+    session: Option<String>,
 ) -> Result<QueryRun, String> {
-    open.get(handle)?
-        .run_query(&database, &sql, allow_every_row.unwrap_or(false))
-        .await
+    let driver = open.get(handle)?;
+    let allow_every_row = allow_every_row.unwrap_or(false);
+    match session.filter(|key| !key.is_empty()) {
+        Some(key) => {
+            driver
+                .run_in_session(&key, &database, &sql, allow_every_row)
+                .await
+        }
+        None => driver.run_query(&database, &sql, allow_every_row).await,
+    }
 }
 
 /// true: the running query was asked to stop; false: no query was running (yet)
 #[tauri::command]
-pub async fn cancel_query(open: State<'_, OpenConnections>, handle: u32) -> Result<bool, String> {
-    open.get(handle)?.cancel_query().await
+pub async fn cancel_query(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    session: Option<String>,
+) -> Result<bool, String> {
+    open.get(handle)?
+        .cancel_query(&session.unwrap_or_default())
+        .await
+}
+
+/// The end of the session of an SQL tab (the tab is closed): a transaction still open is taken back
+#[tauri::command]
+pub async fn close_query_session(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    session: String,
+) -> Result<(), String> {
+    open.get(handle)?.close_session(&session).await;
+    Ok(())
 }
 
 /// Writes every row of a table that matches the condition of request, in its order, to the file at path (chosen by

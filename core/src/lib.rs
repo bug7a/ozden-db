@@ -19,6 +19,7 @@ mod mysql;
 mod mysql_import;
 mod mysql_links;
 mod mysql_schema;
+mod mysql_sessions;
 mod sql;
 #[cfg(any(test, feature = "test-ssh-server"))]
 pub mod ssh_test_server;
@@ -409,8 +410,11 @@ pub struct QueryRun {
     pub every_row: bool,
     /// The warnings of the last statement, as "Warning 1265: Data truncated for column 'n' at row 1"
     pub warnings: Vec<String>,
-    /// What happened to the whole run: a transaction it left open was taken back
+    /// What happened to the whole run: a transaction it left open was taken back (a run with no session), the
+    /// connection of the session was lost
     pub notice: Option<String>,
+    /// A run in a session: a transaction is open in it after the run (its changes are seen only there until COMMIT)
+    pub in_transaction: bool,
 }
 
 /// What every kind of database does for the app
@@ -431,13 +435,25 @@ pub trait Driver: Send + Sync {
     /// Writes all the edits or none of them; returns the count of the changed, new and deleted rows
     async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64>;
     /// Runs the statements of sql in database ("": the default of the connection). An UPDATE or a DELETE that may
-    /// change every row of its table stops the run (QueryRun::every_row) unless allow_every_row.
+    /// change every row of its table stops the run (QueryRun::every_row) unless allow_every_row. A transaction the
+    /// run leaves open is taken back (QueryRun::notice says it).
     async fn run_query(
         &self,
         database: &str,
         sql: &str,
         allow_every_row: bool,
     ) -> DbResult<QueryRun>;
+    /// run_query in a session of its own (an SQL tab), kept from one run to the next: a transaction it leaves open
+    /// stays open (QueryRun::in_transaction) until a COMMIT or a ROLLBACK, or close_session
+    async fn run_in_session(
+        &self,
+        session: &str,
+        database: &str,
+        sql: &str,
+        allow_every_row: bool,
+    ) -> DbResult<QueryRun>;
+    /// Ends a session: its running query is stopped, a transaction still open is taken back
+    async fn close_session(&self, session: &str);
     /// The statement a change of the structure would run (the page shows it before it runs)
     async fn schema_sql(
         &self,
@@ -479,7 +495,9 @@ pub trait Driver: Send + Sync {
     ) -> DbResult<u64>;
     /// Stops the query that runs now (its run_query ends with an error). false: no query was running yet (a Stop
     /// that came before its query reached the server: the page asks again while it waits for the answer)
-    async fn cancel_query(&self) -> DbResult<bool>;
+    /// session: the session of the run ("": a run_query)
+    async fn cancel_query(&self, session: &str) -> DbResult<bool>;
+    /// Ends the sessions (their open transactions are taken back) and the connections
     async fn close(&self);
 }
 

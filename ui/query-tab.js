@@ -40,11 +40,15 @@ const SQL_FUNCTIONS = [
 ];
 // A column name offered alone (not after "table.") names at most these tables in its description
 const COLUMN_TABLES_SHOWN = 3;
+const TRANSACTION_DONE_MS = 5000;
 
 const QueryTab = function (database) {
 
     const view = {
         database: database, // "": the default database of the connection
+        // WHY a session of its own: START TRANSACTION and COMMIT can be in two runs, a SET stays for the next run
+        sessionId: "query-" + (++QueryTab.sessionCount),
+        inTransaction: false,
         isRunning: false,
         isClosed: false,
         runNumber: 0,
@@ -86,16 +90,21 @@ const QueryTab = function (database) {
     view.refresh = function () {
         QueryTab.loadCompletion(view);
     };
+    // WHY an open transaction counts: its changes are lost when the tab, the connection or the window closes
     view.hasChanges = function () {
-        return false;
+        return view.inTransaction;
     };
     view.getChangeCount = function () {
         return 0;
+    };
+    view.confirmClose = function () {
+        return QueryTab.askToEndTransaction(view);
     };
     view.save = function () { };
     view.close = function () {
         view.isClosed = true;
         if (view.isRunning) QueryTab.stop(view);
+        QueryTab.endSession(view);
     };
     view.run = function () {
         return QueryTab.run(view);
@@ -164,6 +173,13 @@ QueryTab.createResultArea = function (view) {
             endGroup();
             view.btnExport = createExportButton(view.box, function (format) { QueryTab.exportRows(view, format); });
             view.btnExport.visible = 0;
+            // GROUP: The open transaction of the session of the tab (seen while there is one)
+            view.transactionGroup = HGroup({ hug: 1, align: "left center", gap: RESULT_HEAD.gap, visible: 0, shrink: 0, clipContent: 0 });
+                Box({ width: SIZE.dot, height: SIZE.dot, round: SIZE.dot / 2, color: COLORS.changedDot });
+                Label({ text: "Transaction open", fontSize: SIZE.small, textColor: COLORS.text, css: { whiteSpace: "nowrap" } });
+                createQuietButton("Roll back", "", function () { QueryTab.endTransaction(view, "ROLLBACK"); });
+                SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Commit", onClick: function () { QueryTab.endTransaction(view, "COMMIT"); } });
+            endGroup();
         endGroup();
 
         // LABEL: The error of the server
@@ -200,13 +216,14 @@ QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
 
     let run;
     try {
-        run = await Backend.runQuery(handle, view.database, sql, allowEveryRow);
+        run = await Backend.runQuery(handle, view.database, sql, allowEveryRow, view.sessionId);
     } catch (error) {
-        run = { results: [], error: String(error), millis: 0, everyRow: false, warnings: [], notice: null };
+        run = { results: [], error: String(error), millis: 0, everyRow: false, warnings: [], notice: null, inTransaction: view.inTransaction };
     }
 
     App.statusBar.setBusy(0);
     if (view.isClosed || runNumber != view.runNumber || !isOpenHandle(handle)) return;
+    QueryTab.setTransaction(view, run.inTransaction);
     view.isRunning = false;
     paintRunButton();
     view.lastSql = sql;
@@ -238,7 +255,7 @@ QueryTab.stop = async function (view) {
         if (!view.isRunning || !App.open) return;
         let isStopped = false;
         try {
-            isStopped = await Backend.cancelQuery(App.open.handle);
+            isStopped = await Backend.cancelQuery(App.open.handle, view.sessionId);
         } catch (error) {
             showError(error);
             return;
@@ -246,6 +263,77 @@ QueryTab.stop = async function (view) {
         if (isStopped) return;
         await new Promise(function (resolve) { setTimeout(resolve, QUERY_STOP_WAIT); });
     }
+};
+
+// *** THE SESSION OF THE TAB: a transaction opened in one run stays open until COMMIT or ROLLBACK
+
+QueryTab.sessionCount = 0;
+
+QueryTab.setTransaction = function (view, isOpen) {
+    view.inTransaction = Boolean(isOpen);
+    view.transactionGroup.visible = view.inTransaction ? 1 : 0;
+};
+
+// sql: "COMMIT" or "ROLLBACK", run in the session of the tab. Returns true when it is done. dialog: the error is said
+// there (the question of a closing tab), else in the status bar.
+QueryTab.endTransaction = async function (view, sql, dialog = null) {
+    const say = function (error) {
+        if (dialog) dialog.setStatus(String(error), "error");
+        else showError(error);
+    };
+    if (!App.open) return false;
+    if (view.isRunning) {
+        say("The tab is running a query: stop it or wait for it first.");
+        return false;
+    }
+    const handle = App.open.handle;
+    let run = null;
+    try {
+        run = await Backend.runQuery(handle, view.database, sql, false, view.sessionId);
+    } catch (error) {
+        say(error);
+        return false;
+    }
+    if (!isOpenHandle(handle)) return false;
+    QueryTab.setTransaction(view, run.inTransaction);
+    if (run.error) {
+        say(run.error);
+        return false;
+    }
+    const doneText = (sql == "COMMIT") ? "Committed: the changes of the transaction are saved" : "Rolled back: the changes of the transaction are taken back";
+    setStatus(doneText, "success", TRANSACTION_DONE_MS);
+    return true;
+};
+
+// The question of a tab closed with its transaction open: Commit, Roll back, or keep the tab (a Promise of true when it
+// may close)
+QueryTab.askToEndTransaction = function (view) {
+    return new Promise(function (resolve) {
+        let isEnded = false;
+        const end = async function (dialog, sql) {
+            isEnded = await QueryTab.endTransaction(view, sql, dialog);
+            return isEnded;
+        };
+        Dialog({
+            styleName: STYLE_NAME,
+            titleText: "Commit the open transaction?",
+            messageText: "This tab has a transaction open: its changes are not saved until COMMIT, and closing the tab takes them back.",
+            buttons: [
+                { key: "cancel", text: "Cancel", type: "secondary" },
+                { key: "rollback", text: "Roll back", type: "secondary", onClick: function (dialog) { return end(dialog, "ROLLBACK"); } },
+                { key: "commit", text: "Commit", type: "primary", onClick: function (dialog) { return end(dialog, "COMMIT"); } },
+            ],
+            onClose: function () { resolve(isEnded); },
+        });
+    });
+};
+
+// WHY not when the connection closes: it ends all its sessions itself
+QueryTab.endSession = function (view) {
+    if (!App.open || App.isClosingTabs) return;
+    Backend.closeQuerySession(App.open.handle, view.sessionId).catch(function (error) {
+        console.warn("The session of " + view.sessionId + ": " + error);
+    });
 };
 
 // *** THE RESULT
@@ -339,6 +427,11 @@ QueryTab.canExport = function (run) {
 // All the rows of the query (not only the first QUERY_ROW_LIMIT shown): the server runs it again, in a transaction
 // that can not change data
 QueryTab.exportRows = function (view, format) {
+    // WHY: the export reads in a connection of its own, which does not see the changes of the open transaction
+    if (view.inTransaction) {
+        showError("Commit or roll back first: an export reads the rows again in a connection of its own, which does not see the changes of the open transaction.");
+        return;
+    }
     const handle = App.open.handle;
     const sql = view.lastSql;
     exportToFile("result", format, function (path) {

@@ -430,7 +430,7 @@ async fn a_running_query_is_stopped() {
     });
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(
-        driver.cancel_query().await.unwrap(),
+        driver.cancel_query("").await.unwrap(),
         "a running query is found to stop"
     );
     let run = query.await.unwrap().unwrap();
@@ -441,7 +441,7 @@ async fn a_running_query_is_stopped() {
     );
     assert!(run.error.is_some(), "{:?}", run.results);
     assert!(
-        !driver.cancel_query().await.unwrap(),
+        !driver.cancel_query("").await.unwrap(),
         "after it, no query runs"
     );
     driver.close().await;

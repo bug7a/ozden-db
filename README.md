@@ -28,7 +28,8 @@ change a cell, run a query: nothing more, in a quiet window that follows the lig
   view or a table with no primary key is read only, and the window says why.
 - **SQL**: a tab with an editor of SQL; it runs the selected text or all of it (⌘↵ / Ctrl+Enter), shows a result
   for each statement and the error of the one that failed. While you type it offers the tables, the columns (after
-  `customers.` the columns of that table) and the functions of MySQL. **Stop** ends a long query. **History** lists
+  `customers.` the columns of that table) and the functions of MySQL. **Stop** ends a long query. Each tab is a session of its own: `START TRANSACTION` in one run and `COMMIT` in
+  another, with **Commit** and **Roll back** on the tab while a transaction is open. **History** lists
   the queries you ran on the connection (a query that may hold a password is never written).
 - **Import**: **Import** under the rows of a table reads a CSV file (UTF-8): its first rows, whether the first row
   holds the names, its delimiter, and the column each value goes into.
@@ -63,8 +64,10 @@ Ozden DB writes only what you ask it to write, and it is careful with it:
   strict `sql_mode`: a new type that would cut a value fails and the value stays. A column the app can not write
   again exactly (a generated column, a default that is another expression) is locked: change it in the SQL tab.
 - **The SQL tab** stops an `UPDATE` or a `DELETE` with no key in its `WHERE` and no `LIMIT` before it runs, and runs it
-  only after your yes. A transaction a run leaves open is taken back and said, never lost without a word. The warnings
-  of the server are shown.
+  only after your yes. Each SQL tab has a session of its own: a transaction you open stays open from one run to the
+  next, is shown with Commit and Roll back, and is asked about before the tab, the connection or the window closes.
+  Whatever ends it takes it back, never commits it (on macOS ⌘Q quits without the question: the server takes it
+  back). A lost connection is said, never hidden. The warnings of the server are shown.
 - Reading, the tree and an export never write.
 
 A database is precious all the same: **back it up before you change the data of a live server**, and try a change on

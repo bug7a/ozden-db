@@ -101,18 +101,25 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
    Float, JSON ve baytlar karşılaştırılmaz (metinleri yazılan değer olmayabilir). Kanıt: `core/tests/conflicts.rs`
    (örnek tabloların her hücresi ve zor türler okunduğu değerle kaydedilince yanlış çakışma yok: float, latin1, enum,
    en büyük BIGINT, saniye kesirleri, eski tabloların sıfır tarihleri...; büyük-küçük harf değişikliği yakalanıyor).
+8. **SQL sekmesine kendi oturumu** (bitti, 2026-12-05): her SQL sekmesi ilk Run'da kendi bağlantısını açar (havuzdan
+   değil: havuz 4 bağlantı) ve sekme kapanana dek tutar (`core/src/mysql_sessions.rs`). `START TRANSACTION` ile
+   `COMMIT` ayrı Run'larda olabilir; açık transaction sonuç başlığında "Transaction open · Roll back · Commit" olarak
+   görünür. Sekme, bağlantı veya pencere kapanırken sorulur (pencere için `core:window:allow-destroy`); oturumu
+   bitiren her şey açık transaction'ı geri alır, asla commit etmez. Sunucunun kapattığı oturum: transaction yoksa
+   sessizce yeniden açılır, varsa o Run hiçbir şey çalıştırmaz ve kaybı söyler. Açık transaction varken sorgunun
+   dışa aktarımı reddedilir (başka bağlantıdan okur, değişiklikleri görmez). Not: macOS'ta ⌘Q pencereyi sormadan
+   kapatır (Tauri'de durdurulamıyor); sunucu transaction'ı geri alır. Kanıt: `core/tests/sessions.rs` (5 test),
+   pencere kontrolünde sekme, bağlantı ve pencere soruları.
 - Kontroller: `cargo test` (31 birim, 23 sürücü, 5 proje testi; katı olmayan sunucu ve `NO_BACKSLASH_ESCAPES`
   kanıtları), clippy temiz, pencere kontrolü macOS'ta ve Windows'ta (winpc, 59 adım) ALL PASS, CI üç sistemde yeşil.
   winpc'de 0.3.0 kurulu.
 
 ## Daha sonra
 
-1. **SQL sekmesine kendi oturumu**: bugün her Run ayrı oturum; bir sekmeye kalıcı bir bağlantı, `START TRANSACTION`
-   ile `COMMIT`'i ayrı Run'larda yazmayı sağlar.
-2. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization (Apple Developer, yıllık ücret), Windows'ta
+1. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization (Apple Developer, yıllık ücret), Windows'ta
    kod imzalama sertifikası. İmzasız sürümde kullanıcı bir kez "yine de aç" der (README'de yazıyor).
-3. **SSH agent**: anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux soketi, Windows'ta OpenSSH agent).
-4. **Başka veritabanları**: PostgreSQL ve SQLite ilk adaylar (`docs/api.md` "Another kind of database"); ölçüldü:
+2. **SSH agent**: anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux soketi, Windows'ta OpenSSH agent).
+3. **Başka veritabanları**: PostgreSQL ve SQLite ilk adaylar (`docs/api.md` "Another kind of database"); ölçüldü:
    uygulamayı SQLite yaklaşık 1 MB, PostgreSQL yaklaşık 0.3 MB büyütür.
-5. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
+4. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
    (`docs/api.md` "A web version").

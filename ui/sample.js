@@ -48,6 +48,7 @@ Sample.history = [
 // The SSH servers the sample knows, and the key every new one shows
 Sample.knownHosts = new Set();
 Sample.savedTabs = new Map(); // the id of a connection -> its tabs
+Sample.openTransactions = new Set(); // the sessions of the SQL tabs with a transaction open
 Sample.HOST_KEY = "SHA256:q3Nf8mZbV0xTqk7nL2pE1wYcR5uJ9dHs4aGiK6oBtXM";
 
 Sample.later = function (value, ms = Sample.WAIT) {
@@ -524,9 +525,12 @@ Sample.commands = {
         return Sample.later(edits.updates.length + edits.deletes.length + edits.inserts.length);
     },
 
+    // WHY a session keeps its transaction: the session of an SQL tab is its own connection (run_in_session of Rust)
     run_query: function (args) {
+        const session = args.session || "";
         const run = function (results, error, more = {}) {
-            return Sample.later(Object.assign({ results: results, error: error, millis: 3, everyRow: false, warnings: [], notice: null }, more), Sample.QUERY_WAIT);
+            const inTransaction = Boolean(session) && Sample.openTransactions.has(session);
+            return Sample.later(Object.assign({ results: results, error: error, millis: 3, everyRow: false, warnings: [], notice: null, inTransaction: inTransaction }, more), Sample.QUERY_WAIT);
         };
         const changed = function (count) {
             return { hasRows: false, columns: [], rows: [], rowCount: 0, affectedRows: count, lastInsertId: null, warnings: 0 };
@@ -540,7 +544,15 @@ Sample.commands = {
         if (isEveryRow && !args.allowEveryRow) {
             return run([], "Error 1175 (HY000): This UPDATE or DELETE has no WHERE on a key column and no LIMIT: it may change every row of its table.", { everyRow: true });
         }
+        if (/^\s*(commit|rollback)\b/i.test(sql)) {
+            Sample.openTransactions.delete(session);
+            return run([changed(0)], null);
+        }
         if (/^\s*start transaction/i.test(sql) && !/\bcommit\b/i.test(sql)) {
+            if (session) {
+                Sample.openTransactions.add(session);
+                return run([changed(0), changed(1)], null);
+            }
             return run([changed(0), changed(1)], null, { notice: "The run left a transaction open (START TRANSACTION, or autocommit = 0, without COMMIT): Ozden DB took it back, so its changes are not saved. Write COMMIT in the same run to keep them." });
         }
         if (/^\s*(update|insert|delete)/i.test(sql)) {
@@ -553,6 +565,11 @@ Sample.commands = {
 
     cancel_query: function () {
         return Sample.later(true);
+    },
+
+    close_query_session: function (args) {
+        Sample.openTransactions.delete(args.session);
+        return Sample.later(null);
     },
 
     list_history: function (args) {

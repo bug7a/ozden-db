@@ -387,11 +387,52 @@ WindowCheck.run = async function () {
     const everyRow = query.lastRun.results.length ? query.lastRun.results[0].affectedRows : 0;
     WindowCheck.expect(!query.lastRun.error && everyRow > 1, "after the yes it runs: " + everyRow + " rows");
 
-    // A TRANSACTION LEFT OPEN is taken back, and said
-    query.editor.setValue("START TRANSACTION;\nUPDATE customers SET city = 'Nowhere' WHERE id = 7;");
+    // THE SESSION OF THE TAB: a transaction stays open from one run to the next, unseen by other sessions; Roll back
+    // takes it back, Commit writes it
+    const cityBefore = await WindowCheck.firstValue("SELECT city FROM customers WHERE id = 7");
+    const setCityTo = function (city) {
+        return "START TRANSACTION;\nUPDATE customers SET city = '" + city + "' WHERE id = 7;";
+    };
+    query.editor.setValue(setCityTo("Nowhere"));
     await query.run();
-    const city = await WindowCheck.firstValue("SELECT city FROM customers WHERE id = 7");
-    WindowCheck.expect(Boolean(query.lastRun.notice) && query.lblSummary.elem.textContent.startsWith("Not saved") && city != "Nowhere", "a transaction left open is taken back and said: " + query.lblSummary.elem.textContent + ", " + city);
+    const cityOutside = await WindowCheck.firstValue("SELECT city FROM customers WHERE id = 7");
+    WindowCheck.expect(query.inTransaction && query.transactionGroup.visible == 1 && !query.lastRun.notice && cityOutside == cityBefore, "Session: the transaction stays open in the tab and is shown; another session still reads " + cityOutside);
+    query.editor.setValue("SELECT city FROM customers WHERE id = 7;");
+    await query.run();
+    const cityInside = query.lastRun.results.length ? query.lastRun.results[0].rows[0][0] : "";
+    WindowCheck.expect(cityInside == "Nowhere" && query.inTransaction, "Session: the next run of the tab sees its change: " + cityInside);
+    QueryTab.exportRows(query, "csv");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Commit or roll back first"); }, "the export refused while a transaction is open");
+    WindowCheck.pressDialogButton("OK");
+    await QueryTab.endTransaction(query, "ROLLBACK");
+    const cityRolledBack = await WindowCheck.firstValue("SELECT city FROM customers WHERE id = 7");
+    WindowCheck.expect(!query.inTransaction && query.transactionGroup.visible == 0 && cityRolledBack == cityBefore, "Session: Roll back takes it back: " + cityRolledBack);
+    query.editor.setValue(setCityTo("Committed"));
+    await query.run();
+    await QueryTab.endTransaction(query, "COMMIT");
+    const cityCommitted = await WindowCheck.firstValue("SELECT city FROM customers WHERE id = 7");
+    WindowCheck.expect(!query.inTransaction && cityCommitted == "Committed", "Session: Commit writes it: " + cityCommitted);
+    await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET city = '" + cityBefore.replace(/'/g, "''") + "' WHERE id = 7;");
+
+    // A TAB, THE CONNECTION, THE WINDOW closed with a transaction open: asked first; Cancel keeps it, Roll back ends it
+    const closingTab = openQueryTab("shop");
+    closingTab.view.editor.setValue(setCityTo("Nowhere"));
+    await closingTab.view.run();
+    const isOtherConnection = openConnection(App.open.connection);
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Roll back the open transaction?"); }, "the question before the connection closes");
+    WindowCheck.pressDialogButton("Cancel");
+    WindowCheck.expect(!(await isOtherConnection) && closingTab.view.inTransaction, "Session: Cancel keeps the connection and its transaction open");
+    const isWindowClosing = onWindowClose();
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Roll back the open transaction?"); }, "the question before the window closes");
+    WindowCheck.pressDialogButton("Cancel");
+    WindowCheck.expect(!(await isWindowClosing), "Session: Cancel keeps the window open");
+    WindowCheck.expect(askToCloseTab(closingTab.key) === false, "Session: a tab with a transaction open is not closed at once");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Commit the open transaction?"); }, "the question of the tab");
+    WindowCheck.pressDialogButton("Roll back");
+    await WindowCheck.until(function () { return !App.tabs.includes(closingTab); }, "the tab closes after Roll back");
+    const cityAfterTab = await WindowCheck.firstValue("SELECT city FROM customers WHERE id = 7");
+    WindowCheck.expect(cityAfterTab == cityBefore, "Session: the closed tab took its change back: " + cityAfterTab);
+    bringTab(queryTab);
 
     // THE WARNINGS of a statement are shown
     query.editor.setValue("SELECT CAST('7x' AS SIGNED) AS n;");

@@ -24,8 +24,9 @@ What is done and what comes next: `plan.md` (Turkish). The commands between the 
 - **Never `cargo tauri dev` as a check**: it opens the app and waits for a person to close it. The window check does
   the same work and ends by itself. Say in a line before a check opens a window.
 - **Never loosen the security policy** (`csp` of `tauri.conf.json`, `capabilities/default.json`) to make an error go
-  away: find the one permission it needs. The page has `core:default`, `dialog:allow-save` (an export) and
-  `dialog:allow-open` (an SSH key file); the dialogs are called only in `ui/backend.js`.
+  away: find the one permission it needs. The page has `core:default`, `dialog:allow-save` (an export),
+  `dialog:allow-open` (an SSH key file) and `core:window:allow-destroy` (the window closes after the page asked about
+  its changes); the dialogs and the window are called only in `ui/backend.js`.
 
 ## The files
 
@@ -52,6 +53,7 @@ core/src/export.rs       the rows into a CSV file or SQL INSERT statements, one 
 core/src/import.rs       a CSV file read row by row (RFC 4180, UTF-8), its preview
 core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one transaction, a strict sql_mode
 core/src/mysql_links.rs  the foreign keys of a table (both sides) and the condition of a linked row (row_filter)
+core/src/mysql_sessions.rs  the session of an SQL tab: its own connection, kept from one run to the next
 core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the login, a port of 127.0.0.1
 core/src/ssh_test_server.rs  an SSH server for the tests and the window check only (feature test-ssh-server)
 src-tauri/src/           main.rs (the commands in generate_handler!), connections.rs (the open connections and
@@ -64,6 +66,8 @@ core/tests/schema.rs     the changes of the structure; a column written again ch
 core/tests/import.rs     a table exported and imported again is the same; a bad row writes nothing
 core/tests/links.rs      the foreign keys of the sample tables; a link finds exactly its row (a quote, a backslash...)
 core/tests/strict.rs     a server set otherwise (no strict sql_mode, NO_BACKSLASH_ESCAPES): the data is kept
+core/tests/sessions.rs   the session of an SQL tab: a transaction over two runs, Commit, Roll back, a closed tab, a
+                         lost session, a Stop
 core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is not written over, and a cell saved with
                          the value read never meets a conflict (a float, a collation, a zero date...)
 checks/window-check.js   the page played in its real window
@@ -112,7 +116,9 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
 - **The data of the person comes first**: a Save is one transaction in a strict `sql_mode`, each row found by its
   primary key and exactly one row changed (`client_found_rows`), each changed cell compared with the value the grid
   read (`RowChange.old`: another session's change is not written over); the SQL tab runs with `sql_safe_updates` (the page
-  asks before a statement of every row) and takes back, and says, a transaction a run leaves open; a table that can
+  asks before a statement of every row) in a session of its own: a transaction stays open there only while the
+  page shows it, and is asked about before the tab, the connection or the window closes; whatever ends a session
+  takes it back, never commits it, and a lost one is said (`mysql_sessions.rs`); a table that can
   not take changes back (MyISAM) is asked about. Nothing may loosen these, and a new way of writing (an import, a
   change of the structure) gets the same care and its test in `core/tests/` (`strict.rs` for a server that is not
   strict). A change of the structure (`mysql_schema.rs`) writes what Rust read, never the text of the person as it

@@ -144,6 +144,9 @@ const TableTab = function (database, table, filter = "") {
     view.save = function () {
         return TableTab.saveChanges(view);
     };
+    view.confirmClose = function () {
+        return confirmDiscard(view.getChangeCount());
+    };
     view.close = function () {
         TableTab.finishEdit(view, 0);
     };

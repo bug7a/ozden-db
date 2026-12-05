@@ -84,11 +84,13 @@ CsvImport       { database, table, options: { delimiter, hasHeader }, columns: [
 HistoryItem     { connectionId, database, sql, ranAt }       ranAt: milliseconds since 1970
 QueryResult     { hasRows, columns: [Column], rows: [[Cell]], rowCount, affectedRows, lastInsertId, warnings }
                   rows: the first 1000; rowCount: all the rows the server sent; warnings: their count
-QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, notice }
+QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, notice, inTransaction }
                   error: null, or the error of the statement that stopped the run (the results before it are kept)
                   everyRow: the run stopped before its one statement, which may change every row (see run_query)
                   warnings: ["Warning 1292: ..."], the texts of the warnings of the last statement
-                  notice: null, or what happened to the whole run (a transaction it left open was taken back)
+                  notice: null, or what happened to the whole run (a transaction it left open was taken back; the
+                          connection of the session was lost)
+                  inTransaction: a run in a session leaves a transaction open in it (false for a run of the pool)
 ```
 
 ## The commands
@@ -133,8 +135,9 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `save_changes` | `handle`, `database`, `table`, `edits: TableEdits` | the count of the changed, new and deleted rows |
 | `schema_sql` | `handle`, `database`, `table`, `change: SchemaChange` | the statement the change would run (a text) |
 | `change_schema` | `handle`, `database`, `table`, `change: SchemaChange` | `null` |
-| `run_query` | `handle`, `database`, `sql`, `allowEveryRow` (default false) | `QueryRun` |
-| `cancel_query` | `handle` | `true`: the running query was asked to stop; `false`: none was running yet |
+| `run_query` | `handle`, `database`, `sql`, `allowEveryRow` (default false), `session` (default `""`: no session) | `QueryRun` |
+| `cancel_query` | `handle`, `session` (default `""`) | `true`: the running query was asked to stop; `false`: none was running yet |
+| `close_query_session` | `handle`, `session` | nothing: the session ends, a transaction still open in it is taken back |
 | `export_table` | `handle`, `request: PageRequest`, `format`, `path` | the count of the rows written |
 | `export_query` | `handle`, `database`, `sql`, `format`, `path` | the count of the rows written |
 | `preview_csv` | `path`, `delimiter` (`""`: found from the first line), `hasHeader` | `CsvPreview` |
@@ -179,8 +182,17 @@ closed or unknown gives the error "The connection is closed: open it again."
   stops before it runs (`Error 1175`). When it is the one statement of the run, `everyRow` is true: the page asks
   the person, and a yes runs it again with `allowEveryRow: true`. After another statement it is not asked about:
   the error tells to run it alone.
-  Each run has a session of its own (taken from the pool, reset after it): a transaction the run leaves open
-  (`START TRANSACTION` or `autocommit = 0` without `COMMIT`) is taken back, and `notice` says so.
+  **An SQL tab has a session of its own** (`session`: its key, `"query-1"`...): a connection opened on its first
+  run, not from the pool, kept until the tab closes (`close_query_session`) or the connection closes. A transaction
+  a run leaves open (`START TRANSACTION`, or `autocommit = 0`) stays open for the next run (`inTransaction`), so
+  `START TRANSACTION` and `COMMIT` can be in two runs; a `SET` or a temporary table stays too. Its changes are seen
+  only in that session until `COMMIT`. The page shows it, offers Commit and Roll back, and asks before the tab, the
+  connection or the window closes; whatever ends a session takes a transaction still open back, never commits it
+  (on a lost connection the server does the same). A session the server closed (`wait_timeout`, a `KILL`, the network)
+  is opened again by the next run without a word when no transaction was open; when one was, that run runs nothing
+  and its `error` says the transaction is lost (`core/tests/sessions.rs`).
+  A run with no session (`session` `""`: the window check) takes a connection of the pool: a transaction it leaves
+  open is taken back, and `notice` says so.
 - `export_table` writes every row of the condition of `request`, in its order (its `offset` and `limit` are not
   used), to the file at `path` (chosen by the person in the save dialog of `Backend.chooseSaveFile`). `format`:
   `"csv"` (the UTF-8 mark for Excel, a header row, NULL an empty cell and an empty text `""`, bytes `0x...`) or `"sql"`
@@ -189,7 +201,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   in the middle leaves no half file.
 - `export_query` runs `sql` again, all its rows, not only the 1000 a run keeps. It must be **one statement that reads**
   (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, `VALUES`), and it runs in a read-only transaction, so it
-  can not change data.
+  can not change data. It runs on a connection of the pool, not in the session of the tab: the page refuses it while
+  the tab has a transaction open (it would not see its changes).
 - `import_csv` reads the file row by row (`core/src/import.rs`, RFC 4180: an empty value without quotes is NULL, `""`
   an empty text, a value of a binary column `0x...` its bytes, as `export_table` writes them; only UTF-8 text) and
   writes its rows with `INSERT` statements of 500 rows, **all in one transaction and in a strict `sql_mode`**: a
@@ -197,7 +210,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   can not take changes back (MyISAM) gets one row a statement, and the error says how many rows stay written (the
   page says so before). Not `LOAD DATA LOCAL`: it is off in MySQL 8 and it can not refuse a value.
   `core/tests/import.rs` exports tables and imports them again: their checksums are the same.
-- `cancel_query` sends `KILL QUERY` on a second connection. **Its `false` is normal**: a Stop pressed right after Run
+- `cancel_query` sends `KILL QUERY` on a second connection, for the query of that session (the open transaction of
+  the session stays open). **Its `false` is normal**: a Stop pressed right after Run
   can come before the query reached the server. The page asks again every 100 ms while it waits for the answer, at
   most 20 times (`QueryTab.stop` in `ui/query-tab.js`). The stopped query answers with its error ("Query execution was
   interrupted").

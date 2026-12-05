@@ -71,6 +71,23 @@ Backend.closeConnection = function (handle) {
     return Backend.call("close_connection", { handle: handle });
 };
 
+// *** THE WINDOW
+
+// isClosing(): a Promise of true when the window may close (false keeps it open). WHY closed on an error: a page that
+// fails must never keep its window open for ever.
+Backend.onWindowClose = function (isClosing) {
+    if (!Backend.isInApp()) return;
+    window.__TAURI__.window.getCurrentWindow().onCloseRequested(async function (event) {
+        let isClosed = true;
+        try {
+            isClosed = await isClosing();
+        } catch (error) {
+            console.error(error);
+        }
+        if (!isClosed) event.preventDefault();
+    });
+};
+
 // path: [] the databases, [database] its tables and views. The answer: [{ name, kind, hasChildren }]
 Backend.treeChildren = function (handle, path) {
     return Backend.call("tree_children", { handle: handle, path: path });
@@ -116,13 +133,20 @@ Backend.changeSchema = function (handle, database, table, change) {
 
 // The answer: { results: [{ hasRows, columns, rows, rowCount, affectedRows, lastInsertId }], error, millis }
 // allowEveryRow: the person said yes to an UPDATE or a DELETE that may change every row (the answer had everyRow)
-Backend.runQuery = function (handle, database, sql, allowEveryRow = false) {
-    return Backend.call("run_query", { handle: handle, database: database, sql: sql, allowEveryRow: allowEveryRow });
+// session: the key of the session of an SQL tab (its own connection, kept from one run to the next: a transaction
+// stays open, inTransaction says it); "": a connection of the pool, a transaction left open is taken back (notice)
+Backend.runQuery = function (handle, database, sql, allowEveryRow = false, session = "") {
+    return Backend.call("run_query", { handle: handle, database: database, sql: sql, allowEveryRow: allowEveryRow, session: session });
 };
 
 // The answer: true when a running query was asked to stop, false when none was running (yet)
-Backend.cancelQuery = function (handle) {
-    return Backend.call("cancel_query", { handle: handle });
+Backend.cancelQuery = function (handle, session = "") {
+    return Backend.call("cancel_query", { handle: handle, session: session });
+};
+
+// The end of the session of an SQL tab: a transaction still open is taken back
+Backend.closeQuerySession = function (handle, session) {
+    return Backend.call("close_query_session", { handle: handle, session: session });
 };
 
 // *** THE QUERY HISTORY (the newest first; a query that may hold a password is never kept)

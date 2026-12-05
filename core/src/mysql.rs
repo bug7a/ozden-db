@@ -15,6 +15,7 @@
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{read_foreign_keys, row_filter};
 use crate::mysql_schema::{definition_of, statement_of, ColumnRow, SchemaContext};
+use crate::mysql_sessions::{end_session, make_ready, QuerySessions, LOST_IN_RUN_TEXT};
 use crate::{
     check_condition, is_one_statement, one_statement, CellEdit, CellValue, ColumnDetail,
     ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter,
@@ -28,6 +29,7 @@ use mysql_async::prelude::*;
 use mysql_async::{
     Column, Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, TxOpts, Value,
 };
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -98,9 +100,13 @@ const BINARY_TYPES: &[&str] = &[
 
 pub struct MySqlDriver {
     pool: Pool,
+    // The options of the pool: a session of an SQL tab opens its own connection with them
+    opts: Opts,
     version: String,
-    // The connection id of the query that runs now: cancel_query() stops it with KILL QUERY
-    running_query: Mutex<Option<u32>>,
+    // The connection id of the query that runs now in each session ("": a run_query): cancel_query() stops it with
+    // KILL QUERY
+    running_queries: Mutex<HashMap<String, u32>>,
+    sessions: QuerySessions,
     // WHY kept: the connections of the pool reach the server through it while the driver lives
     _tunnel: Option<Tunnel>,
 }
@@ -112,7 +118,8 @@ impl MySqlDriver {
         tunnel: Option<Tunnel>,
     ) -> DbResult<Self> {
         let local_port = tunnel.as_ref().map(Tunnel::local_port);
-        let pool = Pool::new(Opts::from(make_options(settings, password, local_port)));
+        let opts = Opts::from(make_options(settings, password, local_port));
+        let pool = Pool::new(opts.clone());
         let mut conn = get_conn(&pool).await?;
         let version: Option<String> = conn
             .query_first("SELECT VERSION()")
@@ -121,8 +128,10 @@ impl MySqlDriver {
         drop(conn);
         Ok(Self {
             pool,
+            opts,
             version: version.unwrap_or_default(),
-            running_query: Mutex::new(None),
+            running_queries: Mutex::new(HashMap::new()),
+            sessions: QuerySessions::default(),
             _tunnel: tunnel,
         })
     }
@@ -156,11 +165,81 @@ impl MySqlDriver {
         statement_of(database, table, change, &context)
     }
 
-    fn set_running_query(&self, connection_id: Option<u32>) {
-        if let Ok(mut running) = self.running_query.lock() {
-            *running = connection_id;
-        }
+    fn set_running_query(&self, session: &str, connection_id: Option<u32>) {
+        let Ok(mut running) = self.running_queries.lock() else {
+            return;
+        };
+        match connection_id {
+            Some(id) => running.insert(session.to_string(), id),
+            None => running.remove(session),
+        };
     }
+
+    fn running_query(&self, session: &str) -> Option<u32> {
+        let running = self.running_queries.lock().ok()?;
+        running.get(session).copied()
+    }
+
+    /// The statements of sql on conn, as run_query and run_in_session run them; an error of the server is in the run
+    async fn run_on(
+        &self,
+        conn: &mut Conn,
+        session: &str,
+        database: &str,
+        sql: &str,
+        allow_every_row: bool,
+    ) -> QueryRun {
+        let mut run = empty_run();
+        if let Err(error) = prepare_run(conn, database, allow_every_row).await {
+            run.error = Some(error);
+            return run;
+        }
+        let started = Instant::now();
+        self.set_running_query(session, Some(conn.id()));
+        let (results, error) = read_results(conn, sql).await;
+        self.set_running_query(session, None);
+        run.millis = started.elapsed().as_millis() as u64;
+        run.warnings = match (&error, results.last()) {
+            (None, Some(last)) if last.warnings > 0 => read_warnings(conn).await,
+            _ => Vec::new(),
+        };
+        let stopped_at_every_row = is_server_error(&error, SAFE_UPDATE_ERROR);
+        run.every_row = stopped_at_every_row && results.is_empty() && is_one_statement(sql);
+        run.error = match error {
+            Some(_) if run.every_row => Some(EVERY_ROW_TEXT.to_string()),
+            Some(_) if stopped_at_every_row => Some(format!("{EVERY_ROW_TEXT}{NOT_ALONE_TEXT}")),
+            other => other.map(describe),
+        };
+        run.results = results;
+        run
+    }
+}
+
+fn empty_run() -> QueryRun {
+    QueryRun {
+        results: Vec::new(),
+        error: None,
+        millis: 0,
+        every_row: false,
+        warnings: Vec::new(),
+        notice: None,
+        in_transaction: false,
+    }
+}
+
+/// The database of a run, and the safe updates of the server for it
+async fn prepare_run(conn: &mut Conn, database: &str, allow_every_row: bool) -> DbResult<()> {
+    if !database.is_empty() {
+        conn.query_drop(format!("USE {}", quote(database)))
+            .await
+            .map_err(describe)?;
+    }
+    // WHY safe updates: a DELETE without its WHERE, or a part of a statement run by mistake, would change a whole
+    // table at once; the server knows which statements may do it, and the person is asked first
+    let safe_updates = if allow_every_row { 0 } else { 1 };
+    conn.query_drop(format!("SET SESSION sql_safe_updates = {safe_updates}"))
+        .await
+        .map_err(describe)
 }
 
 /// tunnel_port: the port of 127.0.0.1 of an SSH tunnel (None: straight to the host and port of the settings)
@@ -373,9 +452,8 @@ async fn read_warnings(conn: &mut Conn) -> Vec<String> {
         .collect()
 }
 
-/// A transaction the run left open is taken back here, and said, so a change is never thought saved when it is not
-/// (the connection goes back to the pool, which would take it back without a word)
-async fn take_back_open_transaction(conn: &mut Conn) -> Option<String> {
+/// Whether a transaction is open on conn (None: the connection does not answer)
+async fn is_transaction_open(conn: &mut Conn) -> Option<bool> {
     // WHY DO 0: a statement that only answers OK, whose flags say whether a transaction is open
     conn.query_drop("DO 0").await.ok()?;
     let is_open = conn
@@ -385,7 +463,13 @@ async fn take_back_open_transaction(conn: &mut Conn) -> Option<String> {
                 .contains(StatusFlags::SERVER_STATUS_IN_TRANS)
         })
         .unwrap_or(false);
-    if !is_open {
+    Some(is_open)
+}
+
+/// A transaction the run left open is taken back here, and said, so a change is never thought saved when it is not
+/// (the connection goes back to the pool, which would take it back without a word)
+async fn take_back_open_transaction(conn: &mut Conn) -> Option<String> {
+    if !is_transaction_open(conn).await? {
         return None;
     }
     let _ = conn.query_drop("ROLLBACK").await;
@@ -1216,42 +1300,54 @@ impl Driver for MySqlDriver {
         allow_every_row: bool,
     ) -> DbResult<QueryRun> {
         let mut conn = get_conn(&self.pool).await?;
-        if !database.is_empty() {
-            conn.query_drop(format!("USE {}", quote(database)))
-                .await
-                .map_err(describe)?;
+        let mut run = self
+            .run_on(&mut conn, "", database, sql, allow_every_row)
+            .await;
+        run.notice = take_back_open_transaction(&mut conn).await;
+        Ok(run)
+    }
+
+    async fn run_in_session(
+        &self,
+        session: &str,
+        database: &str,
+        sql: &str,
+        allow_every_row: bool,
+    ) -> DbResult<QueryRun> {
+        let slot = self.sessions.slot(session);
+        let mut held = slot.lock().await;
+        if let Err(lost) = make_ready(&mut held, &self.opts, CONNECT_TIMEOUT).await {
+            let mut run = empty_run();
+            run.error = Some(lost);
+            return Ok(run);
         }
-        // WHY safe updates: a DELETE without its WHERE, or a part of a statement run by mistake, would change a whole
-        // table at once; the server knows which statements may do it, and the person is asked first
-        let safe_updates = if allow_every_row { 0 } else { 1 };
-        conn.query_drop(format!("SET SESSION sql_safe_updates = {safe_updates}"))
-            .await
-            .map_err(describe)?;
-        let started = Instant::now();
-        self.set_running_query(Some(conn.id()));
-        let (results, error) = read_results(&mut conn, sql).await;
-        self.set_running_query(None);
-        let millis = started.elapsed().as_millis() as u64;
-        let warnings = match (&error, results.last()) {
-            (None, Some(last)) if last.warnings > 0 => read_warnings(&mut conn).await,
-            _ => Vec::new(),
+        let Some(open) = held.as_mut() else {
+            return Err("The session of this tab could not be opened.".to_string());
         };
-        let notice = take_back_open_transaction(&mut conn).await;
-        let stopped_at_every_row = is_server_error(&error, SAFE_UPDATE_ERROR);
-        let every_row = stopped_at_every_row && results.is_empty() && is_one_statement(sql);
-        let error = match error {
-            Some(_) if every_row => Some(EVERY_ROW_TEXT.to_string()),
-            Some(_) if stopped_at_every_row => Some(format!("{EVERY_ROW_TEXT}{NOT_ALONE_TEXT}")),
-            other => other.map(describe),
+        let mut run = self
+            .run_on(&mut open.conn, session, database, sql, allow_every_row)
+            .await;
+        match is_transaction_open(&mut open.conn).await {
+            Some(is_open) => {
+                open.in_transaction = is_open;
+                run.in_transaction = is_open;
+            }
+            None => {
+                // WHY the session is dropped: the next run opens a new one, and says nothing was kept
+                *held = None;
+                run.notice = Some(LOST_IN_RUN_TEXT.to_string());
+            }
+        }
+        Ok(run)
+    }
+
+    async fn close_session(&self, session: &str) {
+        let Some(slot) = self.sessions.take(session) else {
+            return;
         };
-        Ok(QueryRun {
-            results,
-            error,
-            millis,
-            every_row,
-            warnings,
-            notice,
-        })
+        // WHY stopped first: its run holds the session until it ends
+        let _ = self.cancel_query(session).await;
+        end_session(slot).await;
     }
 
     async fn export_table(
@@ -1315,9 +1411,8 @@ impl Driver for MySqlDriver {
         exported
     }
 
-    async fn cancel_query(&self) -> DbResult<bool> {
-        let running = self.running_query.lock().ok().and_then(|running| *running);
-        let Some(connection_id) = running else {
+    async fn cancel_query(&self, session: &str) -> DbResult<bool> {
+        let Some(connection_id) = self.running_query(session) else {
             return Ok(false);
         };
         let mut conn = get_conn(&self.pool).await?;
@@ -1328,6 +1423,16 @@ impl Driver for MySqlDriver {
     }
 
     async fn close(&self) {
+        let running: Vec<String> = match self.running_queries.lock() {
+            Ok(running) => running.keys().cloned().collect(),
+            Err(_) => Vec::new(),
+        };
+        for session in running {
+            let _ = self.cancel_query(&session).await;
+        }
+        for slot in self.sessions.take_all() {
+            end_session(slot).await;
+        }
         let _ = self.pool.clone().disconnect().await;
     }
 }

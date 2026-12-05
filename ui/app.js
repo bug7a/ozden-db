@@ -166,6 +166,7 @@ const start = function () {
 
     // WHY the capture phase: ⌘↵ must not reach CodeEditor first (it would write a new line)
     window.addEventListener("keydown", onShortcutKey, true);
+    Backend.onWindowClose(onWindowClose);
     paintConnectionState();
     loadConnections();
 
@@ -634,7 +635,7 @@ const askToCloseTab = function (key) {
         removeTabView(tab);
         return true;
     }
-    confirmDiscard(tab.view.getChangeCount()).then(function (isDiscarded) {
+    tab.view.confirmClose().then(function (isDiscarded) {
         if (!isDiscarded) return;
         removeTabView(tab);
         App.tabBar.removeTab(key);
@@ -782,6 +783,25 @@ const getChangedTabs = function () {
     return App.tabs.filter(function (tab) { return tab.view.hasChanges(); });
 };
 
+// The question before tabs with something not saved are let go: their changed cells are discarded, their open
+// transactions taken back
+const confirmLeave = function (tabs) {
+    const transactionCount = tabs.filter(function (tab) { return tab.kind == "query"; }).length;
+    const cellCount = countChanges(tabs);
+    if (!transactionCount) return confirmDiscard(cellCount);
+    const transactions = (transactionCount == 1) ? "the open transaction" : transactionCount + " open transactions";
+    const cells = (cellCount == 1) ? "1 changed cell" : cellCount + " changed cells";
+    let message = "The changes of an open transaction are not saved until COMMIT in its SQL tab.";
+    if (cellCount) message += " The changed cells are not saved to the database either.";
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: cellCount ? "Discard " + cells + " and roll back " + transactions + "?" : "Roll back " + transactions + "?",
+        messageText: message,
+        confirmText: cellCount ? "Discard and roll back" : "Roll back",
+        danger: 1,
+    });
+};
+
 const confirmDiscard = function (count) {
     const what = (count == 1) ? "1 changed cell" : count + " changed cells";
     return Dialog.confirm({
@@ -876,7 +896,7 @@ const onConnectionChosen = async function (id) {
 const openConnection = async function (connection) {
 
     const changedTabs = getChangedTabs();
-    if (changedTabs.length && !(await confirmDiscard(countChanges(changedTabs)))) return false;
+    if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
 
     const secrets = await getSecrets(connection);
     if (!secrets) return false;
@@ -979,8 +999,18 @@ const editChosenConnection = function () {
 // After the dialog saved a connection: the list again; a changed open connection opens again with its new settings
 const onConnectionSaved = async function (connection) {
     const wasOpen = Boolean(App.open && App.open.connection.id == connection.id);
-    if (wasOpen) await closeConnection();
+    // WHY asked: the connection closes; a no keeps it open with its old settings until it opens again
+    const changedTabs = wasOpen ? getChangedTabs() : [];
+    const isLeft = !changedTabs.length || await confirmLeave(changedTabs);
+    if (wasOpen && isLeft) await closeConnection();
     await loadConnections(connection.id);
+};
+
+// WHY asked: closing the window loses the changed cells and takes back the open transactions without a word
+const onWindowClose = async function () {
+    const changedTabs = getChangedTabs();
+    if (!changedTabs.length) return true;
+    return confirmLeave(changedTabs);
 };
 
 const onConnectionDeleted = async function (id) {
