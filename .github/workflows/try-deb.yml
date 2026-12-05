@@ -56,6 +56,9 @@ jobs:
           echo "APP=$app" >> "$GITHUB_ENV"
 
       - name: It opens its window and keeps running
+        # WHY: on a virtual screen WebKitGTK can not show the buffers of a GPU (the picture would be black)
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
         run: |
           Xvfb :99 -screen 0 1280x800x24 &
           sleep 2
