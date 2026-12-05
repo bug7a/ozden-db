@@ -66,14 +66,18 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın onayı: 2026-12-05.
 
 0. **Veri güvenliği** (bitti, 2026-12-05): yukarıdaki karar; README'de "Your data".
-1. **İlk indirilebilir sürüm**: `build.yml`'ı bir kez çalıştırıp taslak Release (macOS `.dmg`, Windows `-setup.exe` /
-   `.msi`, Linux `.deb` / `.rpm` / `.AppImage`); `.deb`'i Linux sanal makinesinde kurup denemek. Yayınlamak Buğra'nın
-   onayıyla. `build.yml` hiç çalışmadı: ilk koşuda düzeltilecekler çıkabilir.
+1. **İlk indirilebilir sürüm** (taslak hazır, 2026-12-05): `build.yml` ilk koşusunda dört sistemde geçti; `v0.2.1`
+   etiketi taslak Release'i yaptı (9 dosya: macOS `.dmg` Intel ve Apple Silicon, Windows `-setup.exe` 2.9 MB / `.msi`,
+   Linux `.deb` / `.rpm` 4.3 MB, `.AppImage` 79 MB: WebKitGTK içinde). Kalan: `.deb`'i Linux sanal makinesinde kurup
+   denemek; yayınlamak Buğra'nın onayıyla.
 2. **SQL tamamlama**: yazarken ve Ctrl+Space ile tablo, sütun ve anahtar kelime önerileri. CodeEditor'da öneri
    listesi yok: önce js-components'ta CodeEditor'a eklenir (bileşen işi, davranış testiyle), Ozden DB adları verir.
-3. **Şema düzenleme**: Structure görünümünden yeni tablo, sütun ekle / değiştir / sil, indeks ekle / sil, tabloyu
-   yeniden adlandır / sil. Değişiklik önce `ALTER` ifadesi olarak gösterilir, onayla çalışır (MySQL'de yapı
-   değişikliği transaction ile geri alınamaz).
+3. **Şema düzenleme** (bitti, 2026-12-05): Structure'da "Change" menüsü (sütun ekle, indeks ekle / sil, tabloyu
+   yeniden adlandır / sil), bir sütuna çift tık veya sağ tık (değiştir, sonrasına ekle, sil), ağaçta sağ tık (yeni
+   tablo). İfadeyi Rust yazar (`core/src/mysql_schema.rs`: tür kelime kelime okunur, kişinin yazdığı olduğu gibi
+   girmez), diyalog onu gösterir, düğmeyle çalışır. Katı `sql_mode`'da: değeri kesecek bir tür değişikliği hata verir,
+   veri kalır. Tam yazılamayan sütun (generated, başka ifade varsayılanı, spatial) kilitli: SQL sekmesinde değişir.
+   Kanıt: örnek tabloların her sütunu yeniden yazılınca tablo hiç değişmiyor (`core/tests/schema.rs`).
 4. **CSV içe alma**: dosya, ilk satır başlık mı, sütun eşleme, ilk 10 satırın önizlemesi; tek transaction'da toplu
    `INSERT` (hatalı satırın numarası söylenir, hiçbiri yazılmaz). `LOAD DATA LOCAL` değil: MySQL 8'de kapalı gelir.
 5. **Yabancı anahtarlar**: Structure'da ilişkiler; bir hücreden bağlı satıra gitmek (yeni sekmede, koşuluyla).

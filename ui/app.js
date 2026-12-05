@@ -133,6 +133,7 @@ const App = {
     expanded: new Set(), // the databases that are open in the tree
     tabs: [], // { key, kind: "table" | "query", title, view }
     activeTab: null,
+    treeMenuNode: null, // the row of the tree of the right click
     queryCount: 0,
     tabCount: 0,
 };
@@ -360,6 +361,8 @@ const createSide = function () {
         });
         // WHY a basis of 0: the tree takes the room under the filter, not the height of the side
         App.tree.css = { flexBasis: "0px", minHeight: "0px" };
+        App.tree.listenTo(App.tree.elem, "contextmenu", onTreeRightClick);
+        App.treeMenu = ContextMenu({ styleName: STYLE_NAME, items: [], onClick: function (self, item) { onTreeMenuClick(item.key); } });
 
     endGroup();
 
@@ -453,6 +456,27 @@ const onTreeSelect = function (node) {
         return;
     }
     openTableTab(node.data.database, node.data.table);
+};
+
+// The menu of a database (a new table) or of a table (also its new name, or to drop it)
+const onTreeRightClick = function (self, event) {
+    const node = App.tree.getNodeOfEvent(event);
+    if (!node || !App.open) return;
+    event.preventDefault();
+    App.treeMenuNode = node;
+    const isTable = (node.data.kind == "table");
+    const items = [{ key: "newTable", text: "New table…" }];
+    if (isTable) items.push("-", { key: "rename", text: "Rename the table…" }, { key: "drop", text: "Drop the table…" });
+    App.treeMenu.setItems(items);
+    App.treeMenu.openAt(event.clientX, event.clientY);
+};
+
+const onTreeMenuClick = function (key) {
+    const data = App.treeMenuNode ? App.treeMenuNode.data : null;
+    if (!data || !App.open) return;
+    if (key == "newTable") SchemaDialog.createTable(data.database);
+    if (key == "rename") SchemaDialog.renameTable(data.database, data.table);
+    if (key == "drop") SchemaDialog.dropTable(data.database, data.table);
 };
 
 // The database of a new query: the one chosen in the tree, else the one of the connection
@@ -549,10 +573,14 @@ const addTab = function (kind, title, createView) {
     return tab;
 };
 
-const openTableTab = function (database, table) {
-    const old = App.tabs.find(function (tab) {
+const findTableTab = function (database, table) {
+    return App.tabs.find(function (tab) {
         return tab.kind == "table" && tab.view.database == database && tab.view.table == table;
-    });
+    }) || null;
+};
+
+const openTableTab = function (database, table) {
+    const old = findTableTab(database, table);
     if (old) {
         App.tabBar.setValue(old.key, 1);
         showTab(old.key);
@@ -589,6 +617,43 @@ const askToCloseTab = function (key) {
         App.tabBar.removeTab(key);
     });
     return false;
+};
+
+// A tab closes without a question (its changes were let go before)
+const closeTab = function (tab) {
+    removeTabView(tab);
+    App.tabBar.removeTab(tab.key);
+};
+
+// *** AFTER A CHANGE OF THE STRUCTURE (schema-dialog.js): the tree, the tab of the table and what it shows
+
+const SCHEMA_DONE_MS = 5000;
+const SCHEMA_DONE_TEXTS = {
+    addColumn: "The column is added to",
+    changeColumn: "The column is changed in",
+    dropColumn: "The column is dropped from",
+    addIndex: "The index is added to",
+    dropIndex: "The index is dropped from",
+    renameTable: "Renamed",
+    dropTable: "Dropped",
+    createTable: "Made",
+};
+
+const onSchemaChanged = function (database, table, change) {
+    const tab = findTableTab(database, table);
+    const action = change.action;
+    if (action == "createTable" || action == "renameTable" || action == "dropTable") loadTables(database);
+    setStatus(SCHEMA_DONE_TEXTS[action] + " " + table, "success", SCHEMA_DONE_MS);
+    if (action == "dropTable" || action == "renameTable") {
+        if (tab) closeTab(tab);
+        if (action == "renameTable") openTableTab(database, change.newName);
+        return;
+    }
+    if (action == "createTable") {
+        openTableTab(database, table).view.showStructure();
+        return;
+    }
+    if (tab) tab.view.reloadAfterSchemaChange();
 };
 
 const removeTabView = function (tab) {

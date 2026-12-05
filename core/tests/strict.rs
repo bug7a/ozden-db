@@ -1,10 +1,12 @@
 // Bismillah
 //
 // strict.rs - Ozden DB v0.3
-// A SAVE ON A SERVER WITHOUT A STRICT MODE (sql_mode = '', common on shared hosting), on the test server of the project.
-// Such a server writes 0 for "abc" in a number, or cuts a long text, with only a warning: a Save must refuse the value.
-// A test file of its own: it changes the GLOBAL sql_mode of the test server for its time, and cargo runs the test
-// files one after the other, so no other test meets it. It puts the default back when it ends, also when it fails.
+// THE WRITES ON A SERVER SET OTHERWISE, on the test server of the project. Without a strict mode (sql_mode = '', common
+// on shared hosting) a server writes 0 for "abc" in a number, or cuts a long text, with only a warning: a Save and a
+// change of a type must refuse the value. With NO_BACKSLASH_ESCAPES a backslash in a text is a backslash: a column
+// written again must keep it as it is. A test file of its own: it changes the GLOBAL sql_mode of the test server for
+// its time, and cargo runs the test files one after the other, so no other test meets it. It puts the default back
+// when it ends, also when it fails.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -16,19 +18,96 @@
 mod common;
 
 use common::{n_of, open, run_safely, safety_table, SAFETY_DATABASE};
-use ozden_db_core::{CellEdit, CellValue, Driver, RowChange, TableEdits};
+use ozden_db_core::{
+    CellEdit, CellValue, ColumnDefault, ColumnDefinition, Driver, RowChange, SchemaChange,
+    TableEdits,
+};
 
 #[tokio::test]
-async fn a_save_refuses_a_value_the_server_would_change() {
+async fn the_data_is_kept_on_a_server_set_otherwise() {
     let admin = open().await;
     set_global_mode(admin.as_ref(), "''").await;
-    let checked = tokio::spawn(check_the_save()).await;
+    let mut checked = tokio::spawn(async {
+        check_the_save().await;
+        check_a_change_of_type().await;
+    })
+    .await;
+    if checked.is_ok() {
+        set_global_mode(admin.as_ref(), "'NO_BACKSLASH_ESCAPES'").await;
+        checked = tokio::spawn(check_backslashes()).await;
+    }
     // WHY DEFAULT and not the mode read before: a run cut in the middle would leave '' to be read the next time
     set_global_mode(admin.as_ref(), "DEFAULT").await;
     admin.close().await;
     if let Err(failed) = checked {
         std::panic::resume_unwind(failed.into_panic());
     }
+}
+
+/// Without a strict mode the server would turn 300 into 127 in a TINYINT: the change must fail and keep 300
+async fn check_a_change_of_type() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "not_strict_type", "InnoDB").await;
+    run_safely(
+        driver.as_ref(),
+        "UPDATE not_strict_type SET n = 300 WHERE id = 2",
+    )
+    .await;
+    let change = SchemaChange::ChangeColumn {
+        name: "n".to_string(),
+        column: ColumnDefinition {
+            name: "n".to_string(),
+            type_name: "tinyint".to_string(),
+            is_nullable: false,
+            default: ColumnDefault::None,
+            is_auto: false,
+            on_update: String::new(),
+            comment: String::new(),
+            charset: String::new(),
+            collation: String::new(),
+        },
+    };
+    let error = driver
+        .change_schema(SAFETY_DATABASE, "not_strict_type", &change)
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("Error 1264 "), "{error}");
+    assert_eq!(n_of(driver.as_ref(), "not_strict_type", 2).await, "300");
+    run_safely(driver.as_ref(), "DROP TABLE not_strict_type").await;
+    driver.close().await;
+}
+
+/// With NO_BACKSLASH_ESCAPES, a default and a comment with a backslash are written again as they are
+async fn check_backslashes() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "backslashes", "InnoDB").await;
+    let made = run_safely(
+        driver.as_ref(),
+        "ALTER TABLE backslashes ADD code VARCHAR(20) NOT NULL DEFAULT 'a\\b' COMMENT 'it''s c\\d'",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let structure = driver
+        .table_structure(SAFETY_DATABASE, "backslashes")
+        .await
+        .unwrap();
+    let code = structure.columns.last().unwrap();
+    assert_eq!(code.default_value.as_deref(), Some("a\\b"));
+    let change = SchemaChange::ChangeColumn {
+        name: "code".to_string(),
+        column: code.definition.clone().unwrap(),
+    };
+    driver
+        .change_schema(SAFETY_DATABASE, "backslashes", &change)
+        .await
+        .unwrap();
+    let again = driver
+        .table_structure(SAFETY_DATABASE, "backslashes")
+        .await
+        .unwrap();
+    assert_eq!(again.create_sql, structure.create_sql);
+    run_safely(driver.as_ref(), "DROP TABLE backslashes").await;
+    driver.close().await;
 }
 
 async fn check_the_save() {

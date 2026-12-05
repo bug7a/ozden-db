@@ -37,9 +37,13 @@ ui/table-tab.js          the rows of a table: pages, WHERE, sorting, editing a c
                          Rows / Structure, Export
 ui/query-tab.js          the SQL tab: CodeEditor, Run / Stop, the results, Export, the history of a run
 ui/connection-dialog.js  the dialog of a connection (its SSH server too) and the question of its secrets
+ui/schema-dialog.js      the changes of the structure: a column, an index, a new table, a new name, a drop; each
+                         dialog shows the statement Rust wrote (schema_sql) before it runs
 ui/basic/, ui/comp/      the library and the components (minified copies: never edit them)
 core/src/lib.rs          ozden-db-core: the shapes of the data and the Driver trait (no Tauri in it)
 core/src/mysql.rs        the MySQL driver (mysql_async, text protocol: every value is the text the server wrote)
+core/src/mysql_schema.rs the statements of a change of the structure (a type read word by word) and the definition
+                         of a column read back (a column it can not write again exactly is locked)
 core/src/sql.rs          the check of a WHERE condition (one expression, no ";") and of the statement of an export
 core/src/export.rs       the rows into a CSV file or SQL INSERT statements, one row at a time
 core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the login, a port of 127.0.0.1
@@ -48,7 +52,9 @@ src-tauri/src/           main.rs (the commands in generate_handler!), connection
                          their commands, export), settings.rs (connections.json, the passwords, known_hosts),
                          history.rs (history.json), check.rs (the window check)
 src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
-core/tests/mysql.rs      the driver on the test server
+core/tests/mysql.rs      the driver on the test server (common/: what the test files share)
+core/tests/schema.rs     the changes of the structure; a column written again changes nothing
+core/tests/strict.rs     a server set otherwise (no strict sql_mode, NO_BACKSLASH_ESCAPES): the data is kept
 checks/window-check.js   the page played in its real window
 tools/test-mysql.sh      the test server (test-mysql.ps1 on Windows); tools/sample-shop.sql its data
 ```
@@ -97,7 +103,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   asks before a statement of every row) and takes back, and says, a transaction a run leaves open; a table that can
   not take changes back (MyISAM) is asked about. Nothing may loosen these, and a new way of writing (an import, a
   change of the structure) gets the same care and its test in `core/tests/` (`strict.rs` for a server that is not
-  strict).
+  strict). A change of the structure (`mysql_schema.rs`) writes what Rust read, never the text of the person as it
+  is, and a column it can not write again exactly is locked, not guessed.
 - **An answer that comes late is dropped**: a load or a run carries a number (`loadNumber`, `runNumber`) and a handle
   (`isOpenHandle`); an answer of an older one changes nothing.
 - **Unsaved changes are asked about** before anything that would lose them (another page, a sort, a filter, closing a

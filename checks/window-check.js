@@ -137,6 +137,33 @@ WindowCheck.pressDialogButton = function (text) {
     return Boolean(label);
 };
 
+// Writes text into a text field of the dialog on top (index: its place among them), as typing does: its onChange runs
+WindowCheck.typeInDialog = function (index, text) {
+    const dialog = Dialog.getTop();
+    const inputs = dialog ? Array.from(dialog.elem.querySelectorAll("input:not([type=checkbox]):not([type=radio])")) : [];
+    const input = inputs[index];
+    if (!input) return false;
+    input.value = text;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+};
+
+WindowCheck.dialogText = function () {
+    const dialog = Dialog.getTop();
+    return dialog ? dialog.elem.textContent : "";
+};
+
+// Opens a dialog of the structure, writes its fields ([index, text]), waits for the statement that holds sqlPart,
+// presses button, and waits for the dialog to close
+WindowCheck.changeSchema = async function (openDialog, writes, sqlPart, button) {
+    openDialog();
+    await WindowCheck.until(function () { return Dialog.getTop() != null; }, "the dialog of " + button);
+    writes.forEach(function (write) { WindowCheck.typeInDialog(write[0], write[1]); });
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes(sqlPart); }, "the statement " + sqlPart);
+    WindowCheck.pressDialogButton(button);
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the change runs: " + sqlPart);
+};
+
 // The text of the first cell of the first row of a query (the page of the check reads a value with it)
 WindowCheck.firstValue = async function (sql) {
     const run = await Backend.runQuery(App.open.handle, "shop", sql);
@@ -334,6 +361,53 @@ WindowCheck.run = async function () {
     await query.run();
     const warningText = query.lblError.visible ? query.lblError.elem.textContent : "";
     WindowCheck.expect(warningText.startsWith("1 warning:") && warningText.includes("Warning 1292"), "the warnings of a statement are shown: " + warningText.replace(/\s+/g, " "));
+
+    // THE STRUCTURE: a table of the check made, a column added and changed, an index, the table dropped by its name.
+    // Each dialog shows the statement Rust wrote before it runs.
+    const schemaTable = "check_schema";
+    await Backend.runQuery(App.open.handle, "shop", "DROP TABLE IF EXISTS " + schemaTable + ";");
+    await WindowCheck.changeSchema(function () { SchemaDialog.createTable("shop"); }, [[0, schemaTable]], "CREATE TABLE `shop`.`" + schemaTable + "`", "Make");
+    await WindowCheck.until(function () {
+        const tab = findTableTab("shop", schemaTable);
+        return Boolean(tab && tab.view.structure && tab.view.mode == "structure");
+    }, "the structure of the new table");
+    const schemaView = findTableTab("shop", schemaTable).view;
+    await WindowCheck.until(function () { return (App.tablesOf.get("shop") || []).some(function (item) { return item.name == schemaTable; }); }, "the new table in the tree");
+    WindowCheck.expect(schemaView.structure.columns.length == 1 && schemaView.structure.columns[0].name == "id" && schemaView.btnChange.visible == 1, "New table: made with its id, its tab shows its structure");
+
+    await WindowCheck.changeSchema(function () { TableTab.onSchemaMenuClick(schemaView, "addColumn"); }, [[0, "title"], [1, "varchar(40)"]], "ADD COLUMN `title` varchar(40) NULL DEFAULT NULL", "Add");
+    await WindowCheck.until(function () { return schemaView.structure.columns.length == 2 && !schemaView.isLoading(); }, "the new column");
+    WindowCheck.expect(schemaView.structure.columns[1].name == "title", "Add a column: " + schemaView.structure.columns.map(function (column) { return column.name; }).join(", "));
+
+    await WindowCheck.changeSchema(function () { SchemaDialog.openColumn(schemaView.structure, schemaView.structure.columns[1]); }, [[1, "varchar(80)"]], "CHANGE COLUMN `title` `title` varchar(80)", "Change");
+    await WindowCheck.until(function () { return schemaView.structure.columns[1].typeName == "varchar(80)"; }, "the changed column");
+    WindowCheck.expect(true, "Change a column: title is varchar(80)");
+
+    SchemaDialog.openColumn(schemaView.structure, schemaView.structure.columns[1]);
+    await WindowCheck.until(function () { return Dialog.getTop() != null; }, "the dialog of the column again");
+    WindowCheck.typeInDialog(1, "varchar(80); DROP TABLE customers");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("is not a type this editor writes"); }, "the type is refused");
+    WindowCheck.pressDialogButton("Change");
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    const customersLeft = await WindowCheck.firstValue("SELECT COUNT(*) FROM customers");
+    WindowCheck.expect(Dialog.getTop() != null && customersLeft == String(WindowCheck.CUSTOMER_COUNT), "a type with more in it is refused before it runs: the dialog stays, customers has " + customersLeft + " rows");
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the dialog closes");
+
+    await WindowCheck.changeSchema(function () { TableTab.onSchemaMenuClick(schemaView, "addIndex"); }, [[0, "title"]], "ADD INDEX (`title`)", "Add");
+    await WindowCheck.until(function () { return schemaView.structure.indexes.length == 2; }, "the new index");
+    WindowCheck.expect(schemaView.structureEditor.getValue().includes("KEY `title` (`title`)"), "Add an index: the CREATE statement has it");
+
+    SchemaDialog.dropTable("shop", schemaTable);
+    await WindowCheck.until(function () { return Dialog.getTop() != null; }, "the question before the table is dropped");
+    WindowCheck.pressDialogButton("Drop the table");
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    WindowCheck.expect(Dialog.getTop() != null && findTableTab("shop", schemaTable) != null, "Drop the table: nothing happens before its name is written");
+    WindowCheck.typeInDialog(0, schemaTable);
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("DROP TABLE `shop`.`" + schemaTable + "`"); }, "the statement of the drop");
+    WindowCheck.pressDialogButton("Drop the table");
+    await WindowCheck.until(function () { return findTableTab("shop", schemaTable) == null && !(App.tablesOf.get("shop") || []).some(function (item) { return item.name == schemaTable; }); }, "the table goes");
+    WindowCheck.expect(true, "Drop the table: its tab closes, the tree has it no more");
 
     // AN SSH TUNNEL: the SSH server of the check (check.rs) reaches the test MySQL; the host of the database is then
     // 127.0.0.1 as the SSH server sees it

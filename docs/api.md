@@ -48,7 +48,26 @@ RowChange       { key: [the values of info.key, as the page got them], values: [
 TableEdits      { updates: [RowChange], inserts: [[{ column, value }]], deletes: [[the values of info.key]] }
                   a new row names only the columns it was given (the others take their defaults)
 TableStructure  { database, table, kind, columns: [{ name, typeName, isNullable, isKey, defaultValue, extra,
-                  comment }], createSql }                      createSql: SHOW CREATE TABLE (its indexes are in it)
+                  comment, definition, lockedReason }], indexes: [Index], createSql, engine }
+                  createSql: SHOW CREATE TABLE; definition: the ColumnDefinition the dialog of a column edits, or
+                  null when the column is locked (a view, a generated column, a default of another expression, a
+                  spatial type...): lockedReason says why, and it is changed in the SQL tab
+Index           { name, columns, isUnique, indexType }      name "PRIMARY": the primary key; a column "name(10)":
+                  the first 10 characters; indexType: "BTREE", "FULLTEXT"...
+ColumnDefinition { name, typeName, isNullable, default: Default, isAuto, onUpdate, comment, charset, collation }
+                  typeName: "varchar(80)", "decimal(12,2) unsigned", "enum('a','b')"; onUpdate: "" or
+                  "CURRENT_TIMESTAMP(n)"; charset, collation: "" = the ones of the table (kept as they are)
+Default         { kind: "none" } | { kind: "null" } | { kind: "text", value } | { kind: "expression", value }
+                  expression: only the time of now ("CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP(3)")
+SchemaChange    { action: "addColumn", column: ColumnDefinition, after }   after: null the end, "" first, a name
+                | { action: "changeColumn", name, column: ColumnDefinition }   name: the column as it is now
+                | { action: "dropColumn", name }
+                | { action: "addIndex", name, columns: ["city", "name(10)"], isUnique }   name "": the server's
+                | { action: "dropIndex", name }                  not "PRIMARY"
+                | { action: "renameTable", newName }
+                | { action: "dropTable" }
+                | { action: "createTable" }   table is the new name: one column, id (INT UNSIGNED AUTO_INCREMENT,
+                                              its primary key)
 HistoryItem     { connectionId, database, sql, ranAt }       ranAt: milliseconds since 1970
 QueryResult     { hasRows, columns: [Column], rows: [[Cell]], rowCount, affectedRows, lastInsertId, warnings }
                   rows: the first 1000; rowCount: all the rows the server sent; warnings: their count
@@ -97,6 +116,8 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `table_page` | `handle`, `request: PageRequest` | `TablePage` |
 | `table_structure` | `handle`, `database`, `table` | `TableStructure` |
 | `save_changes` | `handle`, `database`, `table`, `edits: TableEdits` | the count of the changed, new and deleted rows |
+| `schema_sql` | `handle`, `database`, `table`, `change: SchemaChange` | the statement the change would run (a text) |
+| `change_schema` | `handle`, `database`, `table`, `change: SchemaChange` | `null` |
 | `run_query` | `handle`, `database`, `sql`, `allowEveryRow` (default false) | `QueryRun` |
 | `cancel_query` | `handle` | `true`: the running query was asked to stop; `false`: none was running yet |
 | `export_table` | `handle`, `request: PageRequest`, `format`, `path` | the count of the rows written |
@@ -116,6 +137,14 @@ closed or unknown gives the error "The connection is closed: open it again."
   would write 0 for `"abc"` in a number or cut a long text with only a warning; a Save refuses such a value.
   On a table that can not take changes back (`isTransactional` false: MyISAM, MEMORY...) each change is written at
   once: the page asks before a Save of more than one, and the error of a failed one tells how many stay written.
+- `schema_sql` and `change_schema` write the statement of a change of the structure in Rust
+  (`core/src/mysql_schema.rs`): a name is quoted, a type is read word by word against the types the editor knows and
+  written again, a text (a default, a comment) is quoted for the `sql_mode` of the session (`NO_BACKSLASH_ESCAPES`
+  or not); nothing the person writes goes into the statement as it is. The page shows `schema_sql` before the person
+  presses the button. A column changed with `changeColumn` is written whole, so its definition must be the one the
+  structure gave (with its collation): `core/tests/schema.rs` writes every column of the sample tables again and
+  proves the table does not change. `change_schema` runs in a **strict** `sql_mode`: a change of a type that would
+  cut a value or turn it into another one fails, and the data stays as it was (`core/tests/strict.rs`).
 - `run_query` runs the statements of `sql` one after the other in `database` (`""`: the default of the connection).
   An error of a statement does not reject the promise: it is `error` of the answer, after the results before it (an
   `INSERT` before a failed `SELECT` was done). Only an error before the first statement rejects it (a lost

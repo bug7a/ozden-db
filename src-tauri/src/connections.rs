@@ -14,8 +14,8 @@
 
 use crate::settings;
 use ozden_db_core::{
-    ConnectionSettings, DbResult, Driver, ExportFormat, PageRequest, QueryRun, Secrets, SshTrust,
-    TableEdits, TablePage, TableStructure, TreeNode,
+    ConnectionSettings, DbResult, Driver, ExportFormat, PageRequest, QueryRun, SchemaChange,
+    Secrets, SshTrust, TableEdits, TablePage, TableStructure, TreeNode,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -189,6 +189,33 @@ pub async fn save_changes(
 ) -> Result<u64, String> {
     open.get(handle)?
         .save_changes(&database, &table, &edits)
+        .await
+}
+
+/// The statement a change of the structure would run: the page shows it before the person says yes
+#[tauri::command]
+pub async fn schema_sql(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    database: String,
+    table: String,
+    change: SchemaChange,
+) -> Result<String, String> {
+    open.get(handle)?
+        .schema_sql(&database, &table, &change)
+        .await
+}
+
+#[tauri::command]
+pub async fn change_schema(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    database: String,
+    table: String,
+    change: SchemaChange,
+) -> Result<(), String> {
+    open.get(handle)?
+        .change_schema(&database, &table, &change)
         .await
 }
 

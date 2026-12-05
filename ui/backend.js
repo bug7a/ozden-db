@@ -93,6 +93,16 @@ Backend.saveChanges = function (handle, database, table, edits) {
     return Backend.call("save_changes", { handle: handle, database: database, table: table, edits: edits });
 };
 
+// change: a change of the structure of table ({ action: "addColumn", column, after } and the others of docs/api.md;
+// createTable: table is the name of the new one). schemaSql answers the statement it would run (shown before it runs)
+Backend.schemaSql = function (handle, database, table, change) {
+    return Backend.call("schema_sql", { handle: handle, database: database, table: table, change: change });
+};
+
+Backend.changeSchema = function (handle, database, table, change) {
+    return Backend.call("change_schema", { handle: handle, database: database, table: table, change: change });
+};
+
 // The answer: { results: [{ hasRows, columns, rows, rowCount, affectedRows, lastInsertId }], error, millis }
 // allowEveryRow: the person said yes to an UPDATE or a DELETE that may change every row (the answer had everyRow)
 Backend.runQuery = function (handle, database, sql, allowEveryRow = false) {

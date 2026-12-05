@@ -62,6 +62,125 @@ Sample.answer = function (command, args) {
     return handler(args);
 };
 
+// *** THE STRUCTURE: what the driver answers, in small (the real statements are written by core/src/mysql_schema.rs)
+
+Sample.quote = function (name) {
+    return "`" + String(name).split("`").join("``") + "`";
+};
+
+Sample.definitionOf = function (column) {
+    let defaultValue = { kind: column.isNullable ? "null" : "none" };
+    if (column.defaultValue !== null) defaultValue = { kind: "text", value: column.defaultValue };
+    return { name: column.name, typeName: column.typeName, isNullable: column.isNullable, default: defaultValue, isAuto: column.isAuto, onUpdate: "", comment: column.comment || "", charset: "", collation: "" };
+};
+
+Sample.indexesOf = function (table) {
+    const primary = table.key.length ? [{ name: "PRIMARY", columns: table.key.slice(), isUnique: true, indexType: "BTREE" }] : [];
+    return primary.concat(table.indexes || []);
+};
+
+Sample.columnSql = function (column) {
+    let sql = Sample.quote(column.name) + " " + column.typeName.trim().toLowerCase() + (column.isNullable ? " NULL" : " NOT NULL");
+    if (column.default.kind == "null") sql += " DEFAULT NULL";
+    if (column.default.kind == "text") sql += " DEFAULT '" + column.default.value.split("'").join("''") + "'";
+    if (column.default.kind == "expression") sql += " DEFAULT " + column.default.value;
+    if (column.isAuto) sql += " AUTO_INCREMENT";
+    if (column.onUpdate) sql += " ON UPDATE " + column.onUpdate;
+    if (column.comment) sql += " COMMENT '" + column.comment.split("'").join("''") + "'";
+    return sql;
+};
+
+// { sql } or { error }
+Sample.statementOf = function (database, table, change) {
+    const target = Sample.quote(database) + "." + Sample.quote(table);
+    const action = change.action;
+    if (!table) return { error: "A table needs a name." };
+    if (action == "addColumn" || action == "changeColumn") {
+        if (!change.column.name) return { error: "A column needs a name." };
+        if (!/^[a-z]+(\([0-9, ]+\))?( unsigned)?$/i.test(change.column.typeName.trim())) return { error: "\"" + change.column.typeName + "\" is not a type this editor writes: write it in the SQL tab." };
+    }
+    if (action == "addColumn") {
+        let position = "";
+        if (change.after === "") position = " FIRST";
+        if (change.after) position = " AFTER " + Sample.quote(change.after);
+        return { sql: "ALTER TABLE " + target + " ADD COLUMN " + Sample.columnSql(change.column) + position };
+    }
+    if (action == "changeColumn") return { sql: "ALTER TABLE " + target + " CHANGE COLUMN " + Sample.quote(change.name) + " " + Sample.columnSql(change.column) };
+    if (action == "dropColumn") return { sql: "ALTER TABLE " + target + " DROP COLUMN " + Sample.quote(change.name) };
+    if (action == "addIndex") {
+        const named = change.name ? " " + Sample.quote(change.name) : "";
+        return { sql: "ALTER TABLE " + target + " ADD " + (change.isUnique ? "UNIQUE INDEX" : "INDEX") + named + " (" + change.columns.map(Sample.quote).join(", ") + ")" };
+    }
+    if (action == "dropIndex") return { sql: "ALTER TABLE " + target + " DROP INDEX " + Sample.quote(change.name) };
+    if (action == "renameTable") return { sql: "RENAME TABLE " + target + " TO " + Sample.quote(database) + "." + Sample.quote(change.newName) };
+    if (action == "dropTable") return { sql: "DROP TABLE " + target };
+    if (action == "createTable") return { sql: "CREATE TABLE " + target + " (`id` INT UNSIGNED NOT NULL AUTO_INCREMENT, PRIMARY KEY (`id`))" };
+    return { error: "The sample has no change " + action + "." };
+};
+
+Sample.kindOfType = function (typeName) {
+    const base = typeName.trim().toLowerCase().split(/[ (]/)[0];
+    if (["tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "float", "double", "year"].includes(base)) return "number";
+    if (["date", "datetime", "timestamp", "time"].includes(base)) return "date";
+    if (base == "json") return "json";
+    if (base.includes("blob") || base.includes("binary")) return "binary";
+    return "text";
+};
+
+Sample.makeColumn = function (definition) {
+    const column = Sample.column(definition.name, Sample.kindOfType(definition.typeName), definition.typeName.trim().toLowerCase(), definition.isNullable, (definition.default.kind == "text") ? definition.default.value : null, definition.isAuto);
+    column.comment = definition.comment;
+    return column;
+};
+
+// The change on the sample tables; returns an error text ("" when it is done)
+Sample.changeSchema = function (name, change) {
+    const table = Sample.tables[name];
+    const action = change.action;
+    if (action == "createTable") {
+        if (table) return "Error 1050 (42S01): Table '" + name + "' already exists";
+        Sample.tables[name] = { kind: "table", key: ["id"], columns: [Sample.column("id", "number", "int unsigned", 0, null, 1)], rows: [] };
+        return "";
+    }
+    if (!table) return "Error 1146 (42S02): Table '" + name + "' doesn't exist";
+    const indexOf = function (columnName) { return table.columns.findIndex(function (column) { return column.name == columnName; }); };
+    if (action == "addColumn") {
+        let at = table.columns.length;
+        if (change.after === "") at = 0;
+        if (change.after) at = indexOf(change.after) + 1;
+        const column = Sample.makeColumn(change.column);
+        table.columns.splice(at, 0, column);
+        table.rows.forEach(function (row) { row.splice(at, 0, column.defaultValue); });
+    }
+    if (action == "changeColumn") {
+        const at = indexOf(change.name);
+        if (at == -1) return "Error 1054 (42S22): Unknown column '" + change.name + "' in 'sample'";
+        const column = Sample.makeColumn(change.column);
+        column.isKey = table.columns[at].isKey;
+        table.columns[at] = column;
+        table.key = table.key.map(function (keyName) { return (keyName == change.name) ? column.name : keyName; });
+    }
+    if (action == "dropColumn") {
+        const at = indexOf(change.name);
+        if (at == -1) return "Error 1091 (42000): Can't DROP '" + change.name + "'; check that column/key exists";
+        table.columns.splice(at, 1);
+        table.rows.forEach(function (row) { row.splice(at, 1); });
+        table.key = table.key.filter(function (keyName) { return keyName != change.name; });
+    }
+    if (action == "addIndex") {
+        table.indexes = (table.indexes || []).concat([{ name: change.name || change.columns[0], columns: change.columns.slice(), isUnique: change.isUnique, indexType: "BTREE" }]);
+    }
+    if (action == "dropIndex") {
+        table.indexes = (table.indexes || []).filter(function (index) { return index.name != change.name; });
+    }
+    if (action == "renameTable") {
+        Sample.tables[change.newName] = table;
+        delete Sample.tables[name];
+    }
+    if (action == "dropTable") delete Sample.tables[name];
+    return "";
+};
+
 // *** THE TABLES: a column is [name, kind, typeName, isNullable, defaultValue, isAuto]
 
 Sample.column = function (name, kind, typeName, isNullable = 0, defaultValue = null, isAuto = 0) {
@@ -102,6 +221,7 @@ Sample.makeTables = function () {
                 Sample.column("balance", "number", "decimal(12,2)", 0, "0.00"), Sample.column("external_id", "number", "bigint unsigned", 1),
                 Sample.column("preferences", "json", "json", 1), Sample.column("avatar", "binary", "varbinary(32)", 1),
             ],
+            indexes: [{ name: "city", columns: ["city"], isUnique: false, indexType: "BTREE" }],
             rows: customers,
         },
         order_items: {
@@ -256,20 +376,42 @@ Sample.commands = {
     table_structure: function (args) {
         const table = Sample.findTable(args.database, args.table);
         if (!table) return Sample.fail("Error 1146 (42S02): Table '" + args.database + "." + args.table + "' doesn't exist");
+        const isTable = (table.kind == "table");
         const columns = table.columns.map(function (column) {
             return {
                 name: column.name, typeName: column.typeName, isNullable: column.isNullable, isKey: table.key.includes(column.name),
-                defaultValue: column.defaultValue, extra: column.isAuto ? "auto_increment" : "", comment: "",
+                defaultValue: column.defaultValue, extra: column.isAuto ? "auto_increment" : "", comment: column.comment || "",
+                definition: isTable ? Sample.definitionOf(column) : null,
+                lockedReason: isTable ? "" : "A view is changed in the SQL tab.",
             };
         });
+        const indexes = isTable ? Sample.indexesOf(table) : [];
         const lines = columns.map(function (column) {
             const isAuto = (column.extra == "auto_increment");
             const defaultPart = (column.defaultValue !== null) ? " DEFAULT '" + column.defaultValue + "'" : "";
-            return "  `" + column.name + "` " + column.typeName + (column.isNullable ? " DEFAULT NULL" : " NOT NULL") + defaultPart + (isAuto ? " AUTO_INCREMENT" : "");
+            return "  " + Sample.quote(column.name) + " " + column.typeName + (column.isNullable ? " DEFAULT NULL" : " NOT NULL") + defaultPart + (isAuto ? " AUTO_INCREMENT" : "");
         });
-        if (table.key.length) lines.push("  PRIMARY KEY (" + table.key.map(function (name) { return "`" + name + "`"; }).join(",") + ")");
-        const createSql = "CREATE TABLE `" + args.table + "` (\n" + lines.join(",\n") + "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci";
-        return Sample.later({ database: args.database, table: args.table, kind: table.kind, columns: columns, createSql: createSql });
+        indexes.forEach(function (index) {
+            const names = index.columns.map(Sample.quote).join(",");
+            if (index.name == "PRIMARY") lines.push("  PRIMARY KEY (" + names + ")");
+            else lines.push("  " + (index.isUnique ? "UNIQUE KEY " : "KEY ") + Sample.quote(index.name) + " (" + names + ")");
+        });
+        const createSql = "CREATE TABLE " + Sample.quote(args.table) + " (\n" + lines.join(",\n") + "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci";
+        return Sample.later({ database: args.database, table: args.table, kind: table.kind, columns: columns, indexes: indexes, createSql: createSql, engine: isTable ? "InnoDB" : "" });
+    },
+
+    schema_sql: function (args) {
+        const statement = Sample.statementOf(args.database, args.table, args.change);
+        if (statement.error) return Sample.fail(statement.error);
+        return Sample.later(statement.sql);
+    },
+
+    change_schema: function (args) {
+        const statement = Sample.statementOf(args.database, args.table, args.change);
+        if (statement.error) return Sample.fail(statement.error, 300);
+        const error = Sample.changeSchema(args.table, args.change);
+        if (error) return Sample.fail(error, 300);
+        return Sample.later(null, 300);
     },
 
     // All or nothing, as the server: every row is found and every new row has its values before anything changes

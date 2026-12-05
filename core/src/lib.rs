@@ -15,6 +15,7 @@
 
 mod export;
 mod mysql;
+mod mysql_schema;
 mod sql;
 #[cfg(any(test, feature = "test-ssh-server"))]
 pub mod ssh_test_server;
@@ -153,6 +154,102 @@ pub struct ColumnDetail {
     /// What else the server says of the column (Ex: "auto_increment", "on update CURRENT_TIMESTAMP")
     pub extra: String,
     pub comment: String,
+    /// The column as the dialog of a column edits it (None: it is locked, locked_reason says why)
+    pub definition: Option<ColumnDefinition>,
+    /// Why the column is changed only in the SQL tab ("" when the dialog can change it)
+    pub locked_reason: String,
+}
+
+/// An index of a table
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexInfo {
+    /// "PRIMARY" for the primary key
+    pub name: String,
+    /// Its columns in order ("name(10)": the first 10 characters; "(expression)": an index of an expression)
+    pub columns: Vec<String>,
+    pub is_unique: bool,
+    /// "BTREE", "FULLTEXT", "SPATIAL", "HASH"
+    pub index_type: String,
+}
+
+/// A column as the person writes it: a new one, or the new form of one
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnDefinition {
+    pub name: String,
+    /// The type with its sizes and words (Ex: "varchar(80)", "decimal(12,2) unsigned", "enum('a','b')")
+    pub type_name: String,
+    pub is_nullable: bool,
+    pub default: ColumnDefault,
+    #[serde(default)]
+    pub is_auto: bool,
+    /// "CURRENT_TIMESTAMP" or "CURRENT_TIMESTAMP(n)": the value it takes when its row changes ("": none)
+    #[serde(default)]
+    pub on_update: String,
+    #[serde(default)]
+    pub comment: String,
+    /// The character set and the collation of a text ("": the ones of the table). WHY here: a change of a column
+    /// writes it whole, and one left out would turn back to the collation of the table without a word.
+    #[serde(default)]
+    pub charset: String,
+    #[serde(default)]
+    pub collation: String,
+}
+
+/// The value a new row takes in a column when it gets none
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum ColumnDefault {
+    /// No default: a new row must give a value (a column that can be NULL takes NULL)
+    None,
+    Null,
+    /// A value, as a text (Ex: "0", "new", "2026-01-01")
+    Text(String),
+    /// The time of now: "CURRENT_TIMESTAMP" or "CURRENT_TIMESTAMP(n)" (another expression is written in the SQL tab)
+    Expression(String),
+}
+
+/// A change of the structure: of the table the command names (createTable: the name of the new table)
+#[derive(Clone, Debug, Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SchemaChange {
+    /// after: None at the end, "" the first column, a name after that column
+    AddColumn {
+        column: ColumnDefinition,
+        #[serde(default)]
+        after: Option<String>,
+    },
+    /// name: the column as it is now (column.name may be a new name)
+    ChangeColumn {
+        name: String,
+        column: ColumnDefinition,
+    },
+    DropColumn {
+        name: String,
+    },
+    /// name: "" the server names it; a column may be "name(10)" (the first 10 characters of a long text)
+    AddIndex {
+        #[serde(default)]
+        name: String,
+        columns: Vec<String>,
+        #[serde(default)]
+        is_unique: bool,
+    },
+    /// Not the primary key (the rows are found by it: it is changed in the SQL tab)
+    DropIndex {
+        name: String,
+    },
+    RenameTable {
+        new_name: String,
+    },
+    DropTable,
+    /// A table with one column, id (INT UNSIGNED AUTO_INCREMENT, its primary key): the others are added after it
+    CreateTable,
 }
 
 /// The structure of a table or a view: its columns and the statement that makes it (its indexes are in it)
@@ -164,7 +261,10 @@ pub struct TableStructure {
     /// "table" or "view"
     pub kind: String,
     pub columns: Vec<ColumnDetail>,
+    pub indexes: Vec<IndexInfo>,
     pub create_sql: String,
+    /// The storage engine of a table ("" for a view)
+    pub engine: String,
 }
 
 /// A page of the rows of a table
@@ -286,6 +386,21 @@ pub trait Driver: Send + Sync {
         sql: &str,
         allow_every_row: bool,
     ) -> DbResult<QueryRun>;
+    /// The statement a change of the structure would run (the page shows it before it runs)
+    async fn schema_sql(
+        &self,
+        database: &str,
+        table: &str,
+        change: &SchemaChange,
+    ) -> DbResult<String>;
+    /// Runs a change of the structure, in a strict sql_mode: a change of a type that would cut or change a value
+    /// fails, and the data stays as it was
+    async fn change_schema(
+        &self,
+        database: &str,
+        table: &str,
+        change: &SchemaChange,
+    ) -> DbResult<()>;
     /// Writes to out every row of a table that matches the condition of request, in its order (its offset and limit
     /// are not used); returns the count of the rows
     async fn export_table(

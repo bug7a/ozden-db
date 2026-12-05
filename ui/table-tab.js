@@ -68,6 +68,9 @@ const TableTab = function (database, table) {
         waitedStructure: 0, // the number of the structure that is asked and not come yet (0: none)
         structureTable: null, // the view of the structure, made the first time it is shown
         structureEditor: null,
+        structure: null, // the structure as it was last loaded (its columns, indexes and CREATE statement)
+        menuColumn: null, // the column of the right click on the structure
+        isStale: 0, // 1: the structure changed, the rows are loaded again when they are shown
     };
 
     // BOX: The view of the tab
@@ -123,6 +126,22 @@ const TableTab = function (database, table) {
     view.close = function () {
         TableTab.finishEdit(view, 0);
     };
+    // After a change of the structure: the changes were let go before it (SchemaDialog.askAboutChanges)
+    view.reloadAfterSchemaChange = function () {
+        TableTab.finishEdit(view, 0);
+        view.changes.clear();
+        view.added.clear();
+        view.deleted.clear();
+        if (view.mode == "structure") {
+            view.isStale = 1;
+            TableTab.loadStructure(view);
+            return;
+        }
+        TableTab.loadPage(view);
+    };
+    view.showStructure = function () {
+        view.modeTabs.setValue("structure");
+    };
     view.isLoading = function () {
         return view.waitedLoad != 0 || view.waitedStructure != 0;
     };
@@ -166,6 +185,11 @@ TableTab.createWhereBar = function (view) {
 
         // LABEL: What the structure shows (in the place of the condition)
         view.lblStructure = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText, grow: 1, visible: 0 });
+
+        view.schemaMenu = ContextMenu({ styleName: STYLE_NAME, items: [], onClick: function (self, item) { TableTab.onSchemaMenuClick(view, item.key); } });
+        view.box.own(view.schemaMenu);
+        view.btnChange = createQuietButton("Change", "edit", function () { TableTab.openSchemaMenu(view); });
+        view.btnChange.visible = 0;
 
         view.modeTabs = Tabs({
             tabs: [{ key: "rows", text: "Rows" }, { key: "structure", text: "Structure" }],
@@ -289,10 +313,15 @@ TableTab.showMode = function (view, mode) {
     view.lblWhere.visible = isStructure ? 0 : 1;
     view.txtWhere.visible = isStructure ? 0 : 1;
     view.lblStructure.visible = isStructure ? 1 : 0;
+    view.btnChange.visible = (isStructure && view.info && view.info.kind == "table") ? 1 : 0;
     view.tableHolder.visible = isStructure ? 0 : 1;
     view.footer.visible = isStructure ? 0 : 1;
     view.structureBox.visible = isStructure ? 1 : 0;
     view.lblError.visible = 0;
+    if (!isStructure && view.isStale) {
+        view.isStale = 0;
+        TableTab.loadPage(view);
+    }
     if (!isStructure) return;
     if (!view.structureTable) TableTab.createStructureView(view);
     TableTab.loadStructure(view);
@@ -317,6 +346,10 @@ TableTab.createStructureView = function (view) {
             style: { box: { border: 0, round: 0 } },
         });
     });
+    view.structureTable.listenTo(view.structureTable.elem, "dblclick", function (self, event) { TableTab.onStructureDoubleClick(view, event); });
+    view.structureTable.listenTo(view.structureTable.elem, "contextmenu", function (self, event) { TableTab.onStructureRightClick(view, event); });
+    view.columnMenu = ContextMenu({ styleName: STYLE_NAME, items: [], onClick: function (self, item) { TableTab.onColumnMenuClick(view, item.key); } });
+    view.box.own(view.columnMenu);
     createIn(view.structureSplit.second, function () {
         view.structureEditor = CodeEditor({
             width: "100%",
@@ -347,6 +380,8 @@ TableTab.loadStructure = async function (view) {
     view.lblError.plainText = String(error);
     view.lblError.visible = (error && view.mode == "structure") ? 1 : 0;
     if (!structure) return;
+    view.structure = structure;
+    view.btnChange.visible = (structure.kind == "table" && view.mode == "structure") ? 1 : 0;
     view.structureTable.setRows(structure.columns.map(TableTab.makeStructureRow));
     view.structureEditor.setValue(structure.createSql, 1);
     view.lblStructure.plainText = structure.columns.length + (structure.columns.length == 1 ? " column" : " columns") + " · " + structure.kind;
@@ -363,6 +398,67 @@ TableTab.makeStructureRow = function (column, index) {
         column.comment,
         index,
     ];
+};
+
+// *** CHANGING THE STRUCTURE (the dialogs are in schema-dialog.js)
+
+TableTab.openSchemaMenu = function (view) {
+    if (!view.structure) return;
+    const canDropIndex = SchemaDialog.getDroppableIndexes(view.structure).length > 0;
+    view.schemaMenu.setItems([
+        { key: "addColumn", text: "Add a column…" },
+        { key: "addIndex", text: "Add an index…" },
+        { key: "dropIndex", text: "Drop an index…", enabled: canDropIndex },
+        "-",
+        { key: "rename", text: "Rename the table…" },
+        { key: "drop", text: "Drop the table…" },
+    ]);
+    view.schemaMenu.openBelow(view.btnChange);
+};
+
+TableTab.onSchemaMenuClick = function (view, key) {
+    const structure = view.structure;
+    if (!structure) return;
+    if (key == "addColumn") SchemaDialog.openColumn(structure, null);
+    if (key == "addIndex") SchemaDialog.addIndex(structure);
+    if (key == "dropIndex") SchemaDialog.dropIndex(structure);
+    if (key == "rename") SchemaDialog.renameTable(structure.database, structure.table);
+    if (key == "drop") SchemaDialog.dropTable(structure.database, structure.table);
+};
+
+// The column of a row of the structure under the mouse (null: none, or the structure of a view)
+TableTab.findStructureColumn = function (view, event) {
+    if (!view.structure || view.structure.kind != "table") return null;
+    const row = view.structureTable.rowList.find(function (item) { return item.elem.contains(event.target); });
+    if (!row) return null;
+    return view.structure.columns[row.data[STRUCTURE.idIndex]] || null;
+};
+
+TableTab.onStructureDoubleClick = function (view, event) {
+    const column = TableTab.findStructureColumn(view, event);
+    if (column) SchemaDialog.openColumn(view.structure, column);
+};
+
+TableTab.onStructureRightClick = function (view, event) {
+    const column = TableTab.findStructureColumn(view, event);
+    if (!column) return;
+    event.preventDefault();
+    view.menuColumn = column;
+    view.columnMenu.setItems([
+        { key: "edit", text: "Change the column…", enabled: Boolean(column.definition) },
+        { key: "addAfter", text: "Add a column after it…" },
+        "-",
+        { key: "drop", text: "Drop the column…" },
+    ]);
+    view.columnMenu.openAt(event.clientX, event.clientY);
+};
+
+TableTab.onColumnMenuClick = function (view, key) {
+    const column = view.menuColumn;
+    if (!column || !view.structure) return;
+    if (key == "edit") SchemaDialog.openColumn(view.structure, column);
+    if (key == "addAfter") SchemaDialog.openColumn(view.structure, null, column.name);
+    if (key == "drop") SchemaDialog.dropColumn(view.structure, column);
 };
 
 // *** THE PAGES

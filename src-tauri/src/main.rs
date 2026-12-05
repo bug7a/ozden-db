@@ -39,6 +39,8 @@ fn main() {
             connections::table_page,
             connections::table_structure,
             connections::save_changes,
+            connections::schema_sql,
+            connections::change_schema,
             connections::run_query,
             connections::cancel_query,
             connections::export_table,

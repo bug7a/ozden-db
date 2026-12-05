@@ -12,11 +12,12 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::mysql_schema::{definition_of, statement_of, ColumnRow, SchemaContext};
 use crate::{
     check_condition, is_one_statement, one_statement, CellEdit, CellValue, ColumnDetail,
-    ColumnInfo, ConnectionSettings, DbResult, Driver, ExportFormat, ExportWriter, PageRequest,
-    QueryResult, QueryRun, RowChange, SqlNames, TableEdits, TableInfo, TablePage, TableStructure,
-    TreeNode, Tunnel, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    ColumnInfo, ConnectionSettings, DbResult, Driver, ExportFormat, ExportWriter, IndexInfo,
+    PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlNames, TableEdits, TableInfo,
+    TablePage, TableStructure, TreeNode, Tunnel, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use mysql_async::consts::{ColumnType, StatusFlags};
@@ -120,6 +121,35 @@ impl MySqlDriver {
         })
     }
 
+    fn is_mariadb(&self) -> bool {
+        self.version.to_lowercase().contains("mariadb")
+    }
+
+    /// The statement of a change, written for the sql_mode of the session that runs it
+    async fn statement_for(
+        &self,
+        database: &str,
+        table: &str,
+        change: &SchemaChange,
+        session_mode: &str,
+    ) -> DbResult<String> {
+        let columns: Vec<String> = match change {
+            SchemaChange::AddIndex { .. } => self
+                .table_info(database, table)
+                .await?
+                .columns
+                .into_iter()
+                .map(|column| column.name)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let context = SchemaContext {
+            backslashes: !session_mode.to_uppercase().contains("NO_BACKSLASH_ESCAPES"),
+            columns: &columns,
+        };
+        statement_of(database, table, change, &context)
+    }
+
     fn set_running_query(&self, connection_id: Option<u32>) {
         if let Ok(mut running) = self.running_query.lock() {
             *running = connection_id;
@@ -187,7 +217,7 @@ fn describe(error: mysql_async::Error) -> String {
 }
 
 /// A name of a database, a table or a column in backticks (a backtick in it is written twice)
-fn quote(name: &str) -> String {
+pub(crate) fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
@@ -354,6 +384,45 @@ async fn take_back_open_transaction(conn: &mut Conn) -> Option<String> {
     }
     let _ = conn.query_drop("ROLLBACK").await;
     Some(LEFT_OPEN_TEXT.to_string())
+}
+
+async fn read_session_mode(conn: &mut Conn) -> DbResult<String> {
+    let mode: Option<String> = conn
+        .query_first("SELECT @@SESSION.sql_mode")
+        .await
+        .map_err(describe)?;
+    Ok(mode.unwrap_or_default())
+}
+
+/// The indexes of a table, the primary key first
+async fn read_indexes(conn: &mut Conn, database: &str, table: &str) -> DbResult<Vec<IndexInfo>> {
+    type IndexRow = (String, i64, Option<String>, Option<i64>, String);
+    let rows: Vec<IndexRow> = conn
+        .exec(
+            "SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME, SUB_PART, INDEX_TYPE FROM information_schema.STATISTICS \
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY INDEX_NAME <> 'PRIMARY', INDEX_NAME, SEQ_IN_INDEX",
+            (database, table),
+        )
+        .await
+        .map_err(describe)?;
+    let mut indexes: Vec<IndexInfo> = Vec::new();
+    for (name, non_unique, column, sub_part, index_type) in rows {
+        let part = match (column, sub_part) {
+            (Some(column), Some(length)) => format!("{column}({length})"),
+            (Some(column), None) => column,
+            (None, _) => "(expression)".to_string(),
+        };
+        match indexes.last_mut() {
+            Some(last) if last.name == name => last.columns.push(part),
+            _ => indexes.push(IndexInfo {
+                name,
+                columns: vec![part],
+                is_unique: non_unique == 0,
+                index_type,
+            }),
+        }
+    }
+    Ok(indexes)
 }
 
 async fn read_rows(
@@ -802,6 +871,7 @@ impl Driver for MySqlDriver {
     async fn table_structure(&self, database: &str, table: &str) -> DbResult<TableStructure> {
         let info = self.table_info(database, table).await?;
         let mut conn = get_conn(&self.pool).await?;
+        let is_mariadb = self.is_mariadb();
         type DetailRow = (
             String,
             String,
@@ -810,29 +880,74 @@ impl Driver for MySqlDriver {
             Option<String>,
             String,
             String,
+            Option<String>,
+            Option<String>,
         );
         let rows: Vec<DetailRow> = conn
             .exec(
-                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT \
+                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT, \
+                 CHARACTER_SET_NAME, COLLATION_NAME \
                  FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
                 (database, table),
             )
             .await
             .map_err(describe)?;
+        let is_table = info.kind == "table";
+        let table_collation: Option<Option<String>> = conn
+            .exec_first(
+                "SELECT TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+                (database, table),
+            )
+            .await
+            .map_err(describe)?;
+        let table_collation = table_collation.flatten().unwrap_or_default();
         let columns = rows
             .into_iter()
             .map(
-                |(name, type_name, nullable, key, default_value, extra, comment)| ColumnDetail {
+                |(
                     name,
                     type_name,
-                    is_nullable: nullable == "YES",
-                    is_key: key == "PRI",
+                    nullable,
+                    key,
                     default_value,
                     extra,
                     comment,
+                    charset,
+                    collation,
+                )| {
+                    let row = ColumnRow {
+                        name,
+                        column_type: type_name,
+                        is_nullable: nullable == "YES",
+                        default_value,
+                        extra,
+                        comment,
+                        charset,
+                        collation,
+                    };
+                    let (definition, locked_reason) =
+                        match definition_of(&row, is_mariadb, &table_collation) {
+                            _ if !is_table => {
+                                (None, "A view is changed in the SQL tab.".to_string())
+                            }
+                            Ok(definition) => (Some(definition), String::new()),
+                            Err(reason) => (None, reason),
+                        };
+                    ColumnDetail {
+                        name: row.name,
+                        type_name: row.column_type,
+                        is_nullable: row.is_nullable,
+                        is_key: key == "PRI",
+                        default_value: row.default_value,
+                        extra: row.extra,
+                        comment: row.comment,
+                        definition,
+                        locked_reason,
+                    }
                 },
             )
             .collect();
+        let indexes = read_indexes(&mut conn, database, table).await?;
         // WHY SHOW CREATE TABLE for a view too: it answers with the CREATE VIEW in the same place (the second value)
         let made: Option<mysql_async::Row> = conn
             .query_first(format!(
@@ -851,8 +966,43 @@ impl Driver for MySqlDriver {
             table: info.table,
             kind: info.kind,
             columns,
+            indexes,
             create_sql,
+            engine: info.engine,
         })
+    }
+
+    async fn schema_sql(
+        &self,
+        database: &str,
+        table: &str,
+        change: &SchemaChange,
+    ) -> DbResult<String> {
+        let mut conn = get_conn(&self.pool).await?;
+        let session_mode = read_session_mode(&mut conn).await?;
+        self.statement_for(database, table, change, &session_mode)
+            .await
+    }
+
+    async fn change_schema(
+        &self,
+        database: &str,
+        table: &str,
+        change: &SchemaChange,
+    ) -> DbResult<()> {
+        let mut conn = get_conn(&self.pool).await?;
+        let session_mode = read_session_mode(&mut conn).await?;
+        let sql = self
+            .statement_for(database, table, change, &session_mode)
+            .await?;
+        // WHY strict: a change of a type copies every value into the new type; out of a strict mode a value that does
+        // not fit is cut or turned into 0 with only a warning, and the old value is lost
+        conn.query_drop(STRICT_SESSION).await.map_err(describe)?;
+        let changed = conn.query_drop(sql).await.map_err(describe);
+        let _ = conn
+            .exec_drop("SET SESSION sql_mode = ?", (session_mode,))
+            .await;
+        changed
     }
 
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage> {
@@ -894,18 +1044,12 @@ impl Driver for MySqlDriver {
         }
         let statements = make_statements(&info, edits)?;
         let mut conn = get_conn(&self.pool).await?;
-        let session_mode: Option<String> = conn
-            .query_first("SELECT @@SESSION.sql_mode")
-            .await
-            .map_err(describe)?;
+        let session_mode = read_session_mode(&mut conn).await?;
         conn.query_drop(STRICT_SESSION).await.map_err(describe)?;
         let written = write_statements(&mut conn, &info, statements).await;
         // WHY back: the connection goes back to the pool, and the next query runs as the server is set
         let _ = conn
-            .exec_drop(
-                "SET SESSION sql_mode = ?",
-                (session_mode.unwrap_or_default(),),
-            )
+            .exec_drop("SET SESSION sql_mode = ?", (session_mode,))
             .await;
         written?;
         Ok(edits.count() as u64)
