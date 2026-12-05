@@ -1,0 +1,26 @@
+[package]
+name = "ozden-db"
+version = "0.1.0"
+description = "Ozden DB: a small editor of MySQL databases (Tauri, OzdenUI)"
+authors = ["Bugra Ozden"]
+license = "Apache-2.0"
+edition = "2021"
+# The oldest Rust that builds Tauri 2 of Cargo.lock: an older one says so, and "rustup update" brings a new one
+rust-version = "1.90"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The databases: no window in it, so a web server could use it too
+ozden-db-core = { path = "../core" }
+# The passwords in the store of the system: the Keychain (macOS), the Credential Manager (Windows), the Secret Service
+# (Linux, through zbus: no C library)
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+
+[features]
+# cargo run --features window-check: the page is played in its real window (src/check.rs, checks/window-check.js)
+window-check = []

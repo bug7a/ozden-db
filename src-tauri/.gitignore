@@ -1,0 +1,5 @@
+# Made by cargo: the compiled app (some GB)
+/target/
+
+# Made by tauri-build: the schemas of the editor
+/gen/schemas

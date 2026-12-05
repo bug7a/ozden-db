@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Ozden DB",
+  "identifier": "io.github.bug7a.ozden-db",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Ozden DB",
+        "width": 1100,
+        "height": 700,
+        "minWidth": 820,
+        "minHeight": 480
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "Bugra Ozden",
+    "copyright": "Copyright 2026 Bugra Ozden",
+    "license": "Apache-2.0",
+    "homepage": "https://bug7a.github.io/",
+    "category": "DeveloperTool",
+    "shortDescription": "A small editor of MySQL databases",
+    "macOS": {
+      "signingIdentity": "-"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

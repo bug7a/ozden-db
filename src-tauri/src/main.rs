@@ -1,0 +1,49 @@
+// Bismillah
+//
+// main.rs - Ozden DB v0.1
+// A small editor of MySQL databases: the window shows ui/index.html, its code calls the commands of this program.
+// settings.rs keeps the list of the connections (the passwords in the store of the system), connections.rs opens
+// them and calls the core (../core: the databases, without a window).
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+// WHY: no console window next to the app on Windows (the release build)
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(feature = "window-check")]
+mod check;
+mod connections;
+mod settings;
+
+fn main() {
+    let builder = tauri::Builder::default()
+        // The drivers of the open connections: a command gets it as State<connections::OpenConnections>
+        .manage(connections::OpenConnections::default())
+        // The commands the page can call. A new one: write it with #[tauri::command], then add it here.
+        .invoke_handler(tauri::generate_handler![
+            settings::list_connections,
+            settings::save_connection,
+            settings::delete_connection,
+            connections::test_connection,
+            connections::open_connection,
+            connections::close_connection,
+            connections::tree_children,
+            connections::table_page,
+            connections::save_changes,
+            connections::run_query,
+            connections::cancel_query
+        ]);
+
+    // cargo run --features window-check: the page is played in its real window, then the app closes (check.rs)
+    #[cfg(feature = "window-check")]
+    let builder = check::add_to(builder);
+
+    builder
+        .run(tauri::generate_context!())
+        .expect("the app could not start");
+}
