@@ -3,7 +3,8 @@
 # try-deb.yml - Ozden DB v0.3
 # THE .deb OF A RELEASE, INSTALLED AND STARTED on a clean Ubuntu (24.04 and 22.04, x86_64), before the release is
 # published: apt brings every library it needs, nothing is missing for the app, and the app opens its window (on a
-# virtual screen) and is still running after 15 s. The picture of the window is kept with the run (window.png).
+# virtual screen: its title is found among the windows) and is still running after 15 s. The picture of the screen is
+# kept with the run (window.png).
 #     gh workflow run try-deb.yml -f tag=v0.3.0        (a draft release too)
 #
 # Started Date: December 2026
@@ -43,7 +44,7 @@ jobs:
       - name: Install it with apt
         run: |
           sudo apt-get update
-          sudo apt-get install -y ./deb/*.deb xvfb imagemagick
+          sudo apt-get install -y ./deb/*.deb xvfb x11-utils imagemagick
 
       - name: Nothing the app needs is missing
         run: |
@@ -56,9 +57,11 @@ jobs:
           echo "APP=$app" >> "$GITHUB_ENV"
 
       - name: It opens its window and keeps running
-        # WHY: on a virtual screen WebKitGTK can not show the buffers of a GPU (the picture would be black)
+        # WHY: a virtual screen has no GPU: WebKitGTK draws without it (else the picture is black)
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           Xvfb :99 -screen 0 1280x800x24 &
           sleep 2
@@ -67,6 +70,7 @@ jobs:
           DISPLAY=:99 import -window root window.png
           cat app.log
           pgrep -f "$APP"
+          DISPLAY=:99 xwininfo -root -tree | grep '"Ozden DB"'
 
       - name: The picture of the window
         if: always()
