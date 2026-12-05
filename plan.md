@@ -110,6 +110,13 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
    dışa aktarımı reddedilir (başka bağlantıdan okur, değişiklikleri görmez). Not: macOS'ta ⌘Q pencereyi sormadan
    kapatır (Tauri'de durdurulamıyor); sunucu transaction'ı geri alır. Kanıt: `core/tests/sessions.rs` (5 test),
    pencere kontrolünde sekme, bağlantı ve pencere soruları.
+9. **Logo** (bitti, 2026-12-05): Codex çizdi (gpt-6.1-sol): koyu kare içinde bir veritabanı silindiri, orta katmanı
+   sarı (düzenlenen hücre, minimal temanın değişiklik rengi). Yuvarlak köşeli 824 px gövde, 1024 tuval;
+   `cargo tauri icon` ile `src-tauri/icons/`; sayfada `ui/images/logo.png`, README'de `docs/images/logo.png`.
+10. **Hakkında** (bitti, 2026-12-05): araç çubuğunun sağında ⓘ: sürüm, "Made with" (basic.js, OzdenUI, OzdenUI for
+    Tauri, OzdenUI skill, Tauri ve Rust), Buğra Özden (bug7a.github.io), kaynak kod. Bağlantılar sistemin
+    tarayıcısında: `tauri-plugin-opener`, izin yalnızca `bug7a.github.io`, `github.com/bug7a` ve `tauri.app`
+    adreslerine (pencere kontrolü başka bir adresin reddedildiğini sınar). README'de "Made with" bölümü.
 - Kontroller: `cargo test` (31 birim, 23 sürücü, 5 proje testi; katı olmayan sunucu ve `NO_BACKSLASH_ESCAPES`
   kanıtları), clippy temiz, pencere kontrolü macOS'ta ve Windows'ta (winpc, 59 adım) ALL PASS, CI üç sistemde yeşil.
   winpc'de 0.3.0 kurulu.

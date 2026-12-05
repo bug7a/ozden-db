@@ -1,3 +1,5 @@
+<img src="docs/images/logo.png" width="72" alt="The logo of Ozden DB: a database drawn in a dark square, one of its layers yellow">
+
 # Ozden DB
 
 A small, free editor of MySQL databases for macOS, Windows and Linux. Open a connection, look through the tables,
@@ -94,6 +96,20 @@ cargo tauri build    # the installer of this system, in target/release/bundle/
   the message about Ozden DB.
 - **Windows**: SmartScreen says "Windows protected your PC": press **More info**, then **Run anyway**.
 - **Linux**: the AppImage needs the right to run: `chmod +x Ozden*.AppImage`.
+
+## Made with
+
+Ozden DB is made by [Buğra Özden](https://bug7a.github.io/) with the tools of one family, all free and open source:
+
+| Tool | What it does here |
+|---|---|
+| [basic.js](https://bug7a.github.io/basic.js/) | The whole window in plain JavaScript: DOM objects made directly, no markup, no CSS to write, no build step. |
+| [OzdenUI](https://bug7a.github.io/js-components/) | The components of the window (the grid, the SQL editor with its completion, the dialogs, the tabs), in their minimal look. |
+| [OzdenUI for Tauri](https://bug7a.github.io/ozdenui-tauri-template/) | The template of a desktop app like this one: an OzdenUI page for the window, Rust for the work. Start your own app from it. |
+| [OzdenUI skill](https://github.com/bug7a/ozdenui-skills) | Teaches your AI coding tool (Claude Code, Codex, Cursor...) to build interfaces with OzdenUI and basic.js. |
+| [Tauri](https://tauri.app/) and Rust | The desktop app (small installers, the window of the system) and the work with the database. |
+
+The same list is in the app: the ⓘ button at the right of the tool bar (About).
 
 ## How it is made
 

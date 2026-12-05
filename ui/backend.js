@@ -73,6 +73,21 @@ Backend.closeConnection = function (handle) {
 
 // *** THE WINDOW
 
+// The version of the app (tauri.conf.json); "" in a browser
+Backend.appVersion = function () {
+    if (!Backend.isInApp()) return Promise.resolve("");
+    return window.__TAURI__.app.getVersion();
+};
+
+// The page of url in the browser of the system: only the addresses of capabilities/default.json (opener:allow-open-url)
+Backend.openLink = function (url) {
+    if (!Backend.isInApp()) {
+        window.open(url, "_blank", "noopener");
+        return Promise.resolve();
+    }
+    return window.__TAURI__.opener.openUrl(url);
+};
+
 // isClosing(): a Promise of true when the window may close (false keeps it open). WHY closed on an error: a page that
 // fails must never keep its window open for ever.
 Backend.onWindowClose = function (isClosing) {

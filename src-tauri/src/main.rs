@@ -26,6 +26,13 @@ fn main() {
     let builder = tauri::Builder::default()
         // The save dialog of the system (an export): the page may use only its "save" (capabilities/default.json)
         .plugin(tauri_plugin_dialog::init())
+        // WHY not the links of the page by themselves: a link opens only through Backend.openLink, and only an address
+        // the capability allows (the About dialog)
+        .plugin(
+            tauri_plugin_opener::Builder::new()
+                .open_js_links_on_click(false)
+                .build(),
+        )
         // The drivers of the open connections: a command gets it as State<connections::OpenConnections>
         .manage(connections::OpenConnections::default())
         // The commands the page can call. A new one: write it with #[tauri::command], then add it here.

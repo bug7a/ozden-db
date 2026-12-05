@@ -21,6 +21,8 @@ ozden-db-core = { path = "../core" }
 # (Linux, through zbus: no C library)
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 tauri-plugin-dialog = "2"
+# The links of About in the browser of the system: only the addresses of capabilities/default.json
+tauri-plugin-opener = "2"
 
 [features]
 # cargo run --features window-check: the page is played in its real window (src/check.rs, checks/window-check.js)

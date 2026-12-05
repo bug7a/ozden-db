@@ -112,6 +112,8 @@ const ICON_PATHS = {
     dot: '<circle cx="12" cy="12" r="5" fill="CURRENT" stroke="none"/>',
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
     upload: '<path d="M12 20V9M7 14l5-5 5 5M5 4h14"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5v.01"/>',
+    external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"/><path d="M3.5 3.5v5h5"/><path d="M12 7.5V12l3 2"/>',
 };
 const BUTTON_ICON_COLOR = "#1F1F1F";
@@ -206,6 +208,7 @@ const createToolBar = function () {
 
         App.btnRun = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Run  " + MOD_KEY_NAME + "↵", iconFile: lineIcon("play"), onClick: runActiveQuery });
         App.btnStop = SmartButton({ styleName: STYLE_NAME, labelText: "Stop", iconFile: lineIcon("stop"), visible: 0, onClick: stopActiveQuery });
+        App.btnAbout = createIconButton("info", "About Ozden DB", function () { AboutDialog.open(); });
 
     endGroup();
 

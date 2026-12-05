@@ -612,6 +612,19 @@ WindowCheck.run = async function () {
     const sshView = await WindowCheck.openTable("customers");
     WindowCheck.expect(sshView.total == WindowCheck.CUSTOMER_COUNT, "SSH: the rows come through the tunnel: " + sshView.total);
 
+    // ABOUT: the version of the app, what it is made with, the author; a link opens only an address the app allows
+    await AboutDialog.open();
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Made with"); }, "the About dialog");
+    const aboutText = WindowCheck.dialogText();
+    const appVersion = await Backend.appVersion();
+    WindowCheck.expect(/^\d+\.\d+\.\d+$/.test(appVersion) && aboutText.includes("Version " + appVersion) && aboutText.includes("OzdenUI for Tauri") && aboutText.includes("Buğra Özden"), "About: the version " + appVersion + ", the tools it is made with, the author");
+    const logo = Array.from(Dialog.getTop().elem.querySelectorAll("img")).find(function (image) { return image.getAttribute("src") == "images/logo.png"; });
+    await WindowCheck.until(function () { return Boolean(logo) && logo.complete; }, "the logo of the app");
+    WindowCheck.expect(logo.naturalWidth > 0, "About: the logo is drawn (" + logo.naturalWidth + " px)");
+    const refused = await WindowCheck.errorOf(Backend.openLink("https://example.com/"));
+    WindowCheck.expect(refused != "", "About: an address the app does not allow is not opened: " + refused);
+    WindowCheck.pressDialogButton("Close");
+
     // CLOSE
     await closeConnection();
     WindowCheck.expect(App.tabs.length == 0 && !App.open, "closing the connection closes its tabs");
