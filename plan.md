@@ -85,7 +85,12 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
    `INSERT`'ler, katı `sql_mode`: kötü bir değer hepsini durdurur, satırının numarası söylenir, hiçbiri yazılmaz.
    MyISAM'da satır satır yazılır, kaç satırın kaldığı söylenir. Sadece UTF-8 (Excel'de "CSV UTF-8"). Kanıt: dışa
    aktarılan tablolar geri alınınca sağlama toplamları aynı (`core/tests/import.rs`). `LOAD DATA LOCAL` değil.
-5. **Yabancı anahtarlar**: Structure'da ilişkiler; bir hücreden bağlı satıra gitmek (yeni sekmede, koşuluyla).
+5. **Yabancı anahtarlar** (bitti, 2026-12-05): Structure'da "Foreign keys" listesi (tablonun anahtarları ve ona
+   işaret edenler, ON DELETE / ON UPDATE; çift tık öbür tabloyu açar). Bir hücreye sağ tık: "Open customers where
+   id = 8" ve "Open orders where customer_id = 8": bağlı satırlar kendi sekmesinde, koşulu Rust yazar
+   (`core/src/mysql_links.rs`: tırnak, ters bölü, satır sonu, baytlar her `sql_mode`'da aynı anlamda). Silinen bir
+   satıra ON DELETE CASCADE / SET NULL ile işaret eden tablo varsa Save önce sorar ("The rows of order_items ... are
+   deleted too"). Kanıt: `core/tests/links.rs`, pencere kontrolünde Cancel hiçbir şey yazmıyor, Save zinciri siliyor.
 6. **Sekmeleri hatırlamak** (küçük): uygulama yeniden açılınca açık tablolar ve yazılmış sorgular geri gelir.
 
 ## Daha sonra

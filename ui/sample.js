@@ -6,7 +6,8 @@ sample.js - Ozden DB v0.3
 
 THE SAMPLE ANSWERS: the commands of backend.js answered in a browser (no Rust, no server), so the page can be drawn,
 tried and photographed. The data is a small copy of tools/sample-shop.sql: the database "shop" with its customers
-(1 284 rows), a table of two key columns, a table with no key, a view and a table of odd names.
+(1 284 rows), their orders, a table of two key columns, a table with no key, a view and a table of odd names; the
+foreign keys of orders and order_items.
 The page in a browser: http://127.0.0.1:5505/__projects/ozden-db/ui/index.html (?empty: no connection yet;
 ?dark / ?light: the theme of the window).
 
@@ -224,6 +225,16 @@ Sample.makeTables = function () {
             indexes: [{ name: "city", columns: ["city"], isUnique: false, indexType: "BTREE" }],
             rows: customers,
         },
+        orders: {
+            kind: "table",
+            key: ["id"],
+            columns: [
+                Sample.column("id", "number", "int unsigned", 0, null, 1), Sample.column("customer_id", "number", "int unsigned"),
+                Sample.column("ordered_on", "date", "date"), Sample.column("status", "text", "enum('new','paid','sent','cancelled')", 0, "new"),
+            ],
+            indexes: [{ name: "customer_id", columns: ["customer_id"], isUnique: false, indexType: "BTREE" }],
+            rows: [["1", "8", "2026-01-02", "paid"], ["2", "15", "2026-01-03", "sent"], ["3", "8", "2026-01-04", "new"], ["4", "22", "2026-01-05", "cancelled"]],
+        },
         order_items: {
             kind: "table",
             key: ["order_id", "product_id"],
@@ -251,6 +262,33 @@ Sample.makeTables = function () {
     };
 };
 Sample.tables = Sample.makeTables();
+
+// The foreign keys of the sample (as in tools/sample-shop.sql: no ON DELETE, so a delete of a referenced row fails)
+Sample.makeForeignKey = function (name, table, columns, referencedTable, referencedColumns) {
+    return {
+        name: name,
+        database: "shop",
+        table: table,
+        columns: columns,
+        referencedDatabase: "shop",
+        referencedTable: referencedTable,
+        referencedColumns: referencedColumns,
+        onDelete: "NO ACTION",
+        onUpdate: "NO ACTION",
+    };
+};
+Sample.FOREIGN_KEYS = [
+    Sample.makeForeignKey("orders_customer", "orders", ["customer_id"], "customers", ["id"]),
+    Sample.makeForeignKey("items_order", "order_items", ["order_id"], "orders", ["id"]),
+];
+
+// { foreignKeys, referencedBy } of a table
+Sample.linksOf = function (name) {
+    return {
+        foreignKeys: Sample.FOREIGN_KEYS.filter(function (key) { return key.table == name; }),
+        referencedBy: Sample.FOREIGN_KEYS.filter(function (key) { return key.referencedTable == name; }),
+    };
+};
 
 // The text of a query after the comments at its start (the sample knows a statement by its first word)
 Sample.withoutComments = function (sql) {
@@ -370,6 +408,7 @@ Sample.commands = {
         const reason = Sample.readOnlyReason(table);
         const engine = (table.kind == "view") ? "" : "InnoDB";
         const info = { database: request.database, table: request.table, kind: table.kind, columns: columns, key: table.key, canEdit: (reason == ""), readOnlyReason: reason, engine: engine, isTransactional: (engine != "") };
+        Object.assign(info, Sample.linksOf(request.table));
         return Sample.later({ info: info, rows: rows.slice(request.offset, request.offset + request.limit), total: rows.length, offset: request.offset, millis: 8 });
     },
 
@@ -397,7 +436,17 @@ Sample.commands = {
             else lines.push("  " + (index.isUnique ? "UNIQUE KEY " : "KEY ") + Sample.quote(index.name) + " (" + names + ")");
         });
         const createSql = "CREATE TABLE " + Sample.quote(args.table) + " (\n" + lines.join(",\n") + "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci";
-        return Sample.later({ database: args.database, table: args.table, kind: table.kind, columns: columns, indexes: indexes, createSql: createSql, engine: isTable ? "InnoDB" : "" });
+        const structure = { database: args.database, table: args.table, kind: table.kind, columns: columns, indexes: indexes, createSql: createSql, engine: isTable ? "InnoDB" : "" };
+        return Sample.later(Object.assign(structure, Sample.linksOf(args.table)));
+    },
+
+    // The sample writes a value in quotes only (Rust writes a backslash or a control character as hex)
+    row_filter: function (args) {
+        if (args.values.some(function (value) { return value === null; })) return Sample.fail("The value is NULL: it points at no row.");
+        const parts = args.columns.map(function (column, index) {
+            return Sample.quote(column) + " = '" + String(args.values[index]).replace(/'/g, "''") + "'";
+        });
+        return Sample.later(parts.join(" AND "));
     },
 
     preview_csv: function (args) {

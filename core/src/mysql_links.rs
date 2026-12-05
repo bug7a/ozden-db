@@ -1,0 +1,205 @@
+// Bismillah
+//
+// mysql_links.rs - Ozden DB v0.3
+// THE FOREIGN KEYS of a table, read from information_schema: its columns that point at the rows of other tables, and
+// the keys of other tables that point at its rows (what a delete of its rows does to them: CASCADE, SET NULL...). And
+// the condition of the rows a link reaches, written by Rust from the values of a row, never by the page.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::mysql::{describe, quote};
+use crate::{CellValue, DbResult, ForeignKey};
+use mysql_async::prelude::*;
+use mysql_async::Conn;
+
+// WHY one query for both sides: the server compares the names by its own rules (lower_case_table_names), not Rust
+const FOREIGN_KEYS_SQL: &str = "SELECT k.CONSTRAINT_NAME, k.TABLE_SCHEMA, k.TABLE_NAME, k.COLUMN_NAME, \
+     k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.DELETE_RULE, r.UPDATE_RULE, \
+     (r.CONSTRAINT_SCHEMA = ? AND r.TABLE_NAME = ?) AS is_own, \
+     (r.UNIQUE_CONSTRAINT_SCHEMA = ? AND r.REFERENCED_TABLE_NAME = ?) AS is_referenced \
+     FROM information_schema.REFERENTIAL_CONSTRAINTS r \
+     JOIN information_schema.KEY_COLUMN_USAGE k ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA \
+     AND k.TABLE_NAME = r.TABLE_NAME AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME \
+     WHERE k.REFERENCED_TABLE_NAME IS NOT NULL \
+     AND ((r.CONSTRAINT_SCHEMA = ? AND r.TABLE_NAME = ?) OR (r.UNIQUE_CONSTRAINT_SCHEMA = ? AND r.REFERENCED_TABLE_NAME = ?)) \
+     ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION";
+
+type KeyRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    i64,
+    i64,
+);
+
+/// The foreign keys of a table (its columns that point at other rows) and the ones that point at its rows
+pub(crate) async fn read_foreign_keys(
+    conn: &mut Conn,
+    database: &str,
+    table: &str,
+) -> DbResult<(Vec<ForeignKey>, Vec<ForeignKey>)> {
+    let rows: Vec<KeyRow> = conn
+        .exec(
+            FOREIGN_KEYS_SQL,
+            (
+                database, table, database, table, database, table, database, table,
+            ),
+        )
+        .await
+        .map_err(describe)?;
+    let mut own: Vec<ForeignKey> = Vec::new();
+    let mut referencing: Vec<ForeignKey> = Vec::new();
+    let mut last: Option<(ForeignKey, bool, bool)> = None;
+    for row in rows {
+        let (name, key_database, key_table, column) = (row.0, row.1, row.2, row.3);
+        let referenced_column = row.6.unwrap_or_default();
+        if let Some((key, _, _)) = last.as_mut() {
+            if key.name == name && key.database == key_database && key.table == key_table {
+                key.columns.push(column);
+                key.referenced_columns.push(referenced_column);
+                continue;
+            }
+        }
+        if let Some(done) = last.take() {
+            sort_key(done, &mut own, &mut referencing);
+        }
+        let key = ForeignKey {
+            name,
+            database: key_database,
+            table: key_table,
+            columns: vec![column],
+            referenced_database: row.4.unwrap_or_default(),
+            referenced_table: row.5.unwrap_or_default(),
+            referenced_columns: vec![referenced_column],
+            on_delete: row.7,
+            on_update: row.8,
+        };
+        last = Some((key, row.9 == 1, row.10 == 1));
+    }
+    if let Some(done) = last.take() {
+        sort_key(done, &mut own, &mut referencing);
+    }
+    Ok((own, referencing))
+}
+
+/// A key of the table itself that points at its own rows is in both lists
+fn sort_key(
+    (key, is_own, is_referenced): (ForeignKey, bool, bool),
+    own: &mut Vec<ForeignKey>,
+    referencing: &mut Vec<ForeignKey>,
+) {
+    if is_referenced {
+        referencing.push(key.clone());
+    }
+    if is_own {
+        own.push(key);
+    }
+}
+
+/// The condition of the rows whose columns have these values (Ex: `id` = '5' AND `code` = 'a''b')
+pub(crate) fn row_filter(columns: &[String], values: &[CellValue]) -> DbResult<String> {
+    if columns.is_empty() || columns.len() != values.len() {
+        return Err("A link needs a value for each of its columns.".to_string());
+    }
+    let mut parts = Vec::new();
+    for (column, value) in columns.iter().zip(values) {
+        parts.push(format!("{} = {}", quote(column), literal_of(value)?));
+    }
+    Ok(parts.join(" AND "))
+}
+
+/// A value written so that it means the same in every sql_mode: a text in quotes (a quote written twice), a text with
+/// a backslash or a control character as the hex of its UTF-8 bytes (a backslash is an escape only out of
+/// NO_BACKSLASH_ESCAPES, and the field of the condition is one line), bytes as their hex
+fn literal_of(value: &CellValue) -> DbResult<String> {
+    match value {
+        CellValue::Null => Err("The value is NULL: it points at no row.".to_string()),
+        CellValue::Binary { binary, hex } => {
+            // WHY checked: the hex comes from the page and goes into the condition as it is
+            let is_hex = hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
+            if !is_hex {
+                return Err("The bytes of the value are not hex.".to_string());
+            }
+            if hex.len() != binary * 2 {
+                return Err(
+                    "The value is longer than the bytes the table shows: its rows can not be found from it."
+                        .to_string(),
+                );
+            }
+            Ok(format!("X'{hex}'"))
+        }
+        CellValue::Text(text) => {
+            if text
+                .chars()
+                .any(|letter| letter == '\\' || letter.is_control())
+            {
+                let hex: String = text.bytes().map(|byte| format!("{byte:02X}")).collect();
+                return Ok(format!("_utf8mb4 X'{hex}'"));
+            }
+            Ok(format!("'{}'", text.replace('\'', "''")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(value: &str) -> CellValue {
+        CellValue::Text(value.to_string())
+    }
+
+    #[test]
+    fn a_filter_quotes_the_names_and_the_values() {
+        let columns = vec!["id".to_string(), "odd `name".to_string()];
+        assert_eq!(
+            row_filter(&columns, &[text("5"), text("it's")]),
+            Ok("`id` = '5' AND `odd ``name` = 'it''s'".to_string())
+        );
+        assert_eq!(
+            row_filter(&columns[..1], &[text("a\\b")]),
+            Ok("`id` = _utf8mb4 X'615C62'".to_string())
+        );
+        assert_eq!(
+            row_filter(&columns[..1], &[text("İ\n")]),
+            Ok("`id` = _utf8mb4 X'C4B00A'".to_string())
+        );
+        let bytes = CellValue::Binary {
+            binary: 2,
+            hex: "FF00".to_string(),
+        };
+        assert_eq!(
+            row_filter(&columns[..1], &[bytes]),
+            Ok("`id` = X'FF00'".to_string())
+        );
+    }
+
+    #[test]
+    fn a_filter_refuses_what_it_can_not_write_exactly() {
+        let columns = vec!["id".to_string()];
+        assert!(row_filter(&columns, &[CellValue::Null]).is_err());
+        assert!(row_filter(&columns, &[]).is_err());
+        assert!(row_filter(&[], &[]).is_err());
+        let cut = CellValue::Binary {
+            binary: 40,
+            hex: "00".repeat(16),
+        };
+        assert!(row_filter(&columns, &[cut]).is_err());
+        let injected = CellValue::Binary {
+            binary: 2,
+            hex: "' OR 1 -- ".to_string(),
+        };
+        assert!(row_filter(&columns, &[injected]).is_err());
+    }
+}

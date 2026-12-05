@@ -13,6 +13,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::mysql_import::import_rows;
+use crate::mysql_links::{read_foreign_keys, row_filter};
 use crate::mysql_schema::{definition_of, statement_of, ColumnRow, SchemaContext};
 use crate::{
     check_condition, is_one_statement, one_statement, CellEdit, CellValue, ColumnDetail,
@@ -857,6 +858,11 @@ impl Driver for MySqlDriver {
             "table"
         };
         let reason = read_only_reason(kind, &key, &columns);
+        let (foreign_keys, referenced_by) = if kind == "table" {
+            read_foreign_keys(&mut conn, database, table).await?
+        } else {
+            (Vec::new(), Vec::new())
+        };
         Ok(TableInfo {
             database: database.to_string(),
             table: table.to_string(),
@@ -867,7 +873,13 @@ impl Driver for MySqlDriver {
             engine,
             columns,
             key,
+            foreign_keys,
+            referenced_by,
         })
+    }
+
+    fn row_filter(&self, columns: &[String], values: &[CellValue]) -> DbResult<String> {
+        row_filter(columns, values)
     }
 
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>> {
@@ -989,6 +1001,8 @@ impl Driver for MySqlDriver {
             kind: info.kind,
             columns,
             indexes,
+            foreign_keys: info.foreign_keys,
+            referenced_by: info.referenced_by,
             create_sql,
             engine: info.engine,
         })
@@ -1229,6 +1243,8 @@ mod tests {
             read_only_reason: String::new(),
             engine: "InnoDB".to_string(),
             is_transactional: true,
+            foreign_keys: Vec::new(),
+            referenced_by: Vec::new(),
         }
     }
 

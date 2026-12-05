@@ -29,7 +29,24 @@ const COLUMN_MIN_WIDTH = 120;
 const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
 const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8 };
 const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
+const LINK_VALUE_LENGTH = 24; // the letters of a value in the menu item of a link
+// What a Save does to the rows of other tables that point at a deleted row or at a changed key (ON DELETE / ON
+// UPDATE): the end of "The rows of orders that point at the deleted rows ..."; " in": the columns come after it
+const LINKED_CHANGE_TEXTS = {
+    "CASCADE": { delete: "are deleted too", update: "take the new value in" },
+    "SET NULL": { delete: "get NULL in", update: "get NULL in" },
+    "SET DEFAULT": { delete: "get the default in", update: "get the default in" },
+};
 const STRUCTURE = { firstSize: "55%", minHeight: 80, idIndex: 7 };
+// The foreign keys under the columns: as many rows as there are, up to shownRows (then it scrolls)
+const LINKS = { titleRowHeight: 30, shownRows: 4, idIndex: 5, gap: 0 };
+const LINK_COLUMNS = [
+    { key: "name", title: "Foreign key", width: "auto", minWidth: 140 },
+    { key: "columns", title: "Columns", width: "auto", minWidth: 160 },
+    { key: "points", title: "Point at", width: "auto", minWidth: 160 },
+    { key: "onDelete", title: "On delete", width: 100 },
+    { key: "onUpdate", title: "On update", width: 100 },
+];
 const STRUCTURE_COLUMNS = [
     { key: "name", title: "Column", width: "auto", minWidth: 140 },
     { key: "type", title: "Type", width: 170 },
@@ -40,7 +57,8 @@ const STRUCTURE_COLUMNS = [
     { key: "comment", title: "Comment", width: "auto", minWidth: 120 },
 ];
 
-const TableTab = function (database, table) {
+// filter: the condition the rows are shown with at first (a link of a foreign key), "": all of them
+const TableTab = function (database, table, filter = "") {
 
     const view = {
         database: database,
@@ -49,7 +67,7 @@ const TableTab = function (database, table) {
         rows: [], // the rows of the page, as the server sent them (a cell: a text, null or { binary, hex })
         total: 0,
         offset: 0,
-        filter: "",
+        filter: filter,
         orderBy: "",
         descending: false,
         changes: new Map(), // the index of a row -> Map(the name of a column -> its new value; null: NULL)
@@ -61,6 +79,7 @@ const TableTab = function (database, table) {
         columnsSignature: "", // the DataTable is made again when the columns change
         editor: null, // the field over a cell while it is written: { input, rowIndex, columnIndex }
         menuCell: null, // the cell of the right click: { rowIndex, columnIndex }
+        menuLinks: [], // the links of the row of the right click: [{ database, table, columns, values }]
         loadNumber: 0,
         waitedLoad: 0, // the number of the page that is asked and not come yet (0: none)
         mode: "rows", // "rows" or "structure"
@@ -69,6 +88,7 @@ const TableTab = function (database, table) {
         structureTable: null, // the view of the structure, made the first time it is shown
         structureEditor: null,
         structure: null, // the structure as it was last loaded (its columns, indexes and CREATE statement)
+        links: [], // the foreign keys the structure shows, in the order of their rows
         menuColumn: null, // the column of the right click on the structure
         isStale: 0, // 1: the structure changed, the rows are loaded again when they are shown
     };
@@ -99,6 +119,7 @@ const TableTab = function (database, table) {
     endBox();
 
     view.menu = TableTab.createCellMenu(view);
+    view.txtWhere.value = filter;
 
     // *** WHAT app.js CALLS
 
@@ -335,11 +356,11 @@ TableTab.createStructureView = function (view) {
         view.structureSplit = Splitter({ direction: "vertical", firstSize: STRUCTURE.firstSize, minFirst: STRUCTURE.minHeight, minSecond: STRUCTURE.minHeight, styleName: STYLE_NAME });
     });
     createIn(view.structureSplit.first, function () {
+        VGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "left top", gap: LINKS.gap });
         view.structureTable = DataTable({
-            left: 0,
-            top: 0,
             width: "100%",
-            height: "100%",
+            height: "auto",
+            grow: 1,
             columns: STRUCTURE_COLUMNS,
             idIndex: STRUCTURE.idIndex,
             rowHeight: TABLE_ROW_HEIGHT,
@@ -347,6 +368,9 @@ TableTab.createStructureView = function (view) {
             styleName: STYLE_NAME,
             style: { box: { border: 0, round: 0 } },
         });
+        view.structureTable.css = { flexBasis: "0px", minHeight: "0px" };
+        view.linksTable = TableTab.createLinksTable(view);
+        endGroup();
     });
     view.structureTable.listenTo(view.structureTable.elem, "dblclick", function (self, event) { TableTab.onStructureDoubleClick(view, event); });
     view.structureTable.listenTo(view.structureTable.elem, "contextmenu", function (self, event) { TableTab.onStructureRightClick(view, event); });
@@ -363,6 +387,69 @@ TableTab.createStructureView = function (view) {
             ariaLabel: "The statement that makes the table",
         });
     });
+};
+
+// The foreign keys of the table and the ones that point at it (a double click opens the other table)
+TableTab.createLinksTable = function (view) {
+    const table = DataTable({
+        width: "100%",
+        height: 0,
+        columns: LINK_COLUMNS,
+        idIndex: LINKS.idIndex,
+        rowHeight: TABLE_ROW_HEIGHT,
+        styleName: STYLE_NAME,
+        style: { box: { border: 0, round: 0 } },
+        ariaLabel: "The foreign keys",
+        visible: 0,
+    });
+    table.css = { flexShrink: "0", borderTop: LINE };
+    table.listenTo(table.elem, "dblclick", function (self, event) { TableTab.onLinkDoubleClick(view, event); });
+    return table;
+};
+
+// Ex: "orders.customer_id", "order_items (order_id, product_id)"; the database only when it is another one
+TableTab.describeColumns = function (view, database, table, columns) {
+    const name = (database == view.database) ? table : database + "." + table;
+    if (columns.length == 1) return name + "." + columns[0];
+    return name + " (" + columns.join(", ") + ")";
+};
+
+// The keys of the table first, then the ones of other tables (a key of the table that points at its own rows once)
+TableTab.listLinks = function (structure) {
+    const own = structure.foreignKeys || [];
+    const others = (structure.referencedBy || []).filter(function (key) {
+        return !own.some(function (item) { return item.database == key.database && item.table == key.table && item.name == key.name; });
+    });
+    return own.concat(others);
+};
+
+TableTab.showLinks = function (view, structure) {
+    view.links = TableTab.listLinks(structure);
+    const rows = view.links.map(function (key, index) {
+        return [
+            key.name,
+            TableTab.describeColumns(view, key.database, key.table, key.columns),
+            TableTab.describeColumns(view, key.referencedDatabase, key.referencedTable, key.referencedColumns),
+            key.onDelete,
+            key.onUpdate,
+            index,
+        ];
+    });
+    const shownRows = Math.min(rows.length, LINKS.shownRows);
+    view.linksTable.visible = rows.length ? 1 : 0;
+    view.linksTable.height = rows.length ? LINKS.titleRowHeight + shownRows * TABLE_ROW_HEIGHT + SIZE.line : 0;
+    view.linksTable.setRows(rows);
+};
+
+// The other table of the key: the one it points at, or the one that points at this table
+TableTab.onLinkDoubleClick = function (view, event) {
+    const row = view.linksTable.rowList.find(function (item) { return item.elem.contains(event.target); });
+    if (!row) return;
+    const key = view.links[row.data[LINKS.idIndex]];
+    if (!key) return;
+    const isOwn = (key.database == view.database && key.table == view.table);
+    if (isOwn) openTableTab(key.referencedDatabase, key.referencedTable);
+    else openTableTab(key.database, key.table);
 };
 
 TableTab.loadStructure = async function (view) {
@@ -385,8 +472,11 @@ TableTab.loadStructure = async function (view) {
     view.structure = structure;
     view.btnChange.visible = (structure.kind == "table" && view.mode == "structure") ? 1 : 0;
     view.structureTable.setRows(structure.columns.map(TableTab.makeStructureRow));
+    TableTab.showLinks(view, structure);
     view.structureEditor.setValue(structure.createSql, 1);
-    view.lblStructure.plainText = structure.columns.length + (structure.columns.length == 1 ? " column" : " columns") + " · " + structure.kind;
+    const keyCount = view.links.length;
+    const keysText = keyCount ? " · " + keyCount + (keyCount == 1 ? " foreign key" : " foreign keys") : "";
+    view.lblStructure.plainText = structure.columns.length + (structure.columns.length == 1 ? " column" : " columns") + keysText + " · " + structure.kind;
 };
 
 TableTab.makeStructureRow = function (column, index) {
@@ -518,7 +608,7 @@ TableTab.showPage = function (view, page) {
     view.dataTable.setRows(view.rows.map(function (cells, rowIndex) { return TableTab.makeShownRow(view, rowIndex); }));
     TableTab.paintCells(view);
     TableTab.paintFooter(view);
-    view.numbersText = view.table + " · " + formatCount(view.total) + " rows · " + page.millis + " ms";
+    view.numbersText = view.table + " · " + formatCount(view.total) + (view.total == 1 ? " row · " : " rows · ") + page.millis + " ms";
     if (App.activeTab && App.activeTab.view == view) setNumbers(view.numbersText);
 };
 
@@ -861,6 +951,7 @@ TableTab.saveChanges = async function (view) {
     if (!view.hasChanges()) return;
     const edits = TableTab.makeEdits(view);
     const isOneByOne = !view.info.isTransactional;
+    if (!(await TableTab.confirmLinkedChanges(view, edits))) return;
     if (isOneByOne && !(await TableTab.confirmOneByOne(view, edits))) return;
     view.btnSave.setWaiting(1);
     try {
@@ -881,6 +972,44 @@ TableTab.forgetChangesAndLoad = async function (view) {
     view.added.clear();
     view.deleted.clear();
     await TableTab.loadPage(view);
+};
+
+// WHY: the server deletes or changes the rows of other tables that point at a deleted row or at a changed key (ON
+// DELETE CASCADE...), and the table shows none of them
+TableTab.confirmLinkedChanges = function (view, edits) {
+    const effects = TableTab.findLinkedChanges(view, edits);
+    if (effects.length == 0) return Promise.resolve(true);
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Change the rows of other tables too?",
+        messageText: effects.join(" ") + " The rows that point at those may change in the same way.",
+        confirmText: "Save",
+        danger: 1,
+    });
+};
+
+// The sentences of what a Save does to the rows that point at its rows: [] when it changes none
+TableTab.findLinkedChanges = function (view, edits) {
+    const changedColumns = new Set();
+    edits.updates.forEach(function (update) {
+        update.values.forEach(function (edit) { changedColumns.add(edit.column); });
+    });
+    const effects = [];
+    (view.info.referencedBy || []).forEach(function (key) {
+        const isKeyChanged = key.referencedColumns.some(function (name) { return changedColumns.has(name); });
+        if (edits.deletes.length && LINKED_CHANGE_TEXTS[key.onDelete]) effects.push(TableTab.describeLinkedChange(key, "delete"));
+        if (isKeyChanged && LINKED_CHANGE_TEXTS[key.onUpdate]) effects.push(TableTab.describeLinkedChange(key, "update"));
+    });
+    return effects;
+};
+
+// Ex: "The rows of orders that point at the deleted rows are deleted too (ON DELETE CASCADE)."
+TableTab.describeLinkedChange = function (key, action) {
+    const rule = (action == "delete") ? key.onDelete : key.onUpdate;
+    const rows = (action == "delete") ? "the deleted rows" : "the changed keys";
+    let change = LINKED_CHANGE_TEXTS[rule][action];
+    if (change.endsWith(" in")) change += " " + key.columns.join(", ");
+    return "The rows of " + key.table + " that point at " + rows + " " + change + " (ON " + action.toUpperCase() + " " + rule + ").";
 };
 
 // WHY: a MyISAM table (and the like) can not take changes back, so a Save of more than one is not all or nothing
@@ -926,16 +1055,74 @@ TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
     const column = view.info.columns[columnIndex];
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
     const isDeleted = view.deleted.has(rowIndex);
-    return [
+    view.menuLinks = TableTab.findRowLinks(view, rowIndex);
+    const items = [
         { key: "edit", text: "Edit", enabled: canEdit },
         { key: "null", text: "Set to NULL", enabled: canEdit && column.isNullable && value !== null },
         { key: "revert", text: "Undo the change", enabled: TableTab.isChanged(view, rowIndex, columnIndex) },
         "-",
         { key: "copy", text: "Copy the value" },
-        "-",
-        { key: "addRow", text: "Add a row", enabled: canEditRows },
-        { key: "deleteRow", text: isDeleted ? "Keep the row" : "Delete the row", enabled: canEditRows },
     ];
+    if (view.menuLinks.length) items.push("-");
+    view.menuLinks.forEach(function (link, index) {
+        items.push({ key: "link" + index, text: link.text, enabled: link.canOpen });
+    });
+    items.push("-");
+    items.push({ key: "addRow", text: "Add a row", enabled: canEditRows });
+    items.push({ key: "deleteRow", text: isDeleted ? "Keep the row" : "Delete the row", enabled: canEditRows });
+    return items;
+};
+
+// The rows a row of the page links to (its foreign keys), then the rows of other tables that point at it. The saved
+// values of the row: a new row has no links yet.
+TableTab.findRowLinks = function (view, rowIndex) {
+    if (rowIndex >= view.serverRowCount) return [];
+    const valueOf = function (name) {
+        const columnIndex = view.info.columns.findIndex(function (column) { return column.name == name; });
+        return (columnIndex == -1) ? null : view.rows[rowIndex][columnIndex];
+    };
+    const links = [];
+    (view.info.foreignKeys || []).forEach(function (key) {
+        links.push(TableTab.makeLink(key.referencedDatabase, key.referencedTable, key.referencedColumns, key.columns.map(valueOf)));
+    });
+    (view.info.referencedBy || []).forEach(function (key) {
+        links.push(TableTab.makeLink(key.database, key.table, key.columns, key.referencedColumns.map(valueOf)));
+    });
+    return links;
+};
+
+// A link: the table, its columns and the values they must have (a NULL value points at no row)
+TableTab.makeLink = function (database, table, columns, values) {
+    const pairs = columns.map(function (name, index) {
+        return name + " = " + TableTab.shortenValue(values[index]);
+    });
+    return {
+        database: database,
+        table: table,
+        columns: columns,
+        values: values,
+        canOpen: !values.includes(null),
+        text: "Open " + table + " where " + pairs.join(" and "),
+    };
+};
+
+TableTab.shortenValue = function (value) {
+    const text = String(TableTab.toShownText(value));
+    if (text.length <= LINK_VALUE_LENGTH) return text;
+    return text.slice(0, LINK_VALUE_LENGTH - 1) + "…";
+};
+
+// The linked rows in a tab of their own, found by the condition Rust writes from the values
+TableTab.openLink = async function (link) {
+    const handle = App.open.handle;
+    let filter = "";
+    try {
+        filter = await Backend.rowFilter(handle, link.columns, link.values);
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    if (isOpenHandle(handle)) openLinkedRows(link.database, link.table, filter);
 };
 
 TableTab.onRightClick = function (view, event) {
@@ -957,6 +1144,7 @@ TableTab.onMenuClick = function (view, key) {
     if (key == "copy") TableTab.copyValue(view, cell);
     if (key == "addRow") TableTab.addRow(view);
     if (key == "deleteRow") TableTab.toggleDelete(view, cell.rowIndex);
+    if (key.startsWith("link")) TableTab.openLink(view.menuLinks[Number(key.slice(4))]);
 };
 
 TableTab.copyValue = function (view, cell) {

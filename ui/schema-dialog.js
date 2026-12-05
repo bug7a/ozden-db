@@ -126,9 +126,9 @@ SchemaDialog.runChange = async function (dialog, params, fields, handle) {
 
 // WHY: a change of the structure loads the rows again, so unsaved changes of the table would be lost without a word
 SchemaDialog.askAboutChanges = async function (database, table) {
-    const tab = findTableTab(database, table);
-    if (!tab || !tab.view.hasChanges()) return true;
-    return confirmDiscard(tab.view.getChangeCount());
+    const changed = findTableTabs(database, table).filter(function (tab) { return tab.view.hasChanges(); });
+    if (changed.length == 0) return true;
+    return confirmDiscard(countChanges(changed));
 };
 
 SchemaDialog.createField = function (titleText, value, params = {}) {

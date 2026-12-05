@@ -33,8 +33,9 @@ ui/index.html            the page: the scripts in order (basic.js, components.mi
 ui/backend.js            the ONLY file that calls Rust (Backend.call); in a browser it gets the answers of sample.js
 ui/sample.js             the sample answers (a copy of tools/sample-shop.sql in small): the page without Rust
 ui/app.js                the window: the tool bar, the tree, the tabs, the status bar, the shortcut keys (start())
-ui/table-tab.js          the rows of a table: pages, WHERE, sorting, editing a cell, new and deleted rows, Save,
-                         Rows / Structure, Export
+ui/table-tab.js          the rows of a table: pages, WHERE, sorting, editing a cell, new and deleted rows, Save
+                         (asked first when ON DELETE CASCADE... changes other tables), Rows / Structure (its foreign
+                         keys), a link to the rows of a foreign key (the menu of a cell), Import, Export
 ui/query-tab.js          the SQL tab: CodeEditor, Run / Stop, the results, Export, the history of a run
 ui/connection-dialog.js  the dialog of a connection (its SSH server too) and the question of its secrets
 ui/import-dialog.js      a CSV file into a table: the first rows, the delimiter, the column of each value
@@ -49,6 +50,7 @@ core/src/sql.rs          the check of a WHERE condition (one expression, no ";")
 core/src/export.rs       the rows into a CSV file or SQL INSERT statements, one row at a time
 core/src/import.rs       a CSV file read row by row (RFC 4180, UTF-8), its preview
 core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one transaction, a strict sql_mode
+core/src/mysql_links.rs  the foreign keys of a table (both sides) and the condition of a linked row (row_filter)
 core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the login, a port of 127.0.0.1
 core/src/ssh_test_server.rs  an SSH server for the tests and the window check only (feature test-ssh-server)
 src-tauri/src/           main.rs (the commands in generate_handler!), connections.rs (the open connections and
@@ -58,6 +60,7 @@ src-tauri/tests/project.rs   the page and the app together: every command the pa
 core/tests/mysql.rs      the driver on the test server (common/: what the test files share)
 core/tests/schema.rs     the changes of the structure; a column written again changes nothing
 core/tests/import.rs     a table exported and imported again is the same; a bad row writes nothing
+core/tests/links.rs      the foreign keys of the sample tables; a link finds exactly its row (a quote, a backslash...)
 core/tests/strict.rs     a server set otherwise (no strict sql_mode, NO_BACKSLASH_ESCAPES): the data is kept
 checks/window-check.js   the page played in its real window
 tools/test-mysql.sh      the test server (test-mysql.ps1 on Windows); tools/sample-shop.sql its data

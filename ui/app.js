@@ -132,7 +132,7 @@ const App = {
     databases: [], // the names under the connection
     tablesOf: new Map(), // database -> its tables and views ([{ name, kind }]), once it was opened
     expanded: new Set(), // the databases that are open in the tree
-    tabs: [], // { key, kind: "table" | "query", title, view }
+    tabs: [], // { key, kind: "table" | "query", title, view, isLink (the rows of a link of a foreign key) }
     activeTab: null,
     treeMenuNode: null, // the row of the tree of the right click
     queryCount: 0,
@@ -561,7 +561,7 @@ const findTab = function (key) {
 
 const addTab = function (kind, title, createView) {
     App.tabCount++;
-    const tab = { key: kind + App.tabCount, kind: kind, title: title, view: null };
+    const tab = { key: kind + App.tabCount, kind: kind, title: title, view: null, isLink: false };
     tab.view = createIn(App.views, createView);
     App.tabs.push(tab);
     // WHY seen first: the parts of a tab made in a hidden bar are not laid out
@@ -574,20 +574,37 @@ const addTab = function (kind, title, createView) {
     return tab;
 };
 
-const findTableTab = function (database, table) {
-    return App.tabs.find(function (tab) {
+// The tabs of a table (a link of a foreign key opens one more, with its condition)
+const findTableTabs = function (database, table) {
+    return App.tabs.filter(function (tab) {
         return tab.kind == "table" && tab.view.database == database && tab.view.table == table;
-    }) || null;
+    });
 };
 
+const findTableTab = function (database, table) {
+    return findTableTabs(database, table)[0] || null;
+};
+
+const bringTab = function (tab) {
+    App.tabBar.setValue(tab.key, 1);
+    showTab(tab.key);
+    return tab;
+};
+
+// The tab of the table the tree opened (not one of a link)
 const openTableTab = function (database, table) {
-    const old = findTableTab(database, table);
-    if (old) {
-        App.tabBar.setValue(old.key, 1);
-        showTab(old.key);
-        return old;
-    }
+    const old = findTableTabs(database, table).find(function (tab) { return !tab.isLink; });
+    if (old) return bringTab(old);
     return addTab("table", table, function () { return TableTab(database, table); });
+};
+
+// The rows a link reaches, in a tab of their own (the one that shows them already, when there is one)
+const openLinkedRows = function (database, table, filter) {
+    const same = findTableTabs(database, table).find(function (tab) { return tab.isLink && tab.view.filter == filter; });
+    if (same) return bringTab(same);
+    const tab = addTab("table", table, function () { return TableTab(database, table, filter); });
+    tab.isLink = true;
+    return tab;
 };
 
 const openQueryTab = function (database = getChosenDatabase()) {
@@ -641,13 +658,13 @@ const SCHEMA_DONE_TEXTS = {
 };
 
 const onSchemaChanged = function (database, table, change) {
-    const tab = findTableTab(database, table);
+    const tabs = findTableTabs(database, table);
     const action = change.action;
     refreshCompletion(database);
     if (action == "createTable" || action == "renameTable" || action == "dropTable") loadTables(database);
     setStatus(SCHEMA_DONE_TEXTS[action] + " " + table, "success", SCHEMA_DONE_MS);
     if (action == "dropTable" || action == "renameTable") {
-        if (tab) closeTab(tab);
+        tabs.forEach(closeTab);
         if (action == "renameTable") openTableTab(database, change.newName);
         return;
     }
@@ -655,7 +672,7 @@ const onSchemaChanged = function (database, table, change) {
         openTableTab(database, table).view.showStructure();
         return;
     }
-    if (tab) tab.view.reloadAfterSchemaChange();
+    tabs.forEach(function (tab) { tab.view.reloadAfterSchemaChange(); });
 };
 
 // The SQL tabs of a database offer its names as they are now

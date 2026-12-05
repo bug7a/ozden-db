@@ -453,6 +453,60 @@ WindowCheck.run = async function () {
     closeTab(findTableTab("shop", "check_import"));
     await Backend.runQuery(App.open.handle, "shop", "DROP TABLE check_import;");
 
+    // FOREIGN KEYS: a row of orders opens its customer in a tab of its own (the condition Rust wrote), the customer
+    // the orders that point at it; the structure lists the keys. A delete that cascades asks first: Cancel writes
+    // nothing, Save deletes the rows that point at it too.
+    const ordersView = await WindowCheck.openTable("orders");
+    const linkItemsOf = function (view) {
+        view.menuCell = { rowIndex: 0, columnIndex: 0 };
+        return TableTab.makeMenuItems(view, 0, 0).filter(function (item) { return Boolean(item.key) && item.key.startsWith("link"); });
+    };
+    const customerId = WindowCheck.cellText(ordersView, 0, "customer_id");
+    const orderLinks = linkItemsOf(ordersView);
+    WindowCheck.expect(orderLinks.length == 2 && orderLinks[0].text == "Open customers where id = " + customerId, "Links: the menu of a row of orders: " + orderLinks.map(function (item) { return item.text; }).join(" | "));
+    const linkedTab = async function (view, key, table) {
+        TableTab.onMenuClick(view, key);
+        await WindowCheck.until(function () {
+            const tab = App.activeTab;
+            return Boolean(tab && tab.isLink && tab.view.table == table && tab.view.info && !tab.view.isLoading());
+        }, "the linked rows of " + table);
+        return App.activeTab.view;
+    };
+    const customerView = await linkedTab(ordersView, "link0", "customers");
+    WindowCheck.expect(customerView.total == 1 && WindowCheck.cellText(customerView, 0, "id") == customerId && customerView.txtWhere.value == "`id` = '" + customerId + "'", "Links: the customer opens in a tab of its own: " + customerView.txtWhere.value);
+    const customerLinks = linkItemsOf(customerView);
+    const linkedOrders = await linkedTab(customerView, "link0", "orders");
+    const orderCount = await WindowCheck.firstValue("SELECT COUNT(*) FROM orders WHERE customer_id = " + customerId);
+    WindowCheck.expect(customerLinks.length == 1 && String(linkedOrders.total) == orderCount, "Links: the orders that point at the customer: " + linkedOrders.total + " of " + orderCount);
+    App.tabs.filter(function (tab) { return tab.isLink; }).forEach(closeTab);
+    bringTab(findTableTab("shop", "orders"));
+    ordersView.showStructure();
+    await WindowCheck.until(function () { return Boolean(ordersView.structure) && !ordersView.isLoading(); }, "the structure of orders");
+    WindowCheck.expect(ordersView.links.length == 2 && ordersView.linksTable.visible == 1 && ordersView.lblStructure.elem.textContent.includes("2 foreign keys"), "Links: the structure of orders lists its key and the one that points at it");
+    closeTab(findTableTab("shop", "orders"));
+
+    await Backend.runQuery(App.open.handle, "shop", "DROP TABLE IF EXISTS check_child, check_parent; CREATE TABLE check_parent (id INT PRIMARY KEY); CREATE TABLE check_child (id INT PRIMARY KEY, parent_id INT, CONSTRAINT check_child_parent FOREIGN KEY (parent_id) REFERENCES check_parent (id) ON DELETE CASCADE); INSERT INTO check_parent VALUES (1), (2); INSERT INTO check_child VALUES (10, 1), (11, 1), (20, 2);");
+    const parentView = await WindowCheck.openTable("check_parent");
+    const deleteFirst = async function (button) {
+        TableTab.toggleDelete(parentView, 0);
+        TableTab.saveChanges(parentView);
+        await WindowCheck.until(function () { return WindowCheck.dialogText().includes("ON DELETE CASCADE"); }, "the question of the cascade");
+        const text = WindowCheck.dialogText();
+        WindowCheck.pressDialogButton(button);
+        await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the question closes");
+        return text;
+    };
+    const question = await deleteFirst("Cancel");
+    const childrenKept = await WindowCheck.firstValue("SELECT COUNT(*) FROM check_child");
+    WindowCheck.expect(question.includes("The rows of check_child that point at the deleted rows are deleted too") && childrenKept == "3" && parentView.deleted.size == 1, "Cascade: a delete asks first, and Cancel writes nothing: " + childrenKept + " rows of check_child");
+    TableTab.discardChanges(parentView);
+    await deleteFirst("Save");
+    await WindowCheck.until(function () { return parentView.total == 1 && !parentView.isLoading(); }, "the saved delete");
+    const childrenLeft = await WindowCheck.firstValue("SELECT COUNT(*) FROM check_child");
+    WindowCheck.expect(childrenLeft == "1", "Cascade: Save deletes the row and the rows that point at it: " + childrenLeft + " row of check_child left");
+    closeTab(findTableTab("shop", "check_parent"));
+    await Backend.runQuery(App.open.handle, "shop", "DROP TABLE check_child, check_parent;");
+
     // AN SSH TUNNEL: the SSH server of the check (check.rs) reaches the test MySQL; the host of the database is then
     // 127.0.0.1 as the SSH server sees it
     const sshServer = { host: "127.0.0.1", port: CHECK.ssh.port, user: CHECK.ssh.user, keyFile: "" };

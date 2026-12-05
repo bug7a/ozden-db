@@ -92,6 +92,12 @@ Backend.databaseColumns = function (handle, database) {
     return Backend.call("database_columns", { handle: handle, database: database });
 };
 
+// The condition of the rows a foreign key links to: the columns of the other table, the values of this row (a text,
+// or { binary, hex }); Rust writes it, so it means the same in every sql_mode of the server
+Backend.rowFilter = function (handle, columns, values) {
+    return Backend.call("row_filter", { handle: handle, columns: columns, values: values });
+};
+
 // edits: { updates: [{ key: [values of info.key], values: [{ column, value }] }], inserts: [[{ column, value }]],
 // deletes: [[values of info.key]] }. All or none; the answer: the count of the changed, new and deleted rows
 Backend.saveChanges = function (handle, database, table, edits) {

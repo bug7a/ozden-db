@@ -14,9 +14,9 @@
 
 use crate::settings;
 use ozden_db_core::{
-    csv_preview, ConnectionSettings, CsvImport, CsvPreview, DbResult, Driver, ExportFormat,
-    PageRequest, QueryRun, SchemaChange, Secrets, SshTrust, TableColumn, TableEdits, TablePage,
-    TableStructure, TreeNode,
+    csv_preview, CellValue, ConnectionSettings, CsvImport, CsvPreview, DbResult, Driver,
+    ExportFormat, PageRequest, QueryRun, SchemaChange, Secrets, SshTrust, TableColumn, TableEdits,
+    TablePage, TableStructure, TreeNode,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -188,6 +188,17 @@ pub async fn database_columns(
     database: String,
 ) -> Result<Vec<TableColumn>, String> {
     open.get(handle)?.database_columns(&database).await
+}
+
+/// The condition of the rows a foreign key links to: the columns of the other table and the values of this row
+#[tauri::command]
+pub fn row_filter(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    columns: Vec<String>,
+    values: Vec<CellValue>,
+) -> Result<String, String> {
+    open.get(handle)?.row_filter(&columns, &values)
 }
 
 #[tauri::command]

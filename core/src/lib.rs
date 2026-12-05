@@ -17,6 +17,7 @@ mod export;
 mod import;
 mod mysql;
 mod mysql_import;
+mod mysql_links;
 mod mysql_schema;
 mod sql;
 #[cfg(any(test, feature = "test-ssh-server"))]
@@ -112,7 +113,7 @@ pub struct ColumnInfo {
 
 /// A value of a cell. WHY a text for every number and date: the server writes it, so a BIGINT over 2^53 or a DECIMAL
 /// reaches the page without a change (a number of JavaScript would round it).
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum CellValue {
     Null,
@@ -143,6 +144,30 @@ pub struct TableInfo {
     /// true: a Save is all or nothing; false (MyISAM and the like): each change is written at once, and a failed one
     /// can not take the ones before it back
     pub is_transactional: bool,
+    /// Its columns that point at the rows of other tables (or of itself)
+    pub foreign_keys: Vec<ForeignKey>,
+    /// The foreign keys of other tables (or of itself) that point at its rows: a delete or a change of a key may
+    /// change their rows too (on_delete, on_update)
+    pub referenced_by: Vec<ForeignKey>,
+}
+
+/// A foreign key: the values of its columns are the values of the referenced columns of a row of another table
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignKey {
+    pub name: String,
+    pub database: String,
+    pub table: String,
+    pub columns: Vec<String>,
+    pub referenced_database: String,
+    pub referenced_table: String,
+    /// In the order of columns
+    pub referenced_columns: Vec<String>,
+    /// What a delete of a referenced row does to the rows that point at it: "CASCADE" (they are deleted too),
+    /// "SET NULL", "SET DEFAULT", "RESTRICT" or "NO ACTION" (the delete fails)
+    pub on_delete: String,
+    /// The same for a change of the referenced columns
+    pub on_update: String,
 }
 
 /// A column as the structure of its table shows it
@@ -277,6 +302,9 @@ pub struct TableStructure {
     pub kind: String,
     pub columns: Vec<ColumnDetail>,
     pub indexes: Vec<IndexInfo>,
+    /// As TableInfo has them
+    pub foreign_keys: Vec<ForeignKey>,
+    pub referenced_by: Vec<ForeignKey>,
     pub create_sql: String,
     /// The storage engine of a table ("" for a view)
     pub engine: String,
@@ -389,6 +417,9 @@ pub trait Driver: Send + Sync {
     /// The rows under a row of the tree: [] the databases, [database] its tables and views
     async fn children(&self, path: &[String]) -> DbResult<Vec<TreeNode>>;
     async fn table_info(&self, database: &str, table: &str) -> DbResult<TableInfo>;
+    /// The condition (the text after WHERE) of the rows whose columns have these values: the rows a foreign key
+    /// links. It means the same in every sql_mode of the server.
+    fn row_filter(&self, columns: &[String], values: &[CellValue]) -> DbResult<String>;
     /// The columns of every table and view of a database, table by table in their order (at most COLUMN_NAMES_MAX)
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>>;
     async fn table_structure(&self, database: &str, table: &str) -> DbResult<TableStructure>;

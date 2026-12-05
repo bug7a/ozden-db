@@ -38,8 +38,15 @@ Column          { name, kind: "number" | "text" | "date" | "json" | "binary", ty
                   (a column of a query result has none); isAuto: the server gives the value (AUTO_INCREMENT)
 Cell            null | "text" | { binary: <count of bytes>, hex: "<the first bytes>" }
 TableInfo       { database, table, kind: "table" | "view", columns: [Column], key: [column names],
-                  canEdit, readOnlyReason, engine, isTransactional } readOnlyReason: "" when canEdit
+                  canEdit, readOnlyReason, engine, isTransactional, foreignKeys: [ForeignKey],
+                  referencedBy: [ForeignKey] } readOnlyReason: "" when canEdit
                   engine: "InnoDB", "MyISAM"... ("" for a view); isTransactional: a Save is all or nothing
+                  foreignKeys: its columns that point at other rows; referencedBy: the keys that point at its rows
+                  (a key of a table that points at its own rows is in both)
+ForeignKey      { name, database, table, columns, referencedDatabase, referencedTable, referencedColumns,
+                  onDelete, onUpdate } referencedColumns: in the order of columns; onDelete / onUpdate: "CASCADE",
+                  "SET NULL", "SET DEFAULT", "RESTRICT" or "NO ACTION" (what a delete or a change of a key does
+                  to the rows that point at it)
 PageRequest     { database, table, filter, orderBy, descending, offset, limit }
                   filter: the text after WHERE ("" = all rows); orderBy: "" = the order of the key; limit <= 1000
 TablePage       { info: TableInfo, rows: [[Cell]], total, offset, millis }
@@ -48,7 +55,8 @@ RowChange       { key: [the values of info.key, as the page got them], values: [
 TableEdits      { updates: [RowChange], inserts: [[{ column, value }]], deletes: [[the values of info.key]] }
                   a new row names only the columns it was given (the others take their defaults)
 TableStructure  { database, table, kind, columns: [{ name, typeName, isNullable, isKey, defaultValue, extra,
-                  comment, definition, lockedReason }], indexes: [Index], createSql, engine }
+                  comment, definition, lockedReason }], indexes: [Index], foreignKeys, referencedBy, createSql,
+                  engine }  foreignKeys, referencedBy: as TableInfo has them
                   createSql: SHOW CREATE TABLE; definition: the ColumnDefinition the dialog of a column edits, or
                   null when the column is locked (a view, a generated column, a default of another expression, a
                   spatial type...): lockedReason says why, and it is changed in the SQL tab
@@ -120,6 +128,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `table_page` | `handle`, `request: PageRequest` | `TablePage` |
 | `table_structure` | `handle`, `database`, `table` | `TableStructure` |
 | `database_columns` | `handle`, `database` | `[{ table, name, typeName }]`: every column of its tables and views (at most 20 000), the names the SQL editor offers |
+| `row_filter` | `handle`, `columns`, `values: [Cell]` | the condition of the rows whose columns have these values (a text) |
 | `save_changes` | `handle`, `database`, `table`, `edits: TableEdits` | the count of the changed, new and deleted rows |
 | `schema_sql` | `handle`, `database`, `table`, `change: SchemaChange` | the statement the change would run (a text) |
 | `change_schema` | `handle`, `database`, `table`, `change: SchemaChange` | `null` |
@@ -136,6 +145,10 @@ closed or unknown gives the error "The connection is closed: open it again."
   the database server. TLS through a tunnel checks the certificate against the real host.
 - `table_page`: `filter` is **one expression**. A `;` outside a text, a name or a comment is refused before anything
   runs (`core/src/sql.rs`), so the field of the condition can never start another statement.
+- `row_filter` writes the condition a link of a foreign key opens a table with (`` `id` = '8' ``): the names quoted, a
+  text in quotes (a quote written twice), a text with a backslash or a control character as the hex of its UTF-8
+  bytes (`_utf8mb4 X'...'`), bytes as their hex (`X'...'`), so it means the same in every `sql_mode`. A NULL value,
+  and bytes the page has only the first of (more than 16), point at no row it can find: an error.
 - `save_changes` writes **all the edits or none** (one transaction): the changed cells, then the deleted rows, then
   the new rows. A row is found by the values of its primary key; when one is not found (changed or deleted since it
   was read), or a new row is refused (a value it needs), nothing is saved and the error says so. A table with no
@@ -144,6 +157,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   would write 0 for `"abc"` in a number or cut a long text with only a warning; a Save refuses such a value.
   On a table that can not take changes back (`isTransactional` false: MyISAM, MEMORY...) each change is written at
   once: the page asks before a Save of more than one, and the error of a failed one tells how many stay written.
+  When `referencedBy` has a key whose `onDelete` (a deleted row) or `onUpdate` (a changed key column) is CASCADE, SET
+  NULL or SET DEFAULT, the page says what the server will do to the rows of that table and asks before the Save.
 - `schema_sql` and `change_schema` write the statement of a change of the structure in Rust
   (`core/src/mysql_schema.rs`): a name is quoted, a type is read word by word against the types the editor knows and
   written again, a text (a default, a comment) is quoted for the `sql_mode` of the session (`NO_BACKSLASH_ESCAPES`

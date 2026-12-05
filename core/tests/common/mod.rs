@@ -61,6 +61,8 @@ pub async fn safety_table(driver: &dyn Driver, name: &str, engine: &str) {
 }
 
 /// The text of n in a row of a table of the safety tests
+// WHY allowed: each test file builds this module on its own, and one of them may not use it
+#[allow(dead_code)]
 pub async fn n_of(driver: &dyn Driver, table: &str, id: u32) -> String {
     let sql = format!("SELECT n FROM `{table}` WHERE id = {id}");
     let run = run_safely(driver, &sql).await;

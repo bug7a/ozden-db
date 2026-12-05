@@ -136,6 +136,18 @@ async fn check_backslashes() {
         .await
         .unwrap();
     assert_eq!(again.create_sql, structure.create_sql);
+    // The link to a value with a backslash finds its rows in this mode too
+    let filter = driver
+        .row_filter(
+            &["code".to_string()],
+            &[CellValue::Text("a\\b".to_string())],
+        )
+        .unwrap();
+    let sql = format!("SELECT COUNT(*) FROM backslashes WHERE {filter}");
+    assert_eq!(
+        run_safely(driver.as_ref(), &sql).await.results[0].rows[0][0],
+        CellValue::Text("2".to_string())
+    );
     run_safely(driver.as_ref(), "DROP TABLE backslashes").await;
     driver.close().await;
 }
