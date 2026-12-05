@@ -2,7 +2,7 @@
 
 /*
 
-table-tab.js - Ozden DB v0.1
+table-tab.js - Ozden DB v0.2
 
 A TAB OF A TABLE: the rows of a table, a page of TABLE_PAGE_SIZE at a time, asked from the server in its order.
 - WHERE: a condition of the rows (Enter applies it, Escape clears it). A click on a title orders by that column.
@@ -210,6 +210,8 @@ TableTab.createFooter = function (view) {
         // BOX: The room that pushes the pages to the right
         Box({ width: 1, height: 1, color: "transparent", grow: 1 });
 
+        view.btnExport = createExportButton(view.box, function (format) { TableTab.exportRows(view, format); });
+
         view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
         view.lblPage = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText });
         view.btnNext = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronRight"), ariaLabel: "The next page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset + TABLE_PAGE_SIZE); } });
@@ -365,11 +367,9 @@ TableTab.makeStructureRow = function (column, index) {
 
 // *** THE PAGES
 
-TableTab.loadPage = async function (view) {
-
-    const handle = App.open.handle;
-    const loadNumber = ++view.loadNumber;
-    const request = {
+// The rows the table shows: its condition, its order and its page
+TableTab.makeRequest = function (view) {
+    return {
         database: view.database,
         table: view.table,
         filter: view.filter,
@@ -378,6 +378,13 @@ TableTab.loadPage = async function (view) {
         offset: view.offset,
         limit: TABLE_PAGE_SIZE,
     };
+};
+
+TableTab.loadPage = async function (view) {
+
+    const handle = App.open.handle;
+    const loadNumber = ++view.loadNumber;
+    const request = TableTab.makeRequest(view);
 
     view.waitedLoad = loadNumber;
     let page = null;
@@ -767,6 +774,18 @@ TableTab.saveChanges = async function (view) {
     } finally {
         view.btnSave.setWaiting(0);
     }
+};
+
+// *** EXPORT
+
+// Every row of the condition, in the order of the table (all the pages, not only this one); the server writes them as
+// they are saved: the unsaved changes are not in the file
+TableTab.exportRows = function (view, format) {
+    const handle = App.open.handle;
+    const request = TableTab.makeRequest(view);
+    exportToFile(view.table, format, function (path) {
+        return Backend.exportTable(handle, request, format, path);
+    });
 };
 
 // *** THE MENU OF A CELL (the right click)

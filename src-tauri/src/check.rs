@@ -1,6 +1,6 @@
 // Bismillah
 //
-// check.rs - Ozden DB v0.1
+// check.rs - Ozden DB v0.2
 // THE WINDOW CHECK: cargo run --features window-check (in src-tauri/; the test server must run:
 // ./tools/test-mysql.sh start). The app opens its real window, the script checks/window-check.js plays the page in it
 // (it adds a connection to the test server, opens a table, changes a cell and saves it, runs a query), every step is
@@ -63,6 +63,7 @@ struct Report {
 pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     let is_started = AtomicBool::new(false);
     let _ = fs::remove_dir_all(settings_folder());
+    let _ = fs::create_dir_all(export_folder());
     // WHY here, before the app starts: settings.rs reads it at every command
     std::env::set_var("OZDEN_DB_CONFIG_DIR", settings_folder());
 
@@ -87,8 +88,11 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
             let server =
                 std::env::var("OZDEN_DB_TEST_MYSQL").unwrap_or_else(|_| DEFAULT_SERVER.to_string());
             let (host, port) = server.split_once(':').unwrap_or(("127.0.0.1", "3307"));
-            let facts =
-                serde_json::json!({ "host": host, "port": port.parse::<u16>().unwrap_or(3307) });
+            let facts = serde_json::json!({
+                "host": host,
+                "port": port.parse::<u16>().unwrap_or(3307),
+                "exportFolder": export_folder(),
+            });
             let script = format!("window.CHECK = {facts};\n{SCRIPT}");
             let _ = webview.eval(&script);
         })
@@ -99,6 +103,11 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
 
 fn settings_folder() -> PathBuf {
     std::env::temp_dir().join(format!("ozden-db-check-{}", std::process::id()))
+}
+
+// The files the check exports (in the settings folder: deleted with it)
+fn export_folder() -> PathBuf {
+    settings_folder().join("export")
 }
 
 fn end_check(app: &tauri::AppHandle, payload: &str) {

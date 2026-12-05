@@ -13,13 +13,16 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+mod export;
 mod mysql;
 mod sql;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 
-pub use sql::check_condition;
+pub use export::{ExportFormat, ExportWriter, SqlNames};
+pub use sql::{check_condition, one_statement};
 
 /// The kinds of database the app can open (ConnectionSettings::kind)
 pub const KINDS: &[&str] = &["mysql"];
@@ -235,6 +238,23 @@ pub trait Driver: Send + Sync {
     async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64>;
     /// Runs the statements of sql in database ("": the default of the connection)
     async fn run_query(&self, database: &str, sql: &str) -> DbResult<QueryRun>;
+    /// Writes to out every row of a table that matches the condition of request, in its order (its offset and limit
+    /// are not used); returns the count of the rows
+    async fn export_table(
+        &self,
+        request: &PageRequest,
+        format: ExportFormat,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<u64>;
+    /// Runs again one statement that reads rows (in a read-only transaction: it can not change data) and writes all
+    /// its rows to out, not only the first QUERY_ROW_LIMIT
+    async fn export_query(
+        &self,
+        database: &str,
+        sql: &str,
+        format: ExportFormat,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<u64>;
     /// Stops the query that runs now (its run_query ends with an error). false: no query was running yet (a Stop
     /// that came before its query reached the server: the page asks again while it waits for the answer)
     async fn cancel_query(&self) -> DbResult<bool>;

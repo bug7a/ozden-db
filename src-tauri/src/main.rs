@@ -1,6 +1,6 @@
 // Bismillah
 //
-// main.rs - Ozden DB v0.1
+// main.rs - Ozden DB v0.2
 // A small editor of MySQL databases: the window shows ui/index.html, its code calls the commands of this program.
 // settings.rs keeps the list of the connections (the passwords in the store of the system), connections.rs opens
 // them and calls the core (../core: the databases, without a window).
@@ -22,6 +22,8 @@ mod settings;
 
 fn main() {
     let builder = tauri::Builder::default()
+        // The save dialog of the system (an export): the page may use only its "save" (capabilities/default.json)
+        .plugin(tauri_plugin_dialog::init())
         // The drivers of the open connections: a command gets it as State<connections::OpenConnections>
         .manage(connections::OpenConnections::default())
         // The commands the page can call. A new one: write it with #[tauri::command], then add it here.
@@ -37,7 +39,9 @@ fn main() {
             connections::table_structure,
             connections::save_changes,
             connections::run_query,
-            connections::cancel_query
+            connections::cancel_query,
+            connections::export_table,
+            connections::export_query
         ]);
 
     // cargo run --features window-check: the page is played in its real window, then the app closes (check.rs)

@@ -2,7 +2,7 @@
 
 /*
 
-query-tab.js - Ozden DB v0.1
+query-tab.js - Ozden DB v0.2
 
 A TAB OF A QUERY: SQL in a CodeEditor over its result. Run (⌘↵, Ctrl+Enter) sends the selected text, or all of it
 when nothing is selected; Stop asks the server to end it. A query of more statements gives a result for each: the
@@ -37,6 +37,7 @@ const QueryTab = function (database) {
         isClosed: false,
         runNumber: 0,
         lastRun: null,
+        lastSql: "", // the text of the last run (an export runs it again)
         shownResult: null, // the result in the table
         resultTable: null,
         resultButtonList: [],
@@ -104,6 +105,8 @@ QueryTab.createResultArea = function (view) {
             // GROUP: The buttons of the results with rows (when there are more of them)
             view.resultButtons = HGroup({ hug: 1, align: "right center", gap: 4, shrink: 0, clipContent: 0 });
             endGroup();
+            view.btnExport = createExportButton(view.box, function (format) { QueryTab.exportRows(view, format); });
+            view.btnExport.visible = 0;
         endGroup();
 
         // LABEL: The error of the server
@@ -148,6 +151,7 @@ QueryTab.run = async function (view) {
     if (view.isClosed || runNumber != view.runNumber || !isOpenHandle(handle)) return;
     view.isRunning = false;
     paintRunButton();
+    view.lastSql = sql;
     QueryTab.showRun(view, run);
 
 };
@@ -191,6 +195,7 @@ QueryTab.showRun = function (view, run) {
     const changedRows = run.results.reduce(function (sum, result) { return sum + result.affectedRows; }, 0);
 
     QueryTab.fillResultButtons(view, rowResults);
+    view.btnExport.visible = QueryTab.canExport(run) ? 1 : 0;
     QueryTab.showResultTable(view, rowResults.length ? rowResults[rowResults.length - 1] : null);
     view.lblError.visible = run.error ? 1 : 0;
 
@@ -217,6 +222,23 @@ QueryTab.showRowsSummary = function (view, run, result) {
     const shownText = (result.rows.length < result.rowCount) ? " (the first " + formatCount(result.rows.length) + " shown)" : "";
     QueryTab.showSummary(view, "done", QueryTab.countText(result.rowCount, "row") + shownText, run.millis + " ms");
     view.numbersText = QueryTab.countText(result.rowCount, "row") + " · " + run.millis + " ms";
+};
+
+// *** EXPORT
+
+// WHY one result: an export runs the query again, so it must be one statement that only reads (Rust checks it too)
+QueryTab.canExport = function (run) {
+    return !run.error && run.results.length == 1 && run.results[0].hasRows;
+};
+
+// All the rows of the query (not only the first QUERY_ROW_LIMIT shown): the server runs it again, in a transaction
+// that can not change data
+QueryTab.exportRows = function (view, format) {
+    const handle = App.open.handle;
+    const sql = view.lastSql;
+    exportToFile("result", format, function (path) {
+        return Backend.exportQuery(handle, view.database, sql, format, path);
+    });
 };
 
 // "Error 1054 (42S22): Unknown column ..." -> { title: "Error 1054 (42S22)", message: "Unknown column ..." }

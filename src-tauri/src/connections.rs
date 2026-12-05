@@ -14,11 +14,13 @@
 
 use crate::settings;
 use ozden_db_core::{
-    ConnectionSettings, Driver, PageRequest, QueryRun, TableEdits, TablePage, TableStructure,
-    TreeNode,
+    ConnectionSettings, DbResult, Driver, ExportFormat, PageRequest, QueryRun, TableEdits,
+    TablePage, TableStructure, TreeNode,
 };
 use serde::Serialize;
 use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::BufWriter;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State};
@@ -174,4 +176,74 @@ pub async fn run_query(
 #[tauri::command]
 pub async fn cancel_query(open: State<'_, OpenConnections>, handle: u32) -> Result<bool, String> {
     open.get(handle)?.cancel_query().await
+}
+
+/// Writes every row of a table that matches the condition of request, in its order, to the file at path (chosen by
+/// the person in the save dialog); format: "csv" or "sql". The answer: the count of the rows.
+#[tauri::command]
+pub async fn export_table(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    request: PageRequest,
+    format: String,
+    path: String,
+) -> Result<u64, String> {
+    let format = ExportFormat::parse(&format)?;
+    let driver = open.get(handle)?;
+    let mut file = ExportFile::create(&path)?;
+    let exported = driver.export_table(&request, format, &mut file.out).await;
+    file.finish(exported)
+}
+
+/// Runs again one statement that reads rows (it can not change data) and writes all its rows to the file at path
+#[tauri::command]
+pub async fn export_query(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    database: String,
+    sql: String,
+    format: String,
+    path: String,
+) -> Result<u64, String> {
+    let format = ExportFormat::parse(&format)?;
+    let driver = open.get(handle)?;
+    let mut file = ExportFile::create(&path)?;
+    let exported = driver
+        .export_query(&database, &sql, format, &mut file.out)
+        .await;
+    file.finish(exported)
+}
+
+/// The file of an export. WHY a ".part" file first: an export cut in the middle (a lost connection, a full disk)
+/// must not leave half a file that looks whole, and must not delete the file it was to replace
+struct ExportFile {
+    out: BufWriter<File>,
+    path: String,
+    part_path: String,
+}
+
+impl ExportFile {
+    fn create(path: &str) -> DbResult<Self> {
+        let part_path = format!("{path}.part");
+        let file = File::create(&part_path)
+            .map_err(|error| format!("The file could not be made: {error}"))?;
+        Ok(Self {
+            out: BufWriter::new(file),
+            path: path.to_string(),
+            part_path,
+        })
+    }
+
+    fn finish(self, exported: DbResult<u64>) -> DbResult<u64> {
+        drop(self.out);
+        let moved = exported.and_then(|count| {
+            fs::rename(&self.part_path, &self.path)
+                .map(|_| count)
+                .map_err(|error| format!("The file could not be saved: {error}"))
+        });
+        if moved.is_err() {
+            let _ = fs::remove_file(&self.part_path);
+        }
+        moved
+    }
 }

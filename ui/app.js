@@ -2,7 +2,7 @@
 
 /*
 
-app.js - Ozden DB v0.1
+app.js - Ozden DB v0.2
 
 THE WINDOW OF THE APP: a small editor of MySQL databases, in the minimal theme of OzdenUI (light or dark, as the
 system is when the app starts). The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
@@ -110,6 +110,7 @@ const ICON_PATHS = {
     alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/>',
     done: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
     dot: '<circle cx="12" cy="12" r="5" fill="CURRENT" stroke="none"/>',
+    download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
 };
 const BUTTON_ICON_COLOR = "#1F1F1F";
 
@@ -218,6 +219,36 @@ const createQuietButton = function (text, iconName, onClick) {
         style: { box: { borderColor: "transparent" } },
         onClick: onClick,
     });
+};
+
+// *** EXPORT: the rows of a table or of a query into a file
+
+const EXPORT_FORMATS = [
+    { key: "csv", text: "CSV…" },
+    { key: "sql", text: "SQL INSERT statements…" },
+];
+const EXPORT_DONE_MS = 6000;
+
+// A quiet "Export" button and the menu of its formats; onFormat(format) runs the export ("csv" or "sql")
+const createExportButton = function (owner, onFormat) {
+    const menu = ContextMenu({ styleName: STYLE_NAME, items: EXPORT_FORMATS, onClick: function (self, item) { onFormat(item.key); } });
+    owner.own(menu);
+    const button = createQuietButton("Export", "download", function () { menu.openBelow(button); });
+    return button;
+};
+
+// The save dialog of the system, then writeFile(path) (a command of Backend); the status bar says how it went
+const exportToFile = async function (fileName, format, writeFile) {
+    const path = await Backend.chooseSaveFile(fileName + "." + format, format);
+    if (!path) return;
+    const shownName = path.split(/[\\/]/).pop();
+    setStatus("Exporting to " + shownName + "...", "info");
+    try {
+        const count = await writeFile(path);
+        setStatus("Exported " + formatCount(count) + (count == 1 ? " row" : " rows") + " to " + shownName, "success", EXPORT_DONE_MS);
+    } catch (error) {
+        showError(error);
+    }
 };
 
 // *** THE SIDE: the tree of the databases

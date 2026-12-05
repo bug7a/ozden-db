@@ -2,7 +2,7 @@
 
 /*
 
-window-check.js - Ozden DB v0.1
+window-check.js - Ozden DB v0.2
 
 THE WINDOW CHECK: this script plays the page in the real window of the app, on the test server, and tells Rust
 what it saw. Run it in src-tauri/ (the test server must run: ./tools/test-mysql.sh start):
@@ -107,6 +107,16 @@ WindowCheck.reload = async function (view, change) {
     await WindowCheck.until(function () { return !view.isLoading(); }, "the page of " + view.table + " again");
 };
 
+// A file of the folder of the check (check.rs makes it and deletes it at the end)
+WindowCheck.exportPath = function (fileName) {
+    return CHECK.exportFolder + "/" + fileName;
+};
+
+// The text of the error of a promise ("" when it did not fail)
+WindowCheck.errorOf = function (promise) {
+    return promise.then(function () { return ""; }, String);
+};
+
 WindowCheck.cellText = function (view, rowIndex, columnName) {
     const columnIndex = view.info.columns.findIndex(function (column) { return column.name == columnName; });
     return view.rows[rowIndex][columnIndex];
@@ -203,6 +213,15 @@ WindowCheck.run = async function () {
     // THE CONDITION AND THE ORDER
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "city = 'İzmir'"); });
     WindowCheck.expect(view.total == WindowCheck.IZMIR_COUNT, "WHERE city = 'İzmir': " + view.total + " rows");
+
+    // EXPORT, into the folder of the check (WHY not through the button: the save dialog waits for a person)
+    const request = TableTab.makeRequest(view);
+    const exported = await Backend.exportTable(App.open.handle, request, "csv", WindowCheck.exportPath("izmir.csv")).catch(String);
+    WindowCheck.expect(exported === WindowCheck.IZMIR_COUNT && view.btnExport.visible == 1, "Export: every row of the condition, not only the page: " + exported);
+    const asSql = await Backend.exportTable(App.open.handle, request, "sql", WindowCheck.exportPath("izmir.sql")).catch(String);
+    WindowCheck.expect(asSql === WindowCheck.IZMIR_COUNT, "Export as SQL INSERT statements: " + asSql);
+    const noFolder = await WindowCheck.errorOf(Backend.exportTable(App.open.handle, request, "csv", WindowCheck.exportPath("no-folder/a.csv")));
+    WindowCheck.expect(noFolder.startsWith("The file could not be made"), "Export into a folder that is not there is an error: " + noFolder);
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "1 = 1; DROP TABLE customers"); });
     WindowCheck.expect(view.lblError.visible == 1 && view.lblError.elem.textContent.includes(";"), "a second statement in WHERE is refused: " + view.lblError.elem.textContent);
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, ""); });
@@ -228,6 +247,16 @@ WindowCheck.run = async function () {
     WindowCheck.expect(run.results.length == 2 && String(run.error).startsWith("Error 1054"), "the results before the error are kept, then the error: " + run.results.length + ", " + run.error);
     WindowCheck.expect(query.resultTable && query.resultTable.rows.length == WindowCheck.CITY_COUNT, "the result of the SELECT is in the table: " + (query.resultTable ? query.resultTable.rows.length : 0) + " rows");
     WindowCheck.expect(query.lblSummary.elem.textContent == "Error 1054 (42S22)", "the head of the result names the error: " + query.lblSummary.elem.textContent);
+    WindowCheck.expect(query.btnExport.visible == 0, "a run of more statements can not be exported");
+
+    // EXPORT OF A QUERY: it runs again, in a transaction that can not change data
+    query.editor.setValue("-- the cities\nSELECT city, COUNT(*) AS n FROM customers GROUP BY city;");
+    await query.run();
+    WindowCheck.expect(query.btnExport.visible == 1, "one SELECT can be exported");
+    const cities = await Backend.exportQuery(App.open.handle, "shop", query.lastSql, "csv", WindowCheck.exportPath("cities.csv")).catch(String);
+    WindowCheck.expect(cities === WindowCheck.CITY_COUNT, "Export of a query: " + cities + " rows");
+    const change = await WindowCheck.errorOf(Backend.exportQuery(App.open.handle, "shop", "DELETE FROM log_lines", "csv", WindowCheck.exportPath("change.csv")));
+    WindowCheck.expect(change.includes("reads rows"), "an export does not run a statement that changes data: " + change);
 
     // STOP
     query.editor.setValue("SELECT SLEEP(5) FROM products LIMIT 2;");

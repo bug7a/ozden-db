@@ -2,7 +2,7 @@
 
 /*
 
-backend.js - Ozden DB v0.1
+backend.js - Ozden DB v0.2
 
 BACKEND: the one place where the page calls the other side. The page names a command and gives its arguments
 (JSON); the answer is a promise of JSON, an error rejects it with a text for the person. The commands and their
@@ -98,4 +98,27 @@ Backend.runQuery = function (handle, database, sql) {
 // The answer: true when a running query was asked to stop, false when none was running (yet)
 Backend.cancelQuery = function (handle) {
     return Backend.call("cancel_query", { handle: handle });
+};
+
+// *** EXPORT (format: "csv" or "sql"; path: a file the person chose with Backend.chooseSaveFile)
+
+// Every row of the condition of request, in its order (its offset and limit are not used). The answer: the count of the rows
+Backend.exportTable = function (handle, request, format, path) {
+    return Backend.call("export_table", { handle: handle, request: request, format: format, path: path });
+};
+
+// sql: one statement that reads rows; it runs again and can not change data. The answer: the count of the rows
+Backend.exportQuery = function (handle, database, sql, format, path) {
+    return Backend.call("export_query", { handle: handle, database: database, sql: sql, format: format, path: path });
+};
+
+const EXPORT_FILTERS = {
+    csv: { name: "CSV", extensions: ["csv"] },
+    sql: { name: "SQL", extensions: ["sql"] },
+};
+
+// The save dialog of the system. The answer: the path the person chose, null when they closed the dialog
+Backend.chooseSaveFile = function (fileName, format) {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/" + fileName);
+    return window.__TAURI__.dialog.save({ defaultPath: fileName, filters: [EXPORT_FILTERS[format]] });
 };

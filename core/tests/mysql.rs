@@ -1,6 +1,6 @@
 // Bismillah
 //
-// mysql.rs - Ozden DB v0.1
+// mysql.rs - Ozden DB v0.2
 // THE TESTS OF THE MYSQL DRIVER on the test server of the project: ./tools/test-mysql.sh start (127.0.0.1:3307, the
 // sample data of tools/sample-shop.sql). OZDEN_DB_TEST_MYSQL=host:port chooses another server with that data.
 // A test that changes a row puts its value back; each test changes its own rows (the tests run at the same time).
@@ -13,7 +13,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use ozden_db_core::{
-    connect, CellEdit, CellValue, ConnectionSettings, Driver, PageRequest, RowChange, TableEdits,
+    connect, CellEdit, CellValue, ConnectionSettings, Driver, ExportFormat, PageRequest, RowChange,
+    TableEdits,
 };
 use std::time::{Duration, Instant};
 
@@ -335,6 +336,75 @@ async fn a_new_row_takes_the_defaults_and_a_deleted_row_goes() {
         .save_changes("shop", "products", &delete)
         .await
         .is_err());
+    driver.close().await;
+}
+
+async fn export_table(driver: &dyn Driver, filter: &str, format: ExportFormat) -> (u64, String) {
+    let mut out: Vec<u8> = Vec::new();
+    let count = driver
+        .export_table(&page("customers", filter, 0, 1), format, &mut out)
+        .await
+        .unwrap();
+    (count, String::from_utf8(out).unwrap())
+}
+
+async fn export_query(driver: &dyn Driver, sql: &str) -> Result<(u64, String), String> {
+    let mut out: Vec<u8> = Vec::new();
+    let count = driver
+        .export_query("shop", sql, ExportFormat::Sql, &mut out)
+        .await?;
+    Ok((count, String::from_utf8(out).unwrap()))
+}
+
+#[tokio::test]
+async fn a_table_is_exported_whole_with_its_bytes() {
+    let driver = open().await;
+    let (count, csv) = export_table(driver.as_ref(), "city = 'İzmir'", ExportFormat::Csv).await;
+    assert_eq!(count, 129);
+    assert_eq!(csv.lines().count(), 130);
+    assert!(csv.starts_with("\u{FEFF}id,name,email,city,created_at,is_active,balance,external_id,preferences,avatar\r\n"));
+    assert!(csv.contains(",İzmir,"));
+    let (count, csv) = export_table(driver.as_ref(), "id IN (6, 9)", ExportFormat::Csv).await;
+    assert_eq!(count, 2);
+    let rows: Vec<&str> = csv.lines().collect();
+    assert!(rows[1].starts_with("6,") && rows[1].ends_with(",0x89504E4700000006"));
+    assert!(rows[2].starts_with("9,") && rows[2].contains(",,"));
+    let (_, sql) = export_table(driver.as_ref(), "id IN (5, 6)", ExportFormat::Sql).await;
+    assert!(sql.contains("INSERT INTO `customers` (`id`, `name`, `email`, `city`, `created_at`, `is_active`, `balance`, `external_id`, `preferences`, `avatar`) VALUES\n(5, '"));
+    assert!(sql.contains(", 9007199254740998, NULL, NULL),\n(6, '"));
+    assert!(sql.trim_end().ends_with("X'89504E4700000006');"));
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_query_is_exported_again_and_can_not_change_data() {
+    let driver = open().await;
+    let (count, sql) = export_query(
+        driver.as_ref(),
+        "SELECT id, name FROM customers WHERE id < 3;",
+    )
+    .await
+    .unwrap();
+    assert_eq!(count, 2);
+    assert!(sql.contains("-- Exported by Ozden DB from a query"));
+    assert!(sql.contains("INSERT INTO `customers` (`id`, `name`) VALUES\n(1, '"));
+    let (count, sql) = export_query(
+        driver.as_ref(),
+        "SELECT city, COUNT(*) AS n FROM customers GROUP BY city",
+    )
+    .await
+    .unwrap();
+    assert_eq!(count, 10);
+    assert!(sql.contains("INSERT INTO `result` (`city`, `n`) VALUES"));
+    assert!(export_query(driver.as_ref(), "SELECT 1; SELECT 2")
+        .await
+        .is_err());
+    assert!(export_query(driver.as_ref(), "DELETE FROM log_lines")
+        .await
+        .is_err());
+    let changing = "WITH x AS (SELECT 1) UPDATE customers SET name = 'Changed' WHERE id = 1";
+    assert!(export_query(driver.as_ref(), changing).await.is_err());
+    assert_ne!(name_of(driver.as_ref(), 1).await, "Changed");
     driver.close().await;
 }
 

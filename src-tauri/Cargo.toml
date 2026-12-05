@@ -20,6 +20,7 @@ ozden-db-core = { path = "../core" }
 # The passwords in the store of the system: the Keychain (macOS), the Credential Manager (Windows), the Secret Service
 # (Linux, through zbus: no C library)
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+tauri-plugin-dialog = "2"
 
 [features]
 # cargo run --features window-check: the page is played in its real window (src/check.rs, checks/window-check.js)

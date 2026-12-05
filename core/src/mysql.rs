@@ -13,9 +13,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    check_condition, CellEdit, CellValue, ColumnDetail, ColumnInfo, ConnectionSettings, DbResult,
-    Driver, PageRequest, QueryResult, QueryRun, RowChange, TableEdits, TableInfo, TablePage,
-    TableStructure, TreeNode, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    check_condition, one_statement, CellEdit, CellValue, ColumnDetail, ColumnInfo,
+    ConnectionSettings, DbResult, Driver, ExportFormat, ExportWriter, PageRequest, QueryResult,
+    QueryRun, RowChange, SqlNames, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
+    PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use mysql_async::consts::ColumnType;
@@ -23,6 +24,7 @@ use mysql_async::prelude::*;
 use mysql_async::{
     Column, Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, TxOpts, Value,
 };
+use std::io::Write;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -316,22 +318,85 @@ fn row_to_cells(row: mysql_async::Row, is_binary: &[bool]) -> Vec<CellValue> {
 
 /// "SELECT `a`, `b` FROM `db`.`table` WHERE (...) ORDER BY ... LIMIT ... OFFSET ..."
 fn make_page_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
-    let names: Vec<String> = info
-        .columns
-        .iter()
-        .map(|column| quote(&column.name))
-        .collect();
+    let mut sql = make_select_sql(request, info)?;
+    let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
+    sql.push_str(&format!(" LIMIT {limit} OFFSET {}", request.offset));
+    Ok(sql)
+}
+
+/// "SELECT `a`, `b` FROM `db`.`table` WHERE (...) ORDER BY ...": all the rows of the condition (an export)
+fn make_select_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
     let mut sql = format!(
         "SELECT {} FROM {}.{}{}",
-        names.join(", "),
+        quoted_names(&info.columns).join(", "),
         quote(&info.database),
         quote(&info.table),
         make_where(&request.filter)
     );
     sql.push_str(&make_order(request, info)?);
-    let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
-    sql.push_str(&format!(" LIMIT {limit} OFFSET {}", request.offset));
     Ok(sql)
+}
+
+fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
+    columns.iter().map(|column| quote(&column.name)).collect()
+}
+
+/// Writes the rows of a result one by one, as their bytes came (the cells of the page keep only 16 bytes of a binary)
+async fn write_rows(
+    result: &mut mysql_async::QueryResult<'_, '_, mysql_async::TextProtocol>,
+    writer: &mut ExportWriter<'_>,
+) -> DbResult<()> {
+    while let Some(row) = result.next().await.map_err(describe)? {
+        let values: Vec<Option<Vec<u8>>> = row.unwrap().into_iter().map(bytes_of).collect();
+        let cells: Vec<Option<&[u8]>> = values.iter().map(|value| value.as_deref()).collect();
+        writer.write_row(&cells)?;
+    }
+    Ok(())
+}
+
+fn bytes_of(value: Value) -> Option<Vec<u8>> {
+    match value {
+        Value::NULL => None,
+        Value::Bytes(bytes) => Some(bytes),
+        // WHY: the text protocol sends only bytes; a number or a date of the binary protocol is written by the library
+        other => Some(other.as_sql(true).trim_matches('\'').as_bytes().to_vec()),
+    }
+}
+
+/// Exports the rows of the one statement of sql (export_query)
+async fn export_result(
+    conn: &mut Conn,
+    sql: &str,
+    format: ExportFormat,
+    out: &mut (dyn Write + Send),
+) -> DbResult<u64> {
+    let mut result = conn.query_iter(sql).await.map_err(describe)?;
+    let columns = result
+        .columns()
+        .map(|columns| columns.to_vec())
+        .unwrap_or_default();
+    if columns.is_empty() {
+        return Err("The statement gives no rows to export.".to_string());
+    }
+    let infos: Vec<ColumnInfo> = columns.iter().map(column_of_result).collect();
+    let names = SqlNames {
+        table: quote(&table_of_result(&columns)),
+        columns: quoted_names(&infos),
+        source: "a query".to_string(),
+    };
+    let mut writer = ExportWriter::start(out, format, &infos, names)?;
+    write_rows(&mut result, &mut writer).await?;
+    writer.finish()
+}
+
+/// The table the INSERT statements of a result name: the table of its columns when they all come from one
+fn table_of_result(columns: &[Column]) -> String {
+    let first = columns[0].org_table_str();
+    let is_one_table = columns.iter().all(|column| column.org_table_str() == first);
+    if first.is_empty() || !is_one_table {
+        return "result".to_string();
+    }
+    first.to_string()
 }
 
 // WHY the new lines: a "-- comment" at the end of the condition ends at its line, not at the end of the SELECT
@@ -749,6 +814,49 @@ impl Driver for MySqlDriver {
             error,
             millis: started.elapsed().as_millis() as u64,
         })
+    }
+
+    async fn export_table(
+        &self,
+        request: &PageRequest,
+        format: ExportFormat,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<u64> {
+        check_condition(&request.filter)?;
+        let info = self.table_info(&request.database, &request.table).await?;
+        let sql = make_select_sql(request, &info)?;
+        let names = SqlNames {
+            table: quote(&info.table),
+            columns: quoted_names(&info.columns),
+            source: format!("{}.{}", quote(&info.database), quote(&info.table)),
+        };
+        let mut conn = get_conn(&self.pool).await?;
+        let mut result = conn.query_iter(sql).await.map_err(describe)?;
+        let mut writer = ExportWriter::start(out, format, &info.columns, names)?;
+        write_rows(&mut result, &mut writer).await?;
+        writer.finish()
+    }
+
+    async fn export_query(
+        &self,
+        database: &str,
+        sql: &str,
+        format: ExportFormat,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<u64> {
+        let statement = one_statement(sql)?;
+        let mut conn = get_conn(&self.pool).await?;
+        if !database.is_empty() {
+            conn.query_drop(format!("USE {}", quote(database)))
+                .await
+                .map_err(describe)?;
+        }
+        conn.query_drop("START TRANSACTION READ ONLY")
+            .await
+            .map_err(describe)?;
+        let exported = export_result(&mut conn, statement, format, out).await;
+        let _ = conn.query_drop("ROLLBACK").await;
+        exported
     }
 
     async fn cancel_query(&self) -> DbResult<bool> {

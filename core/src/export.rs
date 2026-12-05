@@ -1,0 +1,301 @@
+// Bismillah
+//
+// export.rs - Ozden DB v0.2
+// Writes rows to a file as CSV or as SQL INSERT statements, one row at a time (a table of millions of rows is never
+// held in memory). A driver reads the rows and gives their bytes; this file decides how each value is written.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::{ColumnInfo, DbResult};
+use std::io::Write;
+
+// WHY the mark: Excel reads a CSV file as UTF-8 only when it starts with it (without it "İzmir" is broken)
+const UTF8_MARK: &[u8] = b"\xEF\xBB\xBF";
+// WHY \r\n: the line end of RFC 4180, which every program that reads CSV accepts
+const CSV_LINE_END: &str = "\r\n";
+// The rows of one INSERT statement (a long statement is slow to import and may pass max_allowed_packet)
+const ROWS_PER_INSERT: usize = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ExportFormat {
+    Csv,
+    Sql,
+}
+
+impl ExportFormat {
+    pub fn parse(name: &str) -> DbResult<Self> {
+        match name {
+            "csv" => Ok(Self::Csv),
+            "sql" => Ok(Self::Sql),
+            other => Err(format!("Ozden DB can not export as \"{other}\".")),
+        }
+    }
+}
+
+/// The names an export writes into an SQL file, quoted by the driver (`name` in MySQL)
+pub struct SqlNames {
+    /// The table of the INSERT statements
+    pub table: String,
+    pub columns: Vec<String>,
+    /// The comment at the top (Ex: "`shop`.`customers`")
+    pub source: String,
+}
+
+pub struct ExportWriter<'a> {
+    out: &'a mut (dyn Write + Send),
+    format: ExportFormat,
+    names: SqlNames,
+    kinds: Vec<String>,
+    rows: u64,
+}
+
+impl<'a> ExportWriter<'a> {
+    /// Writes the start of the file: the names of the columns (CSV) or the comment and the character set (SQL)
+    pub fn start(
+        out: &'a mut (dyn Write + Send),
+        format: ExportFormat,
+        columns: &[ColumnInfo],
+        names: SqlNames,
+    ) -> DbResult<Self> {
+        let mut writer = Self {
+            out,
+            format,
+            names,
+            kinds: columns.iter().map(|column| column.kind.clone()).collect(),
+            rows: 0,
+        };
+        match format {
+            ExportFormat::Csv => {
+                writer.write_bytes(UTF8_MARK)?;
+                let header: Vec<String> = columns
+                    .iter()
+                    .map(|column| csv_text(&column.name))
+                    .collect();
+                writer.write_text(&(header.join(",") + CSV_LINE_END))?;
+            }
+            ExportFormat::Sql => {
+                let top = format!(
+                    "-- Exported by Ozden DB from {}\n\nSET NAMES utf8mb4;\n",
+                    writer.names.source
+                );
+                writer.write_text(&top)?;
+            }
+        }
+        Ok(writer)
+    }
+
+    /// values: the bytes of each column, as the server sent them (None: NULL)
+    pub fn write_row(&mut self, values: &[Option<&[u8]>]) -> DbResult<()> {
+        let line = match self.format {
+            ExportFormat::Csv => self.csv_line(values),
+            ExportFormat::Sql => self.sql_line(values),
+        };
+        self.write_text(&line)?;
+        self.rows += 1;
+        Ok(())
+    }
+
+    /// Ends the last statement and writes what waits in the buffer; returns the count of the rows
+    pub fn finish(mut self) -> DbResult<u64> {
+        if self.format == ExportFormat::Sql && self.rows > 0 {
+            self.write_text(";\n")?;
+        }
+        self.out.flush().map_err(|error| error.to_string())?;
+        Ok(self.rows)
+    }
+
+    fn csv_line(&self, values: &[Option<&[u8]>]) -> String {
+        let cells: Vec<String> = values
+            .iter()
+            .zip(self.kinds.iter())
+            .map(|(value, kind)| csv_value(*value, kind))
+            .collect();
+        cells.join(",") + CSV_LINE_END
+    }
+
+    fn sql_line(&self, values: &[Option<&[u8]>]) -> String {
+        let cells: Vec<String> = values
+            .iter()
+            .zip(self.kinds.iter())
+            .map(|(value, kind)| sql_value(*value, kind))
+            .collect();
+        let row = format!("({})", cells.join(", "));
+        let is_first_of_statement = (self.rows as usize).is_multiple_of(ROWS_PER_INSERT);
+        if !is_first_of_statement {
+            return format!(",\n{row}");
+        }
+        let end_of_last = if self.rows == 0 { "\n" } else { ";\n\n" };
+        format!(
+            "{end_of_last}INSERT INTO {} ({}) VALUES\n{row}",
+            self.names.table,
+            self.names.columns.join(", ")
+        )
+    }
+
+    fn write_text(&mut self, text: &str) -> DbResult<()> {
+        self.write_bytes(text.as_bytes())
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> DbResult<()> {
+        self.out
+            .write_all(bytes)
+            .map_err(|error| format!("The file could not be written: {error}"))
+    }
+}
+
+/// A NULL is an empty cell and an empty text is "" (so the two stay apart); bytes are written as 0x and their hex
+fn csv_value(value: Option<&[u8]>, kind: &str) -> String {
+    let Some(bytes) = value else {
+        return String::new();
+    };
+    match text_of(bytes, kind) {
+        Some("") => "\"\"".to_string(),
+        Some(text) => csv_text(text),
+        None => format!("0x{}", hex(bytes)),
+    }
+}
+
+fn csv_text(text: &str) -> String {
+    let needs_quotes = text.contains([',', '"', '\r', '\n']);
+    if !needs_quotes {
+        return text.to_string();
+    }
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+/// NULL, a number as it is, bytes as X'..', every other value a quoted text
+fn sql_value(value: Option<&[u8]>, kind: &str) -> String {
+    let Some(bytes) = value else {
+        return "NULL".to_string();
+    };
+    match text_of(bytes, kind) {
+        Some(text) if kind == "number" && is_plain_number(text) => text.to_string(),
+        Some(text) => format!("'{}'", sql_text(text)),
+        None => format!("X'{}'", hex(bytes)),
+    }
+}
+
+// WHY a check of the letters: a number column of a result may hold a text the server could not turn into a number
+fn is_plain_number(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|letter| letter.is_ascii_digit() || "+-.eE".contains(letter))
+}
+
+/// The escapes of mysqldump, so the file imports into MySQL and MariaDB with their default settings
+fn sql_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for letter in text.chars() {
+        match letter {
+            '\0' => escaped.push_str("\\0"),
+            '\'' => escaped.push_str("\\'"),
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\u{1A}' => escaped.push_str("\\Z"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+/// The text of a value; None: bytes (a binary column, or bytes that are not UTF-8)
+fn text_of<'b>(bytes: &'b [u8], kind: &str) -> Option<&'b str> {
+    if kind == "binary" {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column(name: &str, kind: &str) -> ColumnInfo {
+        ColumnInfo {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            type_name: String::new(),
+            is_key: false,
+            is_nullable: true,
+            default_value: None,
+            is_auto: false,
+        }
+    }
+
+    fn export(format: ExportFormat, rows: &[Vec<Option<&[u8]>>]) -> String {
+        let columns = vec![
+            column("id", "number"),
+            column("name, full", "text"),
+            column("photo", "binary"),
+        ];
+        let names = SqlNames {
+            table: "`people`".to_string(),
+            columns: vec!["`id`".into(), "`name, full`".into(), "`photo`".into()],
+            source: "`shop`.`people`".to_string(),
+        };
+        let mut out: Vec<u8> = Vec::new();
+        let mut writer = ExportWriter::start(&mut out, format, &columns, names).unwrap();
+        for row in rows {
+            writer.write_row(row).unwrap();
+        }
+        assert_eq!(writer.finish().unwrap(), rows.len() as u64);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_csv_file_keeps_null_empty_quotes_and_bytes_apart() {
+        let rows = vec![
+            vec![Some(&b"1"[..]), Some("Ayşe \"A\", İzmir".as_bytes()), None],
+            vec![Some(&b"2"[..]), Some(&b""[..]), Some(&[0x89, 0x50][..])],
+            vec![Some(&b"3"[..]), None, Some(&b""[..])],
+        ];
+        let text = export(ExportFormat::Csv, &rows);
+        assert_eq!(
+            text,
+            "\u{FEFF}id,\"name, full\",photo\r\n\
+             1,\"Ayşe \"\"A\"\", İzmir\",\r\n\
+             2,\"\",0x8950\r\n\
+             3,,0x\r\n"
+        );
+    }
+
+    #[test]
+    fn an_sql_file_escapes_its_texts_and_ends_each_insert() {
+        let rows: Vec<Vec<Option<&[u8]>>> = (0..ROWS_PER_INSERT + 1)
+            .map(|_| vec![Some(&b"7"[..]), Some("it's \\ a\nline".as_bytes()), None])
+            .collect();
+        let text = export(ExportFormat::Sql, &rows);
+        assert!(text
+            .starts_with("-- Exported by Ozden DB from `shop`.`people`\n\nSET NAMES utf8mb4;\n"));
+        assert!(text.contains(
+            "\nINSERT INTO `people` (`id`, `name, full`, `photo`) VALUES\n(7, 'it\\'s \\\\ a\\nline', NULL),\n"
+        ));
+        assert_eq!(text.matches("INSERT INTO").count(), 2);
+        assert!(text.ends_with("NULL);\n\nINSERT INTO `people` (`id`, `name, full`, `photo`) VALUES\n(7, 'it\\'s \\\\ a\\nline', NULL);\n"));
+        assert_eq!(sql_value(Some(&[0x00, 0xFF]), "binary"), "X'00FF'");
+        assert_eq!(sql_value(Some(b"12.50"), "number"), "12.50");
+        assert_eq!(sql_value(Some(b"abc"), "number"), "'abc'");
+        assert_eq!(sql_value(Some(b"2026-12-05"), "date"), "'2026-12-05'");
+    }
+
+    #[test]
+    fn an_empty_export_is_a_valid_file() {
+        assert_eq!(
+            export(ExportFormat::Sql, &[]),
+            "-- Exported by Ozden DB from `shop`.`people`\n\nSET NAMES utf8mb4;\n"
+        );
+        assert!(ExportFormat::parse("xls").is_err());
+    }
+}

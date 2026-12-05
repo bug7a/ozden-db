@@ -2,7 +2,7 @@
 
 /*
 
-sample.js - Ozden DB v0.1
+sample.js - Ozden DB v0.2
 
 THE SAMPLE ANSWERS: the commands of backend.js answered in a browser (no Rust, no server), so the page can be drawn,
 tried and photographed. The data is a small copy of tools/sample-shop.sql: the database "shop" with its customers
@@ -290,6 +290,26 @@ Sample.commands = {
 
     cancel_query: function () {
         return Sample.later(true);
+    },
+
+    // No file is written in a browser: the answer is the count of the rows an export would write
+    export_table: function (args) {
+        const request = args.request;
+        const table = Sample.findTable(request.database, request.table);
+        if (!table) return Sample.fail("Error 1146 (42S02): Table '" + request.database + "." + request.table + "' doesn't exist");
+        try {
+            return Sample.later(Sample.filterRows(table, request.filter || "").length);
+        } catch (error) {
+            return Sample.fail(String(error));
+        }
+    },
+
+    export_query: function (args) {
+        const withoutComments = args.sql.replace(/^(\s*(--[^\n]*\n|#[^\n]*\n|\/\*[\s\S]*?\*\/))*/, "");
+        if (!/^\s*(select|with|show|desc|explain|table|values|\()/i.test(withoutComments)) {
+            return Sample.fail("An export runs a statement that reads rows (SELECT, SHOW...).");
+        }
+        return Sample.later(5);
     },
 
 };

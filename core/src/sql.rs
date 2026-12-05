@@ -1,6 +1,6 @@
 // Bismillah
 //
-// sql.rs - Ozden DB v0.1
+// sql.rs - Ozden DB v0.2
 // Checks of a piece of SQL that every driver shares.
 //
 // Started Date: December 2026
@@ -17,22 +17,86 @@ use std::str::Chars;
 /// The condition of the rows of a table (the text after WHERE) is one expression. A ";" outside a text, a name or a
 /// comment would end the SELECT and start another statement: the field of the condition must never run one.
 pub fn check_condition(condition: &str) -> DbResult<()> {
-    let mut letters = condition.chars().peekable();
+    if has_separator(condition) {
+        return Err("The condition is one expression: it can not have a \";\" in it.".to_string());
+    }
+    Ok(())
+}
+
+/// The one statement of a query, without the ";" at its end. An export runs its query again, so it must be one
+/// statement (a second one could change data).
+pub fn one_statement(sql: &str) -> DbResult<&str> {
+    let statement = sql.trim_end().trim_end_matches(';').trim_end();
+    if statement.trim().is_empty() {
+        return Err("There is no statement to run.".to_string());
+    }
+    if has_separator(statement) {
+        return Err(
+            "An export runs one statement: run the one that gives the rows alone.".to_string(),
+        );
+    }
+    let word = first_word(statement).to_uppercase();
+    if !READING_WORDS.contains(&word.as_str()) {
+        return Err(format!(
+            "An export runs a statement that reads rows (SELECT, SHOW...), not {word}."
+        ));
+    }
+    Ok(statement)
+}
+
+// WHY a list: a statement that changes the structure (DROP, ALTER) ends the read-only transaction of an export and
+// runs; one that changes rows fails in it
+const READING_WORDS: &[&str] = &[
+    "SELECT", "WITH", "SHOW", "DESC", "DESCRIBE", "EXPLAIN", "TABLE", "VALUES", "(",
+];
+
+/// The first word of a statement, after its spaces and comments ("(" for a SELECT in parentheses)
+fn first_word(sql: &str) -> String {
+    let mut letters = sql.chars().peekable();
+    while let Some(&letter) = letters.peek() {
+        if letter.is_whitespace() {
+            letters.next();
+            continue;
+        }
+        if letter == '#' {
+            skip_line(&mut letters);
+            continue;
+        }
+        let mut after = letters.clone();
+        after.next();
+        if letter == '-' && is_line_comment(&after) {
+            skip_line(&mut letters);
+            continue;
+        }
+        if letter == '/' && is_block_comment(&after) {
+            letters.next();
+            skip_block(&mut letters);
+            continue;
+        }
+        break;
+    }
+    if letters.peek() == Some(&'(') {
+        return "(".to_string();
+    }
+    letters
+        .take_while(|letter| letter.is_alphanumeric() || *letter == '_')
+        .collect()
+}
+
+/// A ";" outside a text, a name or a comment
+fn has_separator(sql: &str) -> bool {
+    let mut letters = sql.chars().peekable();
     while let Some(letter) = letters.next() {
         match letter {
             '\'' | '"' | '`' => skip_quoted(&mut letters, letter),
             '#' => skip_line(&mut letters),
             '-' if is_line_comment(&letters) => skip_line(&mut letters),
             '/' if is_block_comment(&letters) => skip_block(&mut letters),
-            ';' => {
-                return Err(
-                    "The condition is one expression: it can not have a \";\" in it.".to_string(),
-                )
-            }
+            ';' => return true,
             _ => {}
         }
     }
-    Ok(())
+    false
 }
 
 // WHY the space: "--" starts a comment only before a space ("5--3" is 5 minus -3, and a ";" after it is code)
@@ -87,7 +151,19 @@ fn skip_block(letters: &mut Peekable<Chars>) {
 
 #[cfg(test)]
 mod tests {
-    use super::check_condition;
+    use super::{check_condition, one_statement};
+
+    #[test]
+    fn an_export_runs_one_statement() {
+        assert_eq!(one_statement("SELECT 1;  \n"), Ok("SELECT 1"));
+        assert_eq!(one_statement("SELECT ';' AS a"), Ok("SELECT ';' AS a"));
+        assert!(one_statement("SELECT 1; DELETE FROM t").is_err());
+        assert!(one_statement(" ;; ").is_err());
+        assert!(one_statement("-- the cities\n/* all */ show tables").is_ok());
+        assert!(one_statement("(SELECT 1) UNION (SELECT 2)").is_ok());
+        assert!(one_statement("DROP TABLE customers").is_err());
+        assert!(one_statement("/* x */ UPDATE customers SET name = ''").is_err());
+    }
 
     #[test]
     fn a_condition_is_accepted() {
