@@ -1,6 +1,6 @@
 // Bismillah
 //
-// sql.rs - Ozden DB v0.2
+// sql.rs - Ozden DB v0.3
 // Checks of a piece of SQL that every driver shares.
 //
 // Started Date: December 2026
@@ -42,6 +42,12 @@ pub fn one_statement(sql: &str) -> DbResult<&str> {
         ));
     }
     Ok(statement)
+}
+
+/// true: the text is one statement (its ";" at the end does not count)
+pub fn is_one_statement(sql: &str) -> bool {
+    let statement = sql.trim_end().trim_end_matches(';').trim_end();
+    !statement.trim().is_empty() && !has_separator(statement)
 }
 
 // WHY a list: a statement that changes the structure (DROP, ALTER) ends the read-only transaction of an export and
@@ -151,7 +157,7 @@ fn skip_block(letters: &mut Peekable<Chars>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_condition, one_statement};
+    use super::{check_condition, is_one_statement, one_statement};
 
     #[test]
     fn an_export_runs_one_statement() {
@@ -163,6 +169,9 @@ mod tests {
         assert!(one_statement("(SELECT 1) UNION (SELECT 2)").is_ok());
         assert!(one_statement("DROP TABLE customers").is_err());
         assert!(one_statement("/* x */ UPDATE customers SET name = ''").is_err());
+        assert!(is_one_statement("DELETE FROM t WHERE note = 'a;b';"));
+        assert!(!is_one_statement("SELECT 1; DELETE FROM t"));
+        assert!(!is_one_statement(" ; "));
     }
 
     #[test]

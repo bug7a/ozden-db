@@ -1,6 +1,6 @@
 // Bismillah
 //
-// mysql.rs - Ozden DB v0.2
+// mysql.rs - Ozden DB v0.3
 // THE DRIVER OF MYSQL (and MariaDB): a pool of connections of mysql_async. The rows are read with the text protocol,
 // so every value is the text the server wrote (see CellValue). The edits of a table (changed cells, new rows,
 // deleted rows) are written in one transaction, each row found by its primary key.
@@ -13,13 +13,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    check_condition, one_statement, CellEdit, CellValue, ColumnDetail, ColumnInfo,
-    ConnectionSettings, DbResult, Driver, ExportFormat, ExportWriter, PageRequest, QueryResult,
-    QueryRun, RowChange, SqlNames, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
-    Tunnel, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    check_condition, is_one_statement, one_statement, CellEdit, CellValue, ColumnDetail,
+    ColumnInfo, ConnectionSettings, DbResult, Driver, ExportFormat, ExportWriter, PageRequest,
+    QueryResult, QueryRun, RowChange, SqlNames, TableEdits, TableInfo, TablePage, TableStructure,
+    TreeNode, Tunnel, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
-use mysql_async::consts::ColumnType;
+use mysql_async::consts::{ColumnType, StatusFlags};
 use mysql_async::prelude::*;
 use mysql_async::{
     Column, Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, TxOpts, Value,
@@ -37,6 +37,23 @@ const BINARY_CHARSET: u16 = 63;
 const PREVIEW_BYTES: usize = 16;
 // Where the driver finds an SSH tunnel (tunnel.rs listens there)
 const TUNNEL_HOST: &str = "127.0.0.1";
+// The engines that take a whole transaction back (MyISAM, MEMORY, ARCHIVE, CSV... write each statement at once)
+const TRANSACTIONAL_ENGINES: &[&str] = &["innodb", "ndbcluster", "ndb", "rocksdb", "tokudb"];
+// WHY strict for a Save: a server without a strict mode (sql_mode = '', common on shared hosting) writes 0 for "abc"
+// in a number or cuts a long text, with only a warning; the grid must refuse such a value, not change it
+const STRICT_SESSION: &str =
+    "SET SESSION sql_mode = IF(@@SESSION.sql_mode = '', 'STRICT_ALL_TABLES', \
+     CONCAT(@@SESSION.sql_mode, ',STRICT_ALL_TABLES'))";
+// The error of sql_safe_updates: an UPDATE or a DELETE without a key in its WHERE and without a LIMIT
+const SAFE_UPDATE_ERROR: u16 = 1175;
+// WHY our own text: the one of the server tells to change a setting of MySQL Workbench
+const EVERY_ROW_TEXT: &str =
+    "Error 1175 (HY000): This UPDATE or DELETE has no WHERE on a key column and no LIMIT: \
+     it may change every row of its table.";
+const NOT_ALONE_TEXT: &str =
+    " It did not run, nor the statements after it: run it alone to be asked about it.";
+const LEFT_OPEN_TEXT: &str = "The run left a transaction open (START TRANSACTION, or autocommit = 0, without \
+     COMMIT): Ozden DB took it back, so its changes are not saved. Write COMMIT in the same run to keep them.";
 
 const NUMBER_TYPES: &[&str] = &[
     "tinyint",
@@ -267,11 +284,14 @@ fn to_value(text: &Option<String>) -> Value {
 }
 
 /// Reads the statements of sql one after the other (the text protocol). An error keeps the results before it.
-async fn read_results(conn: &mut Conn, sql: &str) -> (Vec<QueryResult>, Option<String>) {
+async fn read_results(
+    conn: &mut Conn,
+    sql: &str,
+) -> (Vec<QueryResult>, Option<mysql_async::Error>) {
     let mut results = Vec::new();
     let mut result = match conn.query_iter(sql).await {
         Ok(result) => result,
-        Err(error) => return (results, Some(describe(error))),
+        Err(error) => return (results, Some(error)),
     };
     loop {
         let columns = result
@@ -286,6 +306,7 @@ async fn read_results(conn: &mut Conn, sql: &str) -> (Vec<QueryResult>, Option<S
                 row_count: 0,
                 affected_rows: result.affected_rows(),
                 last_insert_id: result.last_insert_id(),
+                warnings: result.warnings(),
             };
             // WHY next(): it moves to the next statement (a statement without rows has no row to read)
             result.next().await.map(|_| changed)
@@ -294,14 +315,45 @@ async fn read_results(conn: &mut Conn, sql: &str) -> (Vec<QueryResult>, Option<S
         };
         match read {
             Ok(one) => results.push(one),
-            Err(error) => return (results, Some(describe(error))),
+            Err(error) => return (results, Some(error)),
         }
         if result.is_empty() {
             // WHY next() once more: the error of a later statement waits in the result, and is_empty() does not see it
-            let error = result.next().await.err().map(describe);
+            let error = result.next().await.err();
             return (results, error);
         }
     }
+}
+
+fn is_server_error(error: &Option<mysql_async::Error>, code: u16) -> bool {
+    matches!(error, Some(mysql_async::Error::Server(server)) if server.code == code)
+}
+
+/// The warnings of the last statement: "Warning 1265: Data truncated for column 'n' at row 1"
+async fn read_warnings(conn: &mut Conn) -> Vec<String> {
+    let rows: Vec<(String, u32, String)> = conn.query("SHOW WARNINGS").await.unwrap_or_default();
+    rows.into_iter()
+        .map(|(level, code, message)| format!("{level} {code}: {message}"))
+        .collect()
+}
+
+/// A transaction the run left open is taken back here, and said, so a change is never thought saved when it is not
+/// (the connection goes back to the pool, which would take it back without a word)
+async fn take_back_open_transaction(conn: &mut Conn) -> Option<String> {
+    // WHY DO 0: a statement that only answers OK, whose flags say whether a transaction is open
+    conn.query_drop("DO 0").await.ok()?;
+    let is_open = conn
+        .last_ok_packet()
+        .map(|ok| {
+            ok.status_flags()
+                .contains(StatusFlags::SERVER_STATUS_IN_TRANS)
+        })
+        .unwrap_or(false);
+    if !is_open {
+        return None;
+    }
+    let _ = conn.query_drop("ROLLBACK").await;
+    Some(LEFT_OPEN_TEXT.to_string())
 }
 
 async fn read_rows(
@@ -327,6 +379,8 @@ async fn read_rows(
         row_count,
         affected_rows: 0,
         last_insert_id: None,
+        // WHY after the rows: the warnings come in the packet that ends them
+        warnings: result.warnings(),
     })
 }
 
@@ -532,6 +586,43 @@ fn make_delete(info: &TableInfo, key: &[Option<String>]) -> DbResult<(String, Ve
     Ok((sql, key.iter().map(to_value).collect()))
 }
 
+/// Runs the statements of a Save in one transaction: all of them, or (an error, a row that is gone) none of them
+async fn write_statements(
+    conn: &mut Conn,
+    info: &TableInfo,
+    statements: Vec<(String, Vec<Value>, &'static str)>,
+) -> DbResult<()> {
+    let mut transaction = conn
+        .start_transaction(TxOpts::default())
+        .await
+        .map_err(describe)?;
+    for (done, (sql, values, gone)) in statements.into_iter().enumerate() {
+        let written = transaction.exec_drop(sql, values).await;
+        let error = match written {
+            Err(error) => Some(describe(error)),
+            Ok(()) if transaction.affected_rows() != 1 => Some(gone.to_string()),
+            Ok(()) => None,
+        };
+        if let Some(error) = error {
+            let _ = transaction.rollback().await;
+            return Err(with_written_part(info, error, done));
+        }
+    }
+    transaction.commit().await.map_err(describe)
+}
+
+/// The error of a Save, and on a table that can not take changes back, how many of them stay written
+fn with_written_part(info: &TableInfo, error: String, done: usize) -> String {
+    if info.is_transactional || done == 0 {
+        return error;
+    }
+    let what = if done == 1 { "change" } else { "changes" };
+    format!(
+        "{error}\n\nThe table is {}: it can not take changes back, so the {done} {what} before this one stay written.",
+        info.engine
+    )
+}
+
 /// The statements of the edits, in the order they run: the changed rows, the deleted ones, the new ones. Each must
 /// touch exactly one row; the text is the error when it does not.
 fn make_statements(
@@ -647,16 +738,17 @@ impl Driver for MySqlDriver {
 
     async fn table_info(&self, database: &str, table: &str) -> DbResult<TableInfo> {
         let mut conn = get_conn(&self.pool).await?;
-        let table_type: Option<String> = conn
+        let found: Option<(String, Option<String>)> = conn
             .exec_first(
-                "SELECT TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+                "SELECT TABLE_TYPE, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
                 (database, table),
             )
             .await
             .map_err(describe)?;
-        let Some(table_type) = table_type else {
+        let Some((table_type, engine)) = found else {
             return Err(format!("There is no table \"{table}\" in \"{database}\"."));
         };
+        let engine = engine.unwrap_or_default();
         let key: Vec<String> = conn
             .exec(
                 "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
@@ -700,6 +792,8 @@ impl Driver for MySqlDriver {
             kind: kind.to_string(),
             can_edit: reason.is_empty(),
             read_only_reason: reason,
+            is_transactional: TRANSACTIONAL_ENGINES.contains(&engine.to_lowercase().as_str()),
+            engine,
             columns,
             key,
         })
@@ -800,41 +894,65 @@ impl Driver for MySqlDriver {
         }
         let statements = make_statements(&info, edits)?;
         let mut conn = get_conn(&self.pool).await?;
-        let mut transaction = conn
-            .start_transaction(TxOpts::default())
+        let session_mode: Option<String> = conn
+            .query_first("SELECT @@SESSION.sql_mode")
             .await
             .map_err(describe)?;
-        for (sql, values, gone) in statements {
-            let written = transaction.exec_drop(sql, values).await;
-            let error = match written {
-                Err(error) => Some(describe(error)),
-                Ok(()) if transaction.affected_rows() != 1 => Some(gone.to_string()),
-                Ok(()) => None,
-            };
-            if let Some(error) = error {
-                let _ = transaction.rollback().await;
-                return Err(error);
-            }
-        }
-        transaction.commit().await.map_err(describe)?;
+        conn.query_drop(STRICT_SESSION).await.map_err(describe)?;
+        let written = write_statements(&mut conn, &info, statements).await;
+        // WHY back: the connection goes back to the pool, and the next query runs as the server is set
+        let _ = conn
+            .exec_drop(
+                "SET SESSION sql_mode = ?",
+                (session_mode.unwrap_or_default(),),
+            )
+            .await;
+        written?;
         Ok(edits.count() as u64)
     }
 
-    async fn run_query(&self, database: &str, sql: &str) -> DbResult<QueryRun> {
+    async fn run_query(
+        &self,
+        database: &str,
+        sql: &str,
+        allow_every_row: bool,
+    ) -> DbResult<QueryRun> {
         let mut conn = get_conn(&self.pool).await?;
         if !database.is_empty() {
             conn.query_drop(format!("USE {}", quote(database)))
                 .await
                 .map_err(describe)?;
         }
+        // WHY safe updates: a DELETE without its WHERE, or a part of a statement run by mistake, would change a whole
+        // table at once; the server knows which statements may do it, and the person is asked first
+        let safe_updates = if allow_every_row { 0 } else { 1 };
+        conn.query_drop(format!("SET SESSION sql_safe_updates = {safe_updates}"))
+            .await
+            .map_err(describe)?;
         let started = Instant::now();
         self.set_running_query(Some(conn.id()));
         let (results, error) = read_results(&mut conn, sql).await;
         self.set_running_query(None);
+        let millis = started.elapsed().as_millis() as u64;
+        let warnings = match (&error, results.last()) {
+            (None, Some(last)) if last.warnings > 0 => read_warnings(&mut conn).await,
+            _ => Vec::new(),
+        };
+        let notice = take_back_open_transaction(&mut conn).await;
+        let stopped_at_every_row = is_server_error(&error, SAFE_UPDATE_ERROR);
+        let every_row = stopped_at_every_row && results.is_empty() && is_one_statement(sql);
+        let error = match error {
+            Some(_) if every_row => Some(EVERY_ROW_TEXT.to_string()),
+            Some(_) if stopped_at_every_row => Some(format!("{EVERY_ROW_TEXT}{NOT_ALONE_TEXT}")),
+            other => other.map(describe),
+        };
         Ok(QueryRun {
             results,
             error,
-            millis: started.elapsed().as_millis() as u64,
+            millis,
+            every_row,
+            warnings,
+            notice,
         })
     }
 
@@ -925,6 +1043,8 @@ mod tests {
             key: vec!["id".to_string()],
             can_edit: true,
             read_only_reason: String::new(),
+            engine: "InnoDB".to_string(),
+            is_transactional: true,
         }
     }
 

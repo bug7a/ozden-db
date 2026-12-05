@@ -1,6 +1,6 @@
 // Bismillah
 //
-// lib.rs - Ozden DB v0.2
+// lib.rs - Ozden DB v0.3
 // THE CORE: what the app does with a database, without a window. The app (src-tauri/) calls it through its commands;
 // a web server could call the same functions later, so nothing here knows Tauri. A kind of database is a driver: a
 // struct that implements Driver (mysql.rs). The page never sees the SQL of a kind: the quoting of the names, the pages
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 
 pub use export::{ExportFormat, ExportWriter, SqlNames};
-pub use sql::{check_condition, one_statement};
+pub use sql::{check_condition, is_one_statement, one_statement};
 pub use tunnel::{SshTrust, Tunnel, UNKNOWN_HOST_KEY};
 
 /// The kinds of database the app can open (ConnectionSettings::kind)
@@ -132,6 +132,11 @@ pub struct TableInfo {
     pub can_edit: bool,
     /// Why the rows can not be changed ("" when they can)
     pub read_only_reason: String,
+    /// The storage engine of a table ("InnoDB", "MyISAM"...; "" for a view)
+    pub engine: String,
+    /// true: a Save is all or nothing; false (MyISAM and the like): each change is written at once, and a failed one
+    /// can not take the ones before it back
+    pub is_transactional: bool,
 }
 
 /// A column as the structure of its table shows it
@@ -240,6 +245,8 @@ pub struct QueryResult {
     pub row_count: u64,
     pub affected_rows: u64,
     pub last_insert_id: Option<u64>,
+    /// The warnings of the statement (a value the server changed, a cut text...)
+    pub warnings: u16,
 }
 
 /// The results of the statements of a query, in their order; an error stops at its statement and the results before
@@ -250,6 +257,13 @@ pub struct QueryRun {
     pub results: Vec<QueryResult>,
     pub error: Option<String>,
     pub millis: u64,
+    /// true: the run stopped before its one statement, an UPDATE or a DELETE without a key in its WHERE and without
+    /// a LIMIT (it may change every row): the page asks, then runs it again with allow_every_row
+    pub every_row: bool,
+    /// The warnings of the last statement, as "Warning 1265: Data truncated for column 'n' at row 1"
+    pub warnings: Vec<String>,
+    /// What happened to the whole run: a transaction it left open was taken back
+    pub notice: Option<String>,
 }
 
 /// What every kind of database does for the app
@@ -264,8 +278,14 @@ pub trait Driver: Send + Sync {
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage>;
     /// Writes all the edits or none of them; returns the count of the changed, new and deleted rows
     async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64>;
-    /// Runs the statements of sql in database ("": the default of the connection)
-    async fn run_query(&self, database: &str, sql: &str) -> DbResult<QueryRun>;
+    /// Runs the statements of sql in database ("": the default of the connection). An UPDATE or a DELETE that may
+    /// change every row of its table stops the run (QueryRun::every_row) unless allow_every_row.
+    async fn run_query(
+        &self,
+        database: &str,
+        sql: &str,
+        allow_every_row: bool,
+    ) -> DbResult<QueryRun>;
     /// Writes to out every row of a table that matches the condition of request, in its order (its offset and limit
     /// are not used); returns the count of the rows
     async fn export_table(

@@ -2,7 +2,7 @@
 
 /*
 
-backend.js - Ozden DB v0.2
+backend.js - Ozden DB v0.3
 
 BACKEND: the one place where the page calls the other side. The page names a command and gives its arguments
 (JSON); the answer is a promise of JSON, an error rejects it with a text for the person. The commands and their
@@ -94,8 +94,9 @@ Backend.saveChanges = function (handle, database, table, edits) {
 };
 
 // The answer: { results: [{ hasRows, columns, rows, rowCount, affectedRows, lastInsertId }], error, millis }
-Backend.runQuery = function (handle, database, sql) {
-    return Backend.call("run_query", { handle: handle, database: database, sql: sql });
+// allowEveryRow: the person said yes to an UPDATE or a DELETE that may change every row (the answer had everyRow)
+Backend.runQuery = function (handle, database, sql, allowEveryRow = false) {
+    return Backend.call("run_query", { handle: handle, database: database, sql: sql, allowEveryRow: allowEveryRow });
 };
 
 // The answer: true when a running query was asked to stop, false when none was running (yet)

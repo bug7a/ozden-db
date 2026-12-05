@@ -1,6 +1,6 @@
 // Bismillah
 //
-// connections.rs - Ozden DB v0.2
+// connections.rs - Ozden DB v0.3
 // THE OPEN CONNECTIONS: the page opens a saved connection and gets a number (a handle); every other command names
 // it. A command here only finds the driver of the handle and calls ozden-db-core: the work with the database is
 // there, so a web server could call the same functions.
@@ -198,8 +198,11 @@ pub async fn run_query(
     handle: u32,
     database: String,
     sql: String,
+    allow_every_row: Option<bool>,
 ) -> Result<QueryRun, String> {
-    open.get(handle)?.run_query(&database, &sql).await
+    open.get(handle)?
+        .run_query(&database, &sql, allow_every_row.unwrap_or(false))
+        .await
 }
 
 /// true: the running query was asked to stop; false: no query was running (yet)

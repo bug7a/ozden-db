@@ -2,7 +2,7 @@
 
 /*
 
-sample.js - Ozden DB v0.2
+sample.js - Ozden DB v0.3
 
 THE SAMPLE ANSWERS: the commands of backend.js answered in a browser (no Rust, no server), so the page can be drawn,
 tried and photographed. The data is a small copy of tools/sample-shop.sql: the database "shop" with its customers
@@ -132,6 +132,11 @@ Sample.makeTables = function () {
 };
 Sample.tables = Sample.makeTables();
 
+// The text of a query after the comments at its start (the sample knows a statement by its first word)
+Sample.withoutComments = function (sql) {
+    return sql.replace(/^(\s*(--[^\n]*\n|#[^\n]*\n|\/\*[\s\S]*?\*\/))*/, "");
+};
+
 Sample.readOnlyReason = function (table) {
     if (table.kind == "view") return "A view: its rows are not changed here.";
     if (table.key.length == 0) return "No primary key: a row can not be found again to change it.";
@@ -243,7 +248,8 @@ Sample.commands = {
         }
         const columns = table.columns.map(function (column) { return Object.assign({}, column, { isKey: table.key.includes(column.name) }); });
         const reason = Sample.readOnlyReason(table);
-        const info = { database: request.database, table: request.table, kind: table.kind, columns: columns, key: table.key, canEdit: (reason == ""), readOnlyReason: reason };
+        const engine = (table.kind == "view") ? "" : "InnoDB";
+        const info = { database: request.database, table: request.table, kind: table.kind, columns: columns, key: table.key, canEdit: (reason == ""), readOnlyReason: reason, engine: engine, isTransactional: (engine != "") };
         return Sample.later({ info: info, rows: rows.slice(request.offset, request.offset + request.limit), total: rows.length, offset: request.offset, millis: 8 });
     },
 
@@ -293,15 +299,30 @@ Sample.commands = {
     },
 
     run_query: function (args) {
+        const run = function (results, error, more = {}) {
+            return Sample.later(Object.assign({ results: results, error: error, millis: 3, everyRow: false, warnings: [], notice: null }, more), Sample.QUERY_WAIT);
+        };
+        const changed = function (count) {
+            return { hasRows: false, columns: [], rows: [], rowCount: 0, affectedRows: count, lastInsertId: null, warnings: 0 };
+        };
         if (args.sql.includes("emial")) {
-            return Sample.later({ results: [], error: "Error 1054 (42S22): Unknown column 'emial' in 'field list'", millis: 2 }, Sample.QUERY_WAIT);
+            return run([], "Error 1054 (42S22): Unknown column 'emial' in 'field list'");
         }
-        if (/^\s*(update|insert|delete)/i.test(args.sql)) {
-            return Sample.later({ results: [{ hasRows: false, columns: [], rows: [], rowCount: 0, affectedRows: 1, lastInsertId: null }], error: null, millis: 3 }, Sample.QUERY_WAIT);
+        // WHY: the safe updates of the server, as run_query of Rust answers them
+        const sql = Sample.withoutComments(args.sql);
+        const isEveryRow = /^\s*(update|delete)\b/i.test(sql) && !/\b(where|limit)\b/i.test(sql);
+        if (isEveryRow && !args.allowEveryRow) {
+            return run([], "Error 1175 (HY000): This UPDATE or DELETE has no WHERE on a key column and no LIMIT: it may change every row of its table.", { everyRow: true });
+        }
+        if (/^\s*start transaction/i.test(sql) && !/\bcommit\b/i.test(sql)) {
+            return run([changed(0), changed(1)], null, { notice: "The run left a transaction open (START TRANSACTION, or autocommit = 0, without COMMIT): Ozden DB took it back, so its changes are not saved. Write COMMIT in the same run to keep them." });
+        }
+        if (/^\s*(update|insert|delete)/i.test(sql)) {
+            return run([changed(isEveryRow ? Sample.CUSTOMER_COUNT : 1)], null);
         }
         const columns = [Sample.column("city", "text", "varchar"), Sample.column("customers", "number", "bigint")];
         const rows = [["İstanbul", "129"], ["Ankara", "129"], ["İzmir", "129"], ["London", "128"], ["Roma", "128"]];
-        return Sample.later({ results: [{ hasRows: true, columns: columns, rows: rows, rowCount: rows.length, affectedRows: 0, lastInsertId: null }], error: null, millis: 4 }, Sample.QUERY_WAIT);
+        return run([{ hasRows: true, columns: columns, rows: rows, rowCount: rows.length, affectedRows: 0, lastInsertId: null, warnings: 0 }], null);
     },
 
     cancel_query: function () {
@@ -338,7 +359,7 @@ Sample.commands = {
     },
 
     export_query: function (args) {
-        const withoutComments = args.sql.replace(/^(\s*(--[^\n]*\n|#[^\n]*\n|\/\*[\s\S]*?\*\/))*/, "");
+        const withoutComments = Sample.withoutComments(args.sql);
         if (!/^\s*(select|with|show|desc|explain|table|values|\()/i.test(withoutComments)) {
             return Sample.fail("An export runs a statement that reads rows (SELECT, SHOW...).");
         }

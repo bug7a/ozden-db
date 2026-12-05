@@ -1,6 +1,6 @@
 // Bismillah
 //
-// mysql.rs - Ozden DB v0.2
+// mysql.rs - Ozden DB v0.3
 // THE TESTS OF THE MYSQL DRIVER on the test server of the project: ./tools/test-mysql.sh start (127.0.0.1:3307, the
 // sample data of tools/sample-shop.sql). OZDEN_DB_TEST_MYSQL=host:port chooses another server with that data.
 // A test that changes a row puts its value back; each test changes its own rows (the tests run at the same time).
@@ -12,39 +12,13 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+mod common;
+
+use common::{n_of, open, run_safely, safety_table, SAFETY_DATABASE};
 use ozden_db_core::{
-    connect, CellEdit, CellValue, ConnectionSettings, Driver, ExportFormat, PageRequest, RowChange,
-    Secrets, SshTrust, TableEdits,
+    CellEdit, CellValue, Driver, ExportFormat, PageRequest, RowChange, TableEdits,
 };
 use std::time::{Duration, Instant};
-
-const DEFAULT_SERVER: &str = "127.0.0.1:3307";
-
-fn settings() -> ConnectionSettings {
-    let server =
-        std::env::var("OZDEN_DB_TEST_MYSQL").unwrap_or_else(|_| DEFAULT_SERVER.to_string());
-    let (host, port) = server
-        .split_once(':')
-        .expect("OZDEN_DB_TEST_MYSQL is host:port");
-    ConnectionSettings {
-        kind: "mysql".to_string(),
-        host: host.to_string(),
-        port: port.parse().expect("a port number"),
-        user: "root".to_string(),
-        database: String::new(),
-        use_tls: false,
-        ssh: None,
-    }
-}
-
-async fn open() -> Box<dyn Driver> {
-    match connect(&settings(), &Secrets::default(), &SshTrust::default()).await {
-        Ok(driver) => driver,
-        Err(error) => panic!(
-            "The test server does not answer ({error}). Start it: ./tools/test-mysql.sh start"
-        ),
-    }
-}
 
 fn page(table: &str, filter: &str, offset: u64, limit: u64) -> PageRequest {
     PageRequest {
@@ -417,6 +391,7 @@ async fn a_query_gives_a_result_for_each_statement() {
             "shop",
             "SELECT 1 AS one; UPDATE products SET stock = stock WHERE id = 1; \
              SELECT city, COUNT(*) AS customers FROM customers GROUP BY city ORDER BY city",
+            false,
         )
         .await
         .unwrap();
@@ -428,13 +403,13 @@ async fn a_query_gives_a_result_for_each_statement() {
     assert_eq!(run.results[2].row_count, 10);
     assert_eq!(run.results[2].columns[1].kind, "number");
     let failed = driver
-        .run_query("shop", "SELECT 1; SELECT emial FROM customers")
+        .run_query("shop", "SELECT 1; SELECT emial FROM customers", false)
         .await
         .unwrap();
     assert_eq!(failed.results.len(), 1);
     assert!(failed.error.unwrap().starts_with("Error 1054 (42S22)"));
     let many = driver
-        .run_query("shop", "SELECT * FROM order_items")
+        .run_query("shop", "SELECT * FROM order_items", false)
         .await
         .unwrap();
     assert_eq!(many.results[0].rows.len(), 1000);
@@ -449,7 +424,7 @@ async fn a_running_query_is_stopped() {
     let started = Instant::now();
     let query = tokio::spawn(async move {
         running
-            .run_query("shop", "SELECT SLEEP(5) FROM products LIMIT 2")
+            .run_query("shop", "SELECT SLEEP(5) FROM products LIMIT 2", false)
             .await
     });
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -468,5 +443,129 @@ async fn a_running_query_is_stopped() {
         !driver.cancel_query().await.unwrap(),
         "after it, no query runs"
     );
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn an_update_of_every_row_is_asked_first() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "every_row", "InnoDB").await;
+    let stopped = run_safely(driver.as_ref(), "UPDATE every_row SET n = n + 1").await;
+    assert!(stopped.every_row, "{:?}", stopped.error);
+    assert!(stopped.results.is_empty());
+    assert!(stopped
+        .error
+        .unwrap()
+        .starts_with("Error 1175 (HY000): This UPDATE"));
+    assert_eq!(n_of(driver.as_ref(), "every_row", 1).await, "10");
+    let allowed = driver
+        .run_query(SAFETY_DATABASE, "UPDATE every_row SET n = n + 1", true)
+        .await
+        .unwrap();
+    assert!(!allowed.every_row && allowed.error.is_none());
+    assert_eq!(allowed.results[0].affected_rows, 2);
+    assert_eq!(n_of(driver.as_ref(), "every_row", 1).await, "11");
+    let later = run_safely(driver.as_ref(), "SELECT 1; DELETE FROM every_row").await;
+    assert!(
+        !later.every_row,
+        "a statement after another is not asked about"
+    );
+    assert_eq!(later.results.len(), 1);
+    assert!(later
+        .error
+        .unwrap()
+        .ends_with("run it alone to be asked about it."));
+    let by_key = run_safely(driver.as_ref(), "DELETE FROM every_row WHERE id = 2").await;
+    assert_eq!(by_key.error, None);
+    assert_eq!(by_key.results[0].affected_rows, 1);
+    run_safely(driver.as_ref(), "DROP TABLE every_row").await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_transaction_left_open_is_taken_back_and_said() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "left_open", "InnoDB").await;
+    let started = run_safely(
+        driver.as_ref(),
+        "START TRANSACTION; UPDATE left_open SET n = 99 WHERE id = 1",
+    )
+    .await;
+    assert_eq!(started.error, None);
+    assert!(started.notice.unwrap().contains("took it back"));
+    assert_eq!(n_of(driver.as_ref(), "left_open", 1).await, "10");
+    let no_commit = run_safely(
+        driver.as_ref(),
+        "SET autocommit = 0; UPDATE left_open SET n = 98 WHERE id = 1",
+    )
+    .await;
+    assert!(no_commit.notice.is_some());
+    assert_eq!(n_of(driver.as_ref(), "left_open", 1).await, "10");
+    let committed = run_safely(
+        driver.as_ref(),
+        "START TRANSACTION; UPDATE left_open SET n = 97 WHERE id = 1; COMMIT",
+    )
+    .await;
+    assert_eq!(committed.notice, None);
+    assert_eq!(n_of(driver.as_ref(), "left_open", 1).await, "97");
+    run_safely(driver.as_ref(), "DROP TABLE left_open").await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn the_warnings_of_a_statement_are_given() {
+    let driver = open().await;
+    // WHY the default database: this test makes no table, and ozden_safety may not be made yet
+    let run = driver
+        .run_query("", "SELECT CAST('7x' AS SIGNED) AS n", false)
+        .await
+        .unwrap();
+    assert_eq!(run.results[0].warnings, 1);
+    assert!(
+        run.warnings[0].starts_with("Warning 1292: "),
+        "{:?}",
+        run.warnings
+    );
+    let clean = driver.run_query("", "SELECT 1", false).await.unwrap();
+    assert_eq!(clean.results[0].warnings, 0);
+    assert!(clean.warnings.is_empty());
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_save_on_a_myisam_table_says_what_stays_written() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "myisam_save", "MyISAM").await;
+    let info = driver
+        .table_info(SAFETY_DATABASE, "myisam_save")
+        .await
+        .unwrap();
+    assert_eq!(info.engine, "MyISAM");
+    assert!(!info.is_transactional);
+    let innodb = driver.table_info("shop", "customers").await.unwrap();
+    assert!(innodb.is_transactional && innodb.engine == "InnoDB");
+    let edits = TableEdits {
+        updates: vec![
+            RowChange {
+                key: vec![Some("1".to_string())],
+                values: vec![edit("n", "11")],
+            },
+            RowChange {
+                key: vec![Some("3".to_string())],
+                values: vec![edit("n", "33")],
+            },
+        ],
+        ..TableEdits::default()
+    };
+    let error = driver
+        .save_changes(SAFETY_DATABASE, "myisam_save", &edits)
+        .await
+        .unwrap_err();
+    assert!(
+        error.ends_with("The table is MyISAM: it can not take changes back, so the 1 change before this one stay written."),
+        "{error}"
+    );
+    assert_eq!(n_of(driver.as_ref(), "myisam_save", 1).await, "11");
+    run_safely(driver.as_ref(), "DROP TABLE myisam_save").await;
     driver.close().await;
 }

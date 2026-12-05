@@ -2,7 +2,7 @@
 
 /*
 
-table-tab.js - Ozden DB v0.2
+table-tab.js - Ozden DB v0.3
 
 A TAB OF A TABLE: the rows of a table, a page of TABLE_PAGE_SIZE at a time, asked from the server in its order.
 - WHERE: a condition of the rows (Enter applies it, Escape clears it). A click on a title orders by that column.
@@ -761,19 +761,39 @@ TableTab.saveChanges = async function (view) {
     TableTab.finishEdit(view, 1);
     if (!view.hasChanges()) return;
     const edits = TableTab.makeEdits(view);
+    const isOneByOne = !view.info.isTransactional;
+    if (isOneByOne && !(await TableTab.confirmOneByOne(view, edits))) return;
     view.btnSave.setWaiting(1);
     try {
         const count = await Backend.saveChanges(App.open.handle, view.database, view.table, edits);
         setStatus("Saved: " + count + (count == 1 ? " row" : " rows") + " of " + view.table, "success", 4000);
-        view.changes.clear();
-        view.added.clear();
-        view.deleted.clear();
-        await TableTab.loadPage(view);
+        await TableTab.forgetChangesAndLoad(view);
     } catch (error) {
         showError(error);
+        // WHY: on such a table the changes before the failed one are written: the rows must show what is there now
+        if (isOneByOne) await TableTab.forgetChangesAndLoad(view);
     } finally {
         view.btnSave.setWaiting(0);
     }
+};
+
+TableTab.forgetChangesAndLoad = async function (view) {
+    view.changes.clear();
+    view.added.clear();
+    view.deleted.clear();
+    await TableTab.loadPage(view);
+};
+
+// WHY: a MyISAM table (and the like) can not take changes back, so a Save of more than one is not all or nothing
+TableTab.confirmOneByOne = function (view, edits) {
+    const count = edits.updates.length + edits.inserts.length + edits.deletes.length;
+    if (count < 2) return Promise.resolve(true);
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Save " + count + " changes one by one?",
+        messageText: "The table is " + view.info.engine + ": it can not take changes back. If one of them fails, the ones before it stay written and the rows are loaded again.",
+        confirmText: "Save",
+    });
 };
 
 // *** EXPORT

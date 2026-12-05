@@ -38,7 +38,8 @@ Column          { name, kind: "number" | "text" | "date" | "json" | "binary", ty
                   (a column of a query result has none); isAuto: the server gives the value (AUTO_INCREMENT)
 Cell            null | "text" | { binary: <count of bytes>, hex: "<the first bytes>" }
 TableInfo       { database, table, kind: "table" | "view", columns: [Column], key: [column names],
-                  canEdit, readOnlyReason }                         readOnlyReason: "" when canEdit
+                  canEdit, readOnlyReason, engine, isTransactional } readOnlyReason: "" when canEdit
+                  engine: "InnoDB", "MyISAM"... ("" for a view); isTransactional: a Save is all or nothing
 PageRequest     { database, table, filter, orderBy, descending, offset, limit }
                   filter: the text after WHERE ("" = all rows); orderBy: "" = the order of the key; limit <= 1000
 TablePage       { info: TableInfo, rows: [[Cell]], total, offset, millis }
@@ -49,10 +50,13 @@ TableEdits      { updates: [RowChange], inserts: [[{ column, value }]], deletes:
 TableStructure  { database, table, kind, columns: [{ name, typeName, isNullable, isKey, defaultValue, extra,
                   comment }], createSql }                      createSql: SHOW CREATE TABLE (its indexes are in it)
 HistoryItem     { connectionId, database, sql, ranAt }       ranAt: milliseconds since 1970
-QueryResult     { hasRows, columns: [Column], rows: [[Cell]], rowCount, affectedRows, lastInsertId }
-                  rows: the first 1000; rowCount: all the rows the server sent
-QueryRun        { results: [QueryResult], error, millis }
+QueryResult     { hasRows, columns: [Column], rows: [[Cell]], rowCount, affectedRows, lastInsertId, warnings }
+                  rows: the first 1000; rowCount: all the rows the server sent; warnings: their count
+QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, notice }
                   error: null, or the error of the statement that stopped the run (the results before it are kept)
+                  everyRow: the run stopped before its one statement, which may change every row (see run_query)
+                  warnings: ["Warning 1292: ..."], the texts of the warnings of the last statement
+                  notice: null, or what happened to the whole run (a transaction it left open was taken back)
 ```
 
 ## The commands
@@ -93,7 +97,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `table_page` | `handle`, `request: PageRequest` | `TablePage` |
 | `table_structure` | `handle`, `database`, `table` | `TableStructure` |
 | `save_changes` | `handle`, `database`, `table`, `edits: TableEdits` | the count of the changed, new and deleted rows |
-| `run_query` | `handle`, `database`, `sql` | `QueryRun` |
+| `run_query` | `handle`, `database`, `sql`, `allowEveryRow` (default false) | `QueryRun` |
 | `cancel_query` | `handle` | `true`: the running query was asked to stop; `false`: none was running yet |
 | `export_table` | `handle`, `request: PageRequest`, `format`, `path` | the count of the rows written |
 | `export_query` | `handle`, `database`, `sql`, `format`, `path` | the count of the rows written |
@@ -108,10 +112,20 @@ closed or unknown gives the error "The connection is closed: open it again."
   the new rows. A row is found by the values of its primary key; when one is not found (changed or deleted since it
   was read), or a new row is refused (a value it needs), nothing is saved and the error says so. A table with no
   primary key, and a view, can not be changed: `info.canEdit` is false and `readOnlyReason` says why.
+  A Save runs in a **strict** `sql_mode` (`STRICT_ALL_TABLES` added for its time): a server without a strict mode
+  would write 0 for `"abc"` in a number or cut a long text with only a warning; a Save refuses such a value.
+  On a table that can not take changes back (`isTransactional` false: MyISAM, MEMORY...) each change is written at
+  once: the page asks before a Save of more than one, and the error of a failed one tells how many stay written.
 - `run_query` runs the statements of `sql` one after the other in `database` (`""`: the default of the connection).
   An error of a statement does not reject the promise: it is `error` of the answer, after the results before it (an
   `INSERT` before a failed `SELECT` was done). Only an error before the first statement rejects it (a lost
   connection, a database that is not there).
+  It runs with `sql_safe_updates = 1`: an `UPDATE` or a `DELETE` with no key column in its `WHERE` and no `LIMIT`
+  stops before it runs (`Error 1175`). When it is the one statement of the run, `everyRow` is true: the page asks
+  the person, and a yes runs it again with `allowEveryRow: true`. After another statement it is not asked about:
+  the error tells to run it alone.
+  Each run has a session of its own (taken from the pool, reset after it): a transaction the run leaves open
+  (`START TRANSACTION` or `autocommit = 0` without `COMMIT`) is taken back, and `notice` says so.
 - `export_table` writes every row of the condition of `request`, in its order (its `offset` and `limit` are not
   used), to the file at `path` (chosen by the person in the save dialog of `Backend.chooseSaveFile`). `format`:
   `"csv"` (the UTF-8 mark for Excel, a header row, NULL an empty cell and an empty text `""`, bytes `0x...`) or `"sql"`

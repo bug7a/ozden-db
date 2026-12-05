@@ -2,7 +2,7 @@
 
 /*
 
-window-check.js - Ozden DB v0.2
+window-check.js - Ozden DB v0.3
 
 THE WINDOW CHECK: this script plays the page in the real window of the app, on the test server, and tells Rust
 what it saw. Run it in src-tauri/ (the test server must run: ./tools/test-mysql.sh start):
@@ -126,6 +126,21 @@ WindowCheck.historyWith = async function (count) {
 // The text of the error of a promise ("" when it did not fail)
 WindowCheck.errorOf = function (promise) {
     return promise.then(function () { return ""; }, String);
+};
+
+// Presses a button of the dialog on top, as a click does (the Label in it passes the click to its button)
+WindowCheck.pressDialogButton = function (text) {
+    const dialog = Dialog.getTop();
+    const parts = dialog ? Array.from(dialog.elem.querySelectorAll("*")) : [];
+    const label = parts.find(function (part) { return part.children.length == 0 && part.textContent.trim() == text; });
+    if (label) label.click();
+    return Boolean(label);
+};
+
+// The text of the first cell of the first row of a query (the page of the check reads a value with it)
+WindowCheck.firstValue = async function (sql) {
+    const run = await Backend.runQuery(App.open.handle, "shop", sql);
+    return run.results.length ? run.results[0].rows[0][0] : null;
 };
 
 WindowCheck.cellText = function (view, rowIndex, columnName) {
@@ -292,6 +307,33 @@ WindowCheck.run = async function () {
     await Backend.clearHistory(App.open.connection.id);
     const cleared = await Backend.listHistory(App.open.connection.id);
     WindowCheck.expect(cleared.length == 0, "Clear forgets the queries of the connection");
+
+    // SAFE UPDATES: an UPDATE that may change every row stops before it runs, and runs after a yes
+    query.editor.setValue("UPDATE products SET stock = stock;");
+    await query.run();
+    await WindowCheck.until(function () { return Dialog.getTop() != null; }, "the question before an UPDATE of every row");
+    WindowCheck.expect(query.lastRun.everyRow && query.lastRun.results.length == 0, "an UPDATE without a key in its WHERE stops before it runs: " + query.lastRun.error);
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the question closes");
+    WindowCheck.expect(query.lblSummary.elem.textContent.startsWith("Error 1175"), "Cancel leaves it not run: " + query.lblSummary.elem.textContent);
+    await query.run();
+    await WindowCheck.until(function () { return Dialog.getTop() != null; }, "the question again");
+    WindowCheck.expect(WindowCheck.pressDialogButton("Run it"), "the question has a Run it button");
+    await WindowCheck.until(function () { return query.lastRun && !query.lastRun.everyRow && !query.isRunning; }, "the UPDATE after the yes");
+    const everyRow = query.lastRun.results.length ? query.lastRun.results[0].affectedRows : 0;
+    WindowCheck.expect(!query.lastRun.error && everyRow > 1, "after the yes it runs: " + everyRow + " rows");
+
+    // A TRANSACTION LEFT OPEN is taken back, and said
+    query.editor.setValue("START TRANSACTION;\nUPDATE customers SET city = 'Nowhere' WHERE id = 7;");
+    await query.run();
+    const city = await WindowCheck.firstValue("SELECT city FROM customers WHERE id = 7");
+    WindowCheck.expect(Boolean(query.lastRun.notice) && query.lblSummary.elem.textContent.startsWith("Not saved") && city != "Nowhere", "a transaction left open is taken back and said: " + query.lblSummary.elem.textContent + ", " + city);
+
+    // THE WARNINGS of a statement are shown
+    query.editor.setValue("SELECT CAST('7x' AS SIGNED) AS n;");
+    await query.run();
+    const warningText = query.lblError.visible ? query.lblError.elem.textContent : "";
+    WindowCheck.expect(warningText.startsWith("1 warning:") && warningText.includes("Warning 1292"), "the warnings of a statement are shown: " + warningText.replace(/\s+/g, " "));
 
     // AN SSH TUNNEL: the SSH server of the check (check.rs) reaches the test MySQL; the host of the database is then
     // 127.0.0.1 as the SSH server sees it

@@ -2,7 +2,7 @@
 
 /*
 
-query-tab.js - Ozden DB v0.2
+query-tab.js - Ozden DB v0.3
 
 A TAB OF A QUERY: SQL in a CodeEditor over its result. Run (⌘↵, Ctrl+Enter) sends the selected text, or all of it
 when nothing is selected; Stop asks the server to end it. A query of more statements gives a result for each: the
@@ -123,10 +123,11 @@ QueryTab.createResultArea = function (view) {
 
 // *** RUN AND STOP
 
-QueryTab.run = async function (view) {
+// allowEveryRow, sqlToRun: the run again of an UPDATE or a DELETE that may change every row, after the person said yes
+QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
 
     if (view.isRunning || !App.open) return;
-    const sql = (view.editor.getSelectedText() || view.editor.getValue()).trim();
+    const sql = sqlToRun || (view.editor.getSelectedText() || view.editor.getValue()).trim();
     if (!sql) {
         setStatus("Write a query first.", "warn", 3000);
         view.editor.focusEditor();
@@ -142,9 +143,9 @@ QueryTab.run = async function (view) {
 
     let run;
     try {
-        run = await Backend.runQuery(handle, view.database, sql);
+        run = await Backend.runQuery(handle, view.database, sql, allowEveryRow);
     } catch (error) {
-        run = { results: [], error: String(error), millis: 0 };
+        run = { results: [], error: String(error), millis: 0, everyRow: false, warnings: [], notice: null };
     }
 
     App.statusBar.setBusy(0);
@@ -153,8 +154,25 @@ QueryTab.run = async function (view) {
     paintRunButton();
     view.lastSql = sql;
     QueryTab.showRun(view, run);
+    if (run.everyRow) {
+        QueryTab.askEveryRow(view, sql);
+        return;
+    }
     QueryTab.keepInHistory(view, sql);
 
+};
+
+// WHY a question: the server stopped the statement before it ran (sql_safe_updates); a yes runs it as it is written
+QueryTab.askEveryRow = async function (view, sql) {
+    const isSure = await Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Change every row?",
+        messageText: "This UPDATE or DELETE has no WHERE on a key column and no LIMIT, so it may change every row of its table at once. It can not be taken back.",
+        confirmText: "Run it",
+        danger: 1,
+    });
+    if (!isSure || view.isClosed) return;
+    QueryTab.run(view, true, sql);
 };
 
 // WHY again: a Stop that comes before the query reached the server finds nothing to stop (cancel_query: false)
@@ -198,14 +216,19 @@ QueryTab.showRun = function (view, run) {
     QueryTab.fillResultButtons(view, rowResults);
     view.btnExport.visible = QueryTab.canExport(run) ? 1 : 0;
     QueryTab.showResultTable(view, rowResults.length ? rowResults[rowResults.length - 1] : null);
-    view.lblError.visible = run.error ? 1 : 0;
+    const notes = QueryTab.makeNotes(run);
+    view.lblError.visible = (run.error || notes) ? 1 : 0;
+    view.lblError.plainText = notes;
 
     if (run.error) {
         const parts = QueryTab.splitError(run.error);
         const before = run.results.length ? "after " + QueryTab.countText(run.results.length, "statement") + " that ran" : "";
         QueryTab.showSummary(view, "alert", parts.title, before, 1);
-        view.lblError.plainText = parts.message;
+        view.lblError.plainText = [parts.message, notes].filter(Boolean).join("\n\n");
         view.numbersText = parts.title;
+    } else if (run.notice) {
+        QueryTab.showSummary(view, "alert", "Not saved: the transaction was taken back", QueryTab.countText(run.results.length, "statement") + " ran", 1);
+        view.numbersText = "Not saved";
     } else if (rowResults.length) {
         QueryTab.showRowsSummary(view, run, view.shownResult);
     } else {
@@ -217,6 +240,23 @@ QueryTab.showRun = function (view, run) {
 
     if (App.activeTab && App.activeTab.view == view) setNumbers(view.numbersText);
 
+};
+
+// The notice of the run and the warnings, one under the other ("" when there is none)
+QueryTab.makeNotes = function (run) {
+    const lines = [];
+    if (run.notice) lines.push(run.notice);
+    const warningCount = run.results.reduce(function (sum, result) { return sum + (result.warnings || 0); }, 0);
+    if (!warningCount) return lines.join("\n");
+    const header = QueryTab.countText(warningCount, "warning");
+    // WHY only the last: the server keeps the text of the warnings of the last statement only
+    if (!run.warnings.length) {
+        lines.push(header + " (the server tells the text of the last statement's only)");
+        return lines.join("\n");
+    }
+    lines.push(header + ":");
+    run.warnings.forEach(function (warning) { lines.push(warning); });
+    return lines.join("\n");
 };
 
 QueryTab.showRowsSummary = function (view, run, result) {

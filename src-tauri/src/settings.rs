@@ -1,6 +1,6 @@
 // Bismillah
 //
-// settings.rs - Ozden DB v0.2
+// settings.rs - Ozden DB v0.3
 // THE SAVED CONNECTIONS: a JSON file in the folder of the settings of the app (connections.json), and the passwords
 // in the store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux),
 // never in the file: the password of the database under the id of the connection, the secret of its SSH server (a
