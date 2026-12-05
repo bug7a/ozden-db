@@ -400,6 +400,17 @@ Sample.commands = {
         return Sample.later({ database: args.database, table: args.table, kind: table.kind, columns: columns, indexes: indexes, createSql: createSql, engine: isTable ? "InnoDB" : "" });
     },
 
+    database_columns: function (args) {
+        if (args.database != "shop") return Sample.later([]);
+        const columns = [];
+        Object.keys(Sample.tables).sort().forEach(function (name) {
+            Sample.tables[name].columns.forEach(function (column) {
+                columns.push({ table: name, name: column.name, typeName: column.typeName });
+            });
+        });
+        return Sample.later(columns);
+    },
+
     schema_sql: function (args) {
         const statement = Sample.statementOf(args.database, args.table, args.change);
         if (statement.error) return Sample.fail(statement.error);

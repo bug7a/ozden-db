@@ -16,8 +16,9 @@ use crate::mysql_schema::{definition_of, statement_of, ColumnRow, SchemaContext}
 use crate::{
     check_condition, is_one_statement, one_statement, CellEdit, CellValue, ColumnDetail,
     ColumnInfo, ConnectionSettings, DbResult, Driver, ExportFormat, ExportWriter, IndexInfo,
-    PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlNames, TableEdits, TableInfo,
-    TablePage, TableStructure, TreeNode, Tunnel, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlNames, TableColumn, TableEdits,
+    TableInfo, TablePage, TableStructure, TreeNode, Tunnel, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX,
+    QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use mysql_async::consts::{ColumnType, StatusFlags};
@@ -866,6 +867,26 @@ impl Driver for MySqlDriver {
             columns,
             key,
         })
+    }
+
+    async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>> {
+        let mut conn = get_conn(&self.pool).await?;
+        let rows: Vec<(String, String, String)> = conn
+            .exec(
+                "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? \
+                 ORDER BY TABLE_NAME, ORDINAL_POSITION LIMIT ?",
+                (database, COLUMN_NAMES_MAX),
+            )
+            .await
+            .map_err(describe)?;
+        Ok(rows
+            .into_iter()
+            .map(|(table, name, type_name)| TableColumn {
+                table,
+                name,
+                type_name,
+            })
+            .collect())
     }
 
     async fn table_structure(&self, database: &str, table: &str) -> DbResult<TableStructure> {

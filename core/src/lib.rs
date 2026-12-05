@@ -33,6 +33,8 @@ pub use tunnel::{SshTrust, Tunnel, UNKNOWN_HOST_KEY};
 pub const KINDS: &[&str] = &["mysql"];
 /// The most rows of a page of a table
 pub const PAGE_LIMIT_MAX: u64 = 1000;
+/// The most columns database_columns gives (a database of very many tables offers the first ones)
+pub const COLUMN_NAMES_MAX: u64 = 20000;
 /// The most rows a result of a query keeps (the others are only counted)
 pub const QUERY_ROW_LIMIT: usize = 1000;
 
@@ -252,6 +254,16 @@ pub enum SchemaChange {
     CreateTable,
 }
 
+/// A column of a table or a view of a database, as a query editor offers its name
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableColumn {
+    pub table: String,
+    pub name: String,
+    /// Ex: "varchar(80)"
+    pub type_name: String,
+}
+
 /// The structure of a table or a view: its columns and the statement that makes it (its indexes are in it)
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -374,6 +386,8 @@ pub trait Driver: Send + Sync {
     /// The rows under a row of the tree: [] the databases, [database] its tables and views
     async fn children(&self, path: &[String]) -> DbResult<Vec<TreeNode>>;
     async fn table_info(&self, database: &str, table: &str) -> DbResult<TableInfo>;
+    /// The columns of every table and view of a database, table by table in their order (at most COLUMN_NAMES_MAX)
+    async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>>;
     async fn table_structure(&self, database: &str, table: &str) -> DbResult<TableStructure>;
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage>;
     /// Writes all the edits or none of them; returns the count of the changed, new and deleted rows

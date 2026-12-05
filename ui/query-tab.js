@@ -29,6 +29,18 @@ const RESULT_COLUMN_WIDTHS = { number: 110, date: 160 };
 const QUERY_STOP_ATTEMPTS = 20;
 const QUERY_STOP_WAIT = 100; // ms between two asks to stop
 
+// The functions of MySQL the editor offers (after the tables and the columns; the keywords come from CodeEditor)
+const SQL_FUNCTIONS = [
+    "COUNT", "SUM", "AVG", "MIN", "MAX", "GROUP_CONCAT", "COALESCE", "IFNULL", "NULLIF", "IF", "CAST", "CONVERT",
+    "CONCAT", "CONCAT_WS", "LENGTH", "CHAR_LENGTH", "LOWER", "UPPER", "TRIM", "SUBSTRING", "REPLACE", "LEFT", "RIGHT",
+    "LOCATE", "LPAD", "RPAD", "ROUND", "FLOOR", "CEIL", "ABS", "MOD", "RAND", "NOW", "CURDATE", "CURTIME", "DATE",
+    "TIME", "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "DATE_FORMAT", "DATE_ADD", "DATE_SUB", "DATEDIFF",
+    "TIMESTAMPDIFF", "UNIX_TIMESTAMP", "FROM_UNIXTIME", "JSON_EXTRACT", "JSON_OBJECT", "JSON_ARRAY", "UUID",
+    "ROW_NUMBER", "RANK", "LAG", "LEAD",
+];
+// A column name offered alone (not after "table.") names at most these tables in its description
+const COLUMN_TABLES_SHOWN = 3;
+
 const QueryTab = function (database) {
 
     const view = {
@@ -38,6 +50,7 @@ const QueryTab = function (database) {
         runNumber: 0,
         lastRun: null,
         lastSql: "", // the text of the last run (an export runs it again)
+        completionDatabase: "", // the database whose names the editor offers
         shownResult: null, // the result in the table
         resultTable: null,
         resultButtonList: [],
@@ -68,7 +81,10 @@ const QueryTab = function (database) {
         setNumbers(view.numbersText);
         view.editor.focusEditor();
     };
-    view.refresh = function () { }; // WHY nothing: a query runs again only when the person runs it
+    // WHY only the names: a query runs again only when the person runs it
+    view.refresh = function () {
+        QueryTab.loadCompletion(view);
+    };
     view.hasChanges = function () {
         return false;
     };
@@ -88,8 +104,48 @@ const QueryTab = function (database) {
     };
 
     QueryTab.showIdle(view);
+    QueryTab.loadCompletion(view);
     return view;
 
+};
+
+// *** THE NAMES THE EDITOR OFFERS: the tables and the columns of the database of the tab, then the functions
+
+QueryTab.loadCompletion = async function (view) {
+    const handle = App.open.handle;
+    const database = view.database || App.open.connection.database;
+    let columns = [];
+    try {
+        if (database) columns = await Backend.databaseColumns(handle, database);
+    } catch (error) {
+        // WHY quiet: the editor works without the names, and a run shows the error of the server
+        columns = [];
+    }
+    if (view.isClosed || !isOpenHandle(handle)) return;
+    view.completionDatabase = database;
+    view.editor.setCompletionItems(QueryTab.makeCompletionItems(columns));
+};
+
+// columns: [{ table, name, typeName }]. A column comes twice: after "table." with its type, and alone (in a WHERE)
+// with the tables that have it
+QueryTab.makeCompletionItems = function (columns) {
+    const tableItems = [];
+    const columnItems = [];
+    const tablesOfColumn = new Map();
+    columns.forEach(function (column) {
+        if (!tablesOfColumn.has(column.name)) tablesOfColumn.set(column.name, []);
+        tablesOfColumn.get(column.name).push(column.table);
+        const isNewTable = !tableItems.length || tableItems[tableItems.length - 1].text != column.table;
+        if (isNewTable) tableItems.push({ text: column.table, kind: "table" });
+        columnItems.push({ text: column.name, kind: "column", description: column.typeName, parent: column.table });
+    });
+    const plainColumns = [];
+    tablesOfColumn.forEach(function (tables, name) {
+        const shown = tables.slice(0, COLUMN_TABLES_SHOWN).join(", ") + (tables.length > COLUMN_TABLES_SHOWN ? "…" : "");
+        plainColumns.push({ text: name, kind: "column", description: shown });
+    });
+    const functions = SQL_FUNCTIONS.map(function (name) { return { text: name, kind: "function" }; });
+    return tableItems.concat(plainColumns, columnItems, functions);
 };
 
 // GROUP: The head of the result (what happened) over the place of its table

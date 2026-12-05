@@ -38,6 +38,7 @@ fn main() {
             connections::tree_children,
             connections::table_page,
             connections::table_structure,
+            connections::database_columns,
             connections::save_changes,
             connections::schema_sql,
             connections::change_schema,

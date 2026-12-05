@@ -642,6 +642,7 @@ const SCHEMA_DONE_TEXTS = {
 const onSchemaChanged = function (database, table, change) {
     const tab = findTableTab(database, table);
     const action = change.action;
+    refreshCompletion(database);
     if (action == "createTable" || action == "renameTable" || action == "dropTable") loadTables(database);
     setStatus(SCHEMA_DONE_TEXTS[action] + " " + table, "success", SCHEMA_DONE_MS);
     if (action == "dropTable" || action == "renameTable") {
@@ -654,6 +655,13 @@ const onSchemaChanged = function (database, table, change) {
         return;
     }
     if (tab) tab.view.reloadAfterSchemaChange();
+};
+
+// The SQL tabs of a database offer its names as they are now
+const refreshCompletion = function (database) {
+    App.tabs.forEach(function (tab) {
+        if (tab.kind == "query" && tab.view.completionDatabase == database) QueryTab.loadCompletion(tab.view);
+    });
 };
 
 const removeTabView = function (tab) {

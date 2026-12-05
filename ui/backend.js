@@ -87,6 +87,11 @@ Backend.tableStructure = function (handle, database, table) {
     return Backend.call("table_structure", { handle: handle, database: database, table: table });
 };
 
+// The columns of every table and view of database: [{ table, name, typeName }] (the names the SQL editor offers)
+Backend.databaseColumns = function (handle, database) {
+    return Backend.call("database_columns", { handle: handle, database: database });
+};
+
 // edits: { updates: [{ key: [values of info.key], values: [{ column, value }] }], inserts: [[{ column, value }]],
 // deletes: [[values of info.key]] }. All or none; the answer: the count of the changed, new and deleted rows
 Backend.saveChanges = function (handle, database, table, edits) {

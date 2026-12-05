@@ -70,8 +70,10 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
    etiketi taslak Release'i yaptı (9 dosya: macOS `.dmg` Intel ve Apple Silicon, Windows `-setup.exe` 2.9 MB / `.msi`,
    Linux `.deb` / `.rpm` 4.3 MB, `.AppImage` 79 MB: WebKitGTK içinde). Kalan: `.deb`'i Linux sanal makinesinde kurup
    denemek; yayınlamak Buğra'nın onayıyla.
-2. **SQL tamamlama**: yazarken ve Ctrl+Space ile tablo, sütun ve anahtar kelime önerileri. CodeEditor'da öneri
-   listesi yok: önce js-components'ta CodeEditor'a eklenir (bileşen işi, davranış testiyle), Ozden DB adları verir.
+2. **SQL tamamlama** (bitti, 2026-12-05): CodeEditor v26.12'ye öneri listesi eklendi (js-components `ce60a69`,
+   davranış testleriyle); Ozden DB sekmenin veritabanının tablolarını, sütunlarını (tek sorgu: `database_columns`) ve
+   MySQL fonksiyonlarını verir. `customers.` yazınca o tablonun sütunları türleriyle; yapı değişince adlar yenilenir.
+   Not: macOS'ta Ctrl+Space iki klavye düzeninde dil değiştirir; liste yazarken zaten açılıyor.
 3. **Şema düzenleme** (bitti, 2026-12-05): Structure'da "Change" menüsü (sütun ekle, indeks ekle / sil, tabloyu
    yeniden adlandır / sil), bir sütuna çift tık veya sağ tık (değiştir, sonrasına ekle, sil), ağaçta sağ tık (yeni
    tablo). İfadeyi Rust yazar (`core/src/mysql_schema.rs`: tür kelime kelime okunur, kişinin yazdığı olduğu gibi

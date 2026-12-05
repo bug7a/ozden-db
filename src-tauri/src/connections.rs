@@ -15,7 +15,7 @@
 use crate::settings;
 use ozden_db_core::{
     ConnectionSettings, DbResult, Driver, ExportFormat, PageRequest, QueryRun, SchemaChange,
-    Secrets, SshTrust, TableEdits, TablePage, TableStructure, TreeNode,
+    Secrets, SshTrust, TableColumn, TableEdits, TablePage, TableStructure, TreeNode,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -177,6 +177,16 @@ pub async fn table_structure(
     table: String,
 ) -> Result<TableStructure, String> {
     open.get(handle)?.table_structure(&database, &table).await
+}
+
+/// The names a query editor offers: the columns of every table and view of a database
+#[tauri::command]
+pub async fn database_columns(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    database: String,
+) -> Result<Vec<TableColumn>, String> {
+    open.get(handle)?.database_columns(&database).await
 }
 
 #[tauri::command]

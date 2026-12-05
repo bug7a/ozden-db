@@ -115,6 +115,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `tree_children` | `handle`, `path` | `[TreeNode]`: `path: []` the databases, `[database]` its tables and views |
 | `table_page` | `handle`, `request: PageRequest` | `TablePage` |
 | `table_structure` | `handle`, `database`, `table` | `TableStructure` |
+| `database_columns` | `handle`, `database` | `[{ table, name, typeName }]`: every column of its tables and views (at most 20 000), the names the SQL editor offers |
 | `save_changes` | `handle`, `database`, `table`, `edits: TableEdits` | the count of the changed, new and deleted rows |
 | `schema_sql` | `handle`, `database`, `table`, `change: SchemaChange` | the statement the change would run (a text) |
 | `change_schema` | `handle`, `database`, `table`, `change: SchemaChange` | `null` |

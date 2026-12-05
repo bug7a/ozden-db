@@ -294,6 +294,24 @@ WindowCheck.run = async function () {
     // A QUERY OF THREE STATEMENTS: rows, a change, an error
     const queryTab = openQueryTab();
     const query = queryTab.view;
+
+    // THE NAMES THE EDITOR OFFERS: the tables of shop, the columns of a table after its name and a dot
+    await WindowCheck.until(function () { return query.completionDatabase == "shop"; }, "the names of shop in the editor");
+    const completionText = function (text) {
+        query.editor.setValue(text);
+        const area = query.editor.textareaElem;
+        area.focus();
+        area.selectionStart = area.value.length;
+        area.selectionEnd = area.value.length;
+        query.editor.openCompletion();
+        const shown = query.editor.isCompletionOpen() ? query.editor.completionRows.elem.textContent : "";
+        query.editor.closeCompletion();
+        return shown;
+    };
+    const tablesShown = completionText("SELECT * FROM ord");
+    WindowCheck.expect(tablesShown.includes("orders") && tablesShown.includes("order_items"), "completion: the tables of shop are offered (ord: orders, order_items)");
+    const columnsShown = completionText("SELECT customers.");
+    WindowCheck.expect(columnsShown.includes("city") && columnsShown.includes("varchar(60)") && !columnsShown.includes("ordered_on"), "completion: after customers. its columns with their types, not the ones of another table");
     query.editor.setValue("SELECT city, COUNT(*) AS n FROM customers GROUP BY city ORDER BY city;\nUPDATE customers SET is_active = is_active WHERE id = 1;\nSELECT emial FROM customers;");
     WindowCheck.expect(App.btnRun.visible == 1, "Run is in the tool bar on a query");
     await query.run();
