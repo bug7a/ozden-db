@@ -14,8 +14,8 @@
 
 use crate::settings;
 use ozden_db_core::{
-    ConnectionSettings, DbResult, Driver, ExportFormat, PageRequest, QueryRun, TableEdits,
-    TablePage, TableStructure, TreeNode,
+    ConnectionSettings, DbResult, Driver, ExportFormat, PageRequest, QueryRun, Secrets, SshTrust,
+    TableEdits, TablePage, TableStructure, TreeNode,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -69,24 +69,51 @@ pub struct OpenAnswer {
     server_version: String,
 }
 
-/// The password of a connection: the one the page gives, or the kept one
-fn password_of(id: &str, given: Option<String>) -> Result<Option<String>, String> {
-    if given.is_some() || id.is_empty() {
-        return Ok(given);
-    }
-    settings::kept_password(id)
+/// The secrets of a connection: the ones the page gives, else the kept ones of a saved connection (id "": a new one)
+fn secrets_of(
+    id: &str,
+    settings: &ConnectionSettings,
+    password: Option<String>,
+    ssh_secret: Option<String>,
+) -> Result<Secrets, String> {
+    let is_saved = !id.is_empty();
+    let password = match password {
+        None if is_saved => settings::kept_password(id)?,
+        given => given,
+    };
+    let ssh_secret = match ssh_secret {
+        None if is_saved && settings.ssh.is_some() => settings::kept_ssh_secret(id)?,
+        given => given,
+    };
+    Ok(Secrets {
+        password,
+        ssh_secret,
+    })
 }
 
-/// Opens a connection and closes it: the version of the server, or the error. id: the kept password of a saved
-/// connection when no password is given ("": a new connection).
+/// accepted_host_key: the fingerprint of the key of the SSH server the person accepted (after the error
+/// SSH_UNKNOWN_HOST_KEY); it is kept in known_hosts of the folder of the settings
+fn trust_of(app: &AppHandle, accepted_host_key: Option<String>) -> Result<SshTrust, String> {
+    Ok(SshTrust {
+        known_hosts_file: Some(settings::known_hosts_file(app)?),
+        accepted: accepted_host_key,
+    })
+}
+
+/// Opens a connection and closes it: the version of the server, or the error. id: the kept secrets of a saved
+/// connection when none are given ("": a new connection).
 #[tauri::command]
 pub async fn test_connection(
+    app: AppHandle,
     settings: ConnectionSettings,
     password: Option<String>,
+    ssh_secret: Option<String>,
     id: String,
+    accepted_host_key: Option<String>,
 ) -> Result<String, String> {
-    let password = password_of(&id, password)?;
-    let driver = ozden_db_core::connect(&settings, password).await?;
+    let secrets = secrets_of(&id, &settings, password, ssh_secret)?;
+    let trust = trust_of(&app, accepted_host_key)?;
+    let driver = ozden_db_core::connect(&settings, &secrets, &trust).await?;
     let version = driver.server_version();
     driver.close().await;
     Ok(version)
@@ -98,11 +125,14 @@ pub async fn open_connection(
     open: State<'_, OpenConnections>,
     id: String,
     password: Option<String>,
+    ssh_secret: Option<String>,
+    accepted_host_key: Option<String>,
 ) -> Result<OpenAnswer, String> {
     let saved = settings::find_connection(&app, &id)?;
-    let password = password_of(&id, password)?;
+    let secrets = secrets_of(&id, &saved.settings, password, ssh_secret)?;
+    let trust = trust_of(&app, accepted_host_key)?;
     let driver: Arc<dyn Driver> =
-        Arc::from(ozden_db_core::connect(&saved.settings, password).await?);
+        Arc::from(ozden_db_core::connect(&saved.settings, &secrets, &trust).await?);
     let server_version = driver.server_version();
     let handle = open.add(driver)?;
     Ok(OpenAnswer {

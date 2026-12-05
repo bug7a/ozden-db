@@ -12,10 +12,20 @@ async-trait = "0.1"
 # WHY the text protocol of mysql_async: the server sends every value as its text, so a BIGINT, a DECIMAL or a date
 # reaches the page exactly as the server wrote it. ring, not aws-lc-rs: aws-lc-rs needs CMake to build.
 mysql_async = { version = "0.37", default-features = false, features = ["default-rustls-ring"] }
+# The SSH tunnel (tunnel.rs): pure Rust, on tokio; ring as mysql_async. key-encryption reads a key file with a
+# passphrase, hash-sha1 the hashed lines of known_hosts.
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 serde = { version = "1", features = ["derive"] }
-# The time limit of a connection (mysql_async runs on tokio)
-tokio = { version = "1", features = ["time"] }
+# The time limit of a connection; the tunnel listens on a port of 127.0.0.1 and copies its connections
+tokio = { version = "1", features = ["time", "net", "io-util", "rt"] }
+# The keys of the test SSH server (only with the feature test-ssh-server)
+rand = { version = "0.10", optional = true }
+
+[features]
+# ssh_test_server.rs: an SSH server for the window check of the app (never in the app the person uses)
+test-ssh-server = ["dep:rand"]
 
 [dev-dependencies]
+rand = "0.10"
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

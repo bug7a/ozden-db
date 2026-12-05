@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the page of the main window may use. The commands of src/ need no line here. dialog:allow-save: the save dialog of an export (not the open, message or ask dialogs of the plugin).",
+  "description": "What the page of the main window may use. The commands of src/ need no line here. dialog:allow-save: the save dialog of an export; dialog:allow-open: the choice of an SSH key file (not the message or ask dialogs of the plugin).",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-save"]
+  "permissions": ["core:default", "dialog:allow-save", "dialog:allow-open"]
 }

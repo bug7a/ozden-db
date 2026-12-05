@@ -127,6 +127,7 @@ const App = {
     connections: [], // the saved connections (Backend.listConnections)
     open: null, // the open connection: { connection, handle, serverVersion }
     passwords: new Map(), // id -> a password given in this run (never written anywhere)
+    sshSecrets: new Map(), // id -> an SSH password or key passphrase given in this run (never written anywhere)
     databases: [], // the names under the connection
     tablesOf: new Map(), // database -> its tables and views ([{ name, kind }]), once it was opened
     expanded: new Set(), // the databases that are open in the tree
@@ -658,7 +659,36 @@ const loadConnections = async function (chosenId = "") {
 };
 
 const describeConnection = function (connection) {
-    return connection.user + "@" + connection.host + ":" + connection.port;
+    const server = connection.user + "@" + connection.host + ":" + connection.port;
+    if (!connection.ssh) return server;
+    return server + " through " + connection.ssh.host;
+};
+
+// *** THE KEY OF AN SSH SERVER: asked the first time (the error SSH_UNKNOWN_HOST_KEY of Rust), then kept by Rust
+
+const UNKNOWN_HOST_KEY = "SSH_UNKNOWN_HOST_KEY";
+
+// connect(acceptedHostKey) is a promise of a command; when the SSH server is not known yet, the person sees its key
+// and connect runs again with it
+const connectTrusting = async function (ssh, connect) {
+    try {
+        return await connect(null);
+    } catch (error) {
+        const parts = String(error).split(" ");
+        if (!ssh || parts[0] != UNKNOWN_HOST_KEY) throw error;
+        const isTrusted = await askHostKey(ssh, parts[1], parts[2]);
+        if (!isTrusted) throw "The key of the SSH server is not trusted: nothing was sent to it.";
+        return connect(parts[1]);
+    }
+};
+
+const askHostKey = function (ssh, fingerprint, algorithm) {
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Trust this SSH server?",
+        messageText: "Ozden DB meets " + ssh.host + ":" + ssh.port + " for the first time. Its key (" + algorithm + ") is " + fingerprint + ". Trust it only when its owner gives you the same fingerprint (ssh-keygen -lf on the server).",
+        confirmText: "Trust",
+    });
 };
 
 const fillConnectionList = function () {
@@ -694,8 +724,8 @@ const openConnection = async function (connection) {
     const changedTabs = getChangedTabs();
     if (changedTabs.length && !(await confirmDiscard(countChanges(changedTabs)))) return false;
 
-    const password = await getPassword(connection);
-    if (password === undefined) return false;
+    const secrets = await getSecrets(connection);
+    if (!secrets) return false;
 
     await closeConnection();
     setStatus("Connecting to " + describeConnection(connection) + "...", "info");
@@ -703,9 +733,12 @@ const openConnection = async function (connection) {
 
     let answer;
     try {
-        answer = await Backend.openConnection(connection.id, password);
+        answer = await connectTrusting(connection.ssh, function (acceptedHostKey) {
+            return Backend.openConnection(connection.id, secrets.password, secrets.sshSecret, acceptedHostKey);
+        });
     } catch (error) {
         App.passwords.delete(connection.id);
+        App.sshSecrets.delete(connection.id);
         App.statusBar.setBusy(0);
         paintConnectionState();
         showError(error);
@@ -725,15 +758,17 @@ const countChanges = function (tabs) {
     return tabs.reduce(function (sum, tab) { return sum + tab.view.getChangeCount(); }, 0);
 };
 
-// The password to send: null (Rust takes the kept one), a password of this run, or a new one asked.
-// undefined: the person closed the question.
-const getPassword = async function (connection) {
-    if (connection.keepPassword) return null;
-    if (App.passwords.has(connection.id)) return App.passwords.get(connection.id);
-    const password = await ConnectionDialog.askPassword(connection);
-    if (password === null) return undefined;
-    App.passwords.set(connection.id, password);
-    return password;
+// The secrets to send: { password, sshSecret }, null in them when Rust takes the kept one; the ones of this run, or new
+// ones asked. null: the person closed the question.
+const getSecrets = async function (connection) {
+    if (connection.keepPassword) return { password: null, sshSecret: null };
+    const isGiven = App.passwords.has(connection.id) && (!connection.ssh || App.sshSecrets.has(connection.id));
+    if (isGiven) return { password: App.passwords.get(connection.id), sshSecret: App.sshSecrets.get(connection.id) || null };
+    const secrets = await ConnectionDialog.askSecrets(connection);
+    if (!secrets) return null;
+    App.passwords.set(connection.id, secrets.password);
+    if (connection.ssh) App.sshSecrets.set(connection.id, secrets.sshSecret);
+    return secrets;
 };
 
 const closeConnection = async function () {
@@ -788,6 +823,7 @@ const onConnectionSaved = async function (connection) {
 
 const onConnectionDeleted = async function (id) {
     App.passwords.delete(id);
+    App.sshSecrets.delete(id);
     if (App.open && App.open.connection.id == id) await closeConnection();
     await loadConnections();
 };

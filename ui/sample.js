@@ -44,6 +44,10 @@ Sample.history = [
     { connectionId: "c1", database: "shop", sql: "SHOW CREATE TABLE order_items;", ranAt: Date.now() - 2 * 24 * 60 * SAMPLE_MINUTE },
 ];
 
+// The SSH servers the sample knows, and the key every new one shows
+Sample.knownHosts = new Set();
+Sample.HOST_KEY = "SHA256:q3Nf8mZbV0xTqk7nL2pE1wYcR5uJ9dHs4aGiK6oBtXM";
+
 Sample.later = function (value, ms = Sample.WAIT) {
     return new Promise(function (resolve) { setTimeout(function () { resolve(value); }, ms); });
 };
@@ -203,6 +207,10 @@ Sample.commands = {
 
     test_connection: function (args) {
         if (args.settings.host == "nowhere") return Sample.fail("Error 2005 (HY000): Unknown MySQL server host 'nowhere'", 600);
+        const ssh = args.settings.ssh;
+        const sshServer = ssh ? ssh.host + ":" + ssh.port : "";
+        if (ssh && args.acceptedHostKey == Sample.HOST_KEY) Sample.knownHosts.add(sshServer);
+        if (ssh && !Sample.knownHosts.has(sshServer)) return Sample.fail("SSH_UNKNOWN_HOST_KEY " + Sample.HOST_KEY + " ssh-ed25519", 300);
         return Sample.later(Sample.VERSION, 300);
     },
 

@@ -147,12 +147,12 @@ WindowCheck.run = async function () {
 
     // A CONNECTION: saved (no password kept), tested, opened
     const settings = { kind: "mysql", host: CHECK.host, port: CHECK.port, user: "root", database: "shop", useTls: false };
-    const version = await Backend.testConnection(settings, "", "").catch(function (error) { return "ERROR " + error; });
+    const version = await Backend.testConnection(settings, "", null, "").catch(function (error) { return "ERROR " + error; });
     WindowCheck.expect(/^\d+\.\d+/.test(version), "Test: the server answers with its version: " + version);
-    const wrongPort = await Backend.testConnection(Object.assign({}, settings, { port: 1 }), "", "").then(function () { return ""; }, String);
+    const wrongPort = await WindowCheck.errorOf(Backend.testConnection(Object.assign({}, settings, { port: 1 }), "", null, ""));
     WindowCheck.expect(wrongPort.length > 0, "Test: a wrong port is an error with a text: " + wrongPort.slice(0, 80));
 
-    const saved = await Backend.saveConnection(Object.assign({ id: "", name: "check", keepPassword: false }, settings), null);
+    const saved = await Backend.saveConnection(Object.assign({ id: "", name: "check", keepPassword: false }, settings), null, null);
     WindowCheck.expect(saved.id != "" && saved.keepPassword === false, "Save: the connection gets an id and keeps no password");
     // WHY in memory: the question of the password is a dialog that waits for a person
     App.passwords.set(saved.id, "");
@@ -292,6 +292,32 @@ WindowCheck.run = async function () {
     await Backend.clearHistory(App.open.connection.id);
     const cleared = await Backend.listHistory(App.open.connection.id);
     WindowCheck.expect(cleared.length == 0, "Clear forgets the queries of the connection");
+
+    // AN SSH TUNNEL: the SSH server of the check (check.rs) reaches the test MySQL; the host of the database is then
+    // 127.0.0.1 as the SSH server sees it
+    const sshServer = { host: "127.0.0.1", port: CHECK.ssh.port, user: CHECK.ssh.user, keyFile: "" };
+    const viaSsh = Object.assign({}, settings, { ssh: sshServer });
+    const unknown = await WindowCheck.errorOf(Backend.testConnection(viaSsh, "", CHECK.ssh.password, "", null));
+    WindowCheck.expect(unknown.startsWith(UNKNOWN_HOST_KEY + " SHA256:"), "SSH: a server met for the first time shows its key to the person: " + unknown.slice(0, 40));
+    const fingerprint = unknown.split(" ")[1];
+    const overSsh = await Backend.testConnection(viaSsh, "", CHECK.ssh.password, "", fingerprint).catch(String);
+    WindowCheck.expect(/^\d+\.\d+/.test(overSsh), "SSH: the trusted key is kept, the tunnel reaches MySQL: " + overSsh);
+    const wrongSecret = await WindowCheck.errorOf(Backend.testConnection(viaSsh, "", "wrong", "", null));
+    WindowCheck.expect(wrongSecret.includes("did not accept the user"), "SSH: a wrong password is refused (the key is known now): " + wrongSecret);
+    const withKeyFile = Object.assign({}, settings, { ssh: Object.assign({}, sshServer, { keyFile: CHECK.ssh.keyFile }) });
+    const overKey = await Backend.testConnection(withKeyFile, "", "", "", null).catch(String);
+    WindowCheck.expect(/^\d+\.\d+/.test(overKey), "SSH: a key file logs in too: " + overKey);
+
+    const sshSaved = await Backend.saveConnection(Object.assign({ id: "", name: "over ssh", keepPassword: false }, viaSsh), null, null);
+    WindowCheck.expect(Boolean(sshSaved.ssh) && sshSaved.ssh.port == CHECK.ssh.port, "SSH: a connection is saved with its SSH server");
+    // WHY in memory: the question of the secrets is a dialog that waits for a person
+    App.passwords.set(sshSaved.id, "");
+    App.sshSecrets.set(sshSaved.id, CHECK.ssh.password);
+    await onConnectionSaved(sshSaved);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == sshSaved.id); }, "the connection over SSH opens");
+    WindowCheck.expect(Boolean(App.open) && App.open.connection.id == sshSaved.id && App.statusBar.elem.textContent.includes("through 127.0.0.1"), "SSH: the connection opens through the tunnel (the status bar says so)");
+    const sshView = await WindowCheck.openTable("customers");
+    WindowCheck.expect(sshView.total == WindowCheck.CUSTOMER_COUNT, "SSH: the rows come through the tunnel: " + sshView.total);
 
     // CLOSE
     await closeConnection();

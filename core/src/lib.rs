@@ -16,6 +16,9 @@
 mod export;
 mod mysql;
 mod sql;
+#[cfg(any(test, feature = "test-ssh-server"))]
+pub mod ssh_test_server;
+mod tunnel;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,7 @@ use std::io::Write;
 
 pub use export::{ExportFormat, ExportWriter, SqlNames};
 pub use sql::{check_condition, one_statement};
+pub use tunnel::{SshTrust, Tunnel, UNKNOWN_HOST_KEY};
 
 /// The kinds of database the app can open (ConnectionSettings::kind)
 pub const KINDS: &[&str] = &["mysql"];
@@ -47,6 +51,30 @@ pub struct ConnectionSettings {
     pub database: String,
     #[serde(default)]
     pub use_tls: bool,
+    /// The SSH server the connection goes through (None: straight to the server). host and port are then the
+    /// database server as the SSH server sees it (Ex: 127.0.0.1: the SSH server itself).
+    #[serde(default)]
+    pub ssh: Option<SshSettings>,
+}
+
+/// An SSH server between the app and the database server (its secret is given apart, as the password)
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshSettings {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// The private key file of the user ("~/" is the home folder); "": the user logs in with a password
+    #[serde(default)]
+    pub key_file: String,
+}
+
+/// The secrets of a connection, given apart from its settings (they are never saved with them)
+#[derive(Clone, Debug, Default)]
+pub struct Secrets {
+    pub password: Option<String>,
+    /// The password of the SSH user, or the passphrase of the key file
+    pub ssh_secret: Option<String>,
 }
 
 /// A row of the tree of the side: a database, or a table or a view of a database
@@ -261,14 +289,28 @@ pub trait Driver: Send + Sync {
     async fn close(&self);
 }
 
-/// Opens a connection with the driver of its kind
+/// Opens a connection with the driver of its kind (through its SSH tunnel when it has one)
 pub async fn connect(
     settings: &ConnectionSettings,
-    password: Option<String>,
+    secrets: &Secrets,
+    trust: &SshTrust,
 ) -> DbResult<Box<dyn Driver>> {
+    let tunnel = match &settings.ssh {
+        Some(ssh) => Some(
+            Tunnel::open(
+                ssh,
+                secrets.ssh_secret.clone(),
+                trust,
+                &settings.host,
+                settings.port,
+            )
+            .await?,
+        ),
+        None => None,
+    };
     match settings.kind.as_str() {
         "mysql" => Ok(Box::new(
-            mysql::MySqlDriver::connect(settings, password).await?,
+            mysql::MySqlDriver::connect(settings, secrets.password.clone(), tunnel).await?,
         )),
         other => Err(format!("Ozden DB can not open a \"{other}\" database yet.")),
     }

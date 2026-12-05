@@ -3,7 +3,9 @@
 // settings.rs - Ozden DB v0.2
 // THE SAVED CONNECTIONS: a JSON file in the folder of the settings of the app (connections.json), and the passwords
 // in the store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux),
-// never in the file. A connection without a kept password asks it each time it opens.
+// never in the file: the password of the database under the id of the connection, the secret of its SSH server (a
+// password or the passphrase of a key file) under "<id>:ssh". A connection without kept passwords asks them each time
+// it opens. known_hosts: the keys of the SSH servers the person accepted.
 // OZDEN_DB_CONFIG_DIR=<folder> puts the file elsewhere (the window check uses a folder of its own).
 //
 // Started Date: December 2026
@@ -21,6 +23,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 const FILE_NAME: &str = "connections.json";
+const KNOWN_HOSTS_NAME: &str = "known_hosts";
+// The end of the name of the SSH secret of a connection in the store of the system
+const SSH_SECRET_SUFFIX: &str = ":ssh";
 // The name of the passwords of the app in the store of the system
 const KEYCHAIN_SERVICE: &str = "io.github.bug7a.ozden-db";
 
@@ -46,6 +51,15 @@ pub fn settings_folder(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_config_dir()
         .map_err(|error| format!("The folder of the settings is not found: {error}"))
+}
+
+/// The keys of the SSH servers the person accepted in the app (the format of ~/.ssh/known_hosts, which is only read)
+pub fn known_hosts_file(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(settings_folder(app)?.join(KNOWN_HOSTS_NAME))
+}
+
+fn ssh_entry_name(id: &str) -> String {
+    format!("{id}{SSH_SECRET_SUFFIX}")
 }
 
 fn read_list(app: &AppHandle) -> Result<Vec<SavedConnection>, String> {
@@ -128,13 +142,19 @@ pub fn list_connections(app: AppHandle) -> Result<Vec<SavedConnection>, String> 
     read_list(&app)
 }
 
-/// Adds or changes a connection. password: None keeps a kept password as it is (an edit without a new password).
+/// The kept SSH secret of a connection (None: it has none)
+pub fn kept_ssh_secret(id: &str) -> Result<Option<String>, String> {
+    kept_password(&ssh_entry_name(id))
+}
+
+/// Adds or changes a connection. password, ssh_secret: None keeps a kept one as it is (an edit without a new one).
 // WHY async: the store of the system may wait for the person (macOS asks to allow the app)
 #[tauri::command(async)]
 pub fn save_connection(
     app: AppHandle,
     connection: SavedConnection,
     password: Option<String>,
+    ssh_secret: Option<String>,
 ) -> Result<SavedConnection, String> {
     check_connection(&connection)?;
     let mut list = read_list(&app)?;
@@ -142,11 +162,23 @@ pub fn save_connection(
     if saved.id.is_empty() {
         saved.id = new_id();
     }
+    let ssh_name = ssh_entry_name(&saved.id);
     if !saved.keep_password {
         forget_password(&saved.id)?;
+        forget_password(&ssh_name)?;
+    }
+    if saved.settings.ssh.is_none() {
+        forget_password(&ssh_name)?;
     }
     if let (true, Some(password)) = (saved.keep_password, &password) {
         keep_password(&saved.id, password)?;
+    }
+    if let (true, true, Some(secret)) = (
+        saved.keep_password,
+        saved.settings.ssh.is_some(),
+        &ssh_secret,
+    ) {
+        keep_password(&ssh_name, secret)?;
     }
     match list.iter_mut().find(|connection| connection.id == saved.id) {
         Some(old) => *old = saved.clone(),
@@ -162,5 +194,6 @@ pub fn delete_connection(app: AppHandle, id: String) -> Result<(), String> {
     list.retain(|connection| connection.id != id);
     write_list(&app, &list)?;
     crate::history::clear_history(app, id.clone())?;
+    forget_password(&ssh_entry_name(&id))?;
     forget_password(&id)
 }

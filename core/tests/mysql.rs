@@ -14,7 +14,7 @@
 
 use ozden_db_core::{
     connect, CellEdit, CellValue, ConnectionSettings, Driver, ExportFormat, PageRequest, RowChange,
-    TableEdits,
+    Secrets, SshTrust, TableEdits,
 };
 use std::time::{Duration, Instant};
 
@@ -33,11 +33,12 @@ fn settings() -> ConnectionSettings {
         user: "root".to_string(),
         database: String::new(),
         use_tls: false,
+        ssh: None,
     }
 }
 
 async fn open() -> Box<dyn Driver> {
-    match connect(&settings(), None).await {
+    match connect(&settings(), &Secrets::default(), &SshTrust::default()).await {
         Ok(driver) => driver,
         Err(error) => panic!(
             "The test server does not answer ({error}). Start it: ./tools/test-mysql.sh start"

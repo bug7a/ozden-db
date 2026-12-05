@@ -16,7 +16,7 @@ use crate::{
     check_condition, one_statement, CellEdit, CellValue, ColumnDetail, ColumnInfo,
     ConnectionSettings, DbResult, Driver, ExportFormat, ExportWriter, PageRequest, QueryResult,
     QueryRun, RowChange, SqlNames, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
-    PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    Tunnel, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use mysql_async::consts::ColumnType;
@@ -35,6 +35,8 @@ const MAX_CONNECTIONS: usize = 4;
 const BINARY_CHARSET: u16 = 63;
 // The bytes of a binary value the page shows (as hex)
 const PREVIEW_BYTES: usize = 16;
+// Where the driver finds an SSH tunnel (tunnel.rs listens there)
+const TUNNEL_HOST: &str = "127.0.0.1";
 
 const NUMBER_TYPES: &[&str] = &[
     "tinyint",
@@ -75,14 +77,18 @@ pub struct MySqlDriver {
     version: String,
     // The connection id of the query that runs now: cancel_query() stops it with KILL QUERY
     running_query: Mutex<Option<u32>>,
+    // WHY kept: the connections of the pool reach the server through it while the driver lives
+    _tunnel: Option<Tunnel>,
 }
 
 impl MySqlDriver {
     pub async fn connect(
         settings: &ConnectionSettings,
         password: Option<String>,
+        tunnel: Option<Tunnel>,
     ) -> DbResult<Self> {
-        let pool = Pool::new(Opts::from(make_options(settings, password)));
+        let local_port = tunnel.as_ref().map(Tunnel::local_port);
+        let pool = Pool::new(Opts::from(make_options(settings, password, local_port)));
         let mut conn = get_conn(&pool).await?;
         let version: Option<String> = conn
             .query_first("SELECT VERSION()")
@@ -93,6 +99,7 @@ impl MySqlDriver {
             pool,
             version: version.unwrap_or_default(),
             running_query: Mutex::new(None),
+            _tunnel: tunnel,
         })
     }
 
@@ -103,11 +110,20 @@ impl MySqlDriver {
     }
 }
 
-fn make_options(settings: &ConnectionSettings, password: Option<String>) -> OptsBuilder {
+/// tunnel_port: the port of 127.0.0.1 of an SSH tunnel (None: straight to the host and port of the settings)
+fn make_options(
+    settings: &ConnectionSettings,
+    password: Option<String>,
+    tunnel_port: Option<u16>,
+) -> OptsBuilder {
     let constraints = PoolConstraints::new(0, MAX_CONNECTIONS).unwrap_or_default();
+    let (host, port) = match tunnel_port {
+        Some(port) => (TUNNEL_HOST.to_string(), port),
+        None => (settings.host.clone(), settings.port),
+    };
     let mut options = OptsBuilder::default()
-        .ip_or_hostname(settings.host.clone())
-        .tcp_port(settings.port)
+        .ip_or_hostname(host)
+        .tcp_port(port)
         .user(Some(settings.user.clone()))
         .pass(password)
         // WHY: an UPDATE that writes the value a cell already has still counts its row (save_changes wants 1)
@@ -119,7 +135,13 @@ fn make_options(settings: &ConnectionSettings, password: Option<String>) -> Opts
         options = options.db_name(Some(settings.database.clone()));
     }
     if settings.use_tls {
-        options = options.ssl_opts(SslOpts::default());
+        // WHY the name: through a tunnel the server is reached at 127.0.0.1, but its certificate names its host
+        let name = settings.host.clone();
+        let tls = match tunnel_port {
+            Some(_) => SslOpts::default().with_danger_tls_hostname_override(Some(name)),
+            None => SslOpts::default(),
+        };
+        options = options.ssl_opts(tls);
     }
     options
 }

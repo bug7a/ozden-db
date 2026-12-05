@@ -5,7 +5,8 @@
 // ./tools/test-mysql.sh start). The app opens its real window, the script checks/window-check.js plays the page in it
 // (it adds a connection to the test server, opens a table, changes a cell and saves it, runs a query), every step is
 // printed as PASS or FAIL and the app closes: exit code 0 when nothing failed. The list of the connections is kept in
-// a folder of its own (OZDEN_DB_CONFIG_DIR), so the list of the person is not touched; no password is kept.
+// a folder of its own (OZDEN_DB_CONFIG_DIR), so the list of the person is not touched; no password is kept. An SSH
+// server of the check (ozden_db_core::ssh_test_server, on a free port of 127.0.0.1) lets it open a tunnel.
 // WHY: the page in a browser shows sample data; only the real window tells that the page and Rust understand each
 // other, on every system. This file is not in the app that is built: the feature is off by default.
 //
@@ -16,16 +17,20 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use ozden_db_core::ssh_test_server::{TestSshServer, PASSWORD, USER};
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::webview::PageLoadEvent;
 use tauri::Listener;
 
 const SCRIPT: &str = include_str!("../../checks/window-check.js");
 const DEFAULT_SERVER: &str = "127.0.0.1:3307";
+// The SSH server of the check, alive while the app runs
+static SSH_SERVER: OnceLock<TestSshServer> = OnceLock::new();
 // WHY: a page that never answers (an error in its code) must not keep the window open
 const TIME_LIMIT: Duration = Duration::from_secs(60);
 // The errors of the page, kept from its first line (window-check.js reads them).
@@ -75,6 +80,9 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
                 end_check(&handle, event.payload())
             });
             std::thread::spawn(stop_at_the_time_limit);
+            let server = tauri::async_runtime::block_on(TestSshServer::start())?;
+            server.write_client_key(&ssh_key_file(), None)?;
+            let _ = SSH_SERVER.set(server);
             Ok(())
         })
         .on_page_load(move |webview, payload| {
@@ -92,6 +100,12 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
                 "host": host,
                 "port": port.parse::<u16>().unwrap_or(3307),
                 "exportFolder": export_folder(),
+                "ssh": SSH_SERVER.get().map(|server| serde_json::json!({
+                    "port": server.port,
+                    "user": USER,
+                    "password": PASSWORD,
+                    "keyFile": ssh_key_file(),
+                })),
             });
             let script = format!("window.CHECK = {facts};\n{SCRIPT}");
             let _ = webview.eval(&script);
@@ -108,6 +122,11 @@ fn settings_folder() -> PathBuf {
 // The files the check exports (in the settings folder: deleted with it)
 fn export_folder() -> PathBuf {
     settings_folder().join("export")
+}
+
+// The key of the user of the SSH server of the check (no passphrase; in the settings folder: deleted with it)
+fn ssh_key_file() -> PathBuf {
+    settings_folder().join("id_check")
 }
 
 fn end_check(app: &tauri::AppHandle, payload: &str) {

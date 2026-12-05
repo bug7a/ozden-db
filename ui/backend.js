@@ -37,31 +37,34 @@ Backend.call = function (command, args = {}) {
     return window.__TAURI__.core.invoke(command, args);
 };
 
-// *** THE SAVED CONNECTIONS (a connection: { id, name, kind, host, port, user, database, useTls, keepPassword })
+// *** THE SAVED CONNECTIONS (a connection: { id, name, kind, host, port, user, database, useTls, keepPassword, ssh });
+// ssh: null, or the SSH server it goes through: { host, port, user, keyFile } (keyFile "": a password).
+// The secrets: password (the database) and sshSecret (the SSH password, or the passphrase of the key file).
+// acceptedHostKey: null, or the fingerprint the person accepted after the error "SSH_UNKNOWN_HOST_KEY <fingerprint> <algorithm>"
 
 Backend.listConnections = function () {
     return Backend.call("list_connections");
 };
 
-// password: null keeps the kept password as it is. The answer: the saved connection (a new one gets its id).
-Backend.saveConnection = function (connection, password) {
-    return Backend.call("save_connection", { connection: connection, password: password });
+// password, sshSecret: null keeps a kept one as it is. The answer: the saved connection (a new one gets its id).
+Backend.saveConnection = function (connection, password, sshSecret) {
+    return Backend.call("save_connection", { connection: connection, password: password, sshSecret: sshSecret });
 };
 
 Backend.deleteConnection = function (id) {
     return Backend.call("delete_connection", { id: id });
 };
 
-// The answer: the version of the server. id: a saved connection (its kept password when password is null); "": a new one.
-Backend.testConnection = function (settings, password, id) {
-    return Backend.call("test_connection", { settings: settings, password: password, id: id });
+// The answer: the version of the server. id: a saved connection (its kept secrets when they are null); "": a new one.
+Backend.testConnection = function (settings, password, sshSecret, id, acceptedHostKey = null) {
+    return Backend.call("test_connection", { settings: settings, password: password, sshSecret: sshSecret, id: id, acceptedHostKey: acceptedHostKey });
 };
 
 // *** AN OPEN CONNECTION: its handle names it in every other command
 
 // The answer: { handle, serverVersion }
-Backend.openConnection = function (id, password) {
-    return Backend.call("open_connection", { id: id, password: password });
+Backend.openConnection = function (id, password, sshSecret, acceptedHostKey = null) {
+    return Backend.call("open_connection", { id: id, password: password, sshSecret: sshSecret, acceptedHostKey: acceptedHostKey });
 };
 
 Backend.closeConnection = function (handle) {
@@ -131,6 +134,14 @@ Backend.exportQuery = function (handle, database, sql, format, path) {
 const EXPORT_FILTERS = {
     csv: { name: "CSV", extensions: ["csv"] },
     sql: { name: "SQL", extensions: ["sql"] },
+};
+
+// The open dialog of the system, in ~/.ssh. The answer: the path of the key file, null when they closed the dialog
+Backend.chooseKeyFile = async function () {
+    if (!Backend.isInApp()) return "~/.ssh/id_ed25519";
+    const path = window.__TAURI__.path;
+    const folder = await path.join(await path.homeDir(), ".ssh");
+    return window.__TAURI__.dialog.open({ defaultPath: folder, multiple: false, directory: false });
 };
 
 // The save dialog of the system. The answer: the path the person chose, null when they closed the dialog

@@ -2,15 +2,17 @@
 
 /*
 
-connection-dialog.js - Ozden DB v0.1
+connection-dialog.js - Ozden DB v0.2
 
 THE DIALOGS OF A CONNECTION:
 - ConnectionDialog.open(connection): a new connection (null) or the settings of a saved one. Test opens it and
   closes it (the version of the server, or the error); Save writes it into the list of the app; the trash deletes it.
 - The password: kept in the store of the system (the Keychain of macOS...) when its box is checked, never in the
   file of the list. An empty field of a saved connection keeps the kept password as it is.
-- ConnectionDialog.askPassword(connection): the password of a connection that keeps none, once in a run of the app
-  (app.js keeps it in memory only).
+- An SSH tunnel: the server the connection goes through (host, port, user, a key file or a password). Its secret (the
+  password of the SSH user, or the passphrase of the key file) is kept as the password, under the same box.
+- ConnectionDialog.askSecrets(connection): the password (and the SSH secret) of a connection that keeps none, once
+  in a run of the app (app.js keeps them in memory only).
 
 Started Date: December 2026
 Webpage: https://bug7a.github.io/
@@ -30,7 +32,9 @@ ConnectionDialog.PASSWORD_WIDTH = 340;
 ConnectionDialog.PORT_WIDTH = 90;
 ConnectionDialog.ROW_GAP = 8;
 ConnectionDialog.MAX_PORT = 65535;
-ConnectionDialog.NEW = { id: "", name: "", kind: "mysql", host: "127.0.0.1", port: 3306, user: "root", database: "", useTls: false, keepPassword: true };
+ConnectionDialog.SSH_PORT = 22;
+ConnectionDialog.NEW = { id: "", name: "", kind: "mysql", host: "127.0.0.1", port: 3306, user: "root", database: "", useTls: false, keepPassword: true, ssh: null };
+ConnectionDialog.NEW_SSH = { host: "", port: 22, user: "", keyFile: "" };
 
 // connection: null for a new one
 ConnectionDialog.open = function (connection) {
@@ -97,21 +101,104 @@ ConnectionDialog.createFields = function (fields, data) {
 
     fields.database = ConnectionDialog.createField("Database", data.database, { placeholder: "All databases", maxLength: 64 });
 
-    fields.keepPassword = CheckBox({ styleName: STYLE_NAME, labelText: "Keep the password in " + getPasswordStoreName(), checked: data.keepPassword ? 1 : 0 });
+    fields.keepPassword = CheckBox({ styleName: STYLE_NAME, labelText: "Keep the passwords in " + getPasswordStoreName(), checked: data.keepPassword ? 1 : 0 });
     fields.useTls = CheckBox({ styleName: STYLE_NAME, labelText: "Use TLS (an encrypted connection)", checked: data.useTls ? 1 : 0 });
+    fields.useSsh = CheckBox({ styleName: STYLE_NAME, labelText: "Connect through an SSH server", checked: data.ssh ? 1 : 0, onChange: function (self) { fields.sshGroup.visible = self.checked; } });
+
+    ConnectionDialog.createSshFields(fields, data);
 
 };
 
-// The connection of the fields: { connection, password, error }
+// GROUP: The SSH server (seen when its box is checked). The host and the port above are then the database server as
+// the SSH server sees it (127.0.0.1: the SSH server itself).
+ConnectionDialog.createSshFields = function (fields, data) {
+
+    const ssh = Object.assign({}, ConnectionDialog.NEW_SSH, data.ssh || {});
+    const hasKeptSecret = Boolean(data.id && data.keepPassword && data.ssh);
+
+    fields.sshGroup = VGroup({ width: "100%", height: "auto", align: "left top", gap: ConnectionDialog.ROW_GAP, clipContent: 0 });
+    fields.sshGroup.css = { flexShrink: "0" };
+
+        // GROUP: The SSH host and its port in a row
+        HGroup({ width: "100%", height: "auto", align: "left top", gap: ConnectionDialog.ROW_GAP, clipContent: 0 });
+            fields.sshHost = ConnectionDialog.createField("SSH host", ssh.host, { placeholder: "Ex: db.example.com" });
+            fields.sshHost.css = { minWidth: "0px" };
+            fields.sshPort = ConnectionDialog.createField("SSH port", String(ssh.port), { width: ConnectionDialog.PORT_WIDTH, maxLength: 5 });
+            fields.sshPort.shrink = 0;
+        endGroup();
+
+        fields.sshUser = ConnectionDialog.createField("SSH user", ssh.user, { maxLength: 80 });
+
+        // GROUP: The key file and its button in a row
+        HGroup({ width: "100%", height: "auto", align: "left bottom", gap: ConnectionDialog.ROW_GAP, clipContent: 0 });
+            fields.sshKeyFile = ConnectionDialog.createField("Key file", ssh.keyFile, { placeholder: "Empty: log in with a password", maxLength: 1000 });
+            fields.sshKeyFile.css = { minWidth: "0px" };
+            const btnChoose = createQuietButton("Choose...", "", function () { ConnectionDialog.chooseKeyFile(fields); });
+            btnChoose.shrink = 0;
+        endGroup();
+
+        fields.sshSecret = PasswordField({
+            width: "100%",
+            styleName: STYLE_NAME,
+            titleText: "SSH password, or the passphrase of the key",
+            placeholder: hasKeptSecret ? "Kept (empty: it stays as it is)" : "",
+            required: 0,
+            minLength: 0,
+            maxLength: 200,
+            warningText: "",
+        });
+
+    endGroup();
+
+    // WHY after the fields: objects made in a hidden group are not laid out (CLAUDE.md of js-components)
+    fields.sshGroup.visible = data.ssh ? 1 : 0;
+
+};
+
+ConnectionDialog.chooseKeyFile = async function (fields) {
+    try {
+        const path = await Backend.chooseKeyFile();
+        if (path) fields.sshKeyFile.setValue(path);
+    } catch (error) {
+        showError(error);
+    }
+};
+
+// A port of a field: its number, or 0 when it is not one
+ConnectionDialog.readPort = function (field) {
+    const text = field.getValue().trim();
+    const port = Number(text);
+    const isPort = /^\d+$/.test(text) && port >= 1 && port <= ConnectionDialog.MAX_PORT;
+    return isPort ? port : 0;
+};
+
+// The SSH server of the fields (null without its box) and the first error of them ("" when none)
+ConnectionDialog.readSshFields = function (fields) {
+    if (!fields.useSsh.checked) return { ssh: null, error: "" };
+    const ssh = {
+        host: fields.sshHost.getValue().trim(),
+        port: ConnectionDialog.readPort(fields.sshPort),
+        user: fields.sshUser.getValue().trim(),
+        keyFile: fields.sshKeyFile.getValue().trim(),
+    };
+    let error = "";
+    if (!ssh.host) error = "The SSH server needs a host.";
+    else if (!ssh.port) error = "The SSH port is a number from 1 to " + ConnectionDialog.MAX_PORT + ".";
+    else if (!ssh.user) error = "The SSH server needs a user.";
+    return { ssh: ssh, error: error };
+};
+
+// The connection of the fields: { connection, password, sshSecret, error }
 ConnectionDialog.readFields = function (fields, data) {
     const name = fields.name.getValue().trim();
     const host = fields.host.getValue().trim();
-    const portText = fields.port.getValue().trim();
-    const port = Number(portText);
-    const answer = { connection: null, password: fields.password.getValue(), error: "" };
+    const port = ConnectionDialog.readPort(fields.port);
+    const sshRead = ConnectionDialog.readSshFields(fields);
+    const answer = { connection: null, password: fields.password.getValue(), sshSecret: fields.sshSecret.getValue(), error: "" };
     if (!name) answer.error = "A connection needs a name.";
     else if (!host) answer.error = "A connection needs a host.";
-    else if (!/^\d+$/.test(portText) || port < 1 || port > ConnectionDialog.MAX_PORT) answer.error = "The port is a number from 1 to " + ConnectionDialog.MAX_PORT + ".";
+    else if (!port) answer.error = "The port is a number from 1 to " + ConnectionDialog.MAX_PORT + ".";
+    else answer.error = sshRead.error;
     answer.connection = {
         id: data.id,
         name: name,
@@ -122,6 +209,7 @@ ConnectionDialog.readFields = function (fields, data) {
         database: fields.database.getValue().trim(),
         useTls: Boolean(fields.useTls.checked),
         keepPassword: Boolean(fields.keepPassword.checked),
+        ssh: sshRead.ssh,
     };
     return answer;
 };
@@ -134,8 +222,12 @@ ConnectionDialog.test = function (dialog, fields, data) {
         return false;
     }
     dialog.setStatus("Connecting...", "info");
-    const password = ConnectionDialog.getTestPassword(read.password, data);
-    return Backend.testConnection(read.connection, password, data.id).then(function (version) {
+    const password = ConnectionDialog.getTestSecret(read.password, data, App.passwords);
+    const sshSecret = ConnectionDialog.getTestSecret(read.sshSecret, data, App.sshSecrets);
+    const connect = function (acceptedHostKey) {
+        return Backend.testConnection(read.connection, password, sshSecret, data.id, acceptedHostKey);
+    };
+    return connectTrusting(read.connection.ssh, connect).then(function (version) {
         dialog.setStatus("It works: MySQL " + version, "success");
         return false;
     }, function (error) {
@@ -144,16 +236,17 @@ ConnectionDialog.test = function (dialog, fields, data) {
     });
 };
 
-// The password a test sends: the typed one; null takes the kept one of a saved connection (Rust reads it by its id)
-ConnectionDialog.getTestPassword = function (typed, data) {
+// A secret a test sends: the typed one; null takes the kept one of a saved connection (Rust reads it by its id).
+// memory: App.passwords or App.sshSecrets (the secrets given in this run)
+ConnectionDialog.getTestSecret = function (typed, data, memory) {
     if (typed) return typed;
-    if (data.id && App.passwords.has(data.id)) return App.passwords.get(data.id);
+    if (data.id && memory.has(data.id)) return memory.get(data.id);
     if (data.id && data.keepPassword) return null;
     return "";
 };
 
-// The password Save sends: the typed one, or null (a kept password stays; with no box checked it is forgotten)
-ConnectionDialog.getSavedPassword = function (typed, data, connection) {
+// A secret Save sends: the typed one, or null (a kept one stays; with no box checked it is forgotten)
+ConnectionDialog.getSavedSecret = function (typed, data, connection) {
     if (!connection.keepPassword) return null;
     if (typed) return typed;
     if (data.id && data.keepPassword) return null;
@@ -166,11 +259,14 @@ ConnectionDialog.save = function (dialog, fields, data) {
         dialog.setStatus(read.error, "error");
         return false;
     }
-    const password = ConnectionDialog.getSavedPassword(read.password, data, read.connection);
-    return Backend.saveConnection(read.connection, password).then(function (saved) {
-        // WHY in memory: a password that is not kept is not asked again in this run
+    const password = ConnectionDialog.getSavedSecret(read.password, data, read.connection);
+    const sshSecret = read.connection.ssh ? ConnectionDialog.getSavedSecret(read.sshSecret, data, read.connection) : null;
+    return Backend.saveConnection(read.connection, password, sshSecret).then(function (saved) {
+        // WHY in memory: a secret that is not kept is not asked again in this run
         if (!saved.keepPassword && read.password) App.passwords.set(saved.id, read.password);
+        if (!saved.keepPassword && read.sshSecret) App.sshSecrets.set(saved.id, read.sshSecret);
         if (saved.keepPassword) App.passwords.delete(saved.id);
+        if (saved.keepPassword || !saved.ssh) App.sshSecrets.delete(saved.id);
         onConnectionSaved(saved);
         return true;
     }, function (error) {
@@ -189,24 +285,30 @@ ConnectionDialog.deleteConnection = function (data) {
     });
 };
 
-// A promise of the password (null: the question was closed)
-ConnectionDialog.askPassword = function (connection) {
+ConnectionDialog.createSecretField = function (titleText) {
+    return PasswordField({ width: "100%", styleName: STYLE_NAME, titleText: titleText, placeholder: "", required: 0, minLength: 0, maxLength: 200, warningText: "" });
+};
+
+// A promise of { password, sshSecret } (null: the question was closed). The SSH secret only for a connection with SSH.
+ConnectionDialog.askSecrets = function (connection) {
     return new Promise(function (resolve) {
-        let password = null;
-        let field = null;
+        let secrets = null;
+        let passwordField = null;
+        let sshField = null;
         Dialog({
             styleName: STYLE_NAME,
             width: ConnectionDialog.PASSWORD_WIDTH,
             titleText: "The password of " + connection.name,
             messageText: describeConnection(connection),
             content: function () {
-                field = PasswordField({ width: "100%", styleName: STYLE_NAME, titleText: "Password", placeholder: "", required: 0, minLength: 0, maxLength: 200, warningText: "" });
+                passwordField = ConnectionDialog.createSecretField("Password");
+                if (connection.ssh) sshField = ConnectionDialog.createSecretField(connection.ssh.keyFile ? "The passphrase of the SSH key" : "SSH password");
             },
             buttons: [
                 { key: "cancel", text: "Cancel", type: "secondary" },
-                { key: "connect", text: "Connect", type: "primary", onClick: function () { password = field.getValue(); } },
+                { key: "connect", text: "Connect", type: "primary", onClick: function () { secrets = { password: passwordField.getValue(), sshSecret: sshField ? sshField.getValue() : null }; } },
             ],
-            onClose: function () { resolve(password); },
+            onClose: function () { resolve(secrets); },
         });
     });
 };

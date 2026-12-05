@@ -24,4 +24,4 @@ tauri-plugin-dialog = "2"
 
 [features]
 # cargo run --features window-check: the page is played in its real window (src/check.rs, checks/window-check.js)
-window-check = []
+window-check = ["ozden-db-core/test-ssh-server"]
