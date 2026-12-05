@@ -1,6 +1,6 @@
 // Bismillah
 //
-// history.rs - Ozden DB v0.2
+// history.rs - Ozden DB v0.3
 // THE QUERY HISTORY: the queries the person ran, the newest first, in history.json of the folder of the settings
 // (next to connections.json; OZDEN_DB_CONFIG_DIR moves both). A query that may hold a password (CREATE USER ...
 // IDENTIFIED BY, SET PASSWORD) is never written: passwords stay out of files.

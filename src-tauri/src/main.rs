@@ -1,6 +1,6 @@
 // Bismillah
 //
-// main.rs - Ozden DB v0.2
+// main.rs - Ozden DB v0.3
 // A small editor of MySQL databases: the window shows ui/index.html, its code calls the commands of this program.
 // settings.rs keeps the list of the connections (the passwords in the store of the system), connections.rs opens
 // them and calls the core (../core: the databases, without a window).

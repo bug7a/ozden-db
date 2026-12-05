@@ -2,7 +2,7 @@
 
 /*
 
-app.js - Ozden DB v0.2
+app.js - Ozden DB v0.3
 
 THE WINDOW OF THE APP: a small editor of MySQL databases, in the minimal theme of OzdenUI (light or dark, as the
 system is when the app starts). The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.

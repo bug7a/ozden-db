@@ -5,7 +5,7 @@ change a cell, run a query: nothing more, in a quiet window that follows the lig
 
 ![Ozden DB: the rows of a table](docs/images/table-light.png)
 
-## What it does (v0.2)
+## What it does (v0.3)
 
 - **Connections**: a list of servers (host, port, user, a database or all of them, TLS). A password is kept in the
   store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux), or asked
@@ -16,22 +16,32 @@ change a cell, run a query: nothing more, in a quiet window that follows the lig
   for the first time shows its fingerprint and waits for your yes, a changed key is refused.
 - **The rows of a table**: 100 rows a page, a `WHERE` condition, sorting by a column. Big numbers, decimals and dates
   are shown exactly as the server wrote them; `NULL` and binary values are marked. **Structure** shows the columns
-  (type, null, key, default, extra, comment) and the `CREATE` statement with its indexes.
+  (type, null, key, default, extra, comment), the foreign keys and the `CREATE` statement with its indexes.
+- **Changing the structure**: in Structure, **Change** adds a column or an index, drops an index, renames or drops
+  the table; a column is changed with a double-click (or added after it, or dropped, with a right-click), and a new
+  table is made from the tree (a right-click). Each dialog shows the statement before you run it.
+- **Foreign keys**: right-click a cell to open the row it points at ("Open customers where id = 8") or the rows that
+  point at it, each in a tab of its own with its condition.
 - **Editing**: double-click a cell (or right-click it: edit, set to NULL, undo, copy). **Add row** puts a new row at
   the end (the cells it still needs are marked *required*); **Delete** (or the menu) marks a row. The changed, new and
   deleted rows are colored until **Save** writes them all in one transaction, each row found by its primary key. A
   view or a table with no primary key is read only, and the window says why.
 - **SQL**: a tab with an editor of SQL; it runs the selected text or all of it (⌘↵ / Ctrl+Enter), shows a result
-  for each statement and the error of the one that failed. **Stop** ends a long query. **History** lists the queries
-  you ran on the connection (a query that may hold a password is never written).
+  for each statement and the error of the one that failed. While you type it offers the tables, the columns (after
+  `customers.` the columns of that table) and the functions of MySQL. **Stop** ends a long query. **History** lists
+  the queries you ran on the connection (a query that may hold a password is never written).
+- **Import**: **Import** under the rows of a table reads a CSV file (UTF-8): its first rows, whether the first row
+  holds the names, its delimiter, and the column each value goes into.
 - **Export**: the rows of a table (every page of its condition) or the result of a query, into a CSV file or SQL
   `INSERT` statements. A query is run again for it, read only, so all its rows are written and nothing can change.
+- **Tabs**: the open tables (with their condition) and SQL tabs (with their text) come back when you open the
+  connection again.
 - **Keys**: ⌘R or F5 refresh, ⌘S save, ⌘T a new query (Ctrl on Windows and Linux).
 
 ![The SQL tab](docs/images/query-light.png)
 
-Not in v0.2: changing the structure of a table, importing a CSV file, an SSH agent (a key file is read instead),
-other databases. The plan is in [plan.md](plan.md) (Turkish).
+Not in v0.3: an SSH agent (a key file is read instead), other databases. The plan is in [plan.md](plan.md)
+(Turkish).
 
 ## Your data
 
@@ -43,6 +53,13 @@ Ozden DB writes only what you ask it to write, and it is careful with it:
   a server whose `sql_mode` is not strict.
 - **A table that can not take changes back** (MyISAM, MEMORY...): the app asks before it saves more than one change,
   and when one fails it says how many stay written.
+- **A delete that reaches other tables** (a foreign key with `ON DELETE CASCADE` or `SET NULL`): the app says what
+  the server will do to their rows and asks before it saves.
+- **An import** is one transaction too, and refuses a value the column can not take: nothing is written, and the
+  error names the line of the file.
+- **A change of the structure** is written by the app from what it read, never from a text as it is, and runs in a
+  strict `sql_mode`: a new type that would cut a value fails and the value stays. A column the app can not write
+  again exactly (a generated column, a default that is another expression) is locked: change it in the SQL tab.
 - **The SQL tab** stops an `UPDATE` or a `DELETE` with no key in its `WHERE` and no `LIMIT` before it runs, and runs it
   only after your yes. A transaction a run leaves open is taken back and said, never lost without a word. The warnings
   of the server are shown.
