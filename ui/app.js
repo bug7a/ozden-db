@@ -56,6 +56,8 @@ const LIGHT_COLORS = {
     icon: "#737373", // softText on the ground, as one color (an icon file can not take an alpha of the page)
     changed: "rgba(241, 199, 74, 0.28)", // a cell changed and not saved yet
     changedDot: "#E0A800",
+    added: "rgba(46, 158, 116, 0.14)", // a new row, not saved yet
+    deleted: "rgba(194, 74, 54, 0.12)", // a row to delete at Save
     keyword: "#8A2F8E", // the keywords of the code (CodeEditor minimal)
 };
 const DARK_COLORS = {
@@ -72,6 +74,8 @@ const DARK_COLORS = {
     icon: "#989897",
     changed: "rgba(241, 199, 74, 0.2)",
     changedDot: "#F1C74A",
+    added: "rgba(127, 227, 181, 0.12)",
+    deleted: "rgba(255, 159, 147, 0.13)",
     keyword: "#D7A2E8",
 };
 const COLORS = IS_DARK ? DARK_COLORS : LIGHT_COLORS;

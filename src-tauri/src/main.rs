@@ -34,6 +34,7 @@ fn main() {
             connections::close_connection,
             connections::tree_children,
             connections::table_page,
+            connections::table_structure,
             connections::save_changes,
             connections::run_query,
             connections::cancel_query

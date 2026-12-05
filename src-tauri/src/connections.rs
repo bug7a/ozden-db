@@ -1,6 +1,6 @@
 // Bismillah
 //
-// connections.rs - Ozden DB v0.1
+// connections.rs - Ozden DB v0.2
 // THE OPEN CONNECTIONS: the page opens a saved connection and gets a number (a handle); every other command names
 // it. A command here only finds the driver of the handle and calls ozden-db-core: the work with the database is
 // there, so a web server could call the same functions.
@@ -14,7 +14,8 @@
 
 use crate::settings;
 use ozden_db_core::{
-    ConnectionSettings, Driver, PageRequest, QueryRun, RowChange, TablePage, TreeNode,
+    ConnectionSettings, Driver, PageRequest, QueryRun, TableEdits, TablePage, TableStructure,
+    TreeNode,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -135,16 +136,27 @@ pub async fn table_page(
     open.get(handle)?.table_page(&request).await
 }
 
+/// The columns of a table as the server describes them, and the statement that makes it
+#[tauri::command]
+pub async fn table_structure(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    database: String,
+    table: String,
+) -> Result<TableStructure, String> {
+    open.get(handle)?.table_structure(&database, &table).await
+}
+
 #[tauri::command]
 pub async fn save_changes(
     open: State<'_, OpenConnections>,
     handle: u32,
     database: String,
     table: String,
-    changes: Vec<RowChange>,
+    edits: TableEdits,
 ) -> Result<u64, String> {
     open.get(handle)?
-        .save_changes(&database, &table, &changes)
+        .save_changes(&database, &table, &edits)
         .await
 }
 

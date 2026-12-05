@@ -13,7 +13,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use ozden_db_core::{
-    connect, CellEdit, CellValue, ConnectionSettings, Driver, PageRequest, RowChange,
+    connect, CellEdit, CellValue, ConnectionSettings, Driver, PageRequest, RowChange, TableEdits,
 };
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,20 @@ async fn name_of(driver: &dyn Driver, id: u32) -> String {
         .await
         .unwrap();
     text(&found.rows[0][1])
+}
+
+fn updates(changes: Vec<RowChange>) -> TableEdits {
+    TableEdits {
+        updates: changes,
+        ..TableEdits::default()
+    }
+}
+
+fn edit(column: &str, value: &str) -> CellEdit {
+    CellEdit {
+        column: column.to_string(),
+        value: Some(value.to_string()),
+    }
 }
 
 fn name_change(id: &str, name: &str) -> RowChange {
@@ -171,7 +185,11 @@ async fn changes_are_saved_and_a_lost_row_saves_nothing() {
     let driver = open().await;
     let before = name_of(driver.as_ref(), 3).await;
     let saved = driver
-        .save_changes("shop", "customers", &[name_change("3", "Çanakkale")])
+        .save_changes(
+            "shop",
+            "customers",
+            &updates(vec![name_change("3", "Çanakkale")]),
+        )
         .await
         .unwrap();
     assert_eq!(saved, 1);
@@ -181,24 +199,142 @@ async fn changes_are_saved_and_a_lost_row_saves_nothing() {
         .save_changes(
             "shop",
             "customers",
-            &[name_change("3", "Sinop"), name_change("999999", "Sinop")],
+            &updates(vec![
+                name_change("3", "Sinop"),
+                name_change("999999", "Sinop"),
+            ]),
         )
         .await;
     assert!(lost.is_err());
     assert_eq!(name_of(driver.as_ref(), 3).await, "Çanakkale");
     // The same value again still counts its row
     let same = driver
-        .save_changes("shop", "customers", &[name_change("3", "Çanakkale")])
+        .save_changes(
+            "shop",
+            "customers",
+            &updates(vec![name_change("3", "Çanakkale")]),
+        )
         .await;
     assert_eq!(same, Ok(1));
     driver
-        .save_changes("shop", "customers", &[name_change("3", &before)])
+        .save_changes(
+            "shop",
+            "customers",
+            &updates(vec![name_change("3", &before)]),
+        )
         .await
         .unwrap();
     let log = driver
-        .save_changes("shop", "log_lines", &[name_change("1", "x")])
+        .save_changes("shop", "log_lines", &updates(vec![name_change("1", "x")]))
         .await;
     assert!(log.is_err());
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn the_structure_of_a_table_and_of_a_view() {
+    let driver = open().await;
+    let customers = driver.table_structure("shop", "customers").await.unwrap();
+    assert_eq!(customers.columns.len(), 10);
+    let id = &customers.columns[0];
+    assert!(
+        id.is_key && !id.is_nullable && id.extra.contains("auto_increment"),
+        "{id:?}"
+    );
+    let active = customers
+        .columns
+        .iter()
+        .find(|column| column.name == "is_active")
+        .unwrap();
+    assert_eq!(active.default_value.as_deref(), Some("1"));
+    assert!(
+        customers.create_sql.starts_with("CREATE TABLE `customers`"),
+        "{}",
+        customers.create_sql
+    );
+    assert!(
+        customers.create_sql.contains("KEY `city` (`city`)"),
+        "{}",
+        customers.create_sql
+    );
+    let view = driver
+        .table_structure("shop", "recent_orders")
+        .await
+        .unwrap();
+    assert_eq!(view.kind, "view");
+    assert!(
+        view.create_sql.contains("VIEW `shop`.`recent_orders`"),
+        "{}",
+        view.create_sql
+    );
+    assert!(driver.table_structure("shop", "nothing").await.is_err());
+    driver.close().await;
+}
+
+// WHY products: the other tests count the rows of customers, and the tests run at the same time
+#[tokio::test]
+async fn a_new_row_takes_the_defaults_and_a_deleted_row_goes() {
+    let driver = open().await;
+    let insert = TableEdits {
+        inserts: vec![vec![
+            edit("sku", "T-000001"),
+            edit("title", "A test"),
+            edit("price", "1.50"),
+        ]],
+        ..TableEdits::default()
+    };
+    assert_eq!(
+        driver.save_changes("shop", "products", &insert).await,
+        Ok(1)
+    );
+    let added = driver
+        .table_page(&page("products", "sku = 'T-000001'", 0, 1))
+        .await
+        .unwrap();
+    assert_eq!(added.total, 1);
+    let column = |name: &str| {
+        added
+            .info
+            .columns
+            .iter()
+            .position(|column| column.name == name)
+            .unwrap()
+    };
+    assert_eq!(text(&added.rows[0][column("stock")]), "0");
+    assert!(added.info.columns[column("id")].is_auto);
+    assert_eq!(
+        added.info.columns[column("stock")].default_value.as_deref(),
+        Some("0")
+    );
+    let key = vec![Some(text(&added.rows[0][column("id")]))];
+    // A new row without its title fails: the deletion before it must be taken back
+    let failed = TableEdits {
+        deletes: vec![key.clone()],
+        inserts: vec![vec![edit("sku", "T-000002")]],
+        ..TableEdits::default()
+    };
+    assert!(driver
+        .save_changes("shop", "products", &failed)
+        .await
+        .is_err());
+    let still = driver
+        .table_page(&page("products", "sku = 'T-000001'", 0, 1))
+        .await
+        .unwrap();
+    assert_eq!(still.total, 1);
+    let delete = TableEdits {
+        deletes: vec![key.clone()],
+        ..TableEdits::default()
+    };
+    assert_eq!(
+        driver.save_changes("shop", "products", &delete).await,
+        Ok(1)
+    );
+    // The row is gone: deleting it again finds nothing and saves nothing
+    assert!(driver
+        .save_changes("shop", "products", &delete)
+        .await
+        .is_err());
     driver.close().await;
 }
 

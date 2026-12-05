@@ -1,9 +1,9 @@
 // Bismillah
 //
-// mysql.rs - Ozden DB v0.1
+// mysql.rs - Ozden DB v0.2
 // THE DRIVER OF MYSQL (and MariaDB): a pool of connections of mysql_async. The rows are read with the text protocol,
-// so every value is the text the server wrote (see CellValue). The changes of the cells are written in one
-// transaction, each row found by its primary key.
+// so every value is the text the server wrote (see CellValue). The edits of a table (changed cells, new rows,
+// deleted rows) are written in one transaction, each row found by its primary key.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -13,9 +13,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    check_condition, CellEdit, CellValue, ColumnInfo, ConnectionSettings, DbResult, Driver,
-    PageRequest, QueryResult, QueryRun, RowChange, TableInfo, TablePage, TreeNode, PAGE_LIMIT_MAX,
-    QUERY_ROW_LIMIT,
+    check_condition, CellEdit, CellValue, ColumnDetail, ColumnInfo, ConnectionSettings, DbResult,
+    Driver, PageRequest, QueryResult, QueryRun, RowChange, TableEdits, TableInfo, TablePage,
+    TableStructure, TreeNode, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use mysql_async::consts::ColumnType;
@@ -205,6 +205,8 @@ fn column_of_result(column: &Column) -> ColumnInfo {
             .to_lowercase(),
         is_key: false,
         is_nullable: true,
+        default_value: None,
+        is_auto: false,
     }
 }
 
@@ -404,6 +406,74 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Vec<Va
     Ok((sql, values))
 }
 
+/// "INSERT INTO `db`.`table` (`a`, `b`) VALUES (?, ?)": the columns the person gave; the others take their defaults
+fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<Value>)> {
+    for edit in values {
+        check_editable(info, edit)?;
+    }
+    let names: Vec<String> = values.iter().map(|edit| quote(&edit.column)).collect();
+    let marks: Vec<&str> = values.iter().map(|_| "?").collect();
+    let sql = format!(
+        "INSERT INTO {}.{} ({}) VALUES ({})",
+        quote(&info.database),
+        quote(&info.table),
+        names.join(", "),
+        marks.join(", ")
+    );
+    Ok((
+        sql,
+        values.iter().map(|edit| to_value(&edit.value)).collect(),
+    ))
+}
+
+/// "DELETE FROM `db`.`table` WHERE `id` = ? LIMIT 1" and the values of the key
+fn make_delete(info: &TableInfo, key: &[Option<String>]) -> DbResult<(String, Vec<Value>)> {
+    if key.len() != info.key.len() || key.iter().any(Option::is_none) {
+        return Err("A deleted row has no key: nothing is saved.".to_string());
+    }
+    let where_part: Vec<String> = info
+        .key
+        .iter()
+        .map(|name| format!("{} = ?", quote(name)))
+        .collect();
+    let sql = format!(
+        "DELETE FROM {}.{} WHERE {} LIMIT 1",
+        quote(&info.database),
+        quote(&info.table),
+        where_part.join(" AND ")
+    );
+    Ok((sql, key.iter().map(to_value).collect()))
+}
+
+/// The statements of the edits, in the order they run: the changed rows, the deleted ones, the new ones. Each must
+/// touch exactly one row; the text is the error when it does not.
+fn make_statements(
+    info: &TableInfo,
+    edits: &TableEdits,
+) -> DbResult<Vec<(String, Vec<Value>, &'static str)>> {
+    const CHANGED_GONE: &str =
+        "A changed row is not in the table any more (another session changed or deleted it). \
+         Nothing is saved: show the rows again.";
+    const DELETED_GONE: &str =
+        "A deleted row is not in the table any more (another session changed or deleted it). \
+         Nothing is saved: show the rows again.";
+    const NOT_ADDED: &str = "A new row was not added. Nothing is saved.";
+    let mut statements = Vec::new();
+    for change in &edits.updates {
+        let (sql, values) = make_update(info, change)?;
+        statements.push((sql, values, CHANGED_GONE));
+    }
+    for key in &edits.deletes {
+        let (sql, values) = make_delete(info, key)?;
+        statements.push((sql, values, DELETED_GONE));
+    }
+    for values in &edits.inserts {
+        let (sql, values) = make_insert(info, values)?;
+        statements.push((sql, values, NOT_ADDED));
+    }
+    Ok(statements)
+}
+
 fn check_editable(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
     let Some(column) = info
         .columns
@@ -508,9 +578,10 @@ impl Driver for MySqlDriver {
             )
             .await
             .map_err(describe)?;
-        let rows: Vec<(String, String, String, String)> = conn
+        type ColumnRow = (String, String, String, String, Option<String>, String);
+        let rows: Vec<ColumnRow> = conn
             .exec(
-                "SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE FROM information_schema.COLUMNS \
+                "SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA FROM information_schema.COLUMNS \
                  WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
                 (database, table),
             )
@@ -518,13 +589,17 @@ impl Driver for MySqlDriver {
             .map_err(describe)?;
         let columns: Vec<ColumnInfo> = rows
             .into_iter()
-            .map(|(name, column_type, data_type, nullable)| ColumnInfo {
-                is_key: key.contains(&name),
-                name,
-                kind: kind_of_type(&data_type).to_string(),
-                type_name: column_type,
-                is_nullable: nullable == "YES",
-            })
+            .map(
+                |(name, column_type, data_type, nullable, default_value, extra)| ColumnInfo {
+                    is_key: key.contains(&name),
+                    name,
+                    kind: kind_of_type(&data_type).to_string(),
+                    type_name: column_type,
+                    is_nullable: nullable == "YES",
+                    default_value,
+                    is_auto: extra.to_lowercase().contains("auto_increment"),
+                },
+            )
             .collect();
         let kind = if table_type.contains("VIEW") {
             "view"
@@ -540,6 +615,62 @@ impl Driver for MySqlDriver {
             read_only_reason: reason,
             columns,
             key,
+        })
+    }
+
+    async fn table_structure(&self, database: &str, table: &str) -> DbResult<TableStructure> {
+        let info = self.table_info(database, table).await?;
+        let mut conn = get_conn(&self.pool).await?;
+        type DetailRow = (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            String,
+        );
+        let rows: Vec<DetailRow> = conn
+            .exec(
+                "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT \
+                 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+                (database, table),
+            )
+            .await
+            .map_err(describe)?;
+        let columns = rows
+            .into_iter()
+            .map(
+                |(name, type_name, nullable, key, default_value, extra, comment)| ColumnDetail {
+                    name,
+                    type_name,
+                    is_nullable: nullable == "YES",
+                    is_key: key == "PRI",
+                    default_value,
+                    extra,
+                    comment,
+                },
+            )
+            .collect();
+        // WHY SHOW CREATE TABLE for a view too: it answers with the CREATE VIEW in the same place (the second value)
+        let made: Option<mysql_async::Row> = conn
+            .query_first(format!(
+                "SHOW CREATE TABLE {}.{}",
+                quote(database),
+                quote(table)
+            ))
+            .await
+            .map_err(describe)?;
+        let create_sql = made
+            .and_then(|row| row.get_opt::<String, usize>(1))
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        Ok(TableStructure {
+            database: info.database,
+            table: info.table,
+            kind: info.kind,
+            columns,
+            create_sql,
         })
     }
 
@@ -575,34 +706,22 @@ impl Driver for MySqlDriver {
         })
     }
 
-    async fn save_changes(
-        &self,
-        database: &str,
-        table: &str,
-        changes: &[RowChange],
-    ) -> DbResult<u64> {
+    async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64> {
         let info = self.table_info(database, table).await?;
         if !info.can_edit {
             return Err(info.read_only_reason);
         }
-        let updates: Vec<(String, Vec<Value>)> = changes
-            .iter()
-            .map(|change| make_update(&info, change))
-            .collect::<DbResult<_>>()?;
+        let statements = make_statements(&info, edits)?;
         let mut conn = get_conn(&self.pool).await?;
         let mut transaction = conn
             .start_transaction(TxOpts::default())
             .await
             .map_err(describe)?;
-        for (sql, values) in updates {
+        for (sql, values, gone) in statements {
             let written = transaction.exec_drop(sql, values).await;
             let error = match written {
                 Err(error) => Some(describe(error)),
-                Ok(()) if transaction.affected_rows() != 1 => Some(
-                    "A changed row is not in the table any more (another session changed or deleted it). \
-                     Nothing is saved: show the rows again."
-                        .to_string(),
-                ),
+                Ok(()) if transaction.affected_rows() != 1 => Some(gone.to_string()),
                 Ok(()) => None,
             };
             if let Some(error) = error {
@@ -611,7 +730,7 @@ impl Driver for MySqlDriver {
             }
         }
         transaction.commit().await.map_err(describe)?;
-        Ok(changes.len() as u64)
+        Ok(edits.count() as u64)
     }
 
     async fn run_query(&self, database: &str, sql: &str) -> DbResult<QueryRun> {
@@ -660,6 +779,8 @@ mod tests {
             type_name: String::new(),
             is_key,
             is_nullable,
+            default_value: None,
+            is_auto: is_key,
         };
         TableInfo {
             database: "shop".to_string(),
@@ -747,6 +868,54 @@ mod tests {
             values: change("city", Some("x")).values,
         };
         assert!(make_update(&customers(), &no_key).is_err());
+    }
+
+    #[test]
+    fn a_new_row_names_only_the_columns_it_was_given() {
+        let values = vec![CellEdit {
+            column: "city".to_string(),
+            value: Some("Bursa".to_string()),
+        }];
+        let (sql, written) = make_insert(&customers(), &values).unwrap();
+        assert_eq!(sql, "INSERT INTO `shop`.`odd ``name` (`city`) VALUES (?)");
+        assert_eq!(written.len(), 1);
+        let (sql, _) = make_insert(&customers(), &[]).unwrap();
+        assert_eq!(sql, "INSERT INTO `shop`.`odd ``name` () VALUES ()");
+        let bytes = vec![CellEdit {
+            column: "avatar".to_string(),
+            value: Some("x".to_string()),
+        }];
+        assert!(make_insert(&customers(), &bytes).is_err());
+    }
+
+    #[test]
+    fn a_deleted_row_is_found_by_its_key_and_the_edits_run_in_order() {
+        let (sql, values) = make_delete(&customers(), &[Some("9".to_string())]).unwrap();
+        assert_eq!(
+            sql,
+            "DELETE FROM `shop`.`odd ``name` WHERE `id` = ? LIMIT 1"
+        );
+        assert_eq!(values.len(), 1);
+        assert!(make_delete(&customers(), &[None]).is_err());
+        assert!(make_delete(&customers(), &[]).is_err());
+        let edits = TableEdits {
+            updates: vec![RowChange {
+                key: vec![Some("7".to_string())],
+                values: vec![CellEdit {
+                    column: "city".to_string(),
+                    value: Some("Roma".to_string()),
+                }],
+            }],
+            inserts: vec![Vec::new()],
+            deletes: vec![vec![Some("9".to_string())]],
+        };
+        let order: Vec<String> = make_statements(&customers(), &edits)
+            .unwrap()
+            .into_iter()
+            .map(|(sql, _, _)| sql.split(' ').next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(order, ["UPDATE", "DELETE", "INSERT"]);
+        assert_eq!(edits.count(), 3);
     }
 
     #[test]

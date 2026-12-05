@@ -1,6 +1,6 @@
 // Bismillah
 //
-// lib.rs - Ozden DB v0.1
+// lib.rs - Ozden DB v0.2
 // THE CORE: what the app does with a database, without a window. The app (src-tauri/) calls it through its commands;
 // a web server could call the same functions later, so nothing here knows Tauri. A kind of database is a driver: a
 // struct that implements Driver (mysql.rs). The page never sees the SQL of a kind: the quoting of the names, the pages
@@ -67,6 +67,10 @@ pub struct ColumnInfo {
     pub type_name: String,
     pub is_key: bool,
     pub is_nullable: bool,
+    /// The value a new row takes when it gets none (None: no default; a column of a result has none)
+    pub default_value: Option<String>,
+    /// The server gives the value of a new row (AUTO_INCREMENT)
+    pub is_auto: bool,
 }
 
 /// A value of a cell. WHY a text for every number and date: the server writes it, so a BIGINT over 2^53 or a DECIMAL
@@ -97,6 +101,34 @@ pub struct TableInfo {
     pub can_edit: bool,
     /// Why the rows can not be changed ("" when they can)
     pub read_only_reason: String,
+}
+
+/// A column as the structure of its table shows it
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnDetail {
+    pub name: String,
+    /// The type as the server writes it (Ex: "varchar(80)", "decimal(12,2)", "enum('a','b')")
+    pub type_name: String,
+    pub is_nullable: bool,
+    pub is_key: bool,
+    /// None: no default ("NULL" is the text of a default of NULL)
+    pub default_value: Option<String>,
+    /// What else the server says of the column (Ex: "auto_increment", "on update CURRENT_TIMESTAMP")
+    pub extra: String,
+    pub comment: String,
+}
+
+/// The structure of a table or a view: its columns and the statement that makes it (its indexes are in it)
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableStructure {
+    pub database: String,
+    pub table: String,
+    /// "table" or "view"
+    pub kind: String,
+    pub columns: Vec<ColumnDetail>,
+    pub create_sql: String,
 }
 
 /// A page of the rows of a table
@@ -145,6 +177,26 @@ pub struct CellEdit {
     pub value: Option<String>,
 }
 
+/// What Save writes to a table, all or nothing: the changed cells of rows, new rows and deleted rows
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableEdits {
+    #[serde(default)]
+    pub updates: Vec<RowChange>,
+    /// A new row: the values the person gave (the other columns take their defaults)
+    #[serde(default)]
+    pub inserts: Vec<Vec<CellEdit>>,
+    /// A deleted row: the values of TableInfo::key, in its order
+    #[serde(default)]
+    pub deletes: Vec<Vec<Option<String>>>,
+}
+
+impl TableEdits {
+    pub fn count(&self) -> usize {
+        self.updates.len() + self.inserts.len() + self.deletes.len()
+    }
+}
+
 /// The result of one statement of a query: rows (a SELECT) or the count of the rows it changed
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,14 +229,10 @@ pub trait Driver: Send + Sync {
     /// The rows under a row of the tree: [] the databases, [database] its tables and views
     async fn children(&self, path: &[String]) -> DbResult<Vec<TreeNode>>;
     async fn table_info(&self, database: &str, table: &str) -> DbResult<TableInfo>;
+    async fn table_structure(&self, database: &str, table: &str) -> DbResult<TableStructure>;
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage>;
-    /// Writes all the changes or none of them; returns the count of the changed rows
-    async fn save_changes(
-        &self,
-        database: &str,
-        table: &str,
-        changes: &[RowChange],
-    ) -> DbResult<u64>;
+    /// Writes all the edits or none of them; returns the count of the changed, new and deleted rows
+    async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64>;
     /// Runs the statements of sql in database ("": the default of the connection)
     async fn run_query(&self, database: &str, sql: &str) -> DbResult<QueryRun>;
     /// Stops the query that runs now (its run_query ends with an error). false: no query was running yet (a Stop

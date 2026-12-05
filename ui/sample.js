@@ -50,10 +50,10 @@ Sample.answer = function (command, args) {
     return handler(args);
 };
 
-// *** THE TABLES: a column is [name, kind, typeName, isNullable]
+// *** THE TABLES: a column is [name, kind, typeName, isNullable, defaultValue, isAuto]
 
-Sample.column = function (name, kind, typeName, isNullable = 0) {
-    return { name: name, kind: kind, typeName: typeName, isKey: false, isNullable: Boolean(isNullable) };
+Sample.column = function (name, kind, typeName, isNullable = 0, defaultValue = null, isAuto = 0) {
+    return { name: name, kind: kind, typeName: typeName, isKey: false, isNullable: Boolean(isNullable), defaultValue: defaultValue, isAuto: Boolean(isAuto) };
 };
 
 Sample.makeCustomer = function (n) {
@@ -84,10 +84,10 @@ Sample.makeTables = function () {
             kind: "table",
             key: ["id"],
             columns: [
-                Sample.column("id", "number", "int unsigned"), Sample.column("name", "text", "varchar(80)"),
+                Sample.column("id", "number", "int unsigned", 0, null, 1), Sample.column("name", "text", "varchar(80)"),
                 Sample.column("email", "text", "varchar(120)", 1), Sample.column("city", "text", "varchar(40)"),
-                Sample.column("created_at", "date", "datetime"), Sample.column("is_active", "number", "tinyint(1)"),
-                Sample.column("balance", "number", "decimal(12,2)"), Sample.column("external_id", "number", "bigint unsigned", 1),
+                Sample.column("created_at", "date", "datetime"), Sample.column("is_active", "number", "tinyint(1)", 0, "1"),
+                Sample.column("balance", "number", "decimal(12,2)", 0, "0.00"), Sample.column("external_id", "number", "bigint unsigned", 1),
                 Sample.column("preferences", "json", "json", 1), Sample.column("avatar", "binary", "varbinary(32)", 1),
             ],
             rows: customers,
@@ -124,6 +124,19 @@ Sample.readOnlyReason = function (table) {
     if (table.kind == "view") return "A view: its rows are not changed here.";
     if (table.key.length == 0) return "No primary key: a row can not be found again to change it.";
     return "";
+};
+
+// A new row: the values given, an AUTO_INCREMENT value, the defaults. A text: the error of a value that is missing.
+Sample.makeNewRow = function (table, values) {
+    const given = new Map(values.map(function (edit) { return [edit.column, edit.value]; }));
+    const row = [];
+    for (const [index, column] of table.columns.entries()) {
+        if (given.has(column.name)) row.push(given.get(column.name));
+        else if (column.isAuto) row.push(String(1 + Math.max(0, ...table.rows.map(function (item) { return parseInt(item[index]) || 0; }))));
+        else if (column.defaultValue !== null || column.isNullable) row.push(column.defaultValue);
+        else return "Error 1364 (HY000): Field '" + column.name + "' doesn't have a default value";
+    }
+    return row;
 };
 
 Sample.findTable = function (database, name) {
@@ -218,18 +231,49 @@ Sample.commands = {
         return Sample.later({ info: info, rows: rows.slice(request.offset, request.offset + request.limit), total: rows.length, offset: request.offset, millis: 8 });
     },
 
+    table_structure: function (args) {
+        const table = Sample.findTable(args.database, args.table);
+        if (!table) return Sample.fail("Error 1146 (42S02): Table '" + args.database + "." + args.table + "' doesn't exist");
+        const columns = table.columns.map(function (column) {
+            return {
+                name: column.name, typeName: column.typeName, isNullable: column.isNullable, isKey: table.key.includes(column.name),
+                defaultValue: column.defaultValue, extra: column.isAuto ? "auto_increment" : "", comment: "",
+            };
+        });
+        const lines = columns.map(function (column) {
+            const isAuto = (column.extra == "auto_increment");
+            const defaultPart = (column.defaultValue !== null) ? " DEFAULT '" + column.defaultValue + "'" : "";
+            return "  `" + column.name + "` " + column.typeName + (column.isNullable ? " DEFAULT NULL" : " NOT NULL") + defaultPart + (isAuto ? " AUTO_INCREMENT" : "");
+        });
+        if (table.key.length) lines.push("  PRIMARY KEY (" + table.key.map(function (name) { return "`" + name + "`"; }).join(",") + ")");
+        const createSql = "CREATE TABLE `" + args.table + "` (\n" + lines.join(",\n") + "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci";
+        return Sample.later({ database: args.database, table: args.table, kind: table.kind, columns: columns, createSql: createSql });
+    },
+
+    // All or nothing, as the server: every row is found and every new row has its values before anything changes
     save_changes: function (args) {
         const table = Sample.findTable(args.database, args.table);
-        const keyIndexes = table.key.map(function (name) { return table.columns.findIndex(function (column) { return column.name == name; }); });
-        for (const change of args.changes) {
-            const row = table.rows.find(function (item) { return keyIndexes.every(function (index, i) { return item[index] == change.key[i]; }); });
-            if (!row) return Sample.fail("A row was not found by its key (it was changed or deleted since it was read): nothing is saved.");
-            change.values.forEach(function (edit) {
-                const index = table.columns.findIndex(function (column) { return column.name == edit.column; });
-                row[index] = edit.value;
-            });
+        const edits = args.edits;
+        const indexOf = function (name) { return table.columns.findIndex(function (column) { return column.name == name; }); };
+        const keyIndexes = table.key.map(indexOf);
+        const findRow = function (key) {
+            return table.rows.find(function (item) { return keyIndexes.every(function (index, i) { return item[index] == key[i]; }); });
+        };
+        const keys = edits.updates.map(function (change) { return change.key; }).concat(edits.deletes);
+        if (!keys.every(findRow)) return Sample.fail("A changed row is not in the table any more (another session changed or deleted it). Nothing is saved: show the rows again.");
+        const newRows = [];
+        for (const values of edits.inserts) {
+            const row = Sample.makeNewRow(table, values);
+            if (typeof row == "string") return Sample.fail(row);
+            newRows.push(row);
         }
-        return Sample.later(args.changes.length);
+        edits.updates.forEach(function (change) {
+            const row = findRow(change.key);
+            change.values.forEach(function (edit) { row[indexOf(edit.column)] = edit.value; });
+        });
+        edits.deletes.forEach(function (key) { table.rows.splice(table.rows.indexOf(findRow(key)), 1); });
+        newRows.forEach(function (row) { table.rows.push(row); });
+        return Sample.later(edits.updates.length + edits.deletes.length + edits.inserts.length);
     },
 
     run_query: function (args) {

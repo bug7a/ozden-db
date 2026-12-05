@@ -164,6 +164,42 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return view.save(); });
     WindowCheck.expect(WindowCheck.cellText(view, 2, "name") == original, "the name is put back: " + original);
 
+    // A NEW ROW, SAVED WITH THE DEFAULTS, THEN DELETED
+    const columnOf = function (name) { return view.info.columns.findIndex(function (column) { return column.name == name; }); };
+    const newIndex = TableTab.addRow(view);
+    await WindowCheck.until(function () { return view.editor != null; }, "the field over the first cell a new row needs");
+    WindowCheck.expect(view.editor.columnIndex == columnOf("name"), "a new row opens its first required cell: " + view.info.columns[view.editor.columnIndex].name);
+    TableTab.finishEdit(view, 0);
+    WindowCheck.expect(TableTab.getShownText(view, newIndex, columnOf("id")) == "auto" && TableTab.isMissing(view, newIndex, columnOf("created_at")), "a new row: id is auto, created_at is required");
+    TableTab.discardChanges(view);
+    WindowCheck.expect(!view.hasChanges() && view.rows.length == TABLE_PAGE_SIZE && view.dataTable.getRows().length == TABLE_PAGE_SIZE, "Discard takes the new row away");
+    const addedIndex = TableTab.addRow(view);
+    await WindowCheck.until(function () { return view.editor != null; }, "the field over the new row");
+    TableTab.finishEdit(view, 0);
+    TableTab.setCell(view, addedIndex, columnOf("name"), "Check Row");
+    TableTab.setCell(view, addedIndex, columnOf("city"), "Sinop");
+    TableTab.setCell(view, addedIndex, columnOf("created_at"), "2026-12-05 10:00:00");
+    WindowCheck.expect(view.getChangeCount() == 1, "a new row counts one change");
+    await WindowCheck.reload(view, function () { return view.save(); });
+    WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT + 1, "Save adds the row: " + view.total + " rows");
+    await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "name = 'Check Row'"); });
+    WindowCheck.expect(view.total == 1 && WindowCheck.cellText(view, 0, "is_active") == "1" && WindowCheck.cellText(view, 0, "balance") == "0.00", "the new row took the defaults: is_active " + WindowCheck.cellText(view, 0, "is_active") + ", balance " + WindowCheck.cellText(view, 0, "balance"));
+    TableTab.toggleDelete(view, 0);
+    WindowCheck.expect(view.deleted.has(0) && view.getChangeCount() == 1, "a row is marked to delete");
+    await WindowCheck.reload(view, function () { return view.save(); });
+    WindowCheck.expect(view.total == 0, "Save deletes it");
+    await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, ""); });
+    WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT, "customers has its " + view.total + " rows again");
+
+    // THE STRUCTURE: the columns and the CREATE statement
+    view.modeTabs.setValue("structure");
+    await WindowCheck.until(function () { return view.mode == "structure" && view.structureTable && !view.isLoading(); }, "the structure of customers");
+    const createSql = view.structureEditor.getValue();
+    WindowCheck.expect(view.structureTable.getRows().length == 10 && view.footer.visible == 0, "Structure: " + view.structureTable.getRows().length + " columns, no pages of rows");
+    WindowCheck.expect(createSql.startsWith("CREATE TABLE `customers`") && createSql.includes("KEY `city` (`city`)"), "Structure: the CREATE statement with its index");
+    view.modeTabs.setValue("rows");
+    WindowCheck.expect(view.mode == "rows" && view.tableHolder.visible == 1 && view.footer.visible == 1, "Rows again");
+
     // THE CONDITION AND THE ORDER
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "city = 'İzmir'"); });
     WindowCheck.expect(view.total == WindowCheck.IZMIR_COUNT, "WHERE city = 'İzmir': " + view.total + " rows");

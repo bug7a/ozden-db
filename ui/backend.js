@@ -78,9 +78,16 @@ Backend.tablePage = function (handle, request) {
     return Backend.call("table_page", { handle: handle, request: request });
 };
 
-// changes: [{ key: [values of info.key], values: [{ column, value }] }]. All or none; the answer: the changed rows
-Backend.saveChanges = function (handle, database, table, changes) {
-    return Backend.call("save_changes", { handle: handle, database: database, table: table, changes: changes });
+// The answer: { database, table, kind, columns: [{ name, typeName, isNullable, isKey, defaultValue, extra, comment }],
+// createSql }
+Backend.tableStructure = function (handle, database, table) {
+    return Backend.call("table_structure", { handle: handle, database: database, table: table });
+};
+
+// edits: { updates: [{ key: [values of info.key], values: [{ column, value }] }], inserts: [[{ column, value }]],
+// deletes: [[values of info.key]] }. All or none; the answer: the count of the changed, new and deleted rows
+Backend.saveChanges = function (handle, database, table, edits) {
+    return Backend.call("save_changes", { handle: handle, database: database, table: table, edits: edits });
 };
 
 // The answer: { results: [{ hasRows, columns, rows, rowCount, affectedRows, lastInsertId }], error, millis }
