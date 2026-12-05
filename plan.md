@@ -16,6 +16,8 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-05 | Şifreler **sistemin anahtar deposunda** (Keychain / Credential Manager / Secret Service), dosyada asla | Ayar dosyası kopyalansa da şifre gitmez. |
 | 2026-12-05 | Testler **projenin kendi MySQL'inde** (port 3307, `tools/test-mysql.sh`) | Bilgisayardaki asıl MySQL'e (3306) hiçbir test dokunmaz. |
 | 2026-12-05 | Düzenleme **birincil anahtarla**, kaydetme **tek transaction** | Anahtarsız tablo ve view salt okunur (pencere nedenini söyler); bir satır bulunamazsa hiçbir şey kaydedilmez. |
+| 2026-12-05 | Windows'ta test sunucusu **MySQL 8.4 ZIP'i** + `tools/test-mysql.ps1` | winget'in MySQL paketlerinin indirme adresleri 404 (Oracle eski sürümleri arşive taşıyor); ZIP kurulum ve servis istemiyor, tek klasörde duruyor. |
+| 2026-12-05 | Pencere ortada açılır (`"center": true`) | winpc'de sol üst köşede açılıyordu. |
 | 2026-12-05 | Stop: `cancel_query` true / false döner, sayfa 100 ms arayla 20 kez sorar | Run'dan hemen sonra basılan Stop sorgu sunucuya varmadan gelebiliyordu ve kayboluyordu (pencere kontrolü buldu). |
 
 ## v0.1 (2026-12-05): bitti
@@ -29,11 +31,13 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
   ifadenin sonucu, hatalı ifadenin hatası, Stop.
 - Kısayollar: ⌘R / F5, ⌘↵, ⌘S, ⌘T. Açık ve koyu tema (sistemden).
 - Kontroller: `cargo test` (8 birim, 6 sürücü, 5 proje testi), clippy temiz, pencere kontrolü 32 PASS.
+- Windows (2026-12-05, winpc): kurulum dosyası derlendi ve kuruldu (masaüstü kısayolu), `cargo test` ve pencere
+  kontrolü MySQL 8.4.11 ile ALL PASS. Pencere kontrolünün güvenlik politikası denemesi WebView2'de yanlış FAIL
+  veriyordu (kontrol betiği DevTools ile çalışır, o sürece metin kod olarak çalışabilir): deneme sonraki bir göreve alındı.
 
 ## Sırada
 
-1. **Windows ve Linux'ta denemek**: pencere kontrolü winpc'de (MySQL kurulumu gerekir) ve Linux sanal makinesinde.
-   Bugün yalnız macOS'ta denendi.
+1. **Linux'ta denemek**: pencere kontrolü Linux sanal makinesinde. macOS ve Windows'ta denendi.
 2. **GitHub deposu ve CI**: `tests.yml` (Linux ve macOS'ta MySQL 8.4 ile, Windows'ta sunucusuz testler) ve
    `build.yml` (etiketle sürüm) yazıldı ama **hiç çalışmadı**: depo açılınca ilk koşuda düzeltilecekler çıkabilir.
 3. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization, Windows'ta kod imzalama sertifikası.

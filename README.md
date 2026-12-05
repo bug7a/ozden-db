@@ -73,6 +73,14 @@ cd src-tauri && cargo run --features window-check   # the page played in its rea
 ./tools/test-mysql.sh stop
 ```
 
+On Windows the test server is `tools\test-mysql.ps1` (the same commands; MySQL is the ZIP of MySQL 8.4, its `bin`
+folder in `MYSQL_BIN`):
+
+```powershell
+$env:MYSQL_BIN = "C:\mysql-8.4.11\bin"
+powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start
+```
+
 `OZDEN_DB_TEST_MYSQL=host:port` points the tests at another server that holds the same sample data. The GitHub
 workflow `tests.yml` runs them on Linux and macOS (a MySQL 8.4 of its own) and the tests without a server on Windows.
 

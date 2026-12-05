@@ -12,8 +12,8 @@ What is done and what comes next: `plan.md` (Turkish). The commands between the 
 
 - **Never connect to a MySQL server of the computer** (port 3306, its data folder, its databases): it holds the
   person's own data. Every test, check and try uses **the test server of the project**, `./tools/test-mysql.sh`
-  (port 3307, its data in `.test-mysql/`, user root without a password, only 127.0.0.1). Nothing that changes data
-  runs anywhere else.
+  (port 3307, its data in `.test-mysql/`, user root without a password, only 127.0.0.1); on Windows its twin
+  `tools\test-mysql.ps1` (the ZIP of MySQL 8.4, `MYSQL_BIN`). Nothing that changes data runs anywhere else.
 - **Never a password in a file**, a log or a test: it goes to the store of the system (`keyring` in `settings.rs`).
   The window check keeps none (it gives the page the empty password of the test server in memory).
 - **Never `cargo tauri dev` as a check**: it opens the app and waits for a person to close it. The window check does
@@ -40,7 +40,7 @@ src-tauri/src/           main.rs (the commands in generate_handler!), connection
 src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
 core/tests/mysql.rs      the driver on the test server
 checks/window-check.js   the page played in its real window
-tools/test-mysql.sh      the test server; tools/sample-shop.sql its data
+tools/test-mysql.sh      the test server (test-mysql.ps1 on Windows); tools/sample-shop.sql its data
 ```
 
 ## Running and checking
@@ -60,6 +60,11 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
 - The look: the page in a browser with the sample answers. From the root of js-components (Live Server, port 5505):
   `node test/screenshot.js __projects/ozden-db/ui/index.html` (`?dark` / `?light` force the theme, `?empty` no
   connection; `--run` code is the body of an async function: `await` at the top level, no IIFE).
+- **On Windows** (winpc of the author: `%USERPROFILE%\claude\ozden-db`, MySQL in `%USERPROFILE%\claude\mysql-8.4.11`):
+  `powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start` (`MYSQL_BIN` = the bin folder of the MySQL
+  ZIP), `cargo test --workspace`, and the window check built with `cargo build --features window-check` in
+  `src-tauri`. Over SSH a program has no desktop: the window check runs in the session of the user through
+  `_ai-tools/winpc-window.sh` of js-components (`--exe ...\target\debug\ozden-db.exe --exit-wait 120`).
 - `OZDEN_DB_TEST_MYSQL=host:port` points the tests and the window check at another server with the same sample data
   (the Linux job of `tests.yml`).
 
