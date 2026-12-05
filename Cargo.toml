@@ -10,3 +10,9 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# The libraries without debug information in a debug build (the tests, clippy, the window check): target/ is GBs
+# smaller and links faster. "*" is every package that is not of this workspace: core and src-tauri keep theirs, so a
+# panic still shows its line.
+[profile.dev.package."*"]
+debug = false
