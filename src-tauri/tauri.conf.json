@@ -12,6 +12,7 @@
         "title": "Ozden DB",
         "width": 1100,
         "height": 700,
+        "center": true,
         "minWidth": 820,
         "minHeight": 480
       }
