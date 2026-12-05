@@ -1,0 +1,218 @@
+/* Bismillah */
+
+/*
+
+window-check.js - Ozden DB v0.1
+
+THE WINDOW CHECK: this script plays the page in the real window of the app, on the test server, and tells Rust
+what it saw. Run it in src-tauri/ (the test server must run: ./tools/test-mysql.sh start):
+    cargo run --features window-check
+Rust (src-tauri/src/check.rs) gives the list of the connections a folder of its own (the list of the person is not
+touched), runs this script when the page is loaded (window.CHECK: { host, port } of the test server), prints its
+lines and closes the app. The exit code is 0 when no line failed. No password is kept: the Keychain is not touched.
+The errors of the page are kept by check.rs from its first line (window.CHECK_PAGE_ERRORS), also the ones of its load.
+
+What it changes on the test server: the name of the customer 3 (put back at the end) and nothing else.
+
+A CHECK OF YOUR OWN: add a step to WindowCheck.run() below. A step waits for what the page shows
+(await WindowCheck.until(...)) and says what it saw (WindowCheck.expect(...)).
+It must not open a dialog of the system: that waits for a person.
+
+Started Date: December 2026
+Webpage: https://bug7a.github.io/
+
+Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+Licensed under the Apache License, Version 2.0
+SPDX-License-Identifier: Apache-2.0
+
+*/
+
+"use strict";
+
+const WindowCheck = {};
+
+WindowCheck.WAIT_LIMIT = 10000; // ms: the longest wait for one step
+WindowCheck.WAIT_STEP = 50; // ms
+WindowCheck.STOP_LIMIT = 4000; // ms: a stopped query of 5 s ends before it
+WindowCheck.CUSTOMER_COUNT = 1284; // tools/sample-shop.sql
+WindowCheck.IZMIR_COUNT = 129;
+WindowCheck.CITY_COUNT = 10;
+WindowCheck.lines = [];
+WindowCheck.failed = 0;
+// WHY from check.rs: it keeps the errors of the page from its first line, also the ones while the page loaded
+WindowCheck.pageErrors = window.CHECK_PAGE_ERRORS || [];
+
+// USAGE: WindowCheck.expect(view.total == 1284, "the table has its rows")
+WindowCheck.expect = function (isTrue, text) {
+    WindowCheck.lines.push((isTrue ? "PASS " : "FAIL ") + text);
+    if (!isTrue) WindowCheck.failed++;
+};
+
+// Waits until isReady() is true. A step that never comes is a FAIL line, and the check goes on.
+WindowCheck.until = function (isReady, text) {
+    return new Promise(function (resolve) {
+        const started = Date.now();
+        const look = function () {
+            if (isReady()) return resolve(true);
+            if (Date.now() - started > WindowCheck.WAIT_LIMIT) {
+                WindowCheck.expect(false, "waited " + (WindowCheck.WAIT_LIMIT / 1000) + " s for: " + text);
+                return resolve(false);
+            }
+            setTimeout(look, WindowCheck.WAIT_STEP);
+        };
+        look();
+    });
+};
+
+// A style that the code of the page makes (basic.js and the components do) must pass the security policy
+WindowCheck.isCodeStyleApplied = function () {
+    const style = document.createElement("style");
+    style.textContent = ".window-check-probe { width: 7px; }";
+    const probe = document.createElement("div");
+    probe.className = "window-check-probe";
+    document.head.appendChild(style);
+    document.body.appendChild(probe);
+    const isApplied = getComputedStyle(probe).width == "7px";
+    style.remove();
+    probe.remove();
+    return isApplied;
+};
+
+// The security policy lets no text run as code (no 'unsafe-eval'): where it does, the policy is off
+WindowCheck.canRunTextAsCode = function () {
+    try {
+        return new Function("return 1")() == 1;
+    } catch (error) {
+        return false;
+    }
+};
+
+// WHY getAttribute: an icon that has no file yet is not a broken picture
+WindowCheck.brokenPictureCount = function () {
+    return Array.from(document.images).filter(function (image) {
+        return Boolean(image.getAttribute("src")) && image.complete && image.naturalWidth == 0;
+    }).length;
+};
+
+// The view of a table tab, when its first page came
+WindowCheck.openTable = async function (table) {
+    const tab = openTableTab("shop", table);
+    await WindowCheck.until(function () { return Boolean(tab.view.info) || tab.view.lblError.visible == 1; }, "the rows of " + table);
+    return tab.view;
+};
+
+// The page of a table again (a filter, an order, a save): waits for its answer
+WindowCheck.reload = async function (view, change) {
+    await change();
+    await WindowCheck.until(function () { return !view.isLoading(); }, "the page of " + view.table + " again");
+};
+
+WindowCheck.cellText = function (view, rowIndex, columnName) {
+    const columnIndex = view.info.columns.findIndex(function (column) { return column.name == columnName; });
+    return view.rows[rowIndex][columnIndex];
+};
+
+WindowCheck.run = async function () {
+
+    // THE PAGE IN THE APP, WITH THE SECURITY POLICY OF tauri.conf.json
+    WindowCheck.expect(Backend.isInApp(), "the page runs in the app (window.__TAURI__)");
+    WindowCheck.expect(!WindowCheck.canRunTextAsCode(), "the security policy is on (a text does not run as code)");
+    WindowCheck.expect(WindowCheck.isCodeStyleApplied(), "a style made by the code is applied (style-src of the security policy)");
+    await WindowCheck.until(function () { return App.firstStart.visible == 1; }, "the first start");
+    WindowCheck.expect(App.connections.length == 0, "the list of the connections of the check is empty at first");
+
+    // A CONNECTION: saved (no password kept), tested, opened
+    const settings = { kind: "mysql", host: CHECK.host, port: CHECK.port, user: "root", database: "shop", useTls: false };
+    const version = await Backend.testConnection(settings, "", "").catch(function (error) { return "ERROR " + error; });
+    WindowCheck.expect(/^\d+\.\d+/.test(version), "Test: the server answers with its version: " + version);
+    const wrongPort = await Backend.testConnection(Object.assign({}, settings, { port: 1 }), "", "").then(function () { return ""; }, String);
+    WindowCheck.expect(wrongPort.length > 0, "Test: a wrong port is an error with a text: " + wrongPort.slice(0, 80));
+
+    const saved = await Backend.saveConnection(Object.assign({ id: "", name: "check", keepPassword: false }, settings), null);
+    WindowCheck.expect(saved.id != "" && saved.keepPassword === false, "Save: the connection gets an id and keeps no password");
+    // WHY in memory: the question of the password is a dialog that waits for a person
+    App.passwords.set(saved.id, "");
+    await onConnectionSaved(saved);
+    await WindowCheck.until(function () { return Boolean(App.open); }, "the connection opens");
+    WindowCheck.expect(App.connections.length == 1 && App.selConnection.value == saved.id, "the tool bar shows the saved connection");
+    await WindowCheck.until(function () { return App.tablesOf.has("shop"); }, "the tables of shop (the database of the connection opens in the tree)");
+    const tableNames = (App.tablesOf.get("shop") || []).map(function (item) { return item.name + ":" + item.kind; }).join(", ");
+    WindowCheck.expect(tableNames.includes("customers:table") && tableNames.includes("recent_orders:view") && tableNames.includes("odd `name:table"), "the tree lists the tables and the view of shop: " + tableNames);
+    WindowCheck.expect(WindowCheck.brokenPictureCount() == 0, "the icons are drawn (img-src of the security policy)");
+
+    // A TABLE: the first page, the values as the server wrote them
+    const view = await WindowCheck.openTable("customers");
+    WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT && view.rows.length == TABLE_PAGE_SIZE, "customers: " + view.total + " rows, a page of " + view.rows.length);
+    WindowCheck.expect(view.lblPage.elem.textContent == "1–100 of 1,284", "the footer: " + view.lblPage.elem.textContent);
+    WindowCheck.expect(view.info.canEdit && view.info.key.join() == "id", "customers can be changed, by its key id");
+    WindowCheck.expect(WindowCheck.cellText(view, 4, "external_id") == "9007199254740998", "a BIGINT over 2^53 is not rounded: " + WindowCheck.cellText(view, 4, "external_id"));
+    WindowCheck.expect(view.dataTable.elem.textContent.includes("9007199254740998"), "the table shows it as it is");
+    const avatar = WindowCheck.cellText(view, 5, "avatar");
+    WindowCheck.expect(avatar && avatar.binary == 8, "a binary value comes as its size and its first bytes: " + JSON.stringify(avatar));
+
+    // A CHANGED CELL, SAVED AND PUT BACK
+    const original = WindowCheck.cellText(view, 2, "name");
+    const changed = original + " (check)";
+    TableTab.setCell(view, 2, 1, changed);
+    WindowCheck.expect(view.getChangeCount() == 1 && view.changeGroup.visible == 1, "a changed cell: the footer shows 1 change and Save");
+    await WindowCheck.reload(view, function () { return view.save(); });
+    WindowCheck.expect(WindowCheck.cellText(view, 2, "name") == changed && view.getChangeCount() == 0, "Save writes it: " + WindowCheck.cellText(view, 2, "name"));
+    TableTab.setCell(view, 2, 1, original);
+    await WindowCheck.reload(view, function () { return view.save(); });
+    WindowCheck.expect(WindowCheck.cellText(view, 2, "name") == original, "the name is put back: " + original);
+
+    // THE CONDITION AND THE ORDER
+    await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "city = 'İzmir'"); });
+    WindowCheck.expect(view.total == WindowCheck.IZMIR_COUNT, "WHERE city = 'İzmir': " + view.total + " rows");
+    await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "1 = 1; DROP TABLE customers"); });
+    WindowCheck.expect(view.lblError.visible == 1 && view.lblError.elem.textContent.includes(";"), "a second statement in WHERE is refused: " + view.lblError.elem.textContent);
+    await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, ""); });
+    view.dataTable.sortBy("id", "desc");
+    await WindowCheck.reload(view, function () { return TableTab.onSort(view, view.dataTable); });
+    WindowCheck.expect(WindowCheck.cellText(view, 0, "id") == String(WindowCheck.CUSTOMER_COUNT), "a click on id orders all the pages: the first row is " + WindowCheck.cellText(view, 0, "id"));
+
+    // A TABLE WITH NO KEY, AND A TABLE OF ODD NAMES
+    const logView = await WindowCheck.openTable("log_lines");
+    WindowCheck.expect(logView.info && !logView.info.canEdit && logView.readOnlyGroup.visible == 1, "a table with no key is read only: " + (logView.info ? logView.info.readOnlyReason : ""));
+    const oddView = await WindowCheck.openTable("odd `name");
+    const oddText = oddView.dataTable ? oddView.dataTable.elem.textContent : "";
+    WindowCheck.expect(oddText.includes("<b>html</b>") && oddText.includes("<img src=x onerror=alert(1)>"), "names and values with tags are shown as they are written");
+    WindowCheck.expect(!document.querySelector('img[src="x"]'), "a tag in a name or a value does not become HTML");
+
+    // A QUERY OF THREE STATEMENTS: rows, a change, an error
+    const queryTab = openQueryTab();
+    const query = queryTab.view;
+    query.editor.setValue("SELECT city, COUNT(*) AS n FROM customers GROUP BY city ORDER BY city;\nUPDATE customers SET is_active = is_active WHERE id = 1;\nSELECT emial FROM customers;");
+    WindowCheck.expect(App.btnRun.visible == 1, "Run is in the tool bar on a query");
+    await query.run();
+    const run = query.lastRun || { results: [], error: "" };
+    WindowCheck.expect(run.results.length == 2 && String(run.error).startsWith("Error 1054"), "the results before the error are kept, then the error: " + run.results.length + ", " + run.error);
+    WindowCheck.expect(query.resultTable && query.resultTable.rows.length == WindowCheck.CITY_COUNT, "the result of the SELECT is in the table: " + (query.resultTable ? query.resultTable.rows.length : 0) + " rows");
+    WindowCheck.expect(query.lblSummary.elem.textContent == "Error 1054 (42S22)", "the head of the result names the error: " + query.lblSummary.elem.textContent);
+
+    // STOP
+    query.editor.setValue("SELECT SLEEP(5) FROM products LIMIT 2;");
+    const started = Date.now();
+    const running = query.run();
+    await WindowCheck.until(function () { return App.btnStop.visible == 1; }, "Stop while the query runs");
+    await query.stop();
+    await running;
+    const millis = Date.now() - started;
+    WindowCheck.expect(millis < WindowCheck.STOP_LIMIT && Boolean(query.lastRun.error), "Stop ends the query in " + millis + " ms: " + query.lastRun.error);
+
+    // CLOSE
+    await closeConnection();
+    WindowCheck.expect(App.tabs.length == 0 && !App.open, "closing the connection closes its tabs");
+    WindowCheck.expect(WindowCheck.pageErrors.length == 0, "no error in the page" + (WindowCheck.pageErrors.length ? ": " + WindowCheck.pageErrors.join(" | ") : ""));
+
+};
+
+WindowCheck.run()
+    .catch(function (error) {
+        // WHY the errors of the page too: a mistake in a script shows here first as a name that is missing
+        const pageErrors = WindowCheck.pageErrors.length ? " (errors of the page: " + WindowCheck.pageErrors.join(" | ") + ")" : "";
+        WindowCheck.expect(false, "the check stopped: " + error + pageErrors);
+    })
+    .then(function () {
+        window.__TAURI__.event.emit("check-done", { lines: WindowCheck.lines, failed: WindowCheck.failed });
+    });

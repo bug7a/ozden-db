@@ -1,0 +1,94 @@
+/* Bismillah */
+
+/*
+
+backend.js - Ozden DB v0.1
+
+BACKEND: the one place where the page calls the other side. The page names a command and gives its arguments
+(JSON); the answer is a promise of JSON, an error rejects it with a text for the person. The commands and their
+answers: docs/api.md.
+
+- In the app: window.__TAURI__.core.invoke() runs a #[tauri::command] of src-tauri/src/ (a name of two words is
+  keep_password in Rust, keepPassword here: Tauri changes it).
+- In a browser (Live Server, test/screenshot.js): the answers of sample.js, so the page can be drawn and tried
+  without Rust and without a server.
+- A web version later: only Backend.call() changes (a fetch of /api/<command> to a server that calls the same
+  functions of ozden-db-core).
+
+Started Date: December 2026
+Webpage: https://bug7a.github.io/
+
+Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+Licensed under the Apache License, Version 2.0
+SPDX-License-Identifier: Apache-2.0
+
+*/
+
+"use strict";
+
+const Backend = {};
+
+Backend.isInApp = function () {
+    return Boolean(window.__TAURI__);
+};
+
+Backend.call = function (command, args = {}) {
+    if (!Backend.isInApp()) return Sample.answer(command, args);
+    return window.__TAURI__.core.invoke(command, args);
+};
+
+// *** THE SAVED CONNECTIONS (a connection: { id, name, kind, host, port, user, database, useTls, keepPassword })
+
+Backend.listConnections = function () {
+    return Backend.call("list_connections");
+};
+
+// password: null keeps the kept password as it is. The answer: the saved connection (a new one gets its id).
+Backend.saveConnection = function (connection, password) {
+    return Backend.call("save_connection", { connection: connection, password: password });
+};
+
+Backend.deleteConnection = function (id) {
+    return Backend.call("delete_connection", { id: id });
+};
+
+// The answer: the version of the server. id: a saved connection (its kept password when password is null); "": a new one.
+Backend.testConnection = function (settings, password, id) {
+    return Backend.call("test_connection", { settings: settings, password: password, id: id });
+};
+
+// *** AN OPEN CONNECTION: its handle names it in every other command
+
+// The answer: { handle, serverVersion }
+Backend.openConnection = function (id, password) {
+    return Backend.call("open_connection", { id: id, password: password });
+};
+
+Backend.closeConnection = function (handle) {
+    return Backend.call("close_connection", { handle: handle });
+};
+
+// path: [] the databases, [database] its tables and views. The answer: [{ name, kind, hasChildren }]
+Backend.treeChildren = function (handle, path) {
+    return Backend.call("tree_children", { handle: handle, path: path });
+};
+
+// request: { database, table, filter, orderBy, descending, offset, limit }. The answer: { info, rows, total, offset, millis }
+Backend.tablePage = function (handle, request) {
+    return Backend.call("table_page", { handle: handle, request: request });
+};
+
+// changes: [{ key: [values of info.key], values: [{ column, value }] }]. All or none; the answer: the changed rows
+Backend.saveChanges = function (handle, database, table, changes) {
+    return Backend.call("save_changes", { handle: handle, database: database, table: table, changes: changes });
+};
+
+// The answer: { results: [{ hasRows, columns, rows, rowCount, affectedRows, lastInsertId }], error, millis }
+Backend.runQuery = function (handle, database, sql) {
+    return Backend.call("run_query", { handle: handle, database: database, sql: sql });
+};
+
+// The answer: true when a running query was asked to stop, false when none was running (yet)
+Backend.cancelQuery = function (handle) {
+    return Backend.call("cancel_query", { handle: handle });
+};

@@ -1,0 +1,577 @@
+/* Bismillah */
+
+/*
+
+table-tab.js - Ozden DB v0.1
+
+A TAB OF A TABLE: the rows of a table, a page of TABLE_PAGE_SIZE at a time, asked from the server in its order.
+- WHERE: a condition of the rows (Enter applies it, Escape clears it). A click on a title orders by that column.
+- A double click on a cell writes it (Enter keeps it, Escape leaves it); the right click: write, NULL, copy, undo.
+  A changed cell is yellow until Save (⌘S) writes all the changes in one transaction, found by the primary key.
+- A table with no primary key, a view and a binary column are read only (the footer says why).
+The values come as the server wrote them (texts): a BIGINT or a DECIMAL is never rounded by JavaScript.
+
+Started Date: December 2026
+Webpage: https://bug7a.github.io/
+
+Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+Licensed under the Apache License, Version 2.0
+SPDX-License-Identifier: Apache-2.0
+
+*/
+
+"use strict";
+
+const TABLE_PAGE_SIZE = 100;
+const TABLE_ROW_HEIGHT = 28;
+const COLUMN_WIDTHS = { number: 110, date: 160, json: 220, binary: 180 }; // a text column takes what is left
+const COLUMN_MIN_WIDTH = 120;
+const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
+const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8 };
+const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
+
+const TableTab = function (database, table) {
+
+    const view = {
+        database: database,
+        table: table,
+        info: null, // the table: its columns, its key, if it can be changed
+        rows: [], // the rows of the page, as the server sent them (a cell: a text, null or { binary, hex })
+        total: 0,
+        offset: 0,
+        filter: "",
+        orderBy: "",
+        descending: false,
+        changes: new Map(), // the index of a row -> Map(the name of a column -> its new value; null: NULL)
+        numbersText: "", // the right side of the status bar while the tab is shown
+        dataTable: null,
+        columnsSignature: "", // the DataTable is made again when the columns change
+        editor: null, // the field over a cell while it is written: { input, rowIndex, columnIndex }
+        menuCell: null, // the cell of the right click: { rowIndex, columnIndex }
+        loadNumber: 0,
+        waitedLoad: 0, // the number of the page that is asked and not come yet (0: none)
+    };
+
+    // BOX: The view of the tab
+    view.box = startBox(0, 0, "100%", "100%", { color: "transparent" });
+
+        VGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "left top", gap: 0 });
+
+            TableTab.createWhereBar(view);
+
+            // LABEL: An error of the condition or of the server
+            view.lblError = Label({ width: "100%", padding: [12, 8], fontSize: SIZE.small, fontFamily: CODE_FONT, textColor: COLORS.danger, visible: 0, selectable: 1 });
+            view.lblError.css = { whiteSpace: "pre-wrap", flexShrink: "0" };
+
+            // BOX: The place of the DataTable (made when the columns come)
+            view.tableHolder = Box({ width: "100%", height: "auto", grow: 1, color: "transparent" });
+            view.tableHolder.css = { flexBasis: "0px", minHeight: "0px" };
+
+            TableTab.createFooter(view);
+
+        endGroup();
+
+    endBox();
+
+    view.menu = TableTab.createCellMenu(view);
+
+    // *** WHAT app.js CALLS
+
+    view.onShow = function () {
+        setNumbers(view.numbersText);
+    };
+    view.refresh = function () {
+        TableTab.leavePage(view, view.offset);
+    };
+    view.hasChanges = function () {
+        return view.changes.size > 0;
+    };
+    view.getChangeCount = function () {
+        let count = 0;
+        view.changes.forEach(function (edits) { count += edits.size; });
+        return count;
+    };
+    view.save = function () {
+        return TableTab.saveChanges(view);
+    };
+    view.close = function () {
+        TableTab.finishEdit(view, 0);
+    };
+    view.isLoading = function () {
+        return view.waitedLoad != 0;
+    };
+
+    TableTab.loadPage(view);
+    return view;
+
+};
+
+// *** THE VIEW
+
+// GROUP: WHERE and the field of the condition
+TableTab.createWhereBar = function (view) {
+
+    const bar = HGroup({ width: "100%", height: WHERE_BAR.height, align: "left center", gap: WHERE_BAR.gap, padding: WHERE_BAR.padding, shrink: 0 });
+    bar.css = { borderBottom: LINE };
+
+        Label({ text: "WHERE", fontSize: SIZE.small, fontFamily: CODE_FONT, textColor: COLORS.keyword });
+
+        view.txtWhere = Input({
+            width: "auto",
+            height: SIZE.control,
+            grow: 1,
+            placeholder: "a condition, Ex: city = 'İzmir' AND email IS NOT NULL",
+            fontSize: SIZE.small,
+            fontFamily: CODE_FONT,
+            textColor: COLORS.text,
+            color: "transparent",
+            border: SIZE.line,
+            borderColor: COLORS.edge,
+            round: 4,
+            padding: [8, 0],
+        });
+        view.txtWhere.on("keydown", function (self, event) {
+            if (event.key == "Enter") TableTab.applyFilter(view, view.txtWhere.value);
+            if (event.key == "Escape") {
+                view.txtWhere.value = "";
+                TableTab.applyFilter(view, "");
+            }
+        });
+
+    endGroup();
+
+    return bar;
+
+};
+
+// GROUP: The changes and Save at the left, the pages at the right
+TableTab.createFooter = function (view) {
+
+    const footer = HGroup({ width: "100%", height: TABLE_FOOTER.height, align: "left center", gap: TABLE_FOOTER.gap, padding: TABLE_FOOTER.padding, shrink: 0, clipContent: 0 });
+    footer.css = { borderTop: LINE };
+
+        // GROUP: The unsaved changes (seen when there are some)
+        view.changeGroup = HGroup({ hug: 1, align: "left center", gap: TABLE_FOOTER.gap, visible: 0, clipContent: 0 });
+            Box({ width: SIZE.dot, height: SIZE.dot, round: SIZE.dot / 2, color: COLORS.changedDot });
+            view.lblChanges = Label({ text: "", fontSize: SIZE.text, textColor: COLORS.text });
+            createQuietButton("Discard", "", function () { TableTab.discardChanges(view); });
+            view.btnSave = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Save", onClick: function () { TableTab.saveChanges(view); } });
+        endGroup();
+
+        // GROUP: Why the rows can not be changed
+        view.readOnlyGroup = HGroup({ hug: 1, align: "left center", gap: 6, visible: 0 });
+            const icon = Icon({ width: SIZE.iconSize, height: SIZE.iconSize });
+            icon.load(lineIcon("lock", COLORS.icon));
+            view.lblReadOnly = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText });
+        endGroup();
+
+        // BOX: The room that pushes the pages to the right
+        Box({ width: 1, height: 1, color: "transparent", grow: 1 });
+
+        view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
+        view.lblPage = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText });
+        view.btnNext = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronRight"), ariaLabel: "The next page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset + TABLE_PAGE_SIZE); } });
+
+    endGroup();
+
+    return footer;
+
+};
+
+// The DataTable of the columns of the table (made again when they change)
+TableTab.createDataTable = function (view) {
+    const columns = view.info.columns.map(TableTab.makeColumn);
+    if (view.dataTable) view.dataTable.remove();
+    view.dataTable = createIn(view.tableHolder, function () {
+        return DataTable({
+            left: 0,
+            top: 0,
+            width: "100%",
+            height: "100%",
+            columns: columns,
+            idIndex: columns.length, // WHY: the row of a page is found by its index, the last value of its array
+            rowHeight: TABLE_ROW_HEIGHT,
+            sortKey: view.orderBy,
+            sortDirection: view.descending ? "desc" : "asc",
+            emptyText: "No rows.",
+            styleName: STYLE_NAME,
+            style: { box: { border: 0, round: 0 } },
+            onSort: function (self) { TableTab.onSort(view, self); },
+        });
+    });
+    view.dataTable.listenTo(view.dataTable.elem, "dblclick", function (self, event) { TableTab.onDoubleClick(view, event); });
+    view.dataTable.listenTo(view.dataTable.elem, "contextmenu", function (self, event) { TableTab.onRightClick(view, event); });
+    view.dataTable.listenTo(view.dataTable.elem, "wheel", function () { TableTab.finishEdit(view, 1); });
+    TableTab.keepPainted(view.dataTable, function () { TableTab.paintCells(view); });
+};
+
+// paint(): the colors of the cells again after a scroll. WHY: a long table makes only the rows near the scroll; the
+// ones it makes later come with the colors of DataTable (its own scroll asks for a frame first, so they are there).
+TableTab.keepPainted = function (dataTable, paint) {
+    let isQueued = 0;
+    dataTable.scrollBox.on("scroll", function () {
+        if (isQueued) return;
+        isQueued = 1;
+        requestAnimationFrame(function () {
+            isQueued = 0;
+            if (dataTable._isRemoved) return;
+            paint();
+        });
+    });
+};
+
+TableTab.makeColumn = function (column) {
+    const isNumber = (column.kind == "number");
+    return {
+        key: column.name,
+        title: column.name,
+        type: isNumber ? "number" : "text",
+        align: isNumber ? "right" : "left",
+        width: COLUMN_WIDTHS[column.kind] || "auto",
+        minWidth: COLUMN_MIN_WIDTH,
+        sortable: 1,
+        iconFile: column.isKey ? lineIcon("key", COLORS.icon) : "",
+    };
+};
+
+// *** THE PAGES
+
+TableTab.loadPage = async function (view) {
+
+    const handle = App.open.handle;
+    const loadNumber = ++view.loadNumber;
+    const request = {
+        database: view.database,
+        table: view.table,
+        filter: view.filter,
+        orderBy: view.orderBy,
+        descending: view.descending,
+        offset: view.offset,
+        limit: TABLE_PAGE_SIZE,
+    };
+
+    view.waitedLoad = loadNumber;
+    let page = null;
+    let error = "";
+    try {
+        page = await Backend.tablePage(handle, request);
+    } catch (answer) {
+        error = answer;
+    }
+    // WHY the number: an older answer that comes late must not cover a newer one
+    if (loadNumber != view.loadNumber || !isOpenHandle(handle)) return;
+    view.waitedLoad = 0;
+
+    TableTab.showError(view, error);
+    if (page) TableTab.showPage(view, page);
+
+};
+
+TableTab.showPage = function (view, page) {
+    const signature = JSON.stringify(page.info.columns.map(function (column) { return [column.name, column.kind, column.isKey]; }));
+    view.info = page.info;
+    view.rows = page.rows;
+    view.total = page.total;
+    view.offset = page.offset;
+    view.changes.clear();
+    if (signature != view.columnsSignature) {
+        view.columnsSignature = signature;
+        TableTab.createDataTable(view);
+    }
+    view.dataTable.setRows(view.rows.map(function (cells, rowIndex) { return TableTab.makeShownRow(view, rowIndex); }));
+    TableTab.paintCells(view);
+    TableTab.paintFooter(view);
+    view.numbersText = view.table + " · " + formatCount(view.total) + " rows · " + page.millis + " ms";
+    if (App.activeTab && App.activeTab.view == view) setNumbers(view.numbersText);
+};
+
+// The page goes, after the person lets its changes go
+TableTab.leavePage = async function (view, offset) {
+    TableTab.finishEdit(view, 1);
+    if (view.hasChanges() && !(await confirmDiscard(view.getChangeCount()))) return false;
+    view.offset = Math.max(0, offset);
+    TableTab.loadPage(view);
+    return true;
+};
+
+TableTab.applyFilter = async function (view, filter) {
+    const oldFilter = view.filter;
+    view.filter = filter.trim();
+    const isLeft = await TableTab.leavePage(view, 0);
+    if (!isLeft) view.filter = oldFilter;
+};
+
+// DataTable ordered the rows of the page itself; the server orders all the pages (a page of the order from the first)
+TableTab.onSort = async function (view, dataTable) {
+    const old = { orderBy: view.orderBy, descending: view.descending };
+    view.orderBy = dataTable.sortKey;
+    view.descending = (dataTable.sortDirection == "desc");
+    const isLeft = await TableTab.leavePage(view, 0);
+    if (isLeft) return;
+    view.orderBy = old.orderBy;
+    view.descending = old.descending;
+    if (old.orderBy) dataTable.sortBy(old.orderBy, old.descending ? "desc" : "asc");
+    else dataTable.clearSort();
+};
+
+TableTab.showError = function (view, error) {
+    view.lblError.plainText = String(error);
+    view.lblError.visible = error ? 1 : 0;
+    if (error) setStatus("The rows of " + view.table + " could not be read", "error");
+};
+
+TableTab.paintFooter = function (view) {
+    const count = view.getChangeCount();
+    view.changeGroup.visible = (count > 0) ? 1 : 0;
+    view.lblChanges.text = (count == 1) ? "1 change" : count + " changes";
+    view.readOnlyGroup.visible = view.info.canEdit ? 0 : 1;
+    view.lblReadOnly.plainText = view.info.readOnlyReason;
+    const first = (view.total == 0) ? 0 : view.offset + 1;
+    const last = view.offset + view.rows.length;
+    view.lblPage.text = formatCount(first) + "–" + formatCount(last) + " of " + formatCount(view.total);
+    view.btnPrevious.setEnabled(view.offset > 0 ? 1 : 0);
+    view.btnNext.setEnabled(last < view.total ? 1 : 0);
+};
+
+// *** THE CELLS
+
+// A value as the table shows it: NULL, the first bytes of a binary value, or the text
+TableTab.toShownText = function (value) {
+    if (value === null) return "NULL";
+    if (typeof value == "object") {
+        const isCut = (value.hex.length / 2 < value.binary);
+        return "0x" + value.hex + (isCut ? "…" : "") + " (" + formatCount(value.binary) + " bytes)";
+    }
+    return value;
+};
+
+// The value of a cell now: its change, else what the server sent
+TableTab.getCellValue = function (view, rowIndex, columnIndex) {
+    const edits = view.changes.get(rowIndex);
+    const name = view.info.columns[columnIndex].name;
+    if (edits && edits.has(name)) return edits.get(name);
+    return view.rows[rowIndex][columnIndex];
+};
+
+TableTab.isChanged = function (view, rowIndex, columnIndex) {
+    const edits = view.changes.get(rowIndex);
+    return Boolean(edits && edits.has(view.info.columns[columnIndex].name));
+};
+
+// The array a row of the DataTable shows: the texts of its cells, then its index in the page
+TableTab.makeShownRow = function (view, rowIndex) {
+    const shown = view.info.columns.map(function (column, columnIndex) {
+        return TableTab.toShownText(TableTab.getCellValue(view, rowIndex, columnIndex));
+    });
+    shown.push(rowIndex);
+    return shown;
+};
+
+// A changed cell is yellow; NULL and a binary value are faint (NULL also italic)
+TableTab.paintCells = function (view) {
+    view.dataTable.rowList.forEach(function (row) {
+        const rowIndex = row.data[view.info.columns.length];
+        row.cells.forEach(function (cell, columnIndex) {
+            const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+            const isFaint = (value === null || typeof value == "object");
+            cell.color = TableTab.isChanged(view, rowIndex, columnIndex) ? COLORS.changed : "transparent";
+            cell.label.textColor = isFaint ? COLORS.faintText : COLORS.text;
+            cell.label.italic = (value === null) ? 1 : 0;
+        });
+    });
+};
+
+// The row and the column under the mouse (the cells do not take the mouse: the row does)
+TableTab.findCell = function (view, event) {
+    if (!view.dataTable) return null;
+    const row = view.dataTable.rowList.find(function (item) { return item.elem.contains(event.target); });
+    if (!row) return null;
+    const columnIndex = row.cells.findIndex(function (cell) {
+        const rect = cell.elem.getBoundingClientRect();
+        return event.clientX >= rect.left && event.clientX < rect.right;
+    });
+    if (columnIndex == -1) return null;
+    return { row: row, cell: row.cells[columnIndex], rowIndex: row.data[view.info.columns.length], columnIndex: columnIndex };
+};
+
+// Why a cell can not be written ("": it can)
+TableTab.whyNotEditable = function (view, columnIndex) {
+    if (!view.info.canEdit) return view.info.readOnlyReason;
+    if (view.info.columns[columnIndex].kind == "binary") return "A binary value is not written here.";
+    return "";
+};
+
+TableTab.onDoubleClick = function (view, event) {
+    const found = TableTab.findCell(view, event);
+    if (!found) return;
+    TableTab.startEdit(view, found.rowIndex, found.columnIndex);
+};
+
+// *** WRITING A CELL: a field over it, on the page
+
+TableTab.startEdit = function (view, rowIndex, columnIndex) {
+
+    const reason = TableTab.whyNotEditable(view, columnIndex);
+    if (reason) {
+        setStatus(reason, "warn", 4000);
+        return;
+    }
+    TableTab.finishEdit(view, 1);
+
+    const row = view.dataTable.rowList.find(function (item) { return item.data[view.info.columns.length] == rowIndex; });
+    if (!row) return;
+    const rect = row.cells[columnIndex].elem.getBoundingClientRect();
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const tableRight = view.dataTable.elem.getBoundingClientRect().right;
+    const width = Math.max(rect.width, Math.min(CELL_EDITOR_MIN_WIDTH, tableRight - rect.left));
+
+    const input = createIn(page, function () {
+        return Input({
+            left: rect.left,
+            top: rect.top,
+            width: width,
+            height: rect.height,
+            value: (value === null) ? "" : value,
+            placeholder: (value === null) ? "NULL" : "",
+            fontSize: SIZE.text,
+            textColor: COLORS.text,
+            color: COLORS.ground,
+            border: SIZE.line,
+            borderColor: COLORS.ink,
+            round: 2,
+            padding: [9, 0],
+        });
+    });
+    view.editor = { input: input, rowIndex: rowIndex, columnIndex: columnIndex };
+
+    input.on("keydown", function (self, event) {
+        if (event.key == "Enter") TableTab.finishEdit(view, 1);
+        if (event.key == "Escape") TableTab.finishEdit(view, 0);
+    });
+    input.on("focusout", function () { TableTab.finishEdit(view, 1); });
+    input.focus();
+    input.select();
+
+};
+
+// isKept: 1 keeps the text as a change of the cell, 0 leaves the cell as it was
+TableTab.finishEdit = function (view, isKept) {
+    const editor = view.editor;
+    if (!editor) return;
+    view.editor = null;
+    const text = editor.input.value;
+    const wasNull = (TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex) === null);
+    editor.input.remove();
+    // WHY: an empty field over a NULL cell keeps it NULL (writing "" needs a key; NULL is set with the menu)
+    if (!isKept || (wasNull && text == "")) return;
+    TableTab.setCell(view, editor.rowIndex, editor.columnIndex, text);
+};
+
+// A new value of a cell (null: NULL). The value the server sent takes the change away.
+TableTab.setCell = function (view, rowIndex, columnIndex, value) {
+    const name = view.info.columns[columnIndex].name;
+    const original = view.rows[rowIndex][columnIndex];
+    const edits = view.changes.get(rowIndex) || new Map();
+    if (value === original) edits.delete(name);
+    else edits.set(name, value);
+    if (edits.size) view.changes.set(rowIndex, edits);
+    else view.changes.delete(rowIndex);
+    view.dataTable.updateRow(TableTab.makeShownRow(view, rowIndex));
+    TableTab.paintCells(view);
+    TableTab.paintFooter(view);
+};
+
+TableTab.discardChanges = function (view) {
+    TableTab.finishEdit(view, 0);
+    const rowIndexes = Array.from(view.changes.keys());
+    view.changes.clear();
+    rowIndexes.forEach(function (rowIndex) {
+        view.dataTable.updateRow(TableTab.makeShownRow(view, rowIndex));
+    });
+    TableTab.paintCells(view);
+    TableTab.paintFooter(view);
+};
+
+// The changes, each row found by the values of its key as the server sent them
+TableTab.makeChangeList = function (view) {
+    const keyIndexes = view.info.key.map(function (name) {
+        return view.info.columns.findIndex(function (column) { return column.name == name; });
+    });
+    const list = [];
+    view.changes.forEach(function (edits, rowIndex) {
+        list.push({
+            key: keyIndexes.map(function (columnIndex) { return view.rows[rowIndex][columnIndex]; }),
+            values: Array.from(edits, function (edit) { return { column: edit[0], value: edit[1] }; }),
+        });
+    });
+    return list;
+};
+
+TableTab.saveChanges = async function (view) {
+    TableTab.finishEdit(view, 1);
+    if (!view.hasChanges()) return;
+    const changes = TableTab.makeChangeList(view);
+    view.btnSave.setWaiting(1);
+    try {
+        const count = await Backend.saveChanges(App.open.handle, view.database, view.table, changes);
+        setStatus("Saved: " + count + (count == 1 ? " row" : " rows") + " of " + view.table, "success", 4000);
+        view.changes.clear();
+        await TableTab.loadPage(view);
+    } catch (error) {
+        showError(error);
+    } finally {
+        view.btnSave.setWaiting(0);
+    }
+};
+
+// *** THE MENU OF A CELL (the right click)
+
+TableTab.createCellMenu = function (view) {
+    const menu = ContextMenu({
+        styleName: STYLE_NAME,
+        items: [
+            { key: "edit", text: "Edit" },
+            { key: "null", text: "Set to NULL" },
+            { key: "revert", text: "Undo the change" },
+            "-",
+            { key: "copy", text: "Copy the value" },
+        ],
+        onClick: function (self, item) { TableTab.onMenuClick(view, item.key); },
+    });
+    view.box.own(menu);
+    return menu;
+};
+
+TableTab.onRightClick = function (view, event) {
+    const found = TableTab.findCell(view, event);
+    if (!found) return;
+    event.preventDefault();
+    TableTab.finishEdit(view, 1);
+    view.menuCell = { rowIndex: found.rowIndex, columnIndex: found.columnIndex };
+    const canEdit = !TableTab.whyNotEditable(view, found.columnIndex);
+    const column = view.info.columns[found.columnIndex];
+    const value = TableTab.getCellValue(view, found.rowIndex, found.columnIndex);
+    view.menu.setItemEnabled("edit", canEdit);
+    view.menu.setItemEnabled("null", canEdit && column.isNullable && value !== null);
+    view.menu.setItemEnabled("revert", TableTab.isChanged(view, found.rowIndex, found.columnIndex));
+    view.menu.openAt(event.clientX, event.clientY);
+};
+
+TableTab.onMenuClick = function (view, key) {
+    const cell = view.menuCell;
+    if (!cell) return;
+    if (key == "edit") TableTab.startEdit(view, cell.rowIndex, cell.columnIndex);
+    if (key == "null") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, null);
+    if (key == "revert") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, view.rows[cell.rowIndex][cell.columnIndex]);
+    if (key == "copy") TableTab.copyValue(view, cell);
+};
+
+TableTab.copyValue = function (view, cell) {
+    const value = TableTab.getCellValue(view, cell.rowIndex, cell.columnIndex);
+    const text = (typeof value == "object" && value !== null) ? "0x" + value.hex : TableTab.toShownText(value);
+    navigator.clipboard.writeText(text).then(function () {
+        setStatus("Copied", "success", 2000);
+    }, function (error) {
+        showError(error);
+    });
+};

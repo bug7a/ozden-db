@@ -1,0 +1,17 @@
+# Made by _make-standalone.sh (repository root). To take a component out of components.min.js: delete its line, then run the script again (--in-place).
+# <file in comp/> <- <its source in the repository>
+components.min.js <- comp/smart-button.js
+components.min.js <- comp/check-box.js
+components.min.js <- comp/search-input.js
+components.min.js <- comp/context-menu.js
+components.min.js <- comp/tooltip.js
+components.min.js <- comp/text-field.js
+components.min.js <- comp/password-field.js
+components.min.js <- comp/select-box.js
+components.min.js <- comp/dialog.js
+components.min.js <- comp/tabs.js
+components.min.js <- comp/tree-view.js
+components.min.js <- comp/data-table.js
+components.min.js <- comp/splitter.js
+components.min.js <- comp/status-bar.js
+components.min.js <- comp/code-editor.js

@@ -1,0 +1,742 @@
+/* Bismillah */
+
+/*
+
+app.js - Ozden DB v0.1
+
+THE WINDOW OF THE APP: a small editor of MySQL databases, in the minimal theme of OzdenUI (light or dark, as the
+system is when the app starts). The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
+- The tool bar: the connection (a list of the saved ones), a new one, its settings, refresh, a new query; Run.
+- The side: a filter and the tree of the databases and their tables (the tables are asked when a database opens).
+- The main part: the tabs of the open tables (table-tab.js) and of the queries (query-tab.js).
+- The status bar: the connection at the left, the numbers of the shown tab at the right.
+The page never calls Rust itself: backend.js does (docs/api.md). The dialogs of a connection: connection-dialog.js.
+
+KEYS: ⌘↵ (Ctrl+Enter) runs the query, ⌘S (Ctrl+S) saves the changed cells, ⌘T (Ctrl+T) a new query, F5 (⌘R) refresh.
+
+Started Date: December 2026
+Webpage: https://bug7a.github.io/
+
+Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+Licensed under the Apache License, Version 2.0
+SPDX-License-Identifier: Apache-2.0
+
+*/
+
+"use strict";
+
+// *** THE LOOK (the tokens of _designs/minimal-theme.htm; the app's own at the end)
+
+// ?dark / ?light: a page in a browser can be drawn in the other theme
+const isDarkTheme = function () {
+    const params = new URLSearchParams(location.search);
+    if (params.has("dark")) return true;
+    if (params.has("light")) return false;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+};
+
+const PLATFORM = navigator.platform || "";
+const IS_MAC = PLATFORM.startsWith("Mac");
+const IS_WINDOWS = PLATFORM.startsWith("Win");
+const IS_DARK = isDarkTheme();
+const STYLE_NAME = IS_DARK ? "minimalDark" : "minimal";
+const INK_TONE = IS_DARK ? "inkDark" : "ink";
+
+const LIGHT_COLORS = {
+    ground: "#FFFFFF",
+    text: Black(0.85),
+    softText: Black(0.55),
+    faintText: Black(0.54),
+    line: Black(0.2),
+    edge: Black(0.45),
+    ink: "#1F1F1F",
+    hover: Black(0.05),
+    danger: "#C24A36",
+    ok: "#2E9E74",
+    icon: "#737373", // softText on the ground, as one color (an icon file can not take an alpha of the page)
+    changed: "rgba(241, 199, 74, 0.28)", // a cell changed and not saved yet
+    changedDot: "#E0A800",
+    keyword: "#8A2F8E", // the keywords of the code (CodeEditor minimal)
+};
+const DARK_COLORS = {
+    ground: "#1A1A19",
+    text: White(0.88),
+    softText: White(0.55),
+    faintText: White(0.48),
+    line: White(0.18),
+    edge: White(0.42),
+    ink: "#EDEDEB",
+    hover: White(0.07),
+    danger: "#FF9F93",
+    ok: "#7FE3B5",
+    icon: "#989897",
+    changed: "rgba(241, 199, 74, 0.2)",
+    changedDot: "#F1C74A",
+    keyword: "#D7A2E8",
+};
+const COLORS = IS_DARK ? DARK_COLORS : LIGHT_COLORS;
+
+const SIZE = { control: 28, text: 13, small: 12, line: 1, dot: 7, iconSize: 14 };
+const LINE = SIZE.line + "px solid " + COLORS.line;
+const CODE_FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
+const TOOL_BAR = { height: 40, padding: [8, 0], gap: 4, connectionWidth: 230, separatorHeight: 16 };
+const SIDE = { width: 230, minWidth: 160, padding: 8, gap: 6 };
+const MAIN_MIN_WIDTH = 420;
+const STATUS_HEIGHT = 24;
+const EMPTY = { width: 380, height: 210, gap: 10, iconSize: 28, textWidth: 320 };
+const MOD_KEY_NAME = IS_MAC ? "⌘" : "Ctrl+";
+
+// *** THE ICONS (24 x 24 lines). A button takes them dark: the dark package of SmartButton turns them white.
+
+const ICON_PATHS = {
+    database: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/>',
+    view: '<rect x="3" y="4" width="18" height="16" rx="2" stroke-dasharray="3 2.4"/><path d="M3 10h18"/>',
+    query: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4"/>',
+    refresh: '<path d="M21 12a9 9 0 1 1-9-9c2.5 0 4.9 1 6.7 2.7L21 8"/><path d="M21 3v5h-5"/>',
+    play: '<path d="M7 5v14l11-7z"/>',
+    stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2M17 6l3 3M15 8l2 2"/>',
+    lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    chevronLeft: '<path d="m15 6-6 6 6 6"/>',
+    chevronRight: '<path d="m9 6 6 6-6 6"/>',
+    alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/>',
+    done: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+    dot: '<circle cx="12" cy="12" r="5" fill="CURRENT" stroke="none"/>',
+};
+const BUTTON_ICON_COLOR = "#1F1F1F";
+
+const lineIcon = function (name, color = BUTTON_ICON_COLOR, strokeWidth = 2) {
+    const paths = ICON_PATHS[name].split("CURRENT").join(color);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="' + color + '" stroke-width="' + strokeWidth + '" stroke-linecap="round" stroke-linejoin="round">' + paths + "<\/svg>";
+    return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
+};
+
+// *** THE STATE OF THE APP
+
+const App = {
+    connections: [], // the saved connections (Backend.listConnections)
+    open: null, // the open connection: { connection, handle, serverVersion }
+    passwords: new Map(), // id -> a password given in this run (never written anywhere)
+    databases: [], // the names under the connection
+    tablesOf: new Map(), // database -> its tables and views ([{ name, kind }]), once it was opened
+    expanded: new Set(), // the databases that are open in the tree
+    tabs: [], // { key, kind: "table" | "query", title, view }
+    activeTab: null,
+    queryCount: 0,
+    tabCount: 0,
+};
+
+// *** START
+
+const start = function () {
+
+    page.color = COLORS.ground;
+    // WHY on the root: the scroll bars and the fields of the browser (a date, the autofill) follow the theme
+    document.documentElement.style.colorScheme = IS_DARK ? "dark" : "light";
+
+    // GROUP: The window
+    VGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "left top", gap: 0 });
+
+        createToolBar();
+
+        App.split = Splitter({ width: "100%", height: "auto", grow: 1, firstSize: SIDE.width, minFirst: SIDE.minWidth, minSecond: MAIN_MIN_WIDTH, styleName: STYLE_NAME });
+        App.split.css = { minHeight: "0px" };
+        createIn(App.split.first, createSide);
+        createIn(App.split.second, createMain);
+
+        App.statusBar = StatusBar({ height: STATUS_HEIGHT, shrink: 0, styleName: STYLE_NAME, messageText: "Not connected", items: [{ key: "numbers", text: "" }] });
+
+    endGroup();
+
+    // WHY the capture phase: ⌘↵ must not reach CodeEditor first (it would write a new line)
+    window.addEventListener("keydown", onShortcutKey, true);
+    paintConnectionState();
+    loadConnections();
+
+};
+
+// *** THE TOOL BAR
+
+const createToolBar = function () {
+
+    // GROUP: Tool bar
+    const bar = HGroup({ width: "100%", height: TOOL_BAR.height, align: "left center", gap: TOOL_BAR.gap, padding: TOOL_BAR.padding, shrink: 0, clipContent: 0 });
+    bar.css = { borderBottom: LINE };
+
+        App.selConnection = SelectBox({
+            width: TOOL_BAR.connectionWidth,
+            styleName: STYLE_NAME,
+            placeholder: "No connection",
+            searchable: 0,
+            options: [],
+            ariaLabel: "Connection",
+            onChange: function (self) { onConnectionChosen(self.value); },
+        });
+        App.btnNewConnection = createIconButton("plus", "New connection", function () { ConnectionDialog.open(null); });
+        App.btnEditConnection = createIconButton("edit", "Edit the connection", editChosenConnection);
+
+        // BOX: Separator
+        const separator = Box({ width: SIZE.line, height: TOOL_BAR.separatorHeight, color: COLORS.line });
+        separator.css = { margin: "0 6px" };
+
+        App.btnRefresh = createIconButton("refresh", "Refresh (F5)", refreshAll);
+        App.btnNewQuery = createQuietButton("New query", "query", function () { openQueryTab(); });
+
+        // BOX: The room that pushes Run to the right
+        Box({ width: 1, height: 1, color: "transparent", grow: 1 });
+
+        App.btnRun = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Run  " + MOD_KEY_NAME + "↵", iconFile: lineIcon("play"), onClick: runActiveQuery });
+        App.btnStop = SmartButton({ styleName: STYLE_NAME, labelText: "Stop", iconFile: lineIcon("stop"), visible: 0, onClick: stopActiveQuery });
+
+    endGroup();
+
+    return bar;
+
+};
+
+// A button of only an icon, with its name in a bubble
+const createIconButton = function (iconName, name, onClick) {
+    const button = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon(iconName), ariaLabel: name, onClick: onClick });
+    button.tooltip = Tooltip({ target: button, hintText: name, hintPosition: "bottom", styleName: STYLE_NAME });
+    return button;
+};
+
+// A button with no line around it (the line comes under the mouse)
+const createQuietButton = function (text, iconName, onClick) {
+    return SmartButton({
+        styleName: STYLE_NAME,
+        labelText: text,
+        iconFile: iconName ? lineIcon(iconName) : "",
+        style: { box: { borderColor: "transparent" } },
+        onClick: onClick,
+    });
+};
+
+// *** THE SIDE: the tree of the databases
+
+const createSide = function () {
+
+    // GROUP: Side
+    VGroup({ width: "100%", height: "100%", align: "left top", gap: SIDE.gap, padding: SIDE.padding });
+
+        App.txtFilter = SearchInput({ width: "100%", styleName: STYLE_NAME, placeholder: "Filter tables", clearOnEscape: 1, onChange: function () { fillTree(); } });
+
+        App.tree = TreeView({
+            width: "100%",
+            height: "100%",
+            grow: 1,
+            styleName: STYLE_NAME,
+            style: { box: { border: 0, padding: [0, 2] } },
+            emptyText: "No connection",
+            ariaLabel: "Databases",
+            onSelect: function (self, node) { onTreeSelect(node); },
+            onToggle: function (self, node) { onTreeToggle(node); },
+            onLoadChildren: function (self, node) { loadTables(node.data.database); },
+        });
+        // WHY a basis of 0: the tree takes the room under the filter, not the height of the side
+        App.tree.css = { flexBasis: "0px", minHeight: "0px" };
+
+    endGroup();
+
+};
+
+const databaseKey = function (database) {
+    return JSON.stringify(["database", database]);
+};
+
+const tableKey = function (database, table) {
+    return JSON.stringify(["table", database, table]);
+};
+
+const makeTableNode = function (database, item) {
+    return {
+        key: tableKey(database, item.name),
+        text: item.name,
+        iconFile: lineIcon(item.kind == "view" ? "view" : "table", COLORS.icon),
+        data: { kind: item.kind, database: database, table: item.name },
+    };
+};
+
+// A database of the tree. filterText: only its tables that have it (and it opens), "": all of them
+const makeDatabaseNode = function (database, filterText) {
+    const node = {
+        key: databaseKey(database),
+        text: database,
+        iconFile: lineIcon("database", COLORS.icon),
+        hasChildren: 1,
+        expanded: App.expanded.has(database) ? 1 : 0,
+        data: { kind: "database", database: database },
+    };
+    const tables = App.tablesOf.get(database);
+    if (!tables) return node;
+    const shownTables = tables.filter(function (item) { return item.name.toLowerCase().includes(filterText); });
+    node.children = shownTables.map(function (item) { return makeTableNode(database, item); });
+    if (filterText) node.expanded = 1;
+    return node;
+};
+
+// The tree again, with the filter of the side (a database is shown when its name or one of its tables has it)
+const fillTree = function () {
+    const filterText = App.txtFilter.getValue().trim().toLowerCase();
+    const items = [];
+    App.databases.forEach(function (database) {
+        const node = makeDatabaseNode(database, filterText);
+        const hasMatch = (node.children && node.children.length) || database.toLowerCase().includes(filterText);
+        if (filterText && !hasMatch) return;
+        items.push(node);
+    });
+    App.tree.setItems(items, App.tree.value);
+    App.tree.setEmptyText(App.open ? "No table has \"" + filterText + "\"" : "No connection");
+};
+
+const loadDatabases = async function () {
+    const handle = App.open.handle;
+    try {
+        const nodes = await Backend.treeChildren(handle, []);
+        if (!isOpenHandle(handle)) return;
+        App.databases = nodes.map(function (node) { return node.name; });
+        fillTree();
+        const database = App.open.connection.database;
+        if (database && App.databases.includes(database)) App.tree.expand(databaseKey(database));
+    } catch (error) {
+        showError(error);
+    }
+};
+
+const loadTables = async function (database) {
+    const handle = App.open.handle;
+    try {
+        const nodes = await Backend.treeChildren(handle, [database]);
+        if (!isOpenHandle(handle)) return;
+        App.tablesOf.set(database, nodes);
+        App.tree.setChildren(databaseKey(database), nodes.map(function (item) { return makeTableNode(database, item); }));
+    } catch (error) {
+        showError(error);
+    }
+};
+
+const onTreeToggle = function (node) {
+    if (node.data.kind != "database") return;
+    if (node.expanded) App.expanded.add(node.data.database);
+    else App.expanded.delete(node.data.database);
+};
+
+const onTreeSelect = function (node) {
+    if (!node) return;
+    if (node.data.kind == "database") {
+        App.tree.expand(node.key);
+        return;
+    }
+    openTableTab(node.data.database, node.data.table);
+};
+
+// The database of a new query: the one chosen in the tree, else the one of the connection
+const getChosenDatabase = function () {
+    const node = App.tree.getSelectedNode();
+    if (node) return node.data.database;
+    return App.open ? App.open.connection.database : "";
+};
+
+// *** THE MAIN PART: the tabs and their views
+
+const createMain = function () {
+
+    // GROUP: Main
+    VGroup({ width: "100%", height: "100%", align: "left top", gap: 0 });
+
+        App.tabBar = Tabs({
+            width: "100%",
+            tabs: [],
+            closable: 1,
+            styleName: STYLE_NAME,
+            ariaLabel: "Open tables and queries",
+            onChange: function (self) { showTab(self.value); },
+            onClose: function (self, tab) { return askToCloseTab(tab.key); },
+        });
+        App.tabBar.shrink = 0;
+
+        // BOX: The views of the tabs, one over the other
+        App.views = Box({ width: "100%", height: "auto", grow: 1, color: "transparent" });
+        App.views.css = { flexBasis: "0px", minHeight: "0px" };
+
+    endGroup();
+
+    createIn(App.views, function () {
+        App.firstStart = createFirstStart();
+        App.noTab = createNoTab();
+    });
+
+};
+
+// GROUP: No connection yet (a dashed frame in the middle)
+const createFirstStart = function () {
+
+    const view = VGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "center center", gap: 0, visible: 0 });
+
+        const frame = VGroup({ width: EMPTY.width, height: EMPTY.height, align: "center center", gap: EMPTY.gap, round: 8, border: SIZE.line, borderColor: COLORS.line });
+        frame.css = { borderStyle: "dashed", maxWidth: "90%" };
+
+            const icon = Icon({ width: EMPTY.iconSize, height: EMPTY.iconSize });
+            icon.load(lineIcon("database", COLORS.icon, 1.5));
+            Label({ text: "Connect to a MySQL server", fontSize: 14, fontFamily: "opensans-bold", textColor: COLORS.text });
+            Label({ width: EMPTY.textWidth, text: "The connections are kept on this computer, the passwords in " + getPasswordStoreName() + ".", fontSize: SIZE.text, textColor: COLORS.softText, textAlign: "center", lineHeight: "1.45", css: { maxWidth: "90%" } });
+            SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "New connection", iconFile: lineIcon("plus"), onClick: function () { ConnectionDialog.open(null); } });
+
+        endGroup();
+
+    endGroup();
+
+    return view;
+
+};
+
+// GROUP: Connected, no tab open
+const createNoTab = function () {
+    const view = VGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "center center", gap: 6, visible: 0 });
+        Label({ text: "Choose a table at the left", fontSize: SIZE.text, textColor: COLORS.softText });
+        Label({ text: "or open a new query (" + MOD_KEY_NAME + "T)", fontSize: SIZE.small, textColor: COLORS.faintText });
+    endGroup();
+    return view;
+};
+
+const getPasswordStoreName = function () {
+    if (IS_MAC) return "the Keychain";
+    if (IS_WINDOWS) return "the Credential Manager";
+    return "the keyring of the system";
+};
+
+const findTab = function (key) {
+    return App.tabs.find(function (tab) { return tab.key == key; }) || null;
+};
+
+const addTab = function (kind, title, createView) {
+    App.tabCount++;
+    const tab = { key: kind + App.tabCount, kind: kind, title: title, view: null };
+    tab.view = createIn(App.views, createView);
+    App.tabs.push(tab);
+    // WHY seen first: the parts of a tab made in a hidden bar are not laid out
+    App.tabBar.visible = 1;
+    App.tabBar.addTab({ key: tab.key, text: title, iconFile: lineIcon(kind == "table" ? "table" : "query", COLORS.icon) });
+    // WHY showTab here: the first tab of an empty bar is already its value, so setValue() does not call onChange
+    App.tabBar.setValue(tab.key, 1);
+    App.tabBar.refresh();
+    showTab(tab.key);
+    return tab;
+};
+
+const openTableTab = function (database, table) {
+    const old = App.tabs.find(function (tab) {
+        return tab.kind == "table" && tab.view.database == database && tab.view.table == table;
+    });
+    if (old) {
+        App.tabBar.setValue(old.key, 1);
+        showTab(old.key);
+        return old;
+    }
+    return addTab("table", table, function () { return TableTab(database, table); });
+};
+
+const openQueryTab = function () {
+    if (!App.open) return null;
+    App.queryCount++;
+    const database = getChosenDatabase();
+    return addTab("query", "Query " + App.queryCount, function () { return QueryTab(database); });
+};
+
+const showTab = function (key) {
+    App.activeTab = findTab(key);
+    App.tabs.forEach(function (tab) {
+        tab.view.box.visible = (tab == App.activeTab) ? 1 : 0;
+    });
+    if (App.activeTab) App.activeTab.view.onShow();
+    paintViews();
+};
+
+// The tab closes now, or after the person lets its changes go (onClose of Tabs: false keeps it for now)
+const askToCloseTab = function (key) {
+    const tab = findTab(key);
+    if (!tab || !tab.view.hasChanges()) {
+        removeTabView(tab);
+        return true;
+    }
+    confirmDiscard(tab.view.getChangeCount()).then(function (isDiscarded) {
+        if (!isDiscarded) return;
+        removeTabView(tab);
+        App.tabBar.removeTab(key);
+    });
+    return false;
+};
+
+const removeTabView = function (tab) {
+    if (!tab) return;
+    tab.view.close();
+    tab.view.box.remove();
+    App.tabs = App.tabs.filter(function (item) { return item != tab; });
+    if (App.activeTab == tab) App.activeTab = null;
+    paintViews();
+};
+
+const closeAllTabs = function () {
+    App.tabs.slice().forEach(function (tab) {
+        removeTabView(tab);
+        App.tabBar.removeTab(tab.key, 1);
+    });
+};
+
+// The empty views, the bar of the tabs and Run as the tabs are now
+const paintViews = function () {
+    const hasTabs = (App.tabs.length > 0);
+    App.tabBar.visible = hasTabs ? 1 : 0;
+    App.firstStart.visible = (!App.open && App.connections.length == 0) ? 1 : 0;
+    App.noTab.visible = (App.open && !hasTabs) ? 1 : 0;
+    paintRunButton();
+    setNumbers(App.activeTab ? App.activeTab.view.numbersText : "");
+};
+
+const paintRunButton = function () {
+    const isQuery = Boolean(App.activeTab && App.activeTab.kind == "query");
+    const isRunning = isQuery && App.activeTab.view.isRunning;
+    App.btnRun.visible = (isQuery && !isRunning) ? 1 : 0;
+    App.btnStop.visible = isRunning ? 1 : 0;
+};
+
+const getChangedTabs = function () {
+    return App.tabs.filter(function (tab) { return tab.view.hasChanges(); });
+};
+
+const confirmDiscard = function (count) {
+    const what = (count == 1) ? "1 changed cell" : count + " changed cells";
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Discard " + what + "?",
+        messageText: "They are not saved to the database.",
+        confirmText: "Discard",
+        danger: 1,
+    });
+};
+
+// *** THE CONNECTIONS
+
+const loadConnections = async function (chosenId = "") {
+    try {
+        App.connections = await Backend.listConnections();
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    fillConnectionList();
+    paintViews();
+    if (chosenId) {
+        App.selConnection.setValue(chosenId);
+        return;
+    }
+    // WHY only one: with more connections the person chooses (a wrong server must not be opened by itself)
+    if (!App.open && App.connections.length == 1) App.selConnection.setValue(App.connections[0].id);
+};
+
+const describeConnection = function (connection) {
+    return connection.user + "@" + connection.host + ":" + connection.port;
+};
+
+const fillConnectionList = function () {
+    const openId = App.open ? App.open.connection.id : "";
+    const options = App.connections.map(function (connection) {
+        const isOpen = (connection.id == openId);
+        return {
+            value: connection.id,
+            label: connection.name,
+            description: describeConnection(connection),
+            iconFile: lineIcon("dot", isOpen ? COLORS.ok : COLORS.icon),
+        };
+    });
+    App.selConnection.setOptions(options);
+    App.selConnection.setValue(openId || null, 1);
+};
+
+const findConnection = function (id) {
+    return App.connections.find(function (connection) { return connection.id == id; }) || null;
+};
+
+const onConnectionChosen = async function (id) {
+    const connection = findConnection(id);
+    if (!connection) return;
+    if (App.open && App.open.connection.id == id) return;
+    const isOpened = await openConnection(connection);
+    if (!isOpened) fillConnectionList();
+};
+
+// Returns true when it is open
+const openConnection = async function (connection) {
+
+    const changedTabs = getChangedTabs();
+    if (changedTabs.length && !(await confirmDiscard(countChanges(changedTabs)))) return false;
+
+    const password = await getPassword(connection);
+    if (password === undefined) return false;
+
+    await closeConnection();
+    setStatus("Connecting to " + describeConnection(connection) + "...", "info");
+    App.statusBar.setBusy(1);
+
+    let answer;
+    try {
+        answer = await Backend.openConnection(connection.id, password);
+    } catch (error) {
+        App.passwords.delete(connection.id);
+        App.statusBar.setBusy(0);
+        paintConnectionState();
+        showError(error);
+        return false;
+    }
+
+    App.statusBar.setBusy(0);
+    App.open = { connection: connection, handle: answer.handle, serverVersion: answer.serverVersion };
+    paintConnectionState();
+    fillConnectionList();
+    loadDatabases();
+    return true;
+
+};
+
+const countChanges = function (tabs) {
+    return tabs.reduce(function (sum, tab) { return sum + tab.view.getChangeCount(); }, 0);
+};
+
+// The password to send: null (Rust takes the kept one), a password of this run, or a new one asked.
+// undefined: the person closed the question.
+const getPassword = async function (connection) {
+    if (connection.keepPassword) return null;
+    if (App.passwords.has(connection.id)) return App.passwords.get(connection.id);
+    const password = await ConnectionDialog.askPassword(connection);
+    if (password === null) return undefined;
+    App.passwords.set(connection.id, password);
+    return password;
+};
+
+const closeConnection = async function () {
+    if (!App.open) return;
+    const handle = App.open.handle;
+    closeAllTabs();
+    App.open = null;
+    App.databases = [];
+    App.tablesOf.clear();
+    App.expanded.clear();
+    fillTree();
+    paintConnectionState();
+    try {
+        await Backend.closeConnection(handle);
+    } catch (error) {
+        console.error(error);
+    }
+};
+
+// WHY: an answer of a connection that was closed while it came must not fill the new one
+const isOpenHandle = function (handle) {
+    return Boolean(App.open && App.open.handle == handle);
+};
+
+const paintConnectionState = function () {
+    const isOpen = Boolean(App.open);
+    App.btnEditConnection.setEnabled(App.connections.length > 0 ? 1 : 0);
+    App.btnRefresh.setEnabled(isOpen ? 1 : 0);
+    App.btnNewQuery.setEnabled(isOpen ? 1 : 0);
+    App.txtFilter.visible = isOpen ? 1 : 0;
+    if (isOpen) {
+        setStatus("Connected · MySQL " + App.open.serverVersion + " · " + describeConnection(App.open.connection), "success");
+    } else {
+        setStatus("Not connected", "");
+    }
+    paintViews();
+};
+
+const editChosenConnection = function () {
+    const id = App.open ? App.open.connection.id : App.selConnection.value;
+    const connection = findConnection(id) || App.connections[0];
+    if (connection) ConnectionDialog.open(connection);
+};
+
+// After the dialog saved a connection: the list again; a changed open connection opens again with its new settings
+const onConnectionSaved = async function (connection) {
+    const wasOpen = Boolean(App.open && App.open.connection.id == connection.id);
+    if (wasOpen) await closeConnection();
+    await loadConnections(connection.id);
+};
+
+const onConnectionDeleted = async function (id) {
+    App.passwords.delete(id);
+    if (App.open && App.open.connection.id == id) await closeConnection();
+    await loadConnections();
+};
+
+// *** REFRESH, THE STATUS, THE KEYS
+
+const refreshAll = function () {
+    if (!App.open) return;
+    App.tablesOf.clear();
+    loadDatabases();
+    if (App.activeTab) App.activeTab.view.refresh();
+};
+
+// tone: "", "success", "warn", "error", "info". ms: the message goes back to the lasting one after it
+const setStatus = function (text, tone = "", ms = 0) {
+    App.statusBar.setMessageText(text, tone, ms);
+};
+
+const setNumbers = function (text) {
+    App.statusBar.setItemText("numbers", text);
+};
+
+// An error of the server or of the app: in the status bar (a long one also in a dialog)
+const SHORT_ERROR_LENGTH = 90;
+const showError = function (error) {
+    const text = String(error);
+    setStatus(text, "error");
+    if (text.length > SHORT_ERROR_LENGTH) Dialog.alert({ styleName: STYLE_NAME, titleText: "Error", messageText: text });
+};
+
+// ⌘ on a Mac, Ctrl on the others
+const isModKey = function (event) {
+    return IS_MAC ? event.metaKey : event.ctrlKey;
+};
+
+const onShortcutKey = function (event) {
+    const tab = App.activeTab;
+    if (event.key == "F5" || (isModKey(event) && event.key == "r")) {
+        event.preventDefault();
+        refreshAll();
+        return;
+    }
+    if (!isModKey(event)) return;
+    if (event.key == "Enter" && tab && tab.kind == "query") {
+        event.preventDefault();
+        event.stopPropagation();
+        runActiveQuery();
+        return;
+    }
+    if (event.key == "s" && tab && tab.kind == "table") {
+        event.preventDefault();
+        tab.view.save();
+        return;
+    }
+    if (event.key == "t") {
+        event.preventDefault();
+        openQueryTab();
+    }
+};
+
+const runActiveQuery = function () {
+    if (App.activeTab && App.activeTab.kind == "query") App.activeTab.view.run();
+};
+
+const stopActiveQuery = function () {
+    if (App.activeTab && App.activeTab.kind == "query") App.activeTab.view.stop();
+};
+
+// 1284 -> "1,284"
+const formatCount = function (number) {
+    return Number(number).toLocaleString("en-US");
+};
