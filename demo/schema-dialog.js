@@ -1,0 +1,417 @@
+/* Bismillah */
+
+/*
+
+schema-dialog.js - Ozden DB v0.3
+
+THE CHANGES OF THE STRUCTURE: the dialogs of a column, an index, a new table and a new name of a table, and the
+questions before a column, an index or a table is dropped. Every dialog shows the statement its change runs, as Rust
+writes it (Backend.schemaSql: the page never builds SQL), and the change runs only when its button is pressed. A table
+with unsaved changes asks about them first. What changes after it (the tree, the tabs) is in app.js
+(onSchemaChanged).
+
+Started Date: December 2026
+Webpage: https://bug7a.github.io/
+
+Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+Licensed under the Apache License, Version 2.0
+SPDX-License-Identifier: Apache-2.0
+
+*/
+
+"use strict";
+
+const SCHEMA = { width: 520, smallWidth: 440, sqlHeight: 58, previewDelay: 250, rowGap: 12, valueWidth: 170, titleGap: 4 };
+const DEFAULT_KINDS = [
+    { value: "none", label: "No default" },
+    { value: "null", label: "NULL" },
+    { value: "text", label: "A value" },
+    { value: "expression", label: "The time of now" },
+];
+const NOW_TEXT = "CURRENT_TIMESTAMP";
+// A DATETIME(3) or a TIMESTAMP(3) takes the time of now with the same digits of a second
+const FRACTION_OF_TYPE = /^\s*(datetime|timestamp)\s*\(\s*(\d)\s*\)/i;
+
+const SchemaDialog = {};
+
+// *** THE DIALOG OF A CHANGE: its fields, the statement under them, and its button
+
+// params: { database, table, titleText, messageText, width, confirmText, danger, createFields(fields, onEdit),
+// readChange(fields) -> { change, table } (table: another one than params.table, the name of a new table) or { error } }
+SchemaDialog.open = function (params) {
+    const handle = App.open.handle;
+    const fields = {};
+    let previewTimer = null;
+    let previewNumber = 0;
+
+    const showStatement = async function () {
+        const number = ++previewNumber;
+        const read = params.readChange(fields);
+        if (read.error) {
+            SchemaDialog.showStatement(fields.sql, read.error, 1);
+            return;
+        }
+        let text = "";
+        let isError = 0;
+        try {
+            text = await Backend.schemaSql(handle, params.database, read.table || params.table, read.change);
+        } catch (error) {
+            text = String(error);
+            isError = 1;
+        }
+        // WHY the number: the statement of an older edit must not cover the newer one
+        if (number != previewNumber || !isOpenHandle(handle)) return;
+        SchemaDialog.showStatement(fields.sql, text, isError);
+    };
+    const onEdit = function () {
+        previewTimer = waitAndRun(previewTimer, showStatement, SCHEMA.previewDelay);
+    };
+
+    Dialog({
+        styleName: STYLE_NAME,
+        width: params.width || SCHEMA.width,
+        titleText: params.titleText,
+        messageText: params.messageText || "",
+        content: function () {
+            if (params.createFields) params.createFields(fields, onEdit);
+            // LABEL: The statement of the change. WHY a label and not a CodeEditor: a long statement wraps, all of it seen
+            fields.sql = Label({
+                width: "100%",
+                padding: [10, 8],
+                fontSize: SIZE.small,
+                fontFamily: CODE_FONT,
+                textColor: COLORS.text,
+                border: SIZE.line,
+                borderColor: COLORS.line,
+                round: 4,
+                selectable: 1,
+            });
+            fields.sql.css = { whiteSpace: "pre-wrap", wordBreak: "break-word", minHeight: SCHEMA.sqlHeight + "px", boxSizing: "border-box" };
+        },
+        buttons: [
+            { key: "cancel", text: "Cancel", type: "secondary" },
+            {
+                key: "run",
+                text: params.confirmText,
+                type: params.danger ? "danger" : "primary",
+                onClick: function (dialog) { return SchemaDialog.runChange(dialog, params, fields, handle); },
+            },
+        ],
+    });
+    showStatement();
+};
+
+// A statement, or why there is none yet (isNote: in the soft color)
+SchemaDialog.showStatement = function (label, text, isNote) {
+    label.plainText = text;
+    label.textColor = isNote ? COLORS.softText : COLORS.text;
+};
+
+SchemaDialog.runChange = async function (dialog, params, fields, handle) {
+    const read = params.readChange(fields);
+    if (read.error) {
+        dialog.setStatus(read.error, "error");
+        return false;
+    }
+    const table = read.table || params.table;
+    try {
+        await Backend.changeSchema(handle, params.database, table, read.change);
+    } catch (error) {
+        dialog.setStatus(String(error), "error");
+        return false;
+    }
+    if (isOpenHandle(handle)) onSchemaChanged(params.database, table, read.change);
+    return true;
+};
+
+// WHY: a change of the structure loads the rows again, so unsaved changes of the table would be lost without a word
+SchemaDialog.askAboutChanges = async function (database, table) {
+    const changed = findTableTabs(database, table).filter(function (tab) { return tab.view.hasChanges(); });
+    if (changed.length == 0) return true;
+    return confirmDiscard(countChanges(changed));
+};
+
+SchemaDialog.createField = function (titleText, value, params = {}) {
+    return TextField(Object.assign({
+        width: "100%",
+        styleName: STYLE_NAME,
+        titleText: titleText,
+        placeholder: "",
+        value: value,
+        maxLength: 255,
+        required: 0,
+        warningText: "",
+    }, params));
+};
+
+// A SelectBox with its title over it, as the title of a TextField of the minimal look
+SchemaDialog.createSelect = function (titleText, width, params) {
+    let select = null;
+    // GROUP: The title and the box
+    VGroup({ width: width, height: "auto", align: "left top", gap: SCHEMA.titleGap, clipContent: 0, shrink: 0 });
+        Label({ text: titleText, fontSize: SIZE.small, textColor: COLORS.softText });
+        select = SelectBox(Object.assign({ width: "100%", styleName: STYLE_NAME, searchable: 0, ariaLabel: titleText }, params));
+    endGroup();
+    return select;
+};
+
+// *** A COLUMN
+
+// column: a column of the structure (null: a new one); structure: the table as Backend.tableStructure gave it;
+// after: the name of the column a new one comes after ("": the first, null: at the end)
+SchemaDialog.openColumn = async function (structure, column, after = null) {
+    if (column && !column.definition) {
+        Dialog.alert({ styleName: STYLE_NAME, titleText: "This column is changed in the SQL tab", messageText: column.lockedReason });
+        return;
+    }
+    if (!await SchemaDialog.askAboutChanges(structure.database, structure.table)) return;
+    const definition = column ? column.definition : SchemaDialog.NEW_COLUMN;
+    SchemaDialog.open({
+        database: structure.database,
+        table: structure.table,
+        titleText: column ? "Change the column " + column.name : "Add a column to " + structure.table,
+        confirmText: column ? "Change" : "Add",
+        createFields: function (fields, onEdit) { SchemaDialog.createColumnFields(fields, onEdit, structure, definition, column ? undefined : after); },
+        readChange: function (fields) { return SchemaDialog.readColumn(fields, definition, column); },
+    });
+};
+
+SchemaDialog.NEW_COLUMN = {
+    name: "",
+    typeName: "",
+    isNullable: true,
+    default: { kind: "null" },
+    isAuto: false,
+    onUpdate: "",
+    comment: "",
+    charset: "",
+    collation: "",
+};
+
+// after: undefined for a column that is changed (it stays in its place)
+SchemaDialog.createColumnFields = function (fields, onEdit, structure, definition, after) {
+
+    fields.name = SchemaDialog.createField("Name", definition.name, { maxLength: 64, onChange: onEdit });
+    fields.type = SchemaDialog.createField("Type", definition.typeName, {
+        placeholder: "Ex: varchar(80), int unsigned, decimal(12,2), datetime",
+        onChange: onEdit,
+    });
+
+    // GROUP: NULL and AUTO_INCREMENT
+    HGroup({ width: "100%", height: "auto", align: "left center", gap: SCHEMA.rowGap * 2, clipContent: 0 });
+        fields.nullable = CheckBox({ styleName: STYLE_NAME, labelText: "Can be NULL", checked: definition.isNullable ? 1 : 0, onChange: onEdit });
+        fields.auto = CheckBox({ styleName: STYLE_NAME, labelText: "Auto increment", checked: definition.isAuto ? 1 : 0, onChange: onEdit });
+    endGroup();
+
+    // GROUP: The default: its kind, and the value of "A value"
+    HGroup({ width: "100%", height: "auto", align: "left bottom", gap: SCHEMA.rowGap, clipContent: 0 });
+        fields.defaultKind = SchemaDialog.createSelect("Default", SCHEMA.valueWidth, {
+            options: DEFAULT_KINDS,
+            value: definition.default.kind,
+            onChange: function (self) {
+                fields.defaultValue.visible = (self.value == "text") ? 1 : 0;
+                onEdit();
+            },
+        });
+        fields.defaultValue = SchemaDialog.createField("", (definition.default.kind == "text") ? definition.default.value : "", { placeholder: "The value", onChange: onEdit });
+        fields.defaultValue.css = { minWidth: "0px", flex: "1 1 0px" };
+        fields.defaultValue.visible = (definition.default.kind == "text") ? 1 : 0;
+    endGroup();
+
+    fields.onUpdate = CheckBox({ styleName: STYLE_NAME, labelText: "On a change of its row: the time of now", checked: definition.onUpdate ? 1 : 0, onChange: onEdit });
+    fields.comment = SchemaDialog.createField("Comment", definition.comment, { maxLength: 1024, onChange: onEdit });
+
+    if (after !== undefined) fields.position = SchemaDialog.createPositionBox(structure, after, onEdit);
+
+    if (definition.collation) {
+        Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText }).plainText = "Character set " + definition.charset + ", collation " + definition.collation + ": kept as they are.";
+    }
+
+};
+
+// Where a new column goes: at the end, first, or after a column
+SchemaDialog.createPositionBox = function (structure, after, onEdit) {
+    const options = [{ value: "end", label: "At the end" }, { value: "first", label: "First" }];
+    structure.columns.forEach(function (column) {
+        options.push({ value: "after " + column.name, label: "After " + column.name });
+    });
+    let value = "end";
+    if (after === "") value = "first";
+    if (after) value = "after " + after;
+    return SchemaDialog.createSelect("Place", "100%", { options: options, value: value, searchable: "auto", onChange: onEdit });
+};
+
+SchemaDialog.readColumn = function (fields, definition, column) {
+    const typeName = fields.type.getValue().trim();
+    const kind = fields.defaultKind.value;
+    const isNow = Boolean(fields.onUpdate.checked);
+    const newColumn = {
+        name: fields.name.getValue(),
+        typeName: typeName,
+        isNullable: Boolean(fields.nullable.checked),
+        default: SchemaDialog.readDefault(fields, definition, typeName),
+        isAuto: Boolean(fields.auto.checked),
+        onUpdate: isNow ? (definition.onUpdate || SchemaDialog.nowFor(typeName)) : "",
+        comment: fields.comment.getValue(),
+        charset: definition.charset,
+        collation: definition.collation,
+    };
+    if (!newColumn.name) return { error: "A column needs a name." };
+    if (!typeName) return { error: "A column needs a type." };
+    if (kind == "text" && fields.defaultValue.getValue() === "" && !SchemaDialog.isTextType(typeName)) return { error: "Write the value of the default." };
+    if (column) return { change: { action: "changeColumn", name: column.name, column: newColumn } };
+    return { change: { action: "addColumn", column: newColumn, after: SchemaDialog.readPosition(fields.position.value) } };
+};
+
+SchemaDialog.readDefault = function (fields, definition, typeName) {
+    const kind = fields.defaultKind.value;
+    if (kind == "text") return { kind: "text", value: fields.defaultValue.getValue() };
+    if (kind != "expression") return { kind: kind };
+    // WHY the old one first: CURRENT_TIMESTAMP(3) stays as it was when the column keeps its type
+    const old = (definition.default.kind == "expression") ? definition.default.value : "";
+    return { kind: "expression", value: old || SchemaDialog.nowFor(typeName) };
+};
+
+SchemaDialog.nowFor = function (typeName) {
+    const found = FRACTION_OF_TYPE.exec(typeName);
+    return found ? NOW_TEXT + "(" + found[2] + ")" : NOW_TEXT;
+};
+
+SchemaDialog.isTextType = function (typeName) {
+    return /^\s*(char|varchar|tinytext|text|mediumtext|longtext)\b/i.test(typeName);
+};
+
+SchemaDialog.readPosition = function (value) {
+    if (value == "first") return "";
+    if (value.startsWith("after ")) return value.slice("after ".length);
+    return null;
+};
+
+SchemaDialog.dropColumn = async function (structure, column) {
+    if (!await SchemaDialog.askAboutChanges(structure.database, structure.table)) return;
+    SchemaDialog.open({
+        database: structure.database,
+        table: structure.table,
+        width: SCHEMA.smallWidth,
+        titleText: "Drop the column " + column.name + "?",
+        messageText: "Its value in every row is lost. It can not be undone.",
+        confirmText: "Drop",
+        danger: 1,
+        readChange: function () { return { change: { action: "dropColumn", name: column.name } }; },
+    });
+};
+
+// *** AN INDEX
+
+SchemaDialog.addIndex = async function (structure) {
+    if (!await SchemaDialog.askAboutChanges(structure.database, structure.table)) return;
+    SchemaDialog.open({
+        database: structure.database,
+        table: structure.table,
+        titleText: "Add an index to " + structure.table,
+        confirmText: "Add",
+        createFields: function (fields, onEdit) {
+            fields.columns = SchemaDialog.createField("Columns", "", {
+                placeholder: "Ex: city, name(10)",
+                descriptionText: "In their order, with commas. name(10): the first 10 characters of a long text.",
+                onChange: onEdit,
+            });
+            fields.name = SchemaDialog.createField("Name", "", { placeholder: "Empty: the server names it", maxLength: 64, onChange: onEdit });
+            fields.unique = CheckBox({ styleName: STYLE_NAME, labelText: "Unique (two rows can not have the same values)", checked: 0, onChange: onEdit });
+        },
+        readChange: function (fields) {
+            const columns = fields.columns.getValue().split(",").map(function (part) { return part.trim(); }).filter(Boolean);
+            if (!columns.length) return { error: "Write the columns of the index." };
+            return { change: { action: "addIndex", name: fields.name.getValue().trim(), columns: columns, isUnique: Boolean(fields.unique.checked) } };
+        },
+    });
+};
+
+// The indexes a person can drop here (not the primary key: the rows are found by it)
+SchemaDialog.getDroppableIndexes = function (structure) {
+    return structure.indexes.filter(function (index) { return index.name != "PRIMARY"; });
+};
+
+SchemaDialog.dropIndex = async function (structure) {
+    const indexes = SchemaDialog.getDroppableIndexes(structure);
+    if (!indexes.length) return;
+    if (!await SchemaDialog.askAboutChanges(structure.database, structure.table)) return;
+    SchemaDialog.open({
+        database: structure.database,
+        table: structure.table,
+        width: SCHEMA.smallWidth,
+        titleText: "Drop an index of " + structure.table,
+        messageText: "The rows stay; a search on its columns may be slower.",
+        confirmText: "Drop",
+        danger: 1,
+        createFields: function (fields, onEdit) {
+            const options = indexes.map(function (index) {
+                return { value: index.name, label: index.name + " (" + index.columns.join(", ") + ")" + (index.isUnique ? " unique" : "") };
+            });
+            fields.index = SchemaDialog.createSelect("Index", "100%", { options: options, value: indexes[0].name, onChange: onEdit });
+        },
+        readChange: function (fields) { return { change: { action: "dropIndex", name: fields.index.value } }; },
+    });
+};
+
+// *** A TABLE
+
+SchemaDialog.createTable = function (database) {
+    SchemaDialog.open({
+        database: database,
+        table: "",
+        width: SCHEMA.smallWidth,
+        titleText: "New table in " + database,
+        messageText: "It is made with one column, id (its primary key, a number the server gives). Add the others in its Structure.",
+        confirmText: "Make",
+        createFields: function (fields, onEdit) {
+            fields.name = SchemaDialog.createField("Name", "", { maxLength: 64, onChange: onEdit });
+        },
+        readChange: function (fields) {
+            const name = fields.name.getValue();
+            if (!name) return { error: "A table needs a name." };
+            return { change: { action: "createTable" }, table: name };
+        },
+    });
+};
+
+SchemaDialog.renameTable = async function (database, table) {
+    if (!await SchemaDialog.askAboutChanges(database, table)) return;
+    SchemaDialog.open({
+        database: database,
+        table: table,
+        width: SCHEMA.smallWidth,
+        titleText: "Rename the table " + table,
+        messageText: "A query or a view that names it by its old name stops working.",
+        confirmText: "Rename",
+        createFields: function (fields, onEdit) {
+            fields.name = SchemaDialog.createField("New name", table, { maxLength: 64, onChange: onEdit });
+        },
+        readChange: function (fields) {
+            const name = fields.name.getValue();
+            if (!name || name == table) return { error: "Write a new name." };
+            return { change: { action: "renameTable", newName: name } };
+        },
+    });
+};
+
+// WHY its name is written: a table and all its rows go at once, so a click alone must not do it
+SchemaDialog.dropTable = async function (database, table) {
+    if (!await SchemaDialog.askAboutChanges(database, table)) return;
+    SchemaDialog.open({
+        database: database,
+        table: table,
+        width: SCHEMA.smallWidth,
+        titleText: "Drop the table " + table + "?",
+        messageText: "The table and all its rows are lost. It can not be undone.",
+        confirmText: "Drop the table",
+        danger: 1,
+        createFields: function (fields, onEdit) {
+            fields.name = SchemaDialog.createField("Write its name to drop it", "", { placeholder: table, onChange: onEdit });
+        },
+        readChange: function (fields) {
+            if (fields.name.getValue() != table) return { error: "Write the name of the table to drop it: " + table };
+            return { change: { action: "dropTable" } };
+        },
+    });
+};

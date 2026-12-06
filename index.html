@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+
+    <title>Ozden DB – a small, free MySQL editor for macOS, Windows, Linux</title>
+
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="A small (3–5 MB), free, open-source MySQL editor for macOS, Windows and Linux: tables, safe edits in one transaction, SQL, SSH tunnels. Try it in your browser.">
+    <meta name="keywords" content="Ozden DB, MySQL editor, MySQL client, MySQL GUI, MariaDB, database editor, SQL editor, SSH tunnel, free, open source, macOS, Windows, Linux, Tauri">
+    <meta name="author" content="Bugra Ozden">
+    <meta name="theme-color" content="#1A1A19">
+    <meta name="color-scheme" content="dark">
+    <meta name="robots" content="index, follow">
+
+    <!-- LANGUAGES: one file, the Turkish page is ?lang=tr (its canonical address is written by js/site.js) -->
+    <link rel="alternate" hreflang="en" href="https://bug7a.github.io/ozden-db/">
+    <link rel="alternate" hreflang="tr" href="https://bug7a.github.io/ozden-db/?lang=tr">
+    <link rel="alternate" hreflang="x-default" href="https://bug7a.github.io/ozden-db/">
+
+    <!-- SOCIAL (link preview). Full addresses: a link preview does not run JavaScript.
+         The picture is the first screen of the page: node test/screenshot.js __projects/webpage-ozden-db/index.html --og __projects/webpage-ozden-db/images/og-image.jpg -->
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Ozden DB">
+    <meta property="og:title" content="Ozden DB – a small, free MySQL editor for macOS, Windows, Linux">
+    <meta property="og:description" content="A small (3–5 MB), free, open-source MySQL editor for macOS, Windows and Linux: tables, safe edits in one transaction, SQL, SSH tunnels. Try it in your browser.">
+    <meta property="og:locale" content="en_US">
+    <meta property="og:locale:alternate" content="tr_TR">
+    <meta property="og:url" content="https://bug7a.github.io/ozden-db/">
+    <meta property="og:image" content="https://bug7a.github.io/ozden-db/images/og-image.jpg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="The website of Ozden DB: MySQL, in a quiet window, with the download of this system">
+    <meta name="twitter:card" content="summary_large_image">
+
+    <!-- STRUCTURED DATA (schema.org) -->
+    <script type="application/ld+json">
+    {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Ozden DB",
+        "description": "A small, free editor of MySQL databases for macOS, Windows and Linux.",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "macOS, Windows, Linux",
+        "softwareVersion": "0.3.2",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "url": "https://bug7a.github.io/ozden-db/",
+        "downloadUrl": "https://github.com/bug7a/ozden-db/releases/latest",
+        "image": "https://bug7a.github.io/ozden-db/images/logo.png",
+        "screenshot": "https://bug7a.github.io/ozden-db/images/og-image.jpg",
+        "sameAs": ["https://github.com/bug7a/ozden-db"],
+        "author": { "@type": "Person", "name": "Buğra Özden", "url": "https://bug7a.github.io/" }
+    }
+    </script>
+
+    <link rel="icon" type="image/png" href="images/logo.png">
+    <link rel="apple-touch-icon" href="images/logo.png">
+
+    <!-- LIBRARY FILES (the basic folder of the repository; tools/make-site.sh makes a copy that works alone) -->
+    <link rel="preload" href="basic/font/open-sans/OpenSans-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+    <link rel="preload" href="basic/font/open-sans/OpenSans-Bold.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+    <link rel="stylesheet" type="text/css" href="basic/basic.min.css">
+    <script src="basic/basic.min.js" type="text/javascript" charset="utf-8"></script>
+    <script src="basic/scroll-bar.min.js" type="text/javascript" charset="utf-8"></script>
+
+    <!-- COMPONENT FILES (OzdenUI, in their minimalDark look) -->
+    <script src="comp/components.min.js" type="text/javascript" charset="utf-8"></script>
+
+    <!-- SITE FILES: the texts, the settings and the look, the sections -->
+    <script src="js/texts.js" type="text/javascript" charset="utf-8"></script>
+    <script src="js/site.js" type="text/javascript" charset="utf-8"></script>
+    <script src="js/sections.js" type="text/javascript" charset="utf-8"></script>
+
+    <!--
+
+    /* Bismillah */
+
+    OZDEN DB WEBSITE - v0.3
+    - The page of Ozden DB (__projects/ozden-db): dark, in the minimal look of OzdenUI, drawn with basic.js and the
+      OzdenUI components in their minimalDark packages (js/site.js, js/sections.js). The live demo is the window of
+      the app with its sample answers (../ozden-db/ui/index.html?dark).
+    - Texts: js/texts.js (English, ?lang=tr Turkish)  |  Settings, colors, sizes: js/site.js  |  Notes: readme.md
+    - A copy that works alone, the app in its demo/ folder: tools/make-site.sh (_dist/webpage-ozden-db/).
+
+    Started Date: December 2026
+    Webpage: https://bug7a.github.io/ozden-db/
+
+    Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+    Licensed under the Apache License, Version 2.0
+    SPDX-License-Identifier: Apache-2.0
+
+    -->
+
+    <style>
+
+        html, body {
+            background-color: #1A1A19;
+        }
+
+        /* The text shown when JavaScript is off */
+        .noscript-box {
+            position: absolute;
+            left: 0px;
+            top: 0px;
+            width: 100%;
+            height: 100%;
+            overflow: auto; /* WHY: basic.css turns off the scrolling of <body>. */
+            padding: 40px 20px;
+            box-sizing: border-box;
+            font-family: opensans, sans-serif;
+            font-size: 16px;
+            line-height: 1.6;
+            color: rgba(255, 255, 255, 0.82);
+            text-align: center;
+        }
+
+        .noscript-box a {
+            color: rgba(255, 255, 255, 0.92);
+        }
+
+    </style>
+
+</head>
+
+<body>
+
+    <noscript>
+        <div class="noscript-box">
+            <h1>Ozden DB</h1>
+            <p>A small (3 to 5 MB), free and open-source editor of MySQL databases for macOS, Windows and Linux. Open a
+               connection, look through the tables, change a cell, run a query.</p>
+            <h2>What it does</h2>
+            <p>Connections with their passwords in the store of the system, an SSH tunnel, the rows of a table with a
+               WHERE condition, editing saved in one transaction, an SQL editor with completion, changes of the structure,
+               foreign keys, CSV import, CSV and SQL export, tabs that come back.</p>
+            <h2>Your data comes first</h2>
+            <p>A save is one transaction in a strict sql_mode, a cell another session changed is never written over, the
+               SQL tab runs in a session of its own with sql_safe_updates, and the key of an SSH server is checked.</p>
+            <p><a href="https://github.com/bug7a/ozden-db/releases/latest">Download</a> ·
+               <a href="https://github.com/bug7a/ozden-db">Source code</a> ·
+               Apache License 2.0 · Made by Buğra Özden</p>
+            <p>This page is drawn with JavaScript: turn it on to see the live demo.</p>
+        </div>
+    </noscript>
+
+</body>
+
+</html>

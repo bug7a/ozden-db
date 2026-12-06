@@ -1,0 +1,242 @@
+/* Bismillah */
+
+/*
+
+backend.js - Ozden DB v0.3
+
+BACKEND: the one place where the page calls the other side. The page names a command and gives its arguments
+(JSON); the answer is a promise of JSON, an error rejects it with a text for the person. The commands and their
+answers: docs/api.md.
+
+- In the app: window.__TAURI__.core.invoke() runs a #[tauri::command] of src-tauri/src/ (a name of two words is
+  keep_password in Rust, keepPassword here: Tauri changes it).
+- In a browser (Live Server, test/screenshot.js): the answers of sample.js, so the page can be drawn and tried
+  without Rust and without a server.
+- A web version later: only Backend.call() changes (a fetch of /api/<command> to a server that calls the same
+  functions of ozden-db-core).
+
+Started Date: December 2026
+Webpage: https://bug7a.github.io/
+
+Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+Licensed under the Apache License, Version 2.0
+SPDX-License-Identifier: Apache-2.0
+
+*/
+
+"use strict";
+
+const Backend = {};
+
+Backend.isInApp = function () {
+    return Boolean(window.__TAURI__);
+};
+
+Backend.call = function (command, args = {}) {
+    if (!Backend.isInApp()) return Sample.answer(command, args);
+    return window.__TAURI__.core.invoke(command, args);
+};
+
+// *** THE SAVED CONNECTIONS (a connection: { id, name, kind, host, port, user, database, useTls, keepPassword, ssh });
+// ssh: null, or the SSH server it goes through: { host, port, user, keyFile } (keyFile "": a password).
+// The secrets: password (the database) and sshSecret (the SSH password, or the passphrase of the key file).
+// acceptedHostKey: null, or the fingerprint the person accepted after the error "SSH_UNKNOWN_HOST_KEY <fingerprint> <algorithm>"
+
+Backend.listConnections = function () {
+    return Backend.call("list_connections");
+};
+
+// password, sshSecret: null keeps a kept one as it is. The answer: the saved connection (a new one gets its id).
+Backend.saveConnection = function (connection, password, sshSecret) {
+    return Backend.call("save_connection", { connection: connection, password: password, sshSecret: sshSecret });
+};
+
+Backend.deleteConnection = function (id) {
+    return Backend.call("delete_connection", { id: id });
+};
+
+// The answer: the version of the server. id: a saved connection (its kept secrets when they are null); "": a new one.
+Backend.testConnection = function (settings, password, sshSecret, id, acceptedHostKey = null) {
+    return Backend.call("test_connection", { settings: settings, password: password, sshSecret: sshSecret, id: id, acceptedHostKey: acceptedHostKey });
+};
+
+// *** AN OPEN CONNECTION: its handle names it in every other command
+
+// The answer: { handle, serverVersion }
+Backend.openConnection = function (id, password, sshSecret, acceptedHostKey = null) {
+    return Backend.call("open_connection", { id: id, password: password, sshSecret: sshSecret, acceptedHostKey: acceptedHostKey });
+};
+
+Backend.closeConnection = function (handle) {
+    return Backend.call("close_connection", { handle: handle });
+};
+
+// *** THE WINDOW
+
+// The version of the app (tauri.conf.json); "" in a browser
+Backend.appVersion = function () {
+    if (!Backend.isInApp()) return Promise.resolve("");
+    return window.__TAURI__.app.getVersion();
+};
+
+// The page of url in the browser of the system: only the addresses of capabilities/default.json (opener:allow-open-url)
+Backend.openLink = function (url) {
+    if (!Backend.isInApp()) {
+        window.open(url, "_blank", "noopener");
+        return Promise.resolve();
+    }
+    return window.__TAURI__.opener.openUrl(url);
+};
+
+// isClosing(): a Promise of true when the window may close (false keeps it open). WHY closed on an error: a page that
+// fails must never keep its window open for ever.
+Backend.onWindowClose = function (isClosing) {
+    if (!Backend.isInApp()) return;
+    window.__TAURI__.window.getCurrentWindow().onCloseRequested(async function (event) {
+        let isClosed = true;
+        try {
+            isClosed = await isClosing();
+        } catch (error) {
+            console.error(error);
+        }
+        if (!isClosed) event.preventDefault();
+    });
+};
+
+// path: [] the databases, [database] its tables and views. The answer: [{ name, kind, hasChildren }]
+Backend.treeChildren = function (handle, path) {
+    return Backend.call("tree_children", { handle: handle, path: path });
+};
+
+// request: { database, table, filter, orderBy, descending, offset, limit }. The answer: { info, rows, total, offset, millis }
+Backend.tablePage = function (handle, request) {
+    return Backend.call("table_page", { handle: handle, request: request });
+};
+
+// The answer: { database, table, kind, columns: [{ name, typeName, isNullable, isKey, defaultValue, extra, comment }],
+// createSql }
+Backend.tableStructure = function (handle, database, table) {
+    return Backend.call("table_structure", { handle: handle, database: database, table: table });
+};
+
+// The columns of every table and view of database: [{ table, name, typeName }] (the names the SQL editor offers)
+Backend.databaseColumns = function (handle, database) {
+    return Backend.call("database_columns", { handle: handle, database: database });
+};
+
+// The condition of the rows a foreign key links to: the columns of the other table, the values of this row (a text,
+// or { binary, hex }); Rust writes it, so it means the same in every sql_mode of the server
+Backend.rowFilter = function (handle, columns, values) {
+    return Backend.call("row_filter", { handle: handle, columns: columns, values: values });
+};
+
+// edits: { updates: [{ key: [values of info.key], values: [{ column, value }] }], inserts: [[{ column, value }]],
+// deletes: [[values of info.key]] }. All or none; the answer: the count of the changed, new and deleted rows
+Backend.saveChanges = function (handle, database, table, edits) {
+    return Backend.call("save_changes", { handle: handle, database: database, table: table, edits: edits });
+};
+
+// change: a change of the structure of table ({ action: "addColumn", column, after } and the others of docs/api.md;
+// createTable: table is the name of the new one). schemaSql answers the statement it would run (shown before it runs)
+Backend.schemaSql = function (handle, database, table, change) {
+    return Backend.call("schema_sql", { handle: handle, database: database, table: table, change: change });
+};
+
+Backend.changeSchema = function (handle, database, table, change) {
+    return Backend.call("change_schema", { handle: handle, database: database, table: table, change: change });
+};
+
+// The answer: { results: [{ hasRows, columns, rows, rowCount, affectedRows, lastInsertId }], error, millis }
+// allowEveryRow: the person said yes to an UPDATE or a DELETE that may change every row (the answer had everyRow)
+// session: the key of the session of an SQL tab (its own connection, kept from one run to the next: a transaction
+// stays open, inTransaction says it); "": a connection of the pool, a transaction left open is taken back (notice)
+Backend.runQuery = function (handle, database, sql, allowEveryRow = false, session = "") {
+    return Backend.call("run_query", { handle: handle, database: database, sql: sql, allowEveryRow: allowEveryRow, session: session });
+};
+
+// The answer: true when a running query was asked to stop, false when none was running (yet)
+Backend.cancelQuery = function (handle, session = "") {
+    return Backend.call("cancel_query", { handle: handle, session: session });
+};
+
+// The end of the session of an SQL tab: a transaction still open is taken back
+Backend.closeQuerySession = function (handle, session) {
+    return Backend.call("close_query_session", { handle: handle, session: session });
+};
+
+// *** THE QUERY HISTORY (the newest first; a query that may hold a password is never kept)
+
+// The answer: [{ connectionId, database, sql, ranAt }] (ranAt: milliseconds since 1970)
+Backend.listHistory = function (connectionId) {
+    return Backend.call("list_history", { connectionId: connectionId });
+};
+
+// The answer: false when the query is not kept (empty, or it may hold a password)
+Backend.addHistory = function (connectionId, database, sql) {
+    return Backend.call("add_history", { connectionId: connectionId, database: database, sql: sql });
+};
+
+Backend.clearHistory = function (connectionId) {
+    return Backend.call("clear_history", { connectionId: connectionId });
+};
+
+// The tabs of a connection as they were when it was closed: { tabs: [{ kind, database, table, filter, sql, isLink }],
+// active } (Rust leaves out a text that may hold a password)
+Backend.loadTabs = function (connectionId) {
+    return Backend.call("load_tabs", { connectionId: connectionId });
+};
+
+Backend.saveTabs = function (connectionId, saved) {
+    return Backend.call("save_tabs", { connectionId: connectionId, saved: saved });
+};
+
+// *** EXPORT (format: "csv" or "sql"; path: a file the person chose with Backend.chooseSaveFile)
+
+// Every row of the condition of request, in its order (its offset and limit are not used). The answer: the count of the rows
+Backend.exportTable = function (handle, request, format, path) {
+    return Backend.call("export_table", { handle: handle, request: request, format: format, path: path });
+};
+
+// sql: one statement that reads rows; it runs again and can not change data. The answer: the count of the rows
+Backend.exportQuery = function (handle, database, sql, format, path) {
+    return Backend.call("export_query", { handle: handle, database: database, sql: sql, format: format, path: path });
+};
+
+const EXPORT_FILTERS = {
+    csv: { name: "CSV", extensions: ["csv"] },
+    sql: { name: "SQL", extensions: ["sql"] },
+};
+
+// The open dialog of the system for a CSV file. The answer: its path, null when the person closed the dialog
+Backend.chooseCsvFile = function () {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/customers.csv");
+    return window.__TAURI__.dialog.open({ multiple: false, directory: false, filters: [{ name: "CSV", extensions: ["csv", "tsv", "txt"] }] });
+};
+
+// *** IMPORT (path: a file the person chose with Backend.chooseCsvFile)
+
+// The first rows of the file: { delimiter, header: [names] ([] when hasHeader is false), rows: [[text or null]] }.
+// delimiter: "" finds it from the first line
+Backend.previewCsv = function (path, delimiter, hasHeader) {
+    return Backend.call("preview_csv", { path: path, delimiter: delimiter, hasHeader: hasHeader });
+};
+
+// request: { database, table, options: { delimiter, hasHeader }, columns: [the column of each value of a row, or
+// null] }. All the rows or none; the answer: their count
+Backend.importCsv = function (handle, request, path) {
+    return Backend.call("import_csv", { handle: handle, import: request, path: path });
+};
+
+// The open dialog of the system, in ~/.ssh. The answer: the path of the key file, null when they closed the dialog
+Backend.chooseKeyFile = async function () {
+    if (!Backend.isInApp()) return "~/.ssh/id_ed25519";
+    const path = window.__TAURI__.path;
+    const folder = await path.join(await path.homeDir(), ".ssh");
+    return window.__TAURI__.dialog.open({ defaultPath: folder, multiple: false, directory: false });
+};
+
+// The save dialog of the system. The answer: the path the person chose, null when they closed the dialog
+Backend.chooseSaveFile = function (fileName, format) {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/" + fileName);
+    return window.__TAURI__.dialog.save({ defaultPath: fileName, filters: [EXPORT_FILTERS[format]] });
+};

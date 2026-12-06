@@ -1,0 +1,1292 @@
+/* Bismillah */
+
+/*
+
+table-tab.js - Ozden DB v0.3
+
+A TAB OF A TABLE: the rows of a table, a page of TABLE_PAGE_SIZE at a time, asked from the server in its order.
+- WHERE: a condition of the rows (Enter applies it, Escape clears it). A click on a title orders by that column.
+- A double click on a cell writes it (Enter keeps it, Escape leaves it); the right click: write, NULL, copy, undo.
+  A changed cell is yellow until Save (⌘S) writes all the changes in one transaction, found by the primary key.
+- A table with no primary key, a view and a binary column are read only (the footer says why).
+The values come as the server wrote them (texts): a BIGINT or a DECIMAL is never rounded by JavaScript.
+
+Started Date: December 2026
+Webpage: https://bug7a.github.io/
+
+Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+Licensed under the Apache License, Version 2.0
+SPDX-License-Identifier: Apache-2.0
+
+*/
+
+"use strict";
+
+const TABLE_PAGE_SIZE = 100;
+const TABLE_ROW_HEIGHT = 28;
+const COLUMN_WIDTHS = { number: 110, date: 160, json: 220, binary: 180 }; // a text column takes what is left
+const COLUMN_MIN_WIDTH = 120;
+const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
+const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8 };
+const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
+const CELL_AREA = { minWidth: 360, height: 120 }; // px: the field of a value of more lines (about 6 lines)
+const LINK_VALUE_LENGTH = 24; // the letters of a value in the menu item of a link
+// What a Save does to the rows of other tables that point at a deleted row or at a changed key (ON DELETE / ON
+// UPDATE): the end of "The rows of orders that point at the deleted rows ..."; " in": the columns come after it
+const LINKED_CHANGE_TEXTS = {
+    "CASCADE": { delete: "are deleted too", update: "take the new value in" },
+    "SET NULL": { delete: "get NULL in", update: "get NULL in" },
+    "SET DEFAULT": { delete: "get the default in", update: "get the default in" },
+};
+const STRUCTURE = { firstSize: "55%", minHeight: 80, idIndex: 7 };
+// The foreign keys under the columns: as many rows as there are, up to shownRows (then it scrolls)
+const LINKS = { titleRowHeight: 30, shownRows: 4, idIndex: 5, gap: 0 };
+const LINK_COLUMNS = [
+    { key: "name", title: "Foreign key", width: "auto", minWidth: 140 },
+    { key: "columns", title: "Columns", width: "auto", minWidth: 160 },
+    { key: "points", title: "Point at", width: "auto", minWidth: 160 },
+    { key: "onDelete", title: "On delete", width: 100 },
+    { key: "onUpdate", title: "On update", width: 100 },
+];
+const STRUCTURE_COLUMNS = [
+    { key: "name", title: "Column", width: "auto", minWidth: 140 },
+    { key: "type", title: "Type", width: 170 },
+    { key: "nullable", title: "Null", width: 70 },
+    { key: "key", title: "Key", width: 80 },
+    { key: "default", title: "Default", width: 150 },
+    { key: "extra", title: "Extra", width: "auto", minWidth: 140 },
+    { key: "comment", title: "Comment", width: "auto", minWidth: 120 },
+];
+
+// filter: the condition the rows are shown with at first (a link of a foreign key), "": all of them
+const TableTab = function (database, table, filter = "") {
+
+    const view = {
+        database: database,
+        table: table,
+        info: null, // the table: its columns, its key, if it can be changed
+        rows: [], // the rows of the page, as the server sent them (a cell: a text, null or { binary, hex })
+        total: 0,
+        offset: 0,
+        filter: filter,
+        orderBy: "",
+        descending: false,
+        changes: new Map(), // the index of a row -> Map(the name of a column -> its new value; null: NULL)
+        added: new Set(), // the indexes of the new rows (at the end of rows; a value not given yet: undefined)
+        deleted: new Set(), // the indexes of the rows Save deletes
+        isSaving: false, // a Save is on its way (its questions, then the server)
+        serverRowCount: 0, // the rows of the page the server sent (the new ones come after them)
+        numbersText: "", // the right side of the status bar while the tab is shown
+        dataTable: null,
+        columnsSignature: "", // the DataTable is made again when the columns change
+        editor: null, // the field over a cell while it is written: { field, textElem, rowIndex, columnIndex, lineBreak }
+        menuCell: null, // the cell of the right click: { rowIndex, columnIndex }
+        menuLinks: [], // the links of the row of the right click: [{ database, table, columns, values }]
+        loadNumber: 0,
+        waitedLoad: 0, // the number of the page that is asked and not come yet (0: none)
+        mode: "rows", // "rows" or "structure"
+        structureNumber: 0,
+        waitedStructure: 0, // the number of the structure that is asked and not come yet (0: none)
+        structureTable: null, // the view of the structure, made the first time it is shown
+        structureEditor: null,
+        structure: null, // the structure as it was last loaded (its columns, indexes and CREATE statement)
+        links: [], // the foreign keys the structure shows, in the order of their rows
+        menuColumn: null, // the column of the right click on the structure
+        isStale: 0, // 1: the structure changed, the rows are loaded again when they are shown
+    };
+
+    // BOX: The view of the tab
+    view.box = startBox(0, 0, "100%", "100%", { color: "transparent" });
+
+        VGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "left top", gap: 0 });
+
+            TableTab.createWhereBar(view);
+
+            // LABEL: An error of the condition or of the server
+            view.lblError = Label({ width: "100%", padding: [12, 8], fontSize: SIZE.small, fontFamily: CODE_FONT, textColor: COLORS.danger, visible: 0, selectable: 1 });
+            view.lblError.css = { whiteSpace: "pre-wrap", flexShrink: "0" };
+
+            // BOX: The place of the DataTable (made when the columns come)
+            view.tableHolder = Box({ width: "100%", height: "auto", grow: 1, color: "transparent" });
+            view.tableHolder.css = { flexBasis: "0px", minHeight: "0px" };
+
+            // BOX: The place of the structure (its columns and its CREATE statement)
+            view.structureBox = Box({ width: "100%", height: "auto", grow: 1, color: "transparent", visible: 0 });
+            view.structureBox.css = { flexBasis: "0px", minHeight: "0px" };
+
+            view.footer = TableTab.createFooter(view);
+
+        endGroup();
+
+    endBox();
+
+    view.menu = TableTab.createCellMenu(view);
+    view.txtWhere.value = filter;
+
+    // *** WHAT app.js CALLS
+
+    view.onShow = function () {
+        setNumbers(view.numbersText);
+    };
+    view.refresh = function () {
+        if (view.mode == "structure") TableTab.loadStructure(view);
+        else TableTab.leavePage(view, view.offset);
+    };
+    view.hasChanges = function () {
+        return view.getChangeCount() > 0;
+    };
+    // A changed cell, a new row and a deleted row count one each
+    view.getChangeCount = function () {
+        let count = view.added.size + view.deleted.size;
+        view.changes.forEach(function (edits, rowIndex) {
+            if (!view.added.has(rowIndex)) count += edits.size;
+        });
+        return count;
+    };
+    view.save = function () {
+        return TableTab.saveChanges(view);
+    };
+    view.confirmClose = function () {
+        return confirmDiscard(view.getChangeCount());
+    };
+    view.close = function () {
+        TableTab.finishEdit(view, 0);
+    };
+    // After a change of the structure: the changes were let go before it (SchemaDialog.askAboutChanges)
+    view.reloadAfterSchemaChange = function () {
+        TableTab.finishEdit(view, 0);
+        view.changes.clear();
+        view.added.clear();
+        view.deleted.clear();
+        if (view.mode == "structure") {
+            view.isStale = 1;
+            TableTab.loadStructure(view);
+            return;
+        }
+        TableTab.loadPage(view);
+    };
+    view.showStructure = function () {
+        view.modeTabs.setValue("structure");
+    };
+    view.isLoading = function () {
+        return view.waitedLoad != 0 || view.waitedStructure != 0;
+    };
+
+    TableTab.loadPage(view);
+    return view;
+
+};
+
+// *** THE VIEW
+
+// GROUP: WHERE and the field of the condition
+TableTab.createWhereBar = function (view) {
+
+    const bar = HGroup({ width: "100%", height: WHERE_BAR.height, align: "left center", gap: WHERE_BAR.gap, padding: WHERE_BAR.padding, shrink: 0 });
+    bar.css = { borderBottom: LINE };
+
+        view.lblWhere = Label({ text: "WHERE", fontSize: SIZE.small, fontFamily: CODE_FONT, textColor: COLORS.keyword });
+
+        view.txtWhere = Input({
+            width: "auto",
+            height: SIZE.control,
+            grow: 1,
+            placeholder: "a condition, Ex: city = 'İzmir' AND email IS NOT NULL",
+            fontSize: SIZE.small,
+            fontFamily: CODE_FONT,
+            textColor: COLORS.text,
+            color: "transparent",
+            border: SIZE.line,
+            borderColor: COLORS.edge,
+            round: 4,
+            padding: [8, 0],
+        });
+        view.txtWhere.on("keydown", function (self, event) {
+            if (event.key == "Enter") TableTab.applyFilter(view, view.txtWhere.value);
+            if (event.key == "Escape") {
+                view.txtWhere.value = "";
+                TableTab.applyFilter(view, "");
+            }
+        });
+
+        // LABEL: What the structure shows (in the place of the condition)
+        view.lblStructure = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText, grow: 1, visible: 0 });
+
+        view.schemaMenu = ContextMenu({ styleName: STYLE_NAME, items: [], onClick: function (self, item) { TableTab.onSchemaMenuClick(view, item.key); } });
+        view.box.own(view.schemaMenu);
+        view.btnChange = createQuietButton("Change", "edit", function () { TableTab.openSchemaMenu(view); });
+        view.btnChange.visible = 0;
+
+        view.modeTabs = Tabs({
+            tabs: [{ key: "rows", text: "Rows" }, { key: "structure", text: "Structure" }],
+            value: "rows",
+            variant: "pill",
+            styleName: STYLE_NAME,
+            shrink: 0,
+            ariaLabel: "Rows or structure",
+            onChange: function (self) { TableTab.showMode(view, self.value); },
+        });
+
+    endGroup();
+
+    return bar;
+
+};
+
+// GROUP: The changes and Save at the left, the pages at the right
+TableTab.createFooter = function (view) {
+
+    const footer = HGroup({ width: "100%", height: TABLE_FOOTER.height, align: "left center", gap: TABLE_FOOTER.gap, padding: TABLE_FOOTER.padding, shrink: 0, clipContent: 0 });
+    footer.css = { borderTop: LINE };
+
+        view.btnAddRow = createQuietButton("Add row", "plus", function () { TableTab.addRow(view); });
+        view.btnAddRow.visible = 0;
+
+        // GROUP: The unsaved changes (seen when there are some)
+        view.changeGroup = HGroup({ hug: 1, align: "left center", gap: TABLE_FOOTER.gap, visible: 0, clipContent: 0 });
+            Box({ width: SIZE.dot, height: SIZE.dot, round: SIZE.dot / 2, color: COLORS.changedDot });
+            view.lblChanges = Label({ text: "", fontSize: SIZE.text, textColor: COLORS.text });
+            createQuietButton("Discard", "", function () { TableTab.discardChanges(view); });
+            view.btnSave = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Save", onClick: function () { TableTab.saveChanges(view); } });
+        endGroup();
+
+        // GROUP: Why the rows can not be changed
+        view.readOnlyGroup = HGroup({ hug: 1, align: "left center", gap: 6, visible: 0 });
+            const icon = Icon({ width: SIZE.iconSize, height: SIZE.iconSize });
+            icon.load(lineIcon("lock", COLORS.icon));
+            view.lblReadOnly = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText });
+        endGroup();
+
+        // BOX: The room that pushes the pages to the right
+        Box({ width: 1, height: 1, color: "transparent", grow: 1 });
+
+        view.btnImport = createQuietButton("Import", "upload", function () { ImportDialog.start(view); });
+        view.btnImport.visible = 0;
+        view.btnExport = createExportButton(view.box, function (format) { TableTab.exportRows(view, format); });
+
+        view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
+        view.lblPage = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText });
+        view.btnNext = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronRight"), ariaLabel: "The next page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset + TABLE_PAGE_SIZE); } });
+
+    endGroup();
+
+    return footer;
+
+};
+
+// The DataTable of the columns of the table (made again when they change)
+TableTab.createDataTable = function (view) {
+    const columns = view.info.columns.map(TableTab.makeColumn);
+    if (view.dataTable) view.dataTable.remove();
+    view.dataTable = createIn(view.tableHolder, function () {
+        return DataTable({
+            left: 0,
+            top: 0,
+            width: "100%",
+            height: "100%",
+            columns: columns,
+            idIndex: columns.length, // WHY: the row of a page is found by its index, the last value of its array
+            rowHeight: TABLE_ROW_HEIGHT,
+            sortKey: view.orderBy,
+            sortDirection: view.descending ? "desc" : "asc",
+            emptyText: "No rows.",
+            styleName: STYLE_NAME,
+            style: { box: { border: 0, round: 0 } },
+            onSort: function (self) { TableTab.onSort(view, self); },
+        });
+    });
+    view.dataTable.listenTo(view.dataTable.elem, "dblclick", function (self, event) { TableTab.onDoubleClick(view, event); });
+    view.dataTable.listenTo(view.dataTable.elem, "contextmenu", function (self, event) { TableTab.onRightClick(view, event); });
+    view.dataTable.listenTo(view.dataTable.elem, "wheel", function () { TableTab.finishEdit(view, 1); });
+    view.dataTable.listenTo(view.dataTable.elem, "keydown", function (self, event) { TableTab.onTableKey(view, event); });
+    TableTab.keepPainted(view.dataTable, function () { TableTab.paintCells(view); });
+};
+
+// paint(): the colors of the cells again after a scroll. WHY: a long table makes only the rows near the scroll; the
+// ones it makes later come with the colors of DataTable (its own scroll asks for a frame first, so they are there).
+TableTab.keepPainted = function (dataTable, paint) {
+    let isQueued = 0;
+    dataTable.scrollBox.on("scroll", function () {
+        if (isQueued) return;
+        isQueued = 1;
+        requestAnimationFrame(function () {
+            isQueued = 0;
+            if (dataTable._isRemoved) return;
+            paint();
+        });
+    });
+};
+
+TableTab.makeColumn = function (column) {
+    const isNumber = (column.kind == "number");
+    return {
+        key: column.name,
+        title: column.name,
+        type: isNumber ? "number" : "text",
+        align: isNumber ? "right" : "left",
+        width: COLUMN_WIDTHS[column.kind] || "auto",
+        minWidth: COLUMN_MIN_WIDTH,
+        sortable: 1,
+        iconFile: column.isKey ? lineIcon("key", COLORS.icon) : "",
+    };
+};
+
+// *** THE STRUCTURE
+
+// "rows" or "structure": the parts of the other one are hidden
+TableTab.showMode = function (view, mode) {
+    TableTab.finishEdit(view, 1);
+    view.mode = mode;
+    const isStructure = (mode == "structure");
+    view.lblWhere.visible = isStructure ? 0 : 1;
+    view.txtWhere.visible = isStructure ? 0 : 1;
+    view.lblStructure.visible = isStructure ? 1 : 0;
+    view.btnChange.visible = (isStructure && view.info && view.info.kind == "table") ? 1 : 0;
+    view.tableHolder.visible = isStructure ? 0 : 1;
+    view.footer.visible = isStructure ? 0 : 1;
+    view.structureBox.visible = isStructure ? 1 : 0;
+    view.lblError.visible = 0;
+    if (!isStructure && view.isStale) {
+        view.isStale = 0;
+        TableTab.loadPage(view);
+    }
+    if (!isStructure) return;
+    if (!view.structureTable) TableTab.createStructureView(view);
+    TableTab.loadStructure(view);
+};
+
+// The columns over the CREATE statement (the indexes are in it)
+TableTab.createStructureView = function (view) {
+    createIn(view.structureBox, function () {
+        view.structureSplit = Splitter({ direction: "vertical", firstSize: STRUCTURE.firstSize, minFirst: STRUCTURE.minHeight, minSecond: STRUCTURE.minHeight, styleName: STYLE_NAME });
+    });
+    createIn(view.structureSplit.first, function () {
+        VGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "left top", gap: LINKS.gap });
+        view.structureTable = DataTable({
+            width: "100%",
+            height: "auto",
+            grow: 1,
+            columns: STRUCTURE_COLUMNS,
+            idIndex: STRUCTURE.idIndex,
+            rowHeight: TABLE_ROW_HEIGHT,
+            emptyText: "No columns.",
+            styleName: STYLE_NAME,
+            style: { box: { border: 0, round: 0 } },
+        });
+        view.structureTable.css = { flexBasis: "0px", minHeight: "0px" };
+        view.linksTable = TableTab.createLinksTable(view);
+        endGroup();
+    });
+    view.structureTable.listenTo(view.structureTable.elem, "dblclick", function (self, event) { TableTab.onStructureDoubleClick(view, event); });
+    view.structureTable.listenTo(view.structureTable.elem, "contextmenu", function (self, event) { TableTab.onStructureRightClick(view, event); });
+    view.columnMenu = ContextMenu({ styleName: STYLE_NAME, items: [], onClick: function (self, item) { TableTab.onColumnMenuClick(view, item.key); } });
+    view.box.own(view.columnMenu);
+    createIn(view.structureSplit.second, function () {
+        view.structureEditor = CodeEditor({
+            width: "100%",
+            height: "100%",
+            language: "sql",
+            readOnly: 1,
+            styleName: STYLE_NAME,
+            style: { box: { border: 0, round: 0 } },
+            ariaLabel: "The statement that makes the table",
+        });
+    });
+};
+
+// The foreign keys of the table and the ones that point at it (a double click opens the other table)
+TableTab.createLinksTable = function (view) {
+    const table = DataTable({
+        width: "100%",
+        height: 0,
+        columns: LINK_COLUMNS,
+        idIndex: LINKS.idIndex,
+        rowHeight: TABLE_ROW_HEIGHT,
+        styleName: STYLE_NAME,
+        style: { box: { border: 0, round: 0 } },
+        ariaLabel: "The foreign keys",
+        visible: 0,
+    });
+    table.css = { flexShrink: "0", borderTop: LINE };
+    table.listenTo(table.elem, "dblclick", function (self, event) { TableTab.onLinkDoubleClick(view, event); });
+    return table;
+};
+
+// Ex: "orders.customer_id", "order_items (order_id, product_id)"; the database only when it is another one
+TableTab.describeColumns = function (view, database, table, columns) {
+    const name = (database == view.database) ? table : database + "." + table;
+    if (columns.length == 1) return name + "." + columns[0];
+    return name + " (" + columns.join(", ") + ")";
+};
+
+// The keys of the table first, then the ones of other tables (a key of the table that points at its own rows once)
+TableTab.listLinks = function (structure) {
+    const own = structure.foreignKeys || [];
+    const others = (structure.referencedBy || []).filter(function (key) {
+        return !own.some(function (item) { return item.database == key.database && item.table == key.table && item.name == key.name; });
+    });
+    return own.concat(others);
+};
+
+TableTab.showLinks = function (view, structure) {
+    view.links = TableTab.listLinks(structure);
+    const rows = view.links.map(function (key, index) {
+        return [
+            key.name,
+            TableTab.describeColumns(view, key.database, key.table, key.columns),
+            TableTab.describeColumns(view, key.referencedDatabase, key.referencedTable, key.referencedColumns),
+            key.onDelete,
+            key.onUpdate,
+            index,
+        ];
+    });
+    const shownRows = Math.min(rows.length, LINKS.shownRows);
+    view.linksTable.visible = rows.length ? 1 : 0;
+    view.linksTable.height = rows.length ? LINKS.titleRowHeight + shownRows * TABLE_ROW_HEIGHT + SIZE.line : 0;
+    view.linksTable.setRows(rows);
+};
+
+// The other table of the key: the one it points at, or the one that points at this table
+TableTab.onLinkDoubleClick = function (view, event) {
+    const row = view.linksTable.rowList.find(function (item) { return item.elem.contains(event.target); });
+    if (!row) return;
+    const key = view.links[row.data[LINKS.idIndex]];
+    if (!key) return;
+    const isOwn = (key.database == view.database && key.table == view.table);
+    if (isOwn) openTableTab(key.referencedDatabase, key.referencedTable);
+    else openTableTab(key.database, key.table);
+};
+
+TableTab.loadStructure = async function (view) {
+    const handle = App.open.handle;
+    const number = ++view.structureNumber;
+    view.waitedStructure = number;
+    let structure = null;
+    let error = "";
+    try {
+        structure = await Backend.tableStructure(handle, view.database, view.table);
+    } catch (answer) {
+        error = answer;
+    }
+    // WHY the number: an older answer that comes late must not cover a newer one
+    if (number != view.structureNumber || !isOpenHandle(handle)) return;
+    view.waitedStructure = 0;
+    view.lblError.plainText = String(error);
+    view.lblError.visible = (error && view.mode == "structure") ? 1 : 0;
+    if (!structure) return;
+    view.structure = structure;
+    view.btnChange.visible = (structure.kind == "table" && view.mode == "structure") ? 1 : 0;
+    view.structureTable.setRows(structure.columns.map(TableTab.makeStructureRow));
+    TableTab.showLinks(view, structure);
+    view.structureEditor.setValue(structure.createSql, 1);
+    const keyCount = view.links.length;
+    const keysText = keyCount ? " · " + keyCount + (keyCount == 1 ? " foreign key" : " foreign keys") : "";
+    view.lblStructure.plainText = structure.columns.length + (structure.columns.length == 1 ? " column" : " columns") + keysText + " · " + structure.kind;
+};
+
+TableTab.makeStructureRow = function (column, index) {
+    return [
+        column.name,
+        column.typeName,
+        column.isNullable ? "yes" : "no",
+        column.isKey ? "primary" : "",
+        (column.defaultValue === null) ? "" : column.defaultValue,
+        column.extra,
+        column.comment,
+        index,
+    ];
+};
+
+// *** CHANGING THE STRUCTURE (the dialogs are in schema-dialog.js)
+
+TableTab.openSchemaMenu = function (view) {
+    if (!view.structure) return;
+    const canDropIndex = SchemaDialog.getDroppableIndexes(view.structure).length > 0;
+    view.schemaMenu.setItems([
+        { key: "addColumn", text: "Add a column…" },
+        { key: "addIndex", text: "Add an index…" },
+        { key: "dropIndex", text: "Drop an index…", enabled: canDropIndex },
+        "-",
+        { key: "rename", text: "Rename the table…" },
+        { key: "drop", text: "Drop the table…" },
+    ]);
+    view.schemaMenu.openBelow(view.btnChange);
+};
+
+TableTab.onSchemaMenuClick = function (view, key) {
+    const structure = view.structure;
+    if (!structure) return;
+    if (key == "addColumn") SchemaDialog.openColumn(structure, null);
+    if (key == "addIndex") SchemaDialog.addIndex(structure);
+    if (key == "dropIndex") SchemaDialog.dropIndex(structure);
+    if (key == "rename") SchemaDialog.renameTable(structure.database, structure.table);
+    if (key == "drop") SchemaDialog.dropTable(structure.database, structure.table);
+};
+
+// The column of a row of the structure under the mouse (null: none, or the structure of a view)
+TableTab.findStructureColumn = function (view, event) {
+    if (!view.structure || view.structure.kind != "table") return null;
+    const row = view.structureTable.rowList.find(function (item) { return item.elem.contains(event.target); });
+    if (!row) return null;
+    return view.structure.columns[row.data[STRUCTURE.idIndex]] || null;
+};
+
+TableTab.onStructureDoubleClick = function (view, event) {
+    const column = TableTab.findStructureColumn(view, event);
+    if (column) SchemaDialog.openColumn(view.structure, column);
+};
+
+TableTab.onStructureRightClick = function (view, event) {
+    const column = TableTab.findStructureColumn(view, event);
+    if (!column) return;
+    event.preventDefault();
+    view.menuColumn = column;
+    view.columnMenu.setItems([
+        { key: "edit", text: "Change the column…", enabled: Boolean(column.definition) },
+        { key: "addAfter", text: "Add a column after it…" },
+        "-",
+        { key: "drop", text: "Drop the column…" },
+    ]);
+    view.columnMenu.openAt(event.clientX, event.clientY);
+};
+
+TableTab.onColumnMenuClick = function (view, key) {
+    const column = view.menuColumn;
+    if (!column || !view.structure) return;
+    if (key == "edit") SchemaDialog.openColumn(view.structure, column);
+    if (key == "addAfter") SchemaDialog.openColumn(view.structure, null, column.name);
+    if (key == "drop") SchemaDialog.dropColumn(view.structure, column);
+};
+
+// *** THE PAGES
+
+// The rows the table shows: its condition, its order and its page
+TableTab.makeRequest = function (view) {
+    return {
+        database: view.database,
+        table: view.table,
+        filter: view.filter,
+        orderBy: view.orderBy,
+        descending: view.descending,
+        offset: view.offset,
+        limit: TABLE_PAGE_SIZE,
+    };
+};
+
+TableTab.loadPage = async function (view) {
+
+    const handle = App.open.handle;
+    const loadNumber = ++view.loadNumber;
+    const request = TableTab.makeRequest(view);
+
+    view.waitedLoad = loadNumber;
+    let page = null;
+    let error = "";
+    try {
+        page = await Backend.tablePage(handle, request);
+    } catch (answer) {
+        error = answer;
+    }
+    // WHY the number: an older answer that comes late must not cover a newer one
+    if (loadNumber != view.loadNumber || !isOpenHandle(handle)) return;
+    view.waitedLoad = 0;
+
+    TableTab.showError(view, error);
+    if (page) TableTab.showPage(view, page);
+
+};
+
+TableTab.showPage = function (view, page) {
+    const signature = JSON.stringify(page.info.columns.map(function (column) { return [column.name, column.kind, column.isKey]; }));
+    view.info = page.info;
+    view.rows = page.rows;
+    view.serverRowCount = page.rows.length;
+    view.total = page.total;
+    view.offset = page.offset;
+    view.changes.clear();
+    view.added.clear();
+    view.deleted.clear();
+    if (signature != view.columnsSignature) {
+        view.columnsSignature = signature;
+        TableTab.createDataTable(view);
+    }
+    view.dataTable.setRows(view.rows.map(function (cells, rowIndex) { return TableTab.makeShownRow(view, rowIndex); }));
+    TableTab.paintCells(view);
+    TableTab.paintFooter(view);
+    view.numbersText = view.table + " · " + formatCount(view.total) + (view.total == 1 ? " row · " : " rows · ") + page.millis + " ms";
+    if (App.activeTab && App.activeTab.view == view) setNumbers(view.numbersText);
+    // WHY here: the condition of the tab is kept once its rows came
+    rememberTabs();
+};
+
+// The page goes, after the person lets its changes go
+TableTab.leavePage = async function (view, offset) {
+    TableTab.finishEdit(view, 1);
+    if (view.hasChanges() && !(await confirmDiscard(view.getChangeCount()))) return false;
+    view.offset = Math.max(0, offset);
+    TableTab.loadPage(view);
+    return true;
+};
+
+TableTab.applyFilter = async function (view, filter) {
+    const oldFilter = view.filter;
+    view.filter = filter.trim();
+    const isLeft = await TableTab.leavePage(view, 0);
+    if (isLeft) return;
+    view.filter = oldFilter;
+    // WHY: the field shows the condition of the rows (and of Export), not the one that was let go
+    view.txtWhere.value = oldFilter;
+};
+
+// DataTable ordered the rows of the page itself; the server orders all the pages (a page of the order from the first)
+TableTab.onSort = async function (view, dataTable) {
+    const old = { orderBy: view.orderBy, descending: view.descending };
+    view.orderBy = dataTable.sortKey;
+    view.descending = (dataTable.sortDirection == "desc");
+    const isLeft = await TableTab.leavePage(view, 0);
+    if (isLeft) return;
+    view.orderBy = old.orderBy;
+    view.descending = old.descending;
+    if (old.orderBy) dataTable.sortBy(old.orderBy, old.descending ? "desc" : "asc");
+    else dataTable.clearSort();
+};
+
+TableTab.showError = function (view, error) {
+    view.lblError.plainText = String(error);
+    view.lblError.visible = (error && view.mode == "rows") ? 1 : 0;
+    if (error) setStatus("The rows of " + view.table + " could not be read", "error");
+};
+
+TableTab.paintFooter = function (view) {
+    const count = view.getChangeCount();
+    view.changeGroup.visible = (count > 0) ? 1 : 0;
+    view.lblChanges.text = (count == 1) ? "1 change" : count + " changes";
+    view.readOnlyGroup.visible = view.info.canEdit ? 0 : 1;
+    view.btnAddRow.visible = view.info.canEdit ? 1 : 0;
+    view.btnImport.visible = (view.info.kind == "table") ? 1 : 0;
+    view.lblReadOnly.plainText = view.info.readOnlyReason;
+    const first = (view.total == 0) ? 0 : view.offset + 1;
+    const last = view.offset + view.serverRowCount;
+    view.lblPage.text = formatCount(first) + "–" + formatCount(last) + " of " + formatCount(view.total);
+    view.btnPrevious.setEnabled(view.offset > 0 ? 1 : 0);
+    view.btnNext.setEnabled(last < view.total ? 1 : 0);
+};
+
+// *** THE CELLS
+
+// A value as the table shows it: NULL, the first bytes of a binary value, or the text
+TableTab.toShownText = function (value) {
+    if (value === null) return "NULL";
+    if (typeof value == "object") {
+        const isCut = (value.hex.length / 2 < value.binary);
+        return "0x" + value.hex + (isCut ? "…" : "") + " (" + formatCount(value.binary) + " bytes)";
+    }
+    return value;
+};
+
+// The text of a cell: its value, or what a new row takes for a value not given: "auto" (the server gives it),
+// "DEFAULT" (the default of the column), "NULL", or "required" (Save needs a value)
+TableTab.getShownText = function (view, rowIndex, columnIndex) {
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    if (value !== undefined) return TableTab.toShownText(value);
+    const column = view.info.columns[columnIndex];
+    if (column.isAuto) return "auto";
+    if (column.defaultValue !== null) return "DEFAULT";
+    if (column.isNullable) return "NULL";
+    return "required";
+};
+
+// A value of a new row that Save needs and the row does not have yet
+TableTab.isMissing = function (view, rowIndex, columnIndex) {
+    return TableTab.getCellValue(view, rowIndex, columnIndex) === undefined && TableTab.getShownText(view, rowIndex, columnIndex) == "required";
+};
+
+// The value of a cell now: its change, else what the server sent (undefined: a value of a new row not given)
+TableTab.getCellValue = function (view, rowIndex, columnIndex) {
+    const edits = view.changes.get(rowIndex);
+    const name = view.info.columns[columnIndex].name;
+    if (edits && edits.has(name)) return edits.get(name);
+    return view.rows[rowIndex][columnIndex];
+};
+
+TableTab.isChanged = function (view, rowIndex, columnIndex) {
+    const edits = view.changes.get(rowIndex);
+    return Boolean(edits && edits.has(view.info.columns[columnIndex].name));
+};
+
+// The array a row of the DataTable shows: the texts of its cells, then its index in the page
+TableTab.makeShownRow = function (view, rowIndex) {
+    const shown = view.info.columns.map(function (column, columnIndex) {
+        return TableTab.getShownText(view, rowIndex, columnIndex);
+    });
+    shown.push(rowIndex);
+    return shown;
+};
+
+// A changed cell is yellow, a new row green, a row to delete red and crossed out; NULL, a binary value and a value
+// a new row takes by itself are faint (NULL and that value also italic)
+TableTab.paintCells = function (view) {
+    view.dataTable.rowList.forEach(function (row) {
+        const rowIndex = row.data[view.info.columns.length];
+        const isAdded = view.added.has(rowIndex);
+        const isDeleted = view.deleted.has(rowIndex);
+        row.cells.forEach(function (cell, columnIndex) {
+            const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+            const isTaken = (value === null || value === undefined);
+            const isFaint = isTaken || typeof value == "object" || isDeleted;
+            cell.color = TableTab.getCellColor(view, rowIndex, columnIndex, isAdded, isDeleted);
+            cell.label.textColor = TableTab.isMissing(view, rowIndex, columnIndex) ? COLORS.danger : (isFaint ? COLORS.faintText : COLORS.text);
+            cell.label.italic = isTaken ? 1 : 0;
+            cell.label.css = { textDecoration: isDeleted ? "line-through" : "none" };
+        });
+    });
+};
+
+TableTab.getCellColor = function (view, rowIndex, columnIndex, isAdded, isDeleted) {
+    if (isDeleted) return COLORS.deleted;
+    if (TableTab.isChanged(view, rowIndex, columnIndex) && !isAdded) return COLORS.changed;
+    if (isAdded) return COLORS.added;
+    return "transparent";
+};
+
+// The row and the column under the mouse (the cells do not take the mouse: the row does)
+TableTab.findCell = function (view, event) {
+    if (!view.dataTable) return null;
+    const row = view.dataTable.rowList.find(function (item) { return item.elem.contains(event.target); });
+    if (!row) return null;
+    const columnIndex = row.cells.findIndex(function (cell) {
+        const rect = cell.elem.getBoundingClientRect();
+        return event.clientX >= rect.left && event.clientX < rect.right;
+    });
+    if (columnIndex == -1) return null;
+    return { row: row, cell: row.cells[columnIndex], rowIndex: row.data[view.info.columns.length], columnIndex: columnIndex };
+};
+
+// Why a cell can not be written ("": it can)
+TableTab.whyNotEditable = function (view, rowIndex, columnIndex) {
+    if (!view.info.canEdit) return view.info.readOnlyReason;
+    if (view.deleted.has(rowIndex)) return "The row is deleted at Save: keep it to change it.";
+    if (view.info.columns[columnIndex].kind == "binary") return "A binary value is not written here.";
+    // WHY: the field gives every line break as "\n"; mixed ones would change without a word, even when nothing is written
+    if (TableTab.findLineBreak(TableTab.getCellValue(view, rowIndex, columnIndex)) === null) return "A value with mixed line breaks is changed in an SQL tab.";
+    return "";
+};
+
+TableTab.onDoubleClick = function (view, event) {
+    const found = TableTab.findCell(view, event);
+    if (!found) return;
+    TableTab.startEdit(view, found.rowIndex, found.columnIndex);
+};
+
+// The row of the DataTable that shows a row of the page (null: it is not made, out of the view)
+TableTab.findShownRow = function (view, rowIndex) {
+    return view.dataTable.rowList.find(function (item) { return item.data[view.info.columns.length] == rowIndex; }) || null;
+};
+
+// *** WRITING A CELL: a field over it, on the page
+
+TableTab.startEdit = function (view, rowIndex, columnIndex) {
+
+    if (!view.rows[rowIndex]) return;
+    const reason = TableTab.whyNotEditable(view, rowIndex, columnIndex);
+    if (reason) {
+        setStatus(reason, "warn", 4000);
+        return;
+    }
+    TableTab.finishEdit(view, 1);
+
+    const row = TableTab.findShownRow(view, rowIndex);
+    if (!row) return;
+    const rect = row.cells[columnIndex].elem.getBoundingClientRect();
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const lineBreak = TableTab.findLineBreak(value);
+    const tableRight = view.dataTable.elem.getBoundingClientRect().right;
+    const minWidth = lineBreak ? CELL_AREA.minWidth : CELL_EDITOR_MIN_WIDTH;
+    const place = { left: rect.left, top: rect.top, width: Math.max(rect.width, Math.min(minWidth, tableRight - rect.left)), height: rect.height };
+
+    const editor = lineBreak ? TableTab.createAreaField(place, value) : TableTab.createLineField(view, place, rowIndex, columnIndex);
+    Object.assign(editor, { rowIndex: rowIndex, columnIndex: columnIndex, lineBreak: lineBreak });
+    view.editor = editor;
+
+    editor.field.listenTo(editor.textElem, "keydown", function (self, event) {
+        // WHY: in a value of more lines Shift+Enter writes a line break; Enter keeps the text in both fields
+        if (lineBreak && event.key == "Enter" && event.shiftKey) return;
+        if (event.key != "Enter" && event.key != "Escape") return;
+        event.preventDefault();
+        TableTab.finishEdit(view, (event.key == "Enter") ? 1 : 0);
+        // WHY: the keys go on in the rows (an arrow to the next row, Enter to write it)
+        view.dataTable.elem.focus({ preventScroll: true });
+    });
+    editor.field.listenTo(editor.textElem, "focusout", function () { TableTab.finishEdit(view, 1); });
+    editor.textElem.focus();
+    editor.textElem.select();
+
+};
+
+// The field of a value of one line, as high as its cell: { field, textElem }
+TableTab.createLineField = function (view, place, rowIndex, columnIndex) {
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const isEmpty = (value === null || value === undefined);
+    const input = createIn(page, function () {
+        return Input({
+            left: place.left,
+            top: place.top,
+            width: place.width,
+            height: place.height,
+            value: isEmpty ? "" : value,
+            placeholder: isEmpty ? TableTab.getShownText(view, rowIndex, columnIndex) : "",
+            fontSize: SIZE.text,
+            textColor: COLORS.text,
+            color: COLORS.ground,
+            border: SIZE.line,
+            borderColor: COLORS.ink,
+            round: 2,
+            padding: [9, 0],
+        });
+    });
+    return { field: input, textElem: input.inputElement };
+};
+
+// TEXTAREAFIELD: The field of a value of more lines, with nothing around it (no title, no count, no minimum, no limit:
+// the text and the scroll bar of the minimal look), down from the cell (up when the window ends before it):
+// { field, textElem }
+TableTab.createAreaField = function (place, value) {
+    const top = Math.max(0, Math.min(place.top, page.height - CELL_AREA.height));
+    const field = createIn(page, function () {
+        return TextAreaField({
+            left: place.left,
+            top: top,
+            width: place.width,
+            height: CELL_AREA.height,
+            styleName: STYLE_NAME,
+            titleText: "",
+            titlePosition: "above",
+            placeholder: "",
+            required: 0,
+            minCharCount: 0,
+            showCount: 0,
+            maxLength: 0,
+            // WHY a ground: minimal is transparent (a field on its page), and this one lies over the cells
+            backgroundColor: COLORS.ground,
+            focusBackgroundColor: COLORS.ground,
+            value: value,
+        });
+    });
+    // WHY: a value of a table is data, not prose: no lines under its words
+    field.textareaElem.spellcheck = false;
+    return { field: field, textElem: field.textareaElem };
+};
+
+// The line break of a value: "" (one line), "\n" or "\r\n"; null when they are mixed (or a "\r" alone): a field
+// would make them all "\n"
+TableTab.findLineBreak = function (value) {
+    if (typeof value != "string" || !/[\r\n]/.test(value)) return "";
+    const withoutCrLf = value.split("\r\n").join("");
+    if (!/[\r\n]/.test(withoutCrLf)) return "\r\n";
+    if (!value.includes("\r")) return "\n";
+    return null;
+};
+
+// isKept: 1 keeps the text as a change of the cell, 0 leaves the cell as it was
+TableTab.finishEdit = function (view, isKept) {
+    const editor = view.editor;
+    if (!editor) return;
+    view.editor = null;
+    // WHY: a <textarea> gives its lines with "\n" only; a value of "\r\n" keeps its own (opened and closed: no change)
+    const typed = editor.textElem.value;
+    const text = editor.lineBreak ? typed.split("\n").join(editor.lineBreak) : typed;
+    const old = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
+    const wasEmpty = (old === null || old === undefined);
+    editor.field.remove();
+    // WHY: an empty field over a NULL (or a value a new row takes) keeps it (NULL is set with the menu)
+    if (!isKept || (wasEmpty && text == "")) return;
+    TableTab.setCell(view, editor.rowIndex, editor.columnIndex, text);
+};
+
+// A new value of a cell (null: NULL). The value the server sent takes the change away.
+TableTab.setCell = function (view, rowIndex, columnIndex, value) {
+    const name = view.info.columns[columnIndex].name;
+    const original = view.rows[rowIndex][columnIndex];
+    const edits = view.changes.get(rowIndex) || new Map();
+    if (value === original) edits.delete(name);
+    else edits.set(name, value);
+    if (edits.size) view.changes.set(rowIndex, edits);
+    else view.changes.delete(rowIndex);
+    view.dataTable.updateRow(TableTab.makeShownRow(view, rowIndex));
+    TableTab.paintCells(view);
+    TableTab.paintFooter(view);
+};
+
+TableTab.discardChanges = function (view) {
+    TableTab.finishEdit(view, 0);
+    view.added.forEach(function (rowIndex) { view.dataTable.removeRow(rowIndex); });
+    const rowIndexes = Array.from(view.changes.keys()).concat(Array.from(view.deleted));
+    view.changes.clear();
+    view.added.clear();
+    view.deleted.clear();
+    view.rows.length = view.serverRowCount;
+    rowIndexes.forEach(function (rowIndex) {
+        if (rowIndex < view.serverRowCount) view.dataTable.updateRow(TableTab.makeShownRow(view, rowIndex));
+    });
+    TableTab.paintCells(view);
+    TableTab.paintFooter(view);
+};
+
+// *** NEW ROWS AND DELETED ROWS
+
+// A new row at the end of the page; the first cell that needs a value is opened for writing
+TableTab.addRow = function (view) {
+    if (!view.info || !view.info.canEdit) return;
+    TableTab.finishEdit(view, 1);
+    const rowIndex = view.rows.length;
+    view.rows.push(view.info.columns.map(function () { return undefined; }));
+    view.added.add(rowIndex);
+    view.dataTable.addRow(TableTab.makeShownRow(view, rowIndex));
+    view.dataTable.select(rowIndex, 1);
+    TableTab.paintCells(view);
+    TableTab.paintFooter(view);
+    const columnIndex = TableTab.findFirstCellToWrite(view);
+    // WHY a frame: the row is placed (and scrolled to) before the field is put over its cell; the page may have
+    // changed in that frame (Save, another page), so the row must still be the new one
+    requestAnimationFrame(function () {
+        if (view.added.has(rowIndex)) TableTab.startEdit(view, rowIndex, columnIndex);
+    });
+    return rowIndex;
+};
+
+// The first column with no value of its own (NOT NULL, no default, not given by the server), else the first that is
+// not given by the server
+TableTab.findFirstCellToWrite = function (view) {
+    const columns = view.info.columns;
+    const isWritable = function (column) { return !column.isAuto && column.kind != "binary"; };
+    const needed = columns.findIndex(function (column) {
+        return isWritable(column) && !column.isNullable && column.defaultValue === null;
+    });
+    if (needed != -1) return needed;
+    return Math.max(0, columns.findIndex(isWritable));
+};
+
+// A row is deleted at Save, or kept again; a new row goes at once
+TableTab.toggleDelete = function (view, rowIndex) {
+    if (!view.info || !view.info.canEdit) return;
+    TableTab.finishEdit(view, 1);
+    view.changes.delete(rowIndex);
+    if (view.added.has(rowIndex)) {
+        view.added.delete(rowIndex);
+        view.dataTable.removeRow(rowIndex);
+    } else if (view.deleted.has(rowIndex)) {
+        view.deleted.delete(rowIndex);
+        view.dataTable.updateRow(TableTab.makeShownRow(view, rowIndex));
+    } else {
+        view.deleted.add(rowIndex);
+        view.dataTable.updateRow(TableTab.makeShownRow(view, rowIndex));
+    }
+    TableTab.paintCells(view);
+    TableTab.paintFooter(view);
+};
+
+// The keys of the selected row: Delete (or Backspace on a Mac) deletes it or keeps it again, Enter and F2 write its
+// first cell, the menu key (Shift+F10) opens the menu of that cell
+TableTab.onTableKey = function (view, event) {
+    if (view.editor) return;
+    const rowIndex = view.dataTable.getSelectedId();
+    if (rowIndex === null) return;
+    const isDeleteKey = (event.key == "Delete") || (IS_MAC && event.key == "Backspace");
+    if (isDeleteKey) {
+        event.preventDefault();
+        TableTab.toggleDelete(view, rowIndex);
+        return;
+    }
+    // WHY the table itself: Enter on the title of a column sorts by it
+    if (event.target != view.dataTable.elem) return;
+    const isEditKey = (event.key == "Enter" || event.key == "F2");
+    const isMenuKey = (event.key == "ContextMenu" || (event.shiftKey && event.key == "F10"));
+    if (!isEditKey && !isMenuKey) return;
+    event.preventDefault();
+    // WHY select: the row may be scrolled out of the view (by the wheel), and only the rows in it are made
+    view.dataTable.select(rowIndex, 1);
+    const columnIndex = TableTab.findCellToOpen(view, rowIndex);
+    if (isEditKey) {
+        TableTab.startEdit(view, rowIndex, columnIndex);
+        return;
+    }
+    const row = TableTab.findShownRow(view, rowIndex);
+    if (!row) return;
+    const rect = row.cells[columnIndex].elem.getBoundingClientRect();
+    TableTab.openCellMenu(view, rowIndex, columnIndex, rect.left, rect.bottom);
+};
+
+// The cell the keys open in a row: the first one a new row needs; else the first that can be written and is not given
+// by the server (an auto id), else the first that can be written, else the first (startEdit then says why not)
+TableTab.findCellToOpen = function (view, rowIndex) {
+    if (view.added.has(rowIndex)) return TableTab.findFirstCellToWrite(view);
+    const columns = view.info.columns;
+    const canWrite = function (columnIndex) { return !TableTab.whyNotEditable(view, rowIndex, columnIndex); };
+    const own = columns.findIndex(function (column, columnIndex) { return !column.isAuto && canWrite(columnIndex); });
+    if (own != -1) return own;
+    return Math.max(0, columns.findIndex(function (column, columnIndex) { return canWrite(columnIndex); }));
+};
+
+// *** SAVE
+
+// What Save writes: the changed cells of the rows (each found by its key as the server sent it, with the values the
+// cells had then: a cell another session changed since is not written over), the new rows, the deleted rows
+TableTab.makeEdits = function (view) {
+    const keyIndexes = view.info.key.map(function (name) {
+        return view.info.columns.findIndex(function (column) { return column.name == name; });
+    });
+    const keyOf = function (rowIndex) {
+        return keyIndexes.map(function (columnIndex) { return view.rows[rowIndex][columnIndex]; });
+    };
+    const valuesOf = function (rowIndex) {
+        const edits = view.changes.get(rowIndex) || new Map();
+        return Array.from(edits, function (edit) { return { column: edit[0], value: edit[1] }; });
+    };
+    // WHY no bytes: Rust does not compare them (a cell of bytes is not edited in the grid)
+    const oldValuesOf = function (rowIndex) {
+        const old = [];
+        view.changes.get(rowIndex).forEach(function (value, column) {
+            const columnIndex = view.info.columns.findIndex(function (item) { return item.name == column; });
+            const read = view.rows[rowIndex][columnIndex];
+            if (read !== null && typeof read == "object") return;
+            old.push({ column: column, value: read });
+        });
+        return old;
+    };
+    const edits = { updates: [], inserts: [], deletes: [] };
+    view.changes.forEach(function (cells, rowIndex) {
+        if (view.added.has(rowIndex) || view.deleted.has(rowIndex)) return;
+        edits.updates.push({ key: keyOf(rowIndex), values: valuesOf(rowIndex), old: oldValuesOf(rowIndex) });
+    });
+    view.deleted.forEach(function (rowIndex) { edits.deletes.push(keyOf(rowIndex)); });
+    view.added.forEach(function (rowIndex) { edits.inserts.push(valuesOf(rowIndex)); });
+    return edits;
+};
+
+TableTab.saveChanges = async function (view) {
+    // WHY: a second ⌘S while a Save waits (for its questions or for the server) would send the same changes again, a
+    // new row twice; the Save button is off then, the key is not
+    if (view.isSaving) return;
+    TableTab.finishEdit(view, 1);
+    if (!view.hasChanges()) return;
+    view.isSaving = true;
+    try {
+        await TableTab.writeChanges(view);
+    } finally {
+        view.isSaving = false;
+    }
+};
+
+TableTab.writeChanges = async function (view) {
+    const edits = TableTab.makeEdits(view);
+    const isOneByOne = !view.info.isTransactional;
+    if (!(await TableTab.confirmLinkedChanges(view, edits))) return;
+    if (isOneByOne && !(await TableTab.confirmOneByOne(view, edits))) return;
+    view.btnSave.setWaiting(1);
+    try {
+        const count = await Backend.saveChanges(App.open.handle, view.database, view.table, edits);
+        setStatus("Saved: " + count + (count == 1 ? " row" : " rows") + " of " + view.table, "success", 4000);
+        await TableTab.forgetChangesAndLoad(view);
+    } catch (error) {
+        showError(error);
+        // WHY: on such a table the changes before the failed one are written: the rows must show what is there now
+        if (isOneByOne) await TableTab.forgetChangesAndLoad(view);
+    } finally {
+        view.btnSave.setWaiting(0);
+    }
+};
+
+TableTab.forgetChangesAndLoad = async function (view) {
+    view.changes.clear();
+    view.added.clear();
+    view.deleted.clear();
+    await TableTab.loadPage(view);
+};
+
+// WHY: the server deletes or changes the rows of other tables that point at a deleted row or at a changed key (ON
+// DELETE CASCADE...), and the table shows none of them
+TableTab.confirmLinkedChanges = function (view, edits) {
+    const effects = TableTab.findLinkedChanges(view, edits);
+    if (effects.length == 0) return Promise.resolve(true);
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Change the rows of other tables too?",
+        messageText: effects.join(" ") + " The rows that point at those may change in the same way.",
+        confirmText: "Save",
+        danger: 1,
+    });
+};
+
+// The sentences of what a Save does to the rows that point at its rows: [] when it changes none
+TableTab.findLinkedChanges = function (view, edits) {
+    const changedColumns = new Set();
+    edits.updates.forEach(function (update) {
+        update.values.forEach(function (edit) { changedColumns.add(edit.column); });
+    });
+    const effects = [];
+    (view.info.referencedBy || []).forEach(function (key) {
+        const isKeyChanged = key.referencedColumns.some(function (name) { return changedColumns.has(name); });
+        if (edits.deletes.length && LINKED_CHANGE_TEXTS[key.onDelete]) effects.push(TableTab.describeLinkedChange(key, "delete"));
+        if (isKeyChanged && LINKED_CHANGE_TEXTS[key.onUpdate]) effects.push(TableTab.describeLinkedChange(key, "update"));
+    });
+    return effects;
+};
+
+// Ex: "The rows of orders that point at the deleted rows are deleted too (ON DELETE CASCADE)."
+TableTab.describeLinkedChange = function (key, action) {
+    const rule = (action == "delete") ? key.onDelete : key.onUpdate;
+    const rows = (action == "delete") ? "the deleted rows" : "the changed keys";
+    let change = LINKED_CHANGE_TEXTS[rule][action];
+    if (change.endsWith(" in")) change += " " + key.columns.join(", ");
+    return "The rows of " + key.table + " that point at " + rows + " " + change + " (ON " + action.toUpperCase() + " " + rule + ").";
+};
+
+// WHY: a MyISAM table (and the like) can not take changes back, so a Save of more than one is not all or nothing
+TableTab.confirmOneByOne = function (view, edits) {
+    const count = edits.updates.length + edits.inserts.length + edits.deletes.length;
+    if (count < 2) return Promise.resolve(true);
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Save " + count + " changes one by one?",
+        messageText: "The table is " + view.info.engine + ": it can not take changes back. If one of them fails, the ones before it stay written and the rows are loaded again.",
+        confirmText: "Save",
+    });
+};
+
+// *** EXPORT
+
+// Every row of the condition, in the order of the table (all the pages, not only this one); the server writes them as
+// they are saved: the unsaved changes are not in the file
+TableTab.exportRows = function (view, format) {
+    const handle = App.open.handle;
+    const request = TableTab.makeRequest(view);
+    exportToFile(view.table, format, function (path) {
+        return Backend.exportTable(handle, request, format, path);
+    });
+};
+
+// *** THE MENU OF A CELL (the right click)
+
+TableTab.createCellMenu = function (view) {
+    const menu = ContextMenu({
+        styleName: STYLE_NAME,
+        items: [],
+        onClick: function (self, item) { TableTab.onMenuClick(view, item.key); },
+    });
+    view.box.own(menu);
+    return menu;
+};
+
+// The items of the menu of a cell (what it can do with this cell and its row)
+TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
+    const canEdit = !TableTab.whyNotEditable(view, rowIndex, columnIndex);
+    const canEditRows = Boolean(view.info.canEdit);
+    const column = view.info.columns[columnIndex];
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const isDeleted = view.deleted.has(rowIndex);
+    view.menuLinks = TableTab.findRowLinks(view, rowIndex);
+    const items = [
+        { key: "edit", text: "Edit", enabled: canEdit },
+        { key: "null", text: "Set to NULL", enabled: canEdit && column.isNullable && value !== null },
+        { key: "revert", text: "Undo the change", enabled: TableTab.isChanged(view, rowIndex, columnIndex) },
+        "-",
+        { key: "copy", text: "Copy the value" },
+    ];
+    if (view.menuLinks.length) items.push("-");
+    view.menuLinks.forEach(function (link, index) {
+        items.push({ key: "link" + index, text: link.text, enabled: link.canOpen });
+    });
+    items.push("-");
+    items.push({ key: "addRow", text: "Add a row", enabled: canEditRows });
+    items.push({ key: "deleteRow", text: isDeleted ? "Keep the row" : "Delete the row", enabled: canEditRows });
+    return items;
+};
+
+// The rows a row of the page links to (its foreign keys), then the rows of other tables that point at it. The saved
+// values of the row: a new row has no links yet.
+TableTab.findRowLinks = function (view, rowIndex) {
+    if (rowIndex >= view.serverRowCount) return [];
+    const valueOf = function (name) {
+        const columnIndex = view.info.columns.findIndex(function (column) { return column.name == name; });
+        return (columnIndex == -1) ? null : view.rows[rowIndex][columnIndex];
+    };
+    const links = [];
+    (view.info.foreignKeys || []).forEach(function (key) {
+        links.push(TableTab.makeLink(key.referencedDatabase, key.referencedTable, key.referencedColumns, key.columns.map(valueOf)));
+    });
+    (view.info.referencedBy || []).forEach(function (key) {
+        links.push(TableTab.makeLink(key.database, key.table, key.columns, key.referencedColumns.map(valueOf)));
+    });
+    return links;
+};
+
+// A link: the table, its columns and the values they must have (a NULL value points at no row)
+TableTab.makeLink = function (database, table, columns, values) {
+    const pairs = columns.map(function (name, index) {
+        return name + " = " + TableTab.shortenValue(values[index]);
+    });
+    return {
+        database: database,
+        table: table,
+        columns: columns,
+        values: values,
+        canOpen: !values.includes(null),
+        text: "Open " + table + " where " + pairs.join(" and "),
+    };
+};
+
+TableTab.shortenValue = function (value) {
+    const text = String(TableTab.toShownText(value));
+    if (text.length <= LINK_VALUE_LENGTH) return text;
+    return text.slice(0, LINK_VALUE_LENGTH - 1) + "…";
+};
+
+// The linked rows in a tab of their own, found by the condition Rust writes from the values
+TableTab.openLink = async function (link) {
+    const handle = App.open.handle;
+    let filter = "";
+    try {
+        filter = await Backend.rowFilter(handle, link.columns, link.values);
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    if (isOpenHandle(handle)) openLinkedRows(link.database, link.table, filter);
+};
+
+TableTab.onRightClick = function (view, event) {
+    const found = TableTab.findCell(view, event);
+    if (!found) return;
+    event.preventDefault();
+    TableTab.finishEdit(view, 1);
+    TableTab.openCellMenu(view, found.rowIndex, found.columnIndex, event.clientX, event.clientY);
+};
+
+// x, y: the point of the screen the menu opens at
+TableTab.openCellMenu = function (view, rowIndex, columnIndex, x, y) {
+    view.menuCell = { rowIndex: rowIndex, columnIndex: columnIndex };
+    view.menu.setItems(TableTab.makeMenuItems(view, rowIndex, columnIndex));
+    view.menu.openAt(x, y);
+};
+
+TableTab.onMenuClick = function (view, key) {
+    const cell = view.menuCell;
+    if (!cell) return;
+    if (key == "edit") TableTab.startEdit(view, cell.rowIndex, cell.columnIndex);
+    if (key == "null") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, null);
+    if (key == "revert") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, view.rows[cell.rowIndex][cell.columnIndex]);
+    if (key == "copy") TableTab.copyValue(view, cell);
+    if (key == "addRow") TableTab.addRow(view);
+    if (key == "deleteRow") TableTab.toggleDelete(view, cell.rowIndex);
+    if (key.startsWith("link")) TableTab.openLink(view.menuLinks[Number(key.slice(4))]);
+};
+
+TableTab.copyValue = function (view, cell) {
+    const value = TableTab.getCellValue(view, cell.rowIndex, cell.columnIndex);
+    const text = (typeof value == "object" && value !== null) ? "0x" + value.hex : TableTab.getShownText(view, cell.rowIndex, cell.columnIndex);
+    navigator.clipboard.writeText(text).then(function () {
+        setStatus("Copied", "success", 2000);
+    }, function (error) {
+        showError(error);
+    });
+};
