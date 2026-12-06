@@ -77,10 +77,6 @@ core/tests/sessions.rs   the session of an SQL tab: a transaction over two runs,
 core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is not written over, and a cell saved with
                          the value read never meets a conflict (a float, a collation, a zero date...)
 checks/window-check.js   the page played in its real window
-site/                    the website: index.html, texts.js (English, ?lang=tr Turkish), site.js (the settings: the
-                         version, the files of a release and their sizes; the look, the helpers), sections.js; it
-                         loads basic.js and components.min.js from ../ui/, and its demo is ui/index.html?dark
-.github/workflows/site.yml   the site and ui/ in one folder, onto GitHub Pages (by hand until it is published)
 tools/test-mysql.sh      the test server (test-mysql.ps1 on Windows); tools/sample-shop.sql its data
 ```
 
@@ -101,9 +97,9 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
 - The look: the page in a browser with the sample answers. From the root of js-components (Live Server, port 5505):
   `node test/screenshot.js __projects/ozden-db/ui/index.html` (`?dark` / `?light` force the theme, `?empty` no
   connection; `--run` code is the body of an async function: `await` at the top level, no IIFE).
-- The website: `node test/screenshot.js __projects/ozden-db/site/index.html` (`?lang=tr`; at 390 px no text is cut:
-  `--width 390 --cut --no-picture`). Its demo calls the functions of the app (`DEMO.firstSteps` in `site/sections.js`):
-  a new name of `openTableTab`, `databaseKey` or `App.tree` changes it too. A new version: `SITE_CONFIG` in `site/site.js`.
+- The website is made outside this repository (js-components: `__projects/webpage-ozden-db/`, its `readme.md`). Its
+  live demo is this window (`ui/index.html?dark`, the sample answers), and it opens a table with `App.tree.expand`,
+  `databaseKey`, `openTableTab` and `App.open`: a new name of one of them changes `DEMO.firstSteps` there too.
 - The SSH tunnel needs no SSH server of the computer: the tests of `tunnel.rs` and the window check start their own
   (`ssh_test_server.rs`, a free port of 127.0.0.1, one user, forwarding only to 127.0.0.1).
 - **On Windows** (winpc of the author: `%USERPROFILE%\claude\ozden-db`, MySQL in `%USERPROFILE%\claude\mysql-8.4.11`):

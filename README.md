@@ -120,7 +120,6 @@ The same list is in the app: the ⓘ button at the right of the tool bar (About)
 | `core/` | `ozden-db-core`: the databases, without a window. Each kind of database is a driver (`core/src/mysql.rs`, on [mysql_async](https://crates.io/crates/mysql_async)); the SSH tunnel (`core/src/tunnel.rs`, on [russh](https://crates.io/crates/russh)); the export (`core/src/export.rs`). |
 | `src-tauri/` | The app ([Tauri 2](https://tauri.app/)): the commands the page calls, the saved connections, the passwords, the query history. |
 | `docs/api.md` | The commands between the page and the app, and how another database or a web version would join. |
-| `site/` | The website: a page made of the same basic.js and components as the window, with the window itself as a live demo (its sample answers). |
 
 The page talks to the other side in one place, `ui/backend.js`, with JSON only; the core does not know Tauri. So a
 new kind of database is a new driver, and a web version is a web server over the same core with one changed function
