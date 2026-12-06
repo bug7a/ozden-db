@@ -738,6 +738,50 @@ WindowCheck.run = async function () {
     WindowCheck.expect(Boolean(aiRow) && aiRow.textBox.isLonger == 1 && aiRow.textBox.label.elem.textContent == aiRow.item.text, "About: Claude Code is named; a text longer than its row is a ScrollingText that holds the whole text");
     WindowCheck.pressDialogButton("Close");
 
+    // THE KEPT PASSWORDS, with Backend.saveConnection held in the page (the check never writes the store of the
+    // system). The box checked after a connection was saved without its password: Save asks it first, and never keeps
+    // an empty one without a word; a password given in this run is kept without a question. A kept password the server
+    // refuses (1045, made in the page) is asked, the answer opens the connection and takes its place in the store.
+    const realSaveConnection = Backend.saveConnection;
+    const keptSaves = [];
+    Backend.saveConnection = function (connection, password) {
+        keptSaves.push(password);
+        return Promise.resolve(Object.assign({}, connection));
+    };
+    const notKept = Object.assign({}, mainConnection, { id: "check-keep", name: "keep check", keepPassword: false });
+    const checkBoxAndSave = async function () {
+        ConnectionDialog.open(notKept);
+        await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Edit connection"); }, "the dialog of a connection");
+        WindowCheck.pressDialogButton("Keep the passwords in " + getPasswordStoreName());
+        WindowCheck.pressDialogButton("Save");
+    };
+    await checkBoxAndSave();
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Write the passwords to keep"); }, "the question of the password before Save");
+    const savesBeforeAnswer = keptSaves.length;
+    WindowCheck.pressDialogButton("Save");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the dialogs close");
+    WindowCheck.expect(savesBeforeAnswer == 0 && keptSaves.length == 1 && keptSaves[0] === "", "Keep the passwords checked later: Save asks the password first (an empty one written in the question is kept empty)");
+    App.passwords.set(notKept.id, "given in this run");
+    await checkBoxAndSave();
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the dialog closes");
+    WindowCheck.expect(keptSaves.length == 2 && keptSaves[1] == "given in this run", "Keep the passwords checked later: a password given in this run is kept without a question");
+    App.passwords.delete(notKept.id);
+
+    const realOpenConnection = Backend.openConnection;
+    Backend.openConnection = function (id, password, sshSecret, acceptedHostKey) {
+        if (password === null) return Promise.reject("Error 1045 (28000): Access denied for user 'root'@'localhost' (using password: YES)");
+        return realOpenConnection(id, password, sshSecret, acceptedHostKey);
+    };
+    const keeping = Object.assign({}, mainConnection, { keepPassword: true });
+    const isKeptOpened = openConnection(keeping);
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Access denied"); }, "the question after the server refused the kept password");
+    WindowCheck.pressDialogButton("Connect");
+    const isOpenedAgain = await isKeptOpened;
+    await WindowCheck.until(function () { return keptSaves.length == 3; }, "the given password kept");
+    Backend.openConnection = realOpenConnection;
+    Backend.saveConnection = realSaveConnection;
+    WindowCheck.expect(isOpenedAgain && App.open.connection == keeping && keptSaves[2] === "", "A kept password the server refuses: it is asked, the answer opens the connection and is kept in its place");
+
     // CLOSE
     await closeConnection();
     WindowCheck.expect(App.tabs.length == 0 && !App.open, "closing the connection closes its tabs");

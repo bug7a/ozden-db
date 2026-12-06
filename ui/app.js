@@ -896,13 +896,13 @@ const onConnectionChosen = async function (id) {
     if (!isOpened) fillConnectionList();
 };
 
-// Returns true when it is open
-const openConnection = async function (connection) {
+// Returns true when it is open. givenSecrets: the ones to send ({ password, sshSecret }), else getSecrets()
+const openConnection = async function (connection, givenSecrets = null) {
 
     const changedTabs = getChangedTabs();
     if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
 
-    const secrets = await getSecrets(connection);
+    const secrets = givenSecrets || await getSecrets(connection);
     if (!secrets) return false;
 
     await closeConnection();
@@ -921,6 +921,8 @@ const openConnection = async function (connection) {
         if (openNumber != App.openNumber) return false;
         App.statusBar.setBusy(0);
         paintConnectionState();
+        const refused = findRefusedSecret(connection, error);
+        if (refused) return openWithNewSecret(connection, refused, error);
         showError(error);
         return false;
     }
@@ -937,8 +939,43 @@ const openConnection = async function (connection) {
     fillConnectionList();
     loadDatabases();
     restoreTabs(answer.handle, connection.id);
+    if (givenSecrets && connection.keepPassword) keepNewSecrets(connection, givenSecrets);
     return true;
 
+};
+
+const MYSQL_ACCESS_DENIED = "Error 1045 ";
+const SSH_SECRET_ERRORS = ["with the password.", "has a passphrase"]; // the errors of tunnel.rs
+
+// The secret the server refused, of a connection that keeps its secrets: "password", "ssh", or "" (another error).
+// WHY: a kept secret the server refuses (changed on the server, kept empty) would be sent again at every open, and the
+// person would never be asked
+const findRefusedSecret = function (connection, error) {
+    if (!connection.keepPassword) return "";
+    const text = String(error);
+    if (text.startsWith(MYSQL_ACCESS_DENIED)) return "password";
+    const isSshSecret = SSH_SECRET_ERRORS.some(function (part) { return text.includes(part); });
+    if (connection.ssh && isSshSecret) return "ssh";
+    return "";
+};
+
+// The refused secret is asked (the error says why); the connection opens with it, null takes the kept other one
+const openWithNewSecret = async function (connection, refused, error) {
+    const asked = await ConnectionDialog.askSecrets(connection, {
+        password: refused == "password",
+        ssh: refused == "ssh",
+        messageText: String(error),
+    });
+    if (!asked) {
+        setStatus(String(error), "error");
+        return false;
+    }
+    return openConnection(connection, asked);
+};
+
+// The secrets the person gave after a refused one take its place in the store (null keeps the kept one)
+const keepNewSecrets = function (connection, secrets) {
+    Backend.saveConnection(connection, secrets.password, secrets.sshSecret).catch(showError);
 };
 
 const countChanges = function (tabs) {

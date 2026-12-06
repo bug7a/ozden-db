@@ -8,7 +8,8 @@ THE DIALOGS OF A CONNECTION:
 - ConnectionDialog.open(connection): a new connection (null) or the settings of a saved one. Test opens it and
   closes it (the version of the server, or the error); Save writes it into the list of the app; the trash deletes it.
 - The password: kept in the store of the system (the Keychain of macOS...) when its box is checked, never in the
-  file of the list. An empty field of a saved connection keeps the kept password as it is.
+  file of the list. An empty field of a saved connection keeps the kept password as it is; one that kept none
+  takes the password given in this run, or asks it before Save (an empty password is never kept without a word).
 - An SSH tunnel: the server the connection goes through (host, port, user, a key file or a password). Its secret (the
   password of the SSH user, or the passphrase of the key file) is kept as the password, under the same box.
 - ConnectionDialog.askSecrets(connection): the password (and the SSH secret) of a connection that keeps none, once
@@ -245,22 +246,40 @@ ConnectionDialog.getTestSecret = function (typed, data, memory) {
     return "";
 };
 
-// A secret Save sends: the typed one, or null (a kept one stays; with no box checked it is forgotten)
-ConnectionDialog.getSavedSecret = function (typed, data, connection) {
+// A secret Save sends: the typed one; null keeps the kept one as it is (with no box checked it is forgotten); with
+// none kept yet, the one given in this run (memory: App.passwords or App.sshSecrets); undefined: none is known, it is
+// asked before Save. A new connection keeps its field as it is written: empty is a password too (root without one).
+ConnectionDialog.getSavedSecret = function (typed, hasKept, connection, memory) {
     if (!connection.keepPassword) return null;
     if (typed) return typed;
-    if (data.id && data.keepPassword) return null;
-    return "";
+    if (hasKept) return null;
+    if (!connection.id) return "";
+    if (memory.has(connection.id)) return memory.get(connection.id);
+    return undefined;
 };
 
-ConnectionDialog.save = function (dialog, fields, data) {
+ConnectionDialog.save = async function (dialog, fields, data) {
     const read = ConnectionDialog.readFields(fields, data);
     if (read.error) {
         dialog.setStatus(read.error, "error");
         return false;
     }
-    const password = ConnectionDialog.getSavedSecret(read.password, data, read.connection);
-    const sshSecret = read.connection.ssh ? ConnectionDialog.getSavedSecret(read.sshSecret, data, read.connection) : null;
+    const hasKept = Boolean(data.id && data.keepPassword);
+    let password = ConnectionDialog.getSavedSecret(read.password, hasKept, read.connection, App.passwords);
+    let sshSecret = read.connection.ssh ? ConnectionDialog.getSavedSecret(read.sshSecret, hasKept && Boolean(data.ssh), read.connection, App.sshSecrets) : null;
+    // WHY asked: the box was checked after the connection was saved without its passwords, and their fields are empty;
+    // an empty password kept without a word is refused by the server at every open
+    if (password === undefined || sshSecret === undefined) {
+        const asked = await ConnectionDialog.askSecrets(read.connection, {
+            password: password === undefined,
+            ssh: sshSecret === undefined,
+            messageText: "Write the passwords to keep in " + getPasswordStoreName() + " (an empty one is kept empty).",
+            confirmText: "Save",
+        });
+        if (!asked) return false;
+        if (password === undefined) password = asked.password;
+        if (sshSecret === undefined) sshSecret = asked.sshSecret;
+    }
     return Backend.saveConnection(read.connection, password, sshSecret).then(function (saved) {
         // WHY in memory: a secret that is not kept is not asked again in this run
         if (!saved.keepPassword && read.password) App.passwords.set(saved.id, read.password);
@@ -290,7 +309,10 @@ ConnectionDialog.createSecretField = function (titleText) {
 };
 
 // A promise of { password, sshSecret } (null: the question was closed). The SSH secret only for a connection with SSH.
-ConnectionDialog.askSecrets = function (connection) {
+// ask: { password, ssh } (0: not asked, null in the answer), messageText (why they are asked), confirmText
+ConnectionDialog.askSecrets = function (connection, ask = {}) {
+    const isPasswordAsked = (ask.password !== false);
+    const isSshAsked = Boolean(connection.ssh) && ask.ssh !== false;
     return new Promise(function (resolve) {
         let secrets = null;
         let passwordField = null;
@@ -299,14 +321,14 @@ ConnectionDialog.askSecrets = function (connection) {
             styleName: STYLE_NAME,
             width: ConnectionDialog.PASSWORD_WIDTH,
             titleText: "The password of " + connection.name,
-            messageText: describeConnection(connection),
+            messageText: ask.messageText || describeConnection(connection),
             content: function () {
-                passwordField = ConnectionDialog.createSecretField("Password");
-                if (connection.ssh) sshField = ConnectionDialog.createSecretField(connection.ssh.keyFile ? "The passphrase of the SSH key" : "SSH password");
+                if (isPasswordAsked) passwordField = ConnectionDialog.createSecretField("Password");
+                if (isSshAsked) sshField = ConnectionDialog.createSecretField(connection.ssh.keyFile ? "The passphrase of the SSH key" : "SSH password");
             },
             buttons: [
                 { key: "cancel", text: "Cancel", type: "secondary" },
-                { key: "connect", text: "Connect", type: "primary", onClick: function () { secrets = { password: passwordField.getValue(), sshSecret: sshField ? sshField.getValue() : null }; } },
+                { key: "connect", text: ask.confirmText || "Connect", type: "primary", onClick: function () { secrets = { password: passwordField ? passwordField.getValue() : null, sshSecret: sshField ? sshField.getValue() : null }; } },
             ],
             onClose: function () { resolve(secrets); },
         });
