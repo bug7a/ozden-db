@@ -29,6 +29,7 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-05 | GitHub deposu **herkese açık**: `bug7a/ozden-db`; her push'ta `tests.yml` üç sistemde | Ücretsiz, açık kaynak bir uygulama; Linux'ta pencere kontrolü CI'da (xvfb) koşuyor. |
 | 2026-12-05 | Şifre deposu **kendi iş parçacığında** kullanılır | Linux'ta Secret Service'e zbus ile gidiliyor; async bir komutun içinden çağrılınca çöküyordu (ilk CI koşusu buldu). CI'da pencere kontrolü için gnome-keyring başlatılır. |
 | 2026-12-05 | **Veri güvenliği**: Save katı `sql_mode`'da; SQL sekmesi `sql_safe_updates` ile (her satırı değiştirebilecek ifade önce sorulur); bir Run'ın açık bıraktığı transaction geri alınır ve söylenir; MyISAM'da birden çok değişiklik önce sorulur; sunucunun uyarıları gösterilir | Buğra'nın "kullanıcının veritabanını bozabilir mi?" sorusu: kayıt yolları zaten anahtarla ve tek transaction'laydı; açıklar yanlış bir SQL'in, katı olmayan sunucunun ve MyISAM'ın sessiz zararıydı. Her biri testli (`core/tests/strict.rs` sunucuyu bir süre katı olmayan moda alır). |
+| 2026-12-06 | **Web sitesi** `site/`: koyu, minimal; uygulamanın kendi `ui/basic` ve `ui/comp/components.min.js` dosyalarıyla, canlı demo uygulamanın kendisi (`ui/index.html?dark`, örnek cevaplar) | Buğra: "minimal tasarım, uygulamayla aynı komponentler, karanlık tema". Aynı dosyalar: site uygulamanın görünümünü kopyalamaz, onu kullanır; tarayıcı dosyaları bir kez indirir. |
 | 2026-12-05 | SSH testleri **projenin kendi test SSH sunucusuyla** (`ssh_test_server.rs`, yalnız testlerde ve pencere kontrolünde) | Bilgisayarın SSH sunucusu (Uzak Oturum Açma) açılmaz, kimsenin `authorized_keys`'ine dokunulmaz; Windows'ta da aynı test çalışır. |
 
 ## v0.1 (2026-12-05): bitti
@@ -121,6 +122,25 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
 - Kontroller: `cargo test` (31 birim, 23 sürücü, 5 proje testi; katı olmayan sunucu ve `NO_BACKSLASH_ESCAPES`
   kanıtları), clippy temiz, pencere kontrolü macOS'ta ve Windows'ta (winpc, 59 adım) ALL PASS, CI üç sistemde yeşil.
   winpc'de 0.3.0 kurulu.
+
+## Web sitesi (2026-12-06)
+
+- `site/index.html` (başlık, meta, `<noscript>`), `site/texts.js` (İngilizce + Türkçe, `?lang=tr`), `site/site.js`
+  (ayarlar: sürüm, dosya adları ve boyutları; renkler, boyutlar, yardımcılar, üst çubuk), `site/sections.js`
+  (bölümler). Bölümler: üst kısım (indir, kaynak kod), canlı demo, Neler yapar (9), Önce verileriniz (6 + uyarı),
+  İndir (macOS / Windows / Linux sekmeleri, imzasız uyarısı, kaynaktan derleme), Neyle yapıldı (Hakkında'nın listesi),
+  alt bilgi. Komponentler: SmartButton, Tabs, Tooltip, CodeEditor (minimalDark), basic.js'in ScrollBar'ı.
+- Demo bir iframe: ilk tıklamaya kadar fareyi almaz (sayfa üstünden kayar); açılınca shop ağacını ve customers
+  tablosunu açar (`DEMO.firstSteps`, uygulamanın fonksiyonları: biri adını değiştirirse demo ilk ekranında kalır).
+  720 px'ten dar ekranda yalnızca küçültülmüş bir resim.
+- Sistem `navigator.platform` ile seçilir (ilk düğme "macOS için indir"; telefonda yalnızca "İndir").
+- Yayın: `.github/workflows/site.yml` siteyi ve `ui/`'yı tek klasöre koyar (`../ui/` -> `ui/`), GitHub Pages'e
+  yükler; şimdilik yalnız elle (Actions > Site). Yayına almak Buğra'nın kararı: indirme düğmeleri
+  `releases/download/v0.3.0/...` adreslerine gider, taslak Release yayınlanmadan çalışmaz. Yayında: Pages'i
+  "GitHub Actions" kaynağıyla açmak, `site.yml`'e push tetiği, README'ye adres.
+- Yeni bir sürümde: `SITE_CONFIG.version` ve dosya boyutları (`gh release view vX.Y.Z --json assets`).
+- Bakmak: js-components kökünden `node test/screenshot.js __projects/ozden-db/site/index.html` (`?lang=tr`,
+  `--width 390 --cut --no-picture`: kesilen metin yok).
 
 ## Daha sonra
 

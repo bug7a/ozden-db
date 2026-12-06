@@ -1,0 +1,219 @@
+/* Bismillah */
+
+/*
+
+texts.js - the website of Ozden DB v0.3
+
+THE TEXTS OF THE SITE, in English (the default) and Turkish (?lang=tr). The English text is the source: a change
+there is carried over to Turkish in the same commit. The app itself is in English: its names (Save, Commit,
+Roll back, History...) stay English in the Turkish texts too. The numbers (the version, the sizes of the files) are
+in SITE_CONFIG (site.js), not here.
+
+Started Date: December 2026
+Webpage: https://bug7a.github.io/ozden-db/
+
+Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+Licensed under the Apache License, Version 2.0
+SPDX-License-Identifier: Apache-2.0
+
+*/
+
+"use strict";
+
+const SITE_TEXTS = {
+
+    en: {
+        pageTitle: "Ozden DB – a small, free editor of MySQL databases",
+        nav: { features: "Features", data: "Your data", download: "Download", source: "GitHub", sourceHint: "The source code on GitHub", language: "Türkçe", languageHint: "Bu sayfa Türkçe" },
+
+        hero: {
+            title: "MySQL, in a quiet window",
+            text: "A small, free editor of MySQL databases for macOS, Windows and Linux. Open a connection, look through the tables, change a cell, run a query: nothing more.",
+            downloadFor: "Download for {system}",
+            download: "Download",
+            source: "Source code",
+            meta: "Version {version} · Free and open source (Apache 2.0) · A download of 3 to 5 MB",
+        },
+
+        demo: {
+            label: "Live demo",
+            note: "The real window of the app, running in your browser with sample data: a small shop. Nothing is sent anywhere.",
+            click: "Click to try it",
+            open: "Open in a window of its own",
+            narrow: "On a narrow screen this is only a picture: the window needs a wider one.",
+        },
+
+        features: {
+            title: "What it does",
+            intro: "The everyday work with a MySQL database, in a window that follows the light or dark look of your system.",
+            items: [
+                { icon: "server", title: "Connections", text: "A list of your servers, with TLS. A password stays in the store of the system (Keychain, Credential Manager, Secret Service) or is asked each time: never in a file." },
+                { icon: "lock", title: "SSH tunnel", text: "Reach a server through SSH with a key file or a password. A server met for the first time shows its fingerprint and waits for your yes; a changed key is refused." },
+                { icon: "table", title: "The rows of a table", text: "100 rows a page, a WHERE condition, sorting by a column. Big numbers, decimals and dates are shown exactly as the server wrote them." },
+                { icon: "edit", title: "Editing", text: "Double-click a cell, add a row, mark one to delete. The changes stay colored until Save writes them all in one transaction." },
+                { icon: "query", title: "SQL", text: "An editor that offers your tables, your columns and the functions of MySQL as you type. Run the selection or all of it, stop a long query, find it again in History." },
+                { icon: "columns", title: "Structure", text: "Add a column or an index, rename or drop a table. Every dialog shows the statement before it runs." },
+                { icon: "link", title: "Foreign keys", text: "Right-click a cell to open the row it points at, or the rows that point at it, each in a tab of its own." },
+                { icon: "swap", title: "Import and export", text: "A CSV file into a table, in one transaction. A table or the result of a query into CSV or SQL INSERT statements." },
+                { icon: "history", title: "Tabs that come back", text: "Your tables (with their condition) and your SQL tabs (with their text) open again with the connection." },
+            ],
+        },
+
+        data: {
+            title: "Your data comes first",
+            intro: "Ozden DB writes only what you ask it to write, and it is careful with it.",
+            items: [
+                { title: "One transaction", text: "Save writes every change in one transaction, each row found by its primary key. When one change fails, none is written." },
+                { title: "No lost work", text: "A cell another session changed after you read it stops the Save, and the error names the row and the column." },
+                { title: "No quiet changes", text: "A value the server would change (\"abc\" in a number, a text too long for its column) is refused, also on a server that is not strict." },
+                { title: "Asked first", text: "A delete that reaches other tables (ON DELETE CASCADE), and an UPDATE or DELETE with no key and no LIMIT in the SQL tab, wait for your yes." },
+                { title: "Transactions in view", text: "A transaction you open stays with its SQL tab, with Commit and Roll back on it. Closing asks first; whatever ends it rolls it back, never commits it." },
+                { title: "Reading never writes", text: "Browsing, the tree and an export only read. A change of the structure is written by the app from what it read, in a strict sql_mode." },
+            ],
+            note: "A database is precious all the same: back it up before you change the data of a live server. The app is given as it is, without a warranty (Apache License 2.0).",
+        },
+
+        download: {
+            title: "Download",
+            intro: "Free, for macOS, Windows and Linux. Version {version}.",
+            systems: { mac: "macOS", windows: "Windows", linux: "Linux" },
+            files: {
+                macArm: "Apple Silicon",
+                macIntel: "Intel",
+                windowsSetup: "Installer",
+                windowsMsi: "Windows Installer package",
+                linuxDeb: "Debian package",
+                linuxRpm: "RPM package",
+                linuxAppImage: "AppImage",
+            },
+            notes: {
+                mac: "The app is not signed with a certificate yet, so macOS asks once: when it says \"Ozden DB can't be opened\", open System Settings → Privacy & Security and press Open Anyway.",
+                windows: "The app is not signed with a certificate yet: when SmartScreen says \"Windows protected your PC\", press More info, then Run anyway.",
+                linux: "Tried on Ubuntu 22.04 and 24.04. The AppImage carries its own WebKitGTK, so it is larger; give it the right to run: chmod +x Ozden*.AppImage",
+            },
+            allVersions: "All the versions and their notes, on GitHub",
+            sourceTitle: "Or build it from the source",
+            sourceText: "With Rust 1.90 or newer and the Tauri CLI:",
+            sourceComment: "# the installer of this system, in target/release/bundle/",
+            copy: "Copy the commands",
+            copied: "Copied",
+        },
+
+        made: {
+            title: "Made with",
+            intro: "The window of Ozden DB is a page written with basic.js and the OzdenUI components in their minimal look. This site is made of the same files.",
+            items: [
+                { name: "basic.js", text: "The whole window in plain JavaScript: no markup, no CSS to write, no build step." },
+                { name: "OzdenUI", text: "The components: the grid, the SQL editor with its completion, the dialogs, the tabs." },
+                { name: "OzdenUI for Tauri", text: "The template of a desktop app like this one. Start your own app from it." },
+                { name: "OzdenUI skill", text: "Teaches your AI coding tool (Claude Code, Codex, Cursor...) to build interfaces with OzdenUI." },
+                { name: "Tauri and Rust", text: "The desktop app, and the work with the database." },
+            ],
+        },
+
+        footer: {
+            author: "Made by Buğra Özden",
+            ai: "Developed with the help of Claude Code (Anthropic)",
+            license: "Apache License 2.0",
+            source: "Source code",
+        },
+    },
+
+    tr: {
+        pageTitle: "Ozden DB – MySQL veritabanları için küçük, ücretsiz bir editör",
+        nav: { features: "Özellikler", data: "Verileriniz", download: "İndir", source: "GitHub", sourceHint: "GitHub'da kaynak kod", language: "English", languageHint: "This page in English" },
+
+        hero: {
+            title: "MySQL, sakin bir pencerede",
+            text: "macOS, Windows ve Linux için küçük, ücretsiz bir MySQL veritabanı editörü. Bir bağlantı açın, tablolara göz atın, bir hücreyi değiştirin, bir sorgu çalıştırın: fazlası yok.",
+            downloadFor: "{system} için indir",
+            download: "İndir",
+            source: "Kaynak kod",
+            meta: "Sürüm {version} · Ücretsiz ve açık kaynak (Apache 2.0) · 3-5 MB'lık bir indirme",
+        },
+
+        demo: {
+            label: "Canlı demo",
+            note: "Uygulamanın gerçek penceresi, tarayıcınızda örnek verilerle çalışıyor: küçük bir mağaza. Hiçbir şey bir yere gönderilmez. Pencere İngilizce.",
+            click: "Denemek için tıklayın",
+            open: "Kendi penceresinde açın",
+            narrow: "Dar bir ekranda bu yalnızca bir resim: pencere daha geniş bir ekran ister.",
+        },
+
+        features: {
+            title: "Neler yapar",
+            intro: "Bir MySQL veritabanıyla günlük iş, sisteminizin açık ya da koyu görünümüne uyan bir pencerede.",
+            items: [
+                { icon: "server", title: "Bağlantılar", text: "Sunucularınızın listesi, TLS ile. Şifre sistemin deposunda durur (Anahtar Zinciri, Kimlik Bilgileri Yöneticisi, Secret Service) ya da her seferinde sorulur: asla bir dosyada değil." },
+                { icon: "lock", title: "SSH tüneli", text: "Bir sunucuya SSH üzerinden, bir anahtar dosyasıyla ya da şifreyle ulaşın. İlk kez görülen sunucu parmak izini gösterir ve onayınızı bekler; değişmiş bir anahtar reddedilir." },
+                { icon: "table", title: "Tablonun satırları", text: "Sayfa başına 100 satır, bir WHERE koşulu, bir sütuna göre sıralama. Büyük sayılar, ondalıklar ve tarihler sunucunun yazdığı gibi gösterilir." },
+                { icon: "edit", title: "Düzenleme", text: "Bir hücreye çift tıklayın, bir satır ekleyin, birini silmek için işaretleyin. Değişiklikler, Save hepsini tek bir transaction'da yazana kadar renkli kalır." },
+                { icon: "query", title: "SQL", text: "Yazarken tablolarınızı, sütunlarınızı ve MySQL'in fonksiyonlarını öneren bir editör. Seçili kısmı ya da hepsini çalıştırın, uzun bir sorguyu durdurun, History'de yeniden bulun." },
+                { icon: "columns", title: "Yapı", text: "Bir sütun ya da indeks ekleyin, bir tabloyu yeniden adlandırın ya da silin. Her pencere, ifadeyi çalıştırmadan önce gösterir." },
+                { icon: "link", title: "Yabancı anahtarlar", text: "Bir hücreye sağ tıklayıp gösterdiği satırı ya da onu gösteren satırları açın; her biri kendi sekmesinde." },
+                { icon: "swap", title: "İçe ve dışa aktarma", text: "Bir CSV dosyası bir tabloya, tek transaction'da. Bir tablo ya da bir sorgunun sonucu CSV'ye ya da SQL INSERT ifadelerine." },
+                { icon: "history", title: "Geri gelen sekmeler", text: "Tablolarınız (koşuluyla) ve SQL sekmeleriniz (metniyle) bağlantıyla birlikte yeniden açılır." },
+            ],
+        },
+
+        data: {
+            title: "Önce verileriniz",
+            intro: "Ozden DB yalnızca yazmasını istediğinizi yazar ve bunu dikkatle yapar.",
+            items: [
+                { title: "Tek transaction", text: "Save her değişikliği tek bir transaction'da yazar; her satır birincil anahtarıyla bulunur. Bir değişiklik başarısız olursa hiçbiri yazılmaz." },
+                { title: "Kaybolan iş yok", text: "Siz okuduktan sonra başka bir oturumun değiştirdiği hücre Save'i durdurur; hata satırı ve sütunu söyler." },
+                { title: "Sessiz değişiklik yok", text: "Sunucunun değiştireceği bir değer (bir sayıda \"abc\", sütununa sığmayan bir metin) reddedilir; katı olmayan bir sunucuda da." },
+                { title: "Önce sorulur", text: "Başka tablolara uzanan bir silme (ON DELETE CASCADE) ve SQL sekmesinde anahtarsız, LIMIT'siz bir UPDATE ya da DELETE onayınızı bekler." },
+                { title: "Göz önünde transaction", text: "Açtığınız transaction SQL sekmesinde kalır, üstünde Commit ve Roll back ile. Kapatmadan önce sorulur; onu bitiren her şey geri alır, asla commit etmez." },
+                { title: "Okumak hiç yazmaz", text: "Göz atmak, ağaç ve dışa aktarma yalnızca okur. Yapı değişikliğini uygulama, okuduğundan ve katı bir sql_mode'da yazar." },
+            ],
+            note: "Yine de veritabanı değerlidir: canlı bir sunucunun verisini değiştirmeden önce yedeğini alın. Uygulama olduğu gibi, garantisiz verilir (Apache Lisansı 2.0).",
+        },
+
+        download: {
+            title: "İndir",
+            intro: "macOS, Windows ve Linux için ücretsiz. Sürüm {version}.",
+            systems: { mac: "macOS", windows: "Windows", linux: "Linux" },
+            files: {
+                macArm: "Apple Silicon",
+                macIntel: "Intel",
+                windowsSetup: "Kurulum",
+                windowsMsi: "Windows Installer paketi",
+                linuxDeb: "Debian paketi",
+                linuxRpm: "RPM paketi",
+                linuxAppImage: "AppImage",
+            },
+            notes: {
+                mac: "Uygulama henüz bir sertifikayla imzalı değil, bu yüzden macOS bir kez sorar: \"Ozden DB açılamıyor\" derse Sistem Ayarları → Gizlilik ve Güvenlik'i açın ve Yine de Aç'a basın.",
+                windows: "Uygulama henüz bir sertifikayla imzalı değil: SmartScreen \"Windows bilgisayarınızı korudu\" derse Ek bilgi'ye, sonra Yine de çalıştır'a basın.",
+                linux: "Ubuntu 22.04 ve 24.04'te denendi. AppImage kendi WebKitGTK'sını taşır, bu yüzden daha büyüktür; çalışma izni verin: chmod +x Ozden*.AppImage",
+            },
+            allVersions: "Bütün sürümler ve notları GitHub'da",
+            sourceTitle: "Ya da kaynaktan derleyin",
+            sourceText: "Rust 1.90 ya da daha yenisi ve Tauri CLI ile:",
+            sourceComment: "# bu sistemin kurulum dosyası, target/release/bundle/ içinde",
+            copy: "Komutları kopyala",
+            copied: "Kopyalandı",
+        },
+
+        made: {
+            title: "Neyle yapıldı",
+            intro: "Ozden DB'nin penceresi basic.js ile ve OzdenUI komponentlerinin minimal görünümüyle yazılmış bir sayfa. Bu site de aynı dosyalardan yapıldı.",
+            items: [
+                { name: "basic.js", text: "Bütün pencere düz JavaScript'le: HTML yok, yazılacak CSS yok, derleme adımı yok." },
+                { name: "OzdenUI", text: "Komponentler: tablo, tamamlamalı SQL editörü, pencereler, sekmeler." },
+                { name: "OzdenUI for Tauri", text: "Bunun gibi bir masaüstü uygulamasının şablonu. Kendi uygulamanızı ondan başlatın." },
+                { name: "OzdenUI skill", text: "Yapay zekâ kodlama aracınıza (Claude Code, Codex, Cursor...) OzdenUI ile arayüz yapmayı öğretir." },
+                { name: "Tauri ve Rust", text: "Masaüstü uygulaması ve veritabanıyla yapılan iş." },
+            ],
+        },
+
+        footer: {
+            author: "Yapan: Buğra Özden",
+            ai: "Claude Code (Anthropic) yardımıyla geliştirildi",
+            license: "Apache Lisansı 2.0",
+            source: "Kaynak kod",
+        },
+    },
+
+};
