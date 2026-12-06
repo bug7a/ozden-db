@@ -31,6 +31,7 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-05 | **Veri güvenliği**: Save katı `sql_mode`'da; SQL sekmesi `sql_safe_updates` ile (her satırı değiştirebilecek ifade önce sorulur); bir Run'ın açık bıraktığı transaction geri alınır ve söylenir; MyISAM'da birden çok değişiklik önce sorulur; sunucunun uyarıları gösterilir | Buğra'nın "kullanıcının veritabanını bozabilir mi?" sorusu: kayıt yolları zaten anahtarla ve tek transaction'laydı; açıklar yanlış bir SQL'in, katı olmayan sunucunun ve MyISAM'ın sessiz zararıydı. Her biri testli (`core/tests/strict.rs` sunucuyu bir süre katı olmayan moda alır). |
 | 2026-12-06 | **Web sitesi** bu deponun dışında: js-components `__projects/webpage-ozden-db/` (koyu, minimalDark, OzdenUI bileşenleri); canlı demo uygulamanın kendisi (`ui/index.html?dark`, örnek cevaplar) | Buğra: "webpage-ozden-db klasörünü kullan; gerekirse başka OzdenUI nesneleri de". Ailenin diğer siteleri gibi: taslak sürümsüz durur, yayın kopyası `tools/make-site.sh` ile yapılır; sitenin değişiklikleri uygulamanın geçmişine ve CI'sına karışmaz. Önce `site/` olarak buraya konmuştu, aynı gün kaldırıldı. |
 | 2026-12-05 | SSH testleri **projenin kendi test SSH sunucusuyla** (`ssh_test_server.rs`, yalnız testlerde ve pencere kontrolünde) | Bilgisayarın SSH sunucusu (Uzak Oturum Açma) açılmaz, kimsenin `authorized_keys`'ine dokunulmaz; Windows'ta da aynı test çalışır. |
+| 2026-12-06 | Sitede ve README'de **farklar öne çıkar**: küçüklük ve veriyi koruyan varsayılanlar | Buğra'nın kararı. Ücretsiz rakipler güçlü (Sequel Ace: Mac; Beekeeper Studio: açık kaynak, üç sistem; DBeaver); farklar ilk bakışta görünmezse Ozden DB "bir editör daha" kalır. İşi: "Daha sonra" 5. |
 
 ## v0.1 (2026-12-05): bitti
 
@@ -140,3 +141,36 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
    uygulamayı SQLite yaklaşık 1 MB, PostgreSQL yaklaşık 0.3 MB büyütür.
 4. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
    (`docs/api.md` "A web version").
+
+5 - 8, OzdenUI ve Tauri şablonu üzerine değerlendirmeden (2026-12-06; v0.1 - v0.3: 41 commit, ~13 saat; Rust 8.700
+satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeğin çoğu Rust'a ve veri güvenliğine gitti):
+
+5. **Farklar sitede ve README'de** (Buğra'nın kararı, yukarıda): Ozden DB'nin iki gerçek farkı ilk bakışta görünmeli:
+   - **küçüklük**: 3-5 MB'lık bir indirme, macOS'ta kurulu uygulama 7.4 MB;
+   - **veriyi koruyan varsayılanlar**: Save tek transaction'da ve katı `sql_mode`'da, başka bir oturumun değiştirdiği
+     hücrenin üzerine yazılmaz, SQL sekmesi kendi oturumunda ve `sql_safe_updates` ile çalışır, açık bir transaction
+     kapatmadan önce sorulur, SSH sunucusunun anahtarı denetlenir.
+
+   Bugün ikisi de yazıyor ama arkada kalıyor: README'nin ilk cümlesi ve sitenin hero'su "nothing more" diyor; site
+   boyutu yalnız küçük meta satırında söylüyor, "Your data comes first" bölümü aşağıda; README'de "Your data" "What it
+   does"tan sonra. Yapılacak: ilk cümle bu iki farkı söylesin; hero'nun altında ve README'de "What it does"tan önce
+   3-4 maddelik kısa bir "Neden Ozden DB". Site js-components `__projects/webpage-ozden-db/js/texts.js` (İngilizce ve
+   Türkçe), README bu depoda.
+6. **Izgara** (öneri): bir veritabanı editörünün en çok kullanılan yeri, günlük kullanımda eksiği ilk hissedilecek
+   yer. Önce `ui/table-tab.js` ve DataTable'da olanı ve olmayanı listelemek. İlk bakışta eksik görünenler (liste
+   doğrular): sütun genişliğini sürükleyerek değiştirmek, birden çok satır seçip kopyalamak (TSV: bir tabloya
+   yapıştırılır; DataTable bugün tek satır seçiyor), hücreler arasında klavyeyle gezmek. Eksikler kite eklenir
+   (js-components `comp/data-table.js`, davranış testleriyle), sonra `components.min.js` yenilenir: kiti kullanan diğer
+   uygulamalar da kazanır.
+7. **Bileşenlerin kısa API özeti** (öneri): basic.js ve OzdenUI modelin eğitiminde yok; bu depodaki bir oturum, bir
+   bileşeni kullanmadan önce js-components'taki başlığını okuyor. `_make-standalone.sh` (js-components) kopyayla
+   birlikte kullanılan bileşenlerin parametre ve setter özetini de yazsın (`ui/comp/API.md`; create-basicjs başlangıç
+   projesinin `component-index.md`'si gibi): daha az okuma, uydurulan parametre riski daha düşük. İş js-components'ta.
+8. **Derslerin Tauri şablonuna taşınması** (öneri): js-components `04-templates/tauri-starter` Ozden DB'nin şu
+   derslerini bilmiyor:
+   - `[profile.dev.package."*"] debug = false` (`target/` 12.7 GB'tan 2.2 GB'a indi);
+   - `.deb`'i temiz bir Ubuntu'da kurup başlatan `try-deb.yml`;
+   - şifre deposunun Linux'ta kendi iş parçacığında kullanılması (zbus: async bir komutun içinden çöküyordu).
+
+   Bir sonraki uygulama bunları baştan yaşamaz. Şablonun yayımlanan kopyası (`bug7a/ozdenui-tauri-template`) Buğra
+   deyince güncellenir.
