@@ -32,7 +32,7 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-06 | **Web sitesi** bu deponun dışında: js-components `__projects/webpage-ozden-db/` (koyu, minimalDark, OzdenUI bileşenleri); canlı demo uygulamanın kendisi (`ui/index.html?dark`, örnek cevaplar) | Buğra: "webpage-ozden-db klasörünü kullan; gerekirse başka OzdenUI nesneleri de". Ailenin diğer siteleri gibi: taslak sürümsüz durur, yayın kopyası `tools/make-site.sh` ile yapılır; sitenin değişiklikleri uygulamanın geçmişine ve CI'sına karışmaz. Önce `site/` olarak buraya konmuştu, aynı gün kaldırıldı. |
 | 2026-12-05 | SSH testleri **projenin kendi test SSH sunucusuyla** (`ssh_test_server.rs`, yalnız testlerde ve pencere kontrolünde) | Bilgisayarın SSH sunucusu (Uzak Oturum Açma) açılmaz, kimsenin `authorized_keys`'ine dokunulmaz; Windows'ta da aynı test çalışır. |
 | 2026-12-06 | Sitede ve README'de **farklar öne çıkar**: küçüklük ve veriyi koruyan varsayılanlar | Buğra'nın kararı. Ücretsiz rakipler güçlü (Sequel Ace: Mac; Beekeeper Studio: açık kaynak, üç sistem; DBeaver); farklar ilk bakışta görünmezse Ozden DB "bir editör daha" kalır. İşi: "Daha sonra" 5. |
-| 2026-12-06 | İlk yayın **v0.3.1** (v0.3.0 taslağı yeniden etiketlenmedi) | v0.3.0 derlendikten sonra 10 düzeltme geldi; aynı numaralı başka bir derleme winpc'de kurulu 0.3.0'ın `.msi`'sinin üstüne kurulmazdı (onarım ister), yeni numara güncelleme olarak kurulur; eski taslak silinmeden kalır. Buğra'nın kararı. |
+| 2026-12-06 | İlk yayın **v0.3.1** (v0.3.0 taslağı yeniden etiketlenmedi) | v0.3.0 derlendikten sonra 10 düzeltme geldi; aynı numaralı başka bir derleme winpc'de kurulu 0.3.0'ın `.msi`'sinin üstüne kurulmazdı (onarım ister), yeni numara güncelleme olarak kurulur; eski taslak silinmeden kalır. Buğra'nın kararı. Aynı gün v0.3.1 taslağından sonra CI bağlantı seçiminde bir yarış buldu ve hücre alanı kitin TextAreaField'ı oldu: ilk yayın **v0.3.2** (Buğra'nın kararı). |
 
 ## v0.1 (2026-12-05): bitti
 
@@ -72,8 +72,8 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
 1. **İlk indirilebilir sürüm** (taslak hazır, 2026-12-05): `build.yml` ilk koşusunda dört sistemde geçti; `v0.2.1`
    etiketi taslak Release'i yaptı (9 dosya: macOS `.dmg` Intel ve Apple Silicon, Windows `-setup.exe` 2.9 MB / `.msi`,
    Linux `.deb` / `.rpm` 4.3 MB, `.AppImage` 79 MB: WebKitGTK içinde). `v0.3.0` taslağı 2026-12-05'te yapıldı,
-   yayınlanmadı; v0.3 düzeltmelerinden sonra ilk yayın `v0.3.1` (kararlar tablosu). Kalan, Buğra'nın onayıyla: onu
-   yayınlamak.
+   yayınlanmadı (v0.3.1 de); v0.3 düzeltmelerinden sonra ilk yayın `v0.3.2` (kararlar tablosu). Kalan, Buğra'nın
+   onayıyla: onu yayınlamak.
 2. **SQL tamamlama** (bitti, 2026-12-05): CodeEditor v26.12'ye öneri listesi eklendi (js-components `ce60a69`,
    davranış testleriyle); Ozden DB sekmenin veritabanının tablolarını, sütunlarını (tek sorgu: `database_columns`) ve
    MySQL fonksiyonlarını verir. `customers.` yazınca o tablonun sütunları türleriyle; yapı değişince adlar yenilenir.
@@ -132,10 +132,10 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
   işaretlenince şifre sorulur ve kayıtlı şifreye 1045 gelince yeniden sorulur; CSV içe alma uzun satırları
   max_allowed_packet'e göre böler (`core/tests/packet.rs`). Pencere kontrolü penceresi üstte açılır (macOS onu başka
   uygulamanın arkasında açınca WebKit kare çizmiyordu).
-- **v0.3.1'den sonra** (2026-12-06): çok satırlı hücrenin alanı kitin TextAreaField'ı (çıplak görünüm: başlıksız,
-  sayaçsız, en az harf yok, sınır yok, minimal ScrollBar; js-components `ad2cda4`, `maxLength: 0` = sınır yok);
-  el yapımı textarea kalktı. Bağlantı seçimi: sıra numarası artık açık bağlantı kapanmadan önce alınıyor (SSH tüneli
-  yavaş kapanırken seçilen ikinci bağlantı kaybediyordu; macOS CI buldu). Sonraki sürüme girer.
+- **v0.3.2** (2026-12-06, v0.3.1 taslağından sonra): çok satırlı hücrenin alanı kitin TextAreaField'ı (çıplak görünüm:
+  başlıksız, sayaçsız, en az harf yok, sınır yok, minimal ScrollBar; js-components `ad2cda4`, `maxLength: 0` = sınır
+  yok); el yapımı textarea kalktı. Bağlantı seçimi: sıra numarası artık açık bağlantı kapanmadan önce alınıyor (SSH
+  tüneli yavaş kapanırken seçilen ikinci bağlantı kaybediyordu; macOS CI buldu).
 
 ## Web sitesi (2026-12-06)
 
