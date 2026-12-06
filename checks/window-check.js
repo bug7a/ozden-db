@@ -304,6 +304,36 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
     WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT, "customers has its " + view.total + " rows again");
 
+    // THE KEYS OF A ROW: Enter and F2 write the first cell of the selected row (not its auto id), Enter in the field
+    // keeps the text and gives the keys back to the rows, the menu key (Shift+F10) opens the menu of that cell
+    const pressOnRows = function (key, shiftKey = false) {
+        view.dataTable.elem.dispatchEvent(new KeyboardEvent("keydown", { key: key, shiftKey: shiftKey, bubbles: true, cancelable: true }));
+    };
+    const pressInField = function (key) {
+        view.editor.input.inputElement.dispatchEvent(new KeyboardEvent("keydown", { key: key, bubbles: true, cancelable: true }));
+    };
+    const fieldColumn = function () {
+        return view.editor ? view.info.columns[view.editor.columnIndex].name : "no field";
+    };
+    view.dataTable.elem.focus();
+    view.dataTable.select(2, 1);
+    pressOnRows("Enter");
+    const enterColumn = fieldColumn();
+    if (view.editor) {
+        view.editor.input.value = "Typed With Keys";
+        pressInField("Enter");
+    }
+    WindowCheck.expect(enterColumn == "name" && !view.editor && TableTab.getCellValue(view, 2, 1) == "Typed With Keys" && document.activeElement == view.dataTable.elem, "Keys: Enter writes the first cell of the selected row (" + enterColumn + "), Enter in the field keeps the text and gives the keys back to the rows");
+    TableTab.discardChanges(view);
+    pressOnRows("F2");
+    const f2Column = fieldColumn();
+    if (view.editor) pressInField("Escape");
+    WindowCheck.expect(f2Column == "name" && !view.editor && view.getChangeCount() == 0, "Keys: F2 opens it too, Escape leaves it as it was");
+    pressOnRows("F10", true);
+    const menuCell = view.menuCell || {};
+    WindowCheck.expect(view.menu.isOpen() == 1 && menuCell.rowIndex == 2 && menuCell.columnIndex == 1, "Keys: Shift+F10 opens the menu of that cell");
+    view.menu.close();
+
     // THE STRUCTURE: the columns and the CREATE statement
     view.modeTabs.setValue("structure");
     await WindowCheck.until(function () { return view.mode == "structure" && view.structureTable && !view.isLoading(); }, "the structure of customers");

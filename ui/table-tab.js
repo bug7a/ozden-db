@@ -779,6 +779,11 @@ TableTab.onDoubleClick = function (view, event) {
     TableTab.startEdit(view, found.rowIndex, found.columnIndex);
 };
 
+// The row of the DataTable that shows a row of the page (null: it is not made, out of the view)
+TableTab.findShownRow = function (view, rowIndex) {
+    return view.dataTable.rowList.find(function (item) { return item.data[view.info.columns.length] == rowIndex; }) || null;
+};
+
 // *** WRITING A CELL: a field over it, on the page
 
 TableTab.startEdit = function (view, rowIndex, columnIndex) {
@@ -791,7 +796,7 @@ TableTab.startEdit = function (view, rowIndex, columnIndex) {
     }
     TableTab.finishEdit(view, 1);
 
-    const row = view.dataTable.rowList.find(function (item) { return item.data[view.info.columns.length] == rowIndex; });
+    const row = TableTab.findShownRow(view, rowIndex);
     if (!row) return;
     const rect = row.cells[columnIndex].elem.getBoundingClientRect();
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
@@ -818,8 +823,10 @@ TableTab.startEdit = function (view, rowIndex, columnIndex) {
     view.editor = { input: input, rowIndex: rowIndex, columnIndex: columnIndex };
 
     input.on("keydown", function (self, event) {
-        if (event.key == "Enter") TableTab.finishEdit(view, 1);
-        if (event.key == "Escape") TableTab.finishEdit(view, 0);
+        if (event.key != "Enter" && event.key != "Escape") return;
+        TableTab.finishEdit(view, (event.key == "Enter") ? 1 : 0);
+        // WHY: the keys go on in the rows (an arrow to the next row, Enter to write it)
+        view.dataTable.elem.focus({ preventScroll: true });
     });
     input.on("focusout", function () { TableTab.finishEdit(view, 1); });
     input.focus();
@@ -923,15 +930,46 @@ TableTab.toggleDelete = function (view, rowIndex) {
     TableTab.paintFooter(view);
 };
 
-// Delete (or Backspace on a Mac) deletes the selected row, or keeps it again
+// The keys of the selected row: Delete (or Backspace on a Mac) deletes it or keeps it again, Enter and F2 write its
+// first cell, the menu key (Shift+F10) opens the menu of that cell
 TableTab.onTableKey = function (view, event) {
     if (view.editor) return;
-    const isDeleteKey = (event.key == "Delete") || (IS_MAC && event.key == "Backspace");
-    if (!isDeleteKey) return;
     const rowIndex = view.dataTable.getSelectedId();
     if (rowIndex === null) return;
+    const isDeleteKey = (event.key == "Delete") || (IS_MAC && event.key == "Backspace");
+    if (isDeleteKey) {
+        event.preventDefault();
+        TableTab.toggleDelete(view, rowIndex);
+        return;
+    }
+    // WHY the table itself: Enter on the title of a column sorts by it
+    if (event.target != view.dataTable.elem) return;
+    const isEditKey = (event.key == "Enter" || event.key == "F2");
+    const isMenuKey = (event.key == "ContextMenu" || (event.shiftKey && event.key == "F10"));
+    if (!isEditKey && !isMenuKey) return;
     event.preventDefault();
-    TableTab.toggleDelete(view, rowIndex);
+    // WHY select: the row may be scrolled out of the view (by the wheel), and only the rows in it are made
+    view.dataTable.select(rowIndex, 1);
+    const columnIndex = TableTab.findCellToOpen(view, rowIndex);
+    if (isEditKey) {
+        TableTab.startEdit(view, rowIndex, columnIndex);
+        return;
+    }
+    const row = TableTab.findShownRow(view, rowIndex);
+    if (!row) return;
+    const rect = row.cells[columnIndex].elem.getBoundingClientRect();
+    TableTab.openCellMenu(view, rowIndex, columnIndex, rect.left, rect.bottom);
+};
+
+// The cell the keys open in a row: the first one a new row needs; else the first that can be written and is not given
+// by the server (an auto id), else the first that can be written, else the first (startEdit then says why not)
+TableTab.findCellToOpen = function (view, rowIndex) {
+    if (view.added.has(rowIndex)) return TableTab.findFirstCellToWrite(view);
+    const columns = view.info.columns;
+    const canWrite = function (columnIndex) { return !TableTab.whyNotEditable(view, rowIndex, columnIndex); };
+    const own = columns.findIndex(function (column, columnIndex) { return !column.isAuto && canWrite(columnIndex); });
+    if (own != -1) return own;
+    return Math.max(0, columns.findIndex(function (column, columnIndex) { return canWrite(columnIndex); }));
 };
 
 // *** SAVE
@@ -1166,9 +1204,14 @@ TableTab.onRightClick = function (view, event) {
     if (!found) return;
     event.preventDefault();
     TableTab.finishEdit(view, 1);
-    view.menuCell = { rowIndex: found.rowIndex, columnIndex: found.columnIndex };
-    view.menu.setItems(TableTab.makeMenuItems(view, found.rowIndex, found.columnIndex));
-    view.menu.openAt(event.clientX, event.clientY);
+    TableTab.openCellMenu(view, found.rowIndex, found.columnIndex, event.clientX, event.clientY);
+};
+
+// x, y: the point of the screen the menu opens at
+TableTab.openCellMenu = function (view, rowIndex, columnIndex, x, y) {
+    view.menuCell = { rowIndex: rowIndex, columnIndex: columnIndex };
+    view.menu.setItems(TableTab.makeMenuItems(view, rowIndex, columnIndex));
+    view.menu.openAt(x, y);
 };
 
 TableTab.onMenuClick = function (view, key) {
