@@ -22,7 +22,7 @@ on:
   push:
     branches: [main]
     # WHY: a change of the texts can not break the app
-    paths-ignore: ["docs/**", "**.md"]
+    paths-ignore: ["docs/**", "**.md", "site/**"]
   pull_request:
   workflow_dispatch:
 
