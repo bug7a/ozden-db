@@ -29,6 +29,7 @@ const COLUMN_MIN_WIDTH = 120;
 const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
 const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8 };
 const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
+const CELL_AREA = { minWidth: 360, lines: 6, lineHeight: 18, padding: [9, 6] }; // the field of a value of more lines
 const LINK_VALUE_LENGTH = 24; // the letters of a value in the menu item of a link
 // What a Save does to the rows of other tables that point at a deleted row or at a changed key (ON DELETE / ON
 // UPDATE): the end of "The rows of orders that point at the deleted rows ..."; " in": the columns come after it
@@ -78,7 +79,7 @@ const TableTab = function (database, table, filter = "") {
         numbersText: "", // the right side of the status bar while the tab is shown
         dataTable: null,
         columnsSignature: "", // the DataTable is made again when the columns change
-        editor: null, // the field over a cell while it is written: { input, rowIndex, columnIndex }
+        editor: null, // the field over a cell while it is written: { field, textElem, rowIndex, columnIndex, lineBreak }
         menuCell: null, // the cell of the right click: { rowIndex, columnIndex }
         menuLinks: [], // the links of the row of the right click: [{ database, table, columns, values }]
         loadNumber: 0,
@@ -766,14 +767,9 @@ TableTab.whyNotEditable = function (view, rowIndex, columnIndex) {
     if (!view.info.canEdit) return view.info.readOnlyReason;
     if (view.deleted.has(rowIndex)) return "The row is deleted at Save: keep it to change it.";
     if (view.info.columns[columnIndex].kind == "binary") return "A binary value is not written here.";
-    // WHY: the field of a cell is one line, and the browser takes the line breaks out of its value: the value would
-    // change without a word, even when nothing is written
-    if (TableTab.hasLineBreak(TableTab.getCellValue(view, rowIndex, columnIndex))) return "A value of more than one line is changed in an SQL tab.";
+    // WHY: the field gives every line break as "\n"; mixed ones would change without a word, even when nothing is written
+    if (TableTab.findLineBreak(TableTab.getCellValue(view, rowIndex, columnIndex)) === null) return "A value with mixed line breaks is changed in an SQL tab.";
     return "";
-};
-
-TableTab.hasLineBreak = function (value) {
-    return typeof value == "string" && /[\r\n]/.test(value);
 };
 
 TableTab.onDoubleClick = function (view, event) {
@@ -803,17 +799,42 @@ TableTab.startEdit = function (view, rowIndex, columnIndex) {
     if (!row) return;
     const rect = row.cells[columnIndex].elem.getBoundingClientRect();
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const lineBreak = TableTab.findLineBreak(value);
     const tableRight = view.dataTable.elem.getBoundingClientRect().right;
-    const width = Math.max(rect.width, Math.min(CELL_EDITOR_MIN_WIDTH, tableRight - rect.left));
+    const minWidth = lineBreak ? CELL_AREA.minWidth : CELL_EDITOR_MIN_WIDTH;
+    const place = { left: rect.left, top: rect.top, width: Math.max(rect.width, Math.min(minWidth, tableRight - rect.left)), height: rect.height };
 
+    const editor = lineBreak ? TableTab.createAreaField(place, value) : TableTab.createLineField(view, place, rowIndex, columnIndex);
+    Object.assign(editor, { rowIndex: rowIndex, columnIndex: columnIndex, lineBreak: lineBreak });
+    view.editor = editor;
+
+    editor.field.listenTo(editor.textElem, "keydown", function (self, event) {
+        // WHY: in a value of more lines Shift+Enter writes a line break; Enter keeps the text in both fields
+        if (lineBreak && event.key == "Enter" && event.shiftKey) return;
+        if (event.key != "Enter" && event.key != "Escape") return;
+        event.preventDefault();
+        TableTab.finishEdit(view, (event.key == "Enter") ? 1 : 0);
+        // WHY: the keys go on in the rows (an arrow to the next row, Enter to write it)
+        view.dataTable.elem.focus({ preventScroll: true });
+    });
+    editor.field.listenTo(editor.textElem, "focusout", function () { TableTab.finishEdit(view, 1); });
+    editor.textElem.focus();
+    editor.textElem.select();
+
+};
+
+// The field of a value of one line, as high as its cell: { field, textElem }
+TableTab.createLineField = function (view, place, rowIndex, columnIndex) {
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const isEmpty = (value === null || value === undefined);
     const input = createIn(page, function () {
         return Input({
-            left: rect.left,
-            top: rect.top,
-            width: width,
-            height: rect.height,
-            value: (value === null || value === undefined) ? "" : value,
-            placeholder: (value === null || value === undefined) ? TableTab.getShownText(view, rowIndex, columnIndex) : "",
+            left: place.left,
+            top: place.top,
+            width: place.width,
+            height: place.height,
+            value: isEmpty ? "" : value,
+            placeholder: isEmpty ? TableTab.getShownText(view, rowIndex, columnIndex) : "",
             fontSize: SIZE.text,
             textColor: COLORS.text,
             color: COLORS.ground,
@@ -823,18 +844,50 @@ TableTab.startEdit = function (view, rowIndex, columnIndex) {
             padding: [9, 0],
         });
     });
-    view.editor = { input: input, rowIndex: rowIndex, columnIndex: columnIndex };
+    return { field: input, textElem: input.inputElement };
+};
 
-    input.on("keydown", function (self, event) {
-        if (event.key != "Enter" && event.key != "Escape") return;
-        TableTab.finishEdit(view, (event.key == "Enter") ? 1 : 0);
-        // WHY: the keys go on in the rows (an arrow to the next row, Enter to write it)
-        view.dataTable.elem.focus({ preventScroll: true });
+// BOX: The field of a value of more lines: a <textarea> (basic.js has no object of it) in a box over the cell, as many
+// lines high as CELL_AREA.lines, down from the cell (up when the window ends before it): { field, textElem }
+TableTab.createAreaField = function (place, value) {
+    const height = CELL_AREA.lines * CELL_AREA.lineHeight + 2 * CELL_AREA.padding[1] + 2 * SIZE.line;
+    const top = Math.max(0, Math.min(place.top, page.height - height));
+    const box = createIn(page, function () {
+        return Box({ left: place.left, top: top, width: place.width, height: height, color: COLORS.ground, border: SIZE.line, borderColor: COLORS.ink, round: 2 });
     });
-    input.on("focusout", function () { TableTab.finishEdit(view, 1); });
-    input.focus();
-    input.select();
+    const area = document.createElement("textarea");
+    area.value = value;
+    area.spellcheck = false;
+    // WHY elem.style: a raw element has no props; a box of basic.css takes no mouse and no selection, its field must
+    Object.assign(area.style, {
+        width: "100%",
+        height: "100%",
+        boxSizing: "border-box",
+        margin: "0",
+        padding: CELL_AREA.padding[1] + "px " + CELL_AREA.padding[0] + "px",
+        border: "0",
+        outline: "none",
+        resize: "none",
+        background: "transparent",
+        color: COLORS.text,
+        fontFamily: "inherit",
+        fontSize: SIZE.text + "px",
+        lineHeight: CELL_AREA.lineHeight + "px",
+        pointerEvents: "auto",
+        userSelect: "text",
+    });
+    box.elem.appendChild(area);
+    return { field: box, textElem: area };
+};
 
+// The line break of a value: "" (one line), "\n" or "\r\n"; null when they are mixed (or a "\r" alone): a field
+// would make them all "\n"
+TableTab.findLineBreak = function (value) {
+    if (typeof value != "string" || !/[\r\n]/.test(value)) return "";
+    const withoutCrLf = value.split("\r\n").join("");
+    if (!/[\r\n]/.test(withoutCrLf)) return "\r\n";
+    if (!value.includes("\r")) return "\n";
+    return null;
 };
 
 // isKept: 1 keeps the text as a change of the cell, 0 leaves the cell as it was
@@ -842,10 +895,12 @@ TableTab.finishEdit = function (view, isKept) {
     const editor = view.editor;
     if (!editor) return;
     view.editor = null;
-    const text = editor.input.value;
+    // WHY: a <textarea> gives its lines with "\n" only; a value of "\r\n" keeps its own (opened and closed: no change)
+    const typed = editor.textElem.value;
+    const text = editor.lineBreak ? typed.split("\n").join(editor.lineBreak) : typed;
     const old = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
     const wasEmpty = (old === null || old === undefined);
-    editor.input.remove();
+    editor.field.remove();
     // WHY: an empty field over a NULL (or a value a new row takes) keeps it (NULL is set with the menu)
     if (!isKept || (wasEmpty && text == "")) return;
     TableTab.setCell(view, editor.rowIndex, editor.columnIndex, text);

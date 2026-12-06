@@ -247,16 +247,43 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
     WindowCheck.expect(WindowCheck.cellText(view, 2, "name") == original, "the name is put back again: " + WindowCheck.cellText(view, 2, "name"));
 
-    // A VALUE OF TWO LINES: the field of a cell is one line (the browser would take the line break out), so the grid
-    // does not open it, and nothing changes
-    await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET name = CONCAT('Line one', CHAR(10), 'Line two') WHERE id = " + rowId + ";");
-    await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
+    // A VALUE OF MORE LINES opens in a field of more lines (a field of one line would take the line breaks out):
+    // opened and closed it changes nothing, Shift+Enter leaves the field open (a line break), Enter keeps the text; a
+    // value of "\r\n" keeps its own line breaks; mixed ones are not opened
+    const setNameTo = async function (sqlValue) {
+        await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET name = " + sqlValue + " WHERE id = " + rowId + ";");
+        await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
+    };
+    const pressInCell = function (key, shiftKey = false) {
+        view.editor.textElem.dispatchEvent(new KeyboardEvent("keydown", { key: key, shiftKey: shiftKey, bubbles: true, cancelable: true }));
+    };
+    const writeInCell = async function (text) {
+        TableTab.startEdit(view, 2, 1);
+        view.editor.textElem.value = text;
+        pressInCell("Enter");
+        await WindowCheck.reload(view, function () { return view.save(); });
+    };
+    await setNameTo("CONCAT('Line one', CHAR(10), 'Line two')");
     TableTab.startEdit(view, 2, 1);
-    const isFieldOpened = (view.editor != null);
+    const isAreaOpened = Boolean(view.editor) && view.editor.textElem.tagName == "TEXTAREA";
+    if (view.editor) pressInCell("Enter", true);
+    const isOpenAfterShiftEnter = (view.editor != null);
+    if (view.editor) pressInCell("Enter");
+    WindowCheck.expect(isAreaOpened && isOpenAfterShiftEnter && view.getChangeCount() == 0 && (await nameOfRow()) == "Line one\nLine two", "a value of two lines opens in a field of more lines (Shift+Enter keeps it open); closed without a change, its line break is kept");
+    await writeInCell("Line one\nLine two\nLine three");
+    WindowCheck.expect((await nameOfRow()) == "Line one\nLine two\nLine three", "a line written in the field of more lines is saved");
+    await setNameTo("CONCAT('a', CHAR(13, 10), 'b')");
+    TableTab.startEdit(view, 2, 1);
     TableTab.finishEdit(view, 1);
-    WindowCheck.expect(!isFieldOpened && view.getChangeCount() == 0 && (await nameOfRow()) == "Line one\nLine two", "a value of two lines is not opened in the grid: its line break is kept, no change");
-    await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET name = '" + original.replace(/'/g, "''") + "' WHERE id = " + rowId + ";");
-    await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
+    const isCrLfKept = (view.getChangeCount() == 0);
+    await writeInCell("a\nb\nc");
+    WindowCheck.expect(isCrLfKept && (await nameOfRow()) == "a\r\nb\r\nc", "a value of \\r\\n keeps its line breaks: no change when opened and closed, \\r\\n in a line written");
+    await setNameTo("CONCAT('a', CHAR(13, 10), 'b', CHAR(10), 'c')");
+    TableTab.startEdit(view, 2, 1);
+    const isMixedOpened = (view.editor != null);
+    TableTab.finishEdit(view, 1);
+    WindowCheck.expect(!isMixedOpened && view.getChangeCount() == 0, "a value of mixed line breaks is not opened in the grid (an SQL tab changes it)");
+    await setNameTo("'" + original.replace(/'/g, "''") + "'");
 
     // A NEW ROW, SAVED WITH THE DEFAULTS, THEN DELETED
     const columnOf = function (name) { return view.info.columns.findIndex(function (column) { return column.name == name; }); };
@@ -310,7 +337,7 @@ WindowCheck.run = async function () {
         view.dataTable.elem.dispatchEvent(new KeyboardEvent("keydown", { key: key, shiftKey: shiftKey, bubbles: true, cancelable: true }));
     };
     const pressInField = function (key) {
-        view.editor.input.inputElement.dispatchEvent(new KeyboardEvent("keydown", { key: key, bubbles: true, cancelable: true }));
+        view.editor.textElem.dispatchEvent(new KeyboardEvent("keydown", { key: key, bubbles: true, cancelable: true }));
     };
     const fieldColumn = function () {
         return view.editor ? view.info.columns[view.editor.columnIndex].name : "no field";
@@ -320,7 +347,7 @@ WindowCheck.run = async function () {
     pressOnRows("Enter");
     const enterColumn = fieldColumn();
     if (view.editor) {
-        view.editor.input.value = "Typed With Keys";
+        view.editor.textElem.value = "Typed With Keys";
         pressInField("Enter");
     }
     WindowCheck.expect(enterColumn == "name" && !view.editor && TableTab.getCellValue(view, 2, 1) == "Typed With Keys" && document.activeElement == view.dataTable.elem, "Keys: Enter writes the first cell of the selected row (" + enterColumn + "), Enter in the field keeps the text and gives the keys back to the rows");
