@@ -246,6 +246,17 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
     WindowCheck.expect(WindowCheck.cellText(view, 2, "name") == original, "the name is put back again: " + WindowCheck.cellText(view, 2, "name"));
 
+    // A VALUE OF TWO LINES: the field of a cell is one line (the browser would take the line break out), so the grid
+    // does not open it, and nothing changes
+    await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET name = CONCAT('Line one', CHAR(10), 'Line two') WHERE id = " + rowId + ";");
+    await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
+    TableTab.startEdit(view, 2, 1);
+    const isFieldOpened = (view.editor != null);
+    TableTab.finishEdit(view, 1);
+    WindowCheck.expect(!isFieldOpened && view.getChangeCount() == 0 && (await nameOfRow()) == "Line one\nLine two", "a value of two lines is not opened in the grid: its line break is kept, no change");
+    await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET name = '" + original.replace(/'/g, "''") + "' WHERE id = " + rowId + ";");
+    await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
+
     // A NEW ROW, SAVED WITH THE DEFAULTS, THEN DELETED
     const columnOf = function (name) { return view.info.columns.findIndex(function (column) { return column.name == name; }); };
     const newIndex = TableTab.addRow(view);

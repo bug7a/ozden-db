@@ -762,7 +762,14 @@ TableTab.whyNotEditable = function (view, rowIndex, columnIndex) {
     if (!view.info.canEdit) return view.info.readOnlyReason;
     if (view.deleted.has(rowIndex)) return "The row is deleted at Save: keep it to change it.";
     if (view.info.columns[columnIndex].kind == "binary") return "A binary value is not written here.";
+    // WHY: the field of a cell is one line, and the browser takes the line breaks out of its value: the value would
+    // change without a word, even when nothing is written
+    if (TableTab.hasLineBreak(TableTab.getCellValue(view, rowIndex, columnIndex))) return "A value of more than one line is changed in an SQL tab.";
     return "";
+};
+
+TableTab.hasLineBreak = function (value) {
+    return typeof value == "string" && /[\r\n]/.test(value);
 };
 
 TableTab.onDoubleClick = function (view, event) {
