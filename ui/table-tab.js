@@ -631,7 +631,10 @@ TableTab.applyFilter = async function (view, filter) {
     const oldFilter = view.filter;
     view.filter = filter.trim();
     const isLeft = await TableTab.leavePage(view, 0);
-    if (!isLeft) view.filter = oldFilter;
+    if (isLeft) return;
+    view.filter = oldFilter;
+    // WHY: the field shows the condition of the rows (and of Export), not the one that was let go
+    view.txtWhere.value = oldFilter;
 };
 
 // DataTable ordered the rows of the page itself; the server orders all the pages (a page of the order from the first)

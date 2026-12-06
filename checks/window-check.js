@@ -347,6 +347,23 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "city = 'İzmir'"); });
     WindowCheck.expect(view.total == WindowCheck.IZMIR_COUNT, "WHERE city = 'İzmir': " + view.total + " rows");
 
+    // A CONDITION LET GO: with a change not saved, Enter (and Escape) in the field asks first; after Cancel the field
+    // shows the condition of the rows (and of Export) again, not the one let go
+    const cancelWhere = async function (key) {
+        view.txtWhere.inputElement.dispatchEvent(new KeyboardEvent("keydown", { key: key, bubbles: true, cancelable: true }));
+        await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Discard 1 changed cell?"); }, "the question before the condition changes");
+        WindowCheck.pressDialogButton("Cancel");
+        await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the question closes");
+    };
+    TableTab.setCell(view, 0, 1, "Not Saved");
+    view.txtWhere.value = "city = 'Ankara'";
+    await cancelWhere("Enter");
+    const whereAfterEnter = view.txtWhere.value;
+    await cancelWhere("Escape");
+    const isWhereKept = (whereAfterEnter == "city = 'İzmir'" && view.txtWhere.value == "city = 'İzmir'" && view.filter == "city = 'İzmir'");
+    WindowCheck.expect(isWhereKept && view.total == WindowCheck.IZMIR_COUNT, "WHERE: after Cancel (Enter, then Escape) the field shows the condition of the rows: " + whereAfterEnter + " / " + view.txtWhere.value);
+    TableTab.discardChanges(view);
+
     // EXPORT, into the folder of the check (WHY not through the button: the save dialog waits for a person)
     const request = TableTab.makeRequest(view);
     const exported = await Backend.exportTable(App.open.handle, request, "csv", WindowCheck.exportPath("izmir.csv")).catch(String);
