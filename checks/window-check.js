@@ -284,6 +284,25 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, ""); });
     WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT, "customers has its " + view.total + " rows again");
 
+    // ⌘S TWICE while the first Save waits: the new row is written once (the key does not pass the off Save button)
+    const twiceIndex = TableTab.addRow(view);
+    await WindowCheck.until(function () { return view.editor != null; }, "the field over the new row");
+    TableTab.finishEdit(view, 0);
+    TableTab.setCell(view, twiceIndex, columnOf("name"), "Check Twice");
+    TableTab.setCell(view, twiceIndex, columnOf("city"), "Sinop");
+    TableTab.setCell(view, twiceIndex, columnOf("created_at"), "2026-12-06 10:00:00");
+    const pressSave = function () {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", metaKey: IS_MAC, ctrlKey: !IS_MAC, bubbles: true, cancelable: true }));
+    };
+    pressSave();
+    pressSave();
+    await WindowCheck.until(function () { return !view.isSaving && !view.isLoading() && !view.hasChanges(); }, "the Save of ⌘S");
+    const twiceIds = await WindowCheck.firstValue("SELECT GROUP_CONCAT(id) FROM customers WHERE name = 'Check Twice'");
+    WindowCheck.expect(Boolean(twiceIds) && twiceIds.split(",").length == 1, "⌘S twice while the Save waits: the new row is written once (id " + twiceIds + ")");
+    if (twiceIds) await Backend.runQuery(App.open.handle, "shop", "DELETE FROM customers WHERE id IN (" + twiceIds + ");");
+    await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
+    WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT, "customers has its " + view.total + " rows again");
+
     // THE STRUCTURE: the columns and the CREATE statement
     view.modeTabs.setValue("structure");
     await WindowCheck.until(function () { return view.mode == "structure" && view.structureTable && !view.isLoading(); }, "the structure of customers");

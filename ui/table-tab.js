@@ -73,6 +73,7 @@ const TableTab = function (database, table, filter = "") {
         changes: new Map(), // the index of a row -> Map(the name of a column -> its new value; null: NULL)
         added: new Set(), // the indexes of the new rows (at the end of rows; a value not given yet: undefined)
         deleted: new Set(), // the indexes of the rows Save deletes
+        isSaving: false, // a Save is on its way (its questions, then the server)
         serverRowCount: 0, // the rows of the page the server sent (the new ones come after them)
         numbersText: "", // the right side of the status bar while the tab is shown
         dataTable: null,
@@ -970,8 +971,20 @@ TableTab.makeEdits = function (view) {
 };
 
 TableTab.saveChanges = async function (view) {
+    // WHY: a second ⌘S while a Save waits (for its questions or for the server) would send the same changes again, a
+    // new row twice; the Save button is off then, the key is not
+    if (view.isSaving) return;
     TableTab.finishEdit(view, 1);
     if (!view.hasChanges()) return;
+    view.isSaving = true;
+    try {
+        await TableTab.writeChanges(view);
+    } finally {
+        view.isSaving = false;
+    }
+};
+
+TableTab.writeChanges = async function (view) {
     const edits = TableTab.makeEdits(view);
     const isOneByOne = !view.info.isTransactional;
     if (!(await TableTab.confirmLinkedChanges(view, edits))) return;
