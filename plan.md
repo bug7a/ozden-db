@@ -123,6 +123,12 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
 - Kontroller: `cargo test` (31 birim, 23 sürücü, 5 proje testi; katı olmayan sunucu ve `NO_BACKSLASH_ESCAPES`
   kanıtları), clippy temiz, pencere kontrolü macOS'ta ve Windows'ta (winpc, 59 adım) ALL PASS, CI üç sistemde yeşil.
   winpc'de 0.3.0 kurulu.
+- **v0.3 düzeltmeleri** (2026-12-06, /hatabul'un 6 hatası ve CSV): satır sonlu değer ızgarada açılmaz (SQL sekmesinde
+  değişir; tek satırlık alan satır sonunu siliyordu), ⌘S iki kez tek kayıt, geç açılan bağlantı sonra seçilenin yerini
+  almaz (handle'ı kapatılır), Enter / F2 / menü tuşuyla hücre düzenleme, Cancel'dan sonra WHERE alanı uygulanan koşulu
+  gösterir, şifre saklama kutusu sonradan işaretlenince şifre sorulur ve kayıtlı şifreye 1045 gelince yeniden sorulur;
+  CSV içe alma uzun satırları max_allowed_packet'e göre böler (`core/tests/packet.rs`). Pencere kontrolü penceresi
+  üstte açılır (macOS onu başka uygulamanın arkasında açınca WebKit kare çizmiyordu).
 
 ## Web sitesi (2026-12-06)
 
