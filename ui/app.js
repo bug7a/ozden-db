@@ -129,6 +129,7 @@ const lineIcon = function (name, color = BUTTON_ICON_COLOR, strokeWidth = 2) {
 const App = {
     connections: [], // the saved connections (Backend.listConnections)
     open: null, // the open connection: { connection, handle, serverVersion }
+    openNumber: 0, // the newest openConnection: an older one that comes late is dropped
     passwords: new Map(), // id -> a password given in this run (never written anywhere)
     sshSecrets: new Map(), // id -> an SSH password or key passphrase given in this run (never written anywhere)
     databases: [], // the names under the connection
@@ -905,6 +906,7 @@ const openConnection = async function (connection) {
     if (!secrets) return false;
 
     await closeConnection();
+    const openNumber = ++App.openNumber;
     setStatus("Connecting to " + describeConnection(connection) + "...", "info");
     App.statusBar.setBusy(1);
 
@@ -916,9 +918,16 @@ const openConnection = async function (connection) {
     } catch (error) {
         App.passwords.delete(connection.id);
         App.sshSecrets.delete(connection.id);
+        if (openNumber != App.openNumber) return false;
         App.statusBar.setBusy(0);
         paintConnectionState();
         showError(error);
+        return false;
+    }
+    // WHY: another connection was chosen while this one opened; the late one must not take its place (its tabs would
+    // send their statements to this server), and its connection is closed, not left open in Rust
+    if (openNumber != App.openNumber) {
+        Backend.closeConnection(answer.handle).catch(function (error) { console.error(error); });
         return false;
     }
 

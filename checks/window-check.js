@@ -34,6 +34,7 @@ const WindowCheck = {};
 WindowCheck.WAIT_LIMIT = 10000; // ms: the longest wait for one step
 WindowCheck.WAIT_STEP = 50; // ms
 WindowCheck.STOP_LIMIT = 4000; // ms: a stopped query of 5 s ends before it
+WindowCheck.LATE_OPEN_MS = 2000; // ms: a connection that opens slowly (its answer is held in the page)
 WindowCheck.CUSTOMER_COUNT = 1284; // tools/sample-shop.sql
 WindowCheck.IZMIR_COUNT = 129;
 WindowCheck.CITY_COUNT = 10;
@@ -650,6 +651,30 @@ WindowCheck.run = async function () {
     WindowCheck.expect(Boolean(App.open) && App.open.connection.id == sshSaved.id && App.statusBar.elem.textContent.includes("through 127.0.0.1"), "SSH: the connection opens through the tunnel (the status bar says so)");
     const sshView = await WindowCheck.openTable("customers");
     WindowCheck.expect(sshView.total == WindowCheck.CUSTOMER_COUNT, "SSH: the rows come through the tunnel: " + sshView.total);
+
+    // TWO CONNECTIONS CHOSEN ONE AFTER THE OTHER: the first opens slowly, the second is open before it; the late answer
+    // of the first does not take its place (the tabs would send their statements to that server), and is closed
+    const slowId = saved.id;
+    const realOpen = Backend.openConnection;
+    let lateHandle = null;
+    Backend.openConnection = function (id, password, sshSecret, acceptedHostKey) {
+        const opened = realOpen(id, password, sshSecret, acceptedHostKey);
+        if (id != slowId) return opened;
+        return opened.then(function (answer) {
+            return new Promise(function (resolve) {
+                setTimeout(function () { lateHandle = answer.handle; resolve(answer); }, WindowCheck.LATE_OPEN_MS);
+            });
+        });
+    };
+    App.selConnection.setValue(slowId);
+    await WindowCheck.until(function () { return App.open == null; }, "the connection over SSH closes for the slow one");
+    App.selConnection.setValue(sshSaved.id);
+    await WindowCheck.until(function () { return lateHandle != null; }, "the late answer of the slow connection");
+    Backend.openConnection = realOpen;
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == sshSaved.id); }, "the second connection stays open");
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    const lateError = await WindowCheck.errorOf(Backend.treeChildren(lateHandle, []));
+    WindowCheck.expect(Boolean(App.open) && App.open.connection.id == sshSaved.id && App.selConnection.value == sshSaved.id && lateError.startsWith("The connection is closed"), "two connections chosen one after the other: the second stays open, the late one is closed in Rust: " + lateError);
 
     // ABOUT: the version of the app, what it is made with, the author; a link opens only an address the app allows
     await AboutDialog.open();
