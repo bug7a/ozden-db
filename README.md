@@ -5,6 +5,9 @@
 A small, free editor of MySQL databases for macOS, Windows and Linux. Open a connection, look through the tables,
 change a cell, run a query: nothing more, in a quiet window that follows the light or dark look of the system.
 
+**[Download](https://github.com/bug7a/ozden-db/releases/latest)** · **[Website](https://bug7a.github.io/ozden-db/)**, with
+a live demo of its real window
+
 ![Ozden DB: the rows of a table](docs/images/table-light.png)
 
 ## What it does (v0.3)
@@ -80,7 +83,11 @@ a copy first. The app is given as it is, without a warranty (the Apache License 
 
 ## Getting it
 
-No release yet. To build it from the source:
+Download the file of your system from [the latest release](https://github.com/bug7a/ozden-db/releases/latest) (3 to
+5 MB): macOS the `.dmg` (`aarch64`: Apple Silicon, `x64`: Intel), Windows the `-setup.exe` or the `.msi`, Linux the
+`.deb`, the `.rpm` or the `.AppImage`.
+
+To build it from the source:
 
 1. [Rust](https://rustup.rs/) 1.90 or newer, and the Tauri CLI: `cargo install tauri-cli --version "^2"`.
 2. On Linux, the packages of Tauri: <https://tauri.app/start/prerequisites/>.

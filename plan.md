@@ -73,7 +73,8 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
    etiketi taslak Release'i yaptı (9 dosya: macOS `.dmg` Intel ve Apple Silicon, Windows `-setup.exe` 2.9 MB / `.msi`,
    Linux `.deb` / `.rpm` 4.3 MB, `.AppImage` 79 MB: WebKitGTK içinde). `v0.3.0` taslağı 2026-12-05'te yapıldı,
    yayınlanmadı (v0.3.1 de); v0.3 düzeltmelerinden sonra ilk yayın `v0.3.2` (kararlar tablosu). Kalan, Buğra'nın
-   onayıyla: onu yayınlamak.
+   onayıyla yayınlandı (2026-12-06): önce winpc'de kurulu 0.3.0'ın üstüne kuruldu (güncelleme olarak, pencere temiz),
+   yayın notu ilk sürüm için yazıldı (indirme, imzasız uygulamanın sorusu, ne yaptığı).
 2. **SQL tamamlama** (bitti, 2026-12-05): CodeEditor v26.12'ye öneri listesi eklendi (js-components `ce60a69`,
    davranış testleriyle); Ozden DB sekmenin veritabanının tablolarını, sütunlarını (tek sorgu: `database_columns`) ve
    MySQL fonksiyonlarını verir. `customers.` yazınca o tablonun sütunları türleriyle; yapı değişince adlar yenilenir.
@@ -140,8 +141,10 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
 ## Web sitesi (2026-12-06)
 
 - Bu depoda değil: js-components `__projects/webpage-ozden-db/` (dosyalar, demo, yayın, yeni sürüm adımları onun
-  `readme.md`'sinde). Adres olacak yer: https://bug7a.github.io/ozden-db/ (bu deponun `gh-pages` dalı); yayına almak
-  Buğra'nın kararı ve önce v0.3.0 Release'i yayınlanmalı (indirme düğmeleri onun dosyalarına gider).
+  `readme.md`'sinde). **Yayında** (2026-12-06, v0.3.2 ile): https://bug7a.github.io/ozden-db/ (bu deponun `gh-pages`
+  dalı, `tools/make-site.sh`'ın kopyası). SEO: başlık ve açıklama farkları söylüyor (3-5 MB, tek transaction), hreflang
+  (en, `?lang=tr`), canonical dile göre (`site.js`), JSON-LD (son sürüm, logo, ekran görüntüsü), `sitemap.xml` (kök
+  `robots.txt`'de, bug7a.github.io), demo `noindex`, deponun "website" alanı siteye gider.
 - Demo bu pencere: `ui/index.html?dark` ve `ui/sample.js`. Sitenin çağırdığı adlar: `App.tree.expand`, `databaseKey`,
   `openTableTab`, `App.open`.
 
