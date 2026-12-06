@@ -28,8 +28,41 @@ permissions:
   contents: write
 
 jobs:
+  # WHY one job makes the draft: each build made it when its files were ready, and two builds that ended at the same
+  # time made two drafts of one tag, the files shared out between them (v0.3.2)
+  release:
+    name: The draft release
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The tag is the version of Cargo.toml
+        shell: bash
+        run: |
+          version="$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but the version of src-tauri/Cargo.toml is $version. Write ${GITHUB_REF_NAME#v} as the version there and commit (or tag the commit of v$version instead), then delete the tag $GITHUB_REF_NAME and push it again."
+            exit 1
+          fi
+
+      - name: The draft, named after the tag
+        id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BODY: "Download the file of your system below. macOS: the .dmg (aarch64: Apple Silicon, x64: Intel). Windows: the -setup.exe or the .msi. Linux: the .AppImage, the .deb or the .rpm."
+        run: |
+          id="$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$GITHUB_REF_NAME" -f name="$GITHUB_REF_NAME" -f body="$BODY" -F draft=true -F prerelease=false --jq .id)"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.name }}
+    needs: release
+    # WHY always(): without a tag ("Run workflow") there is no draft, and the builds still run (their files are kept
+    # with the run)
+    if: always() && (needs.release.result == 'success' || needs.release.result == 'skipped')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -45,16 +78,6 @@ jobs:
           - { name: Windows, os: windows-latest, target: x86_64-pc-windows-msvc }
     steps:
       - uses: actions/checkout@v7
-
-      - name: The tag is the version of Cargo.toml
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        run: |
-          version="$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)"
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME, but the version of src-tauri/Cargo.toml is $version. Write ${GITHUB_REF_NAME#v} as the version there and commit (or tag the commit of v$version instead), then delete the tag $GITHUB_REF_NAME and push it again."
-            exit 1
-          fi
 
       # What Tauri needs on Linux to build the app and its installers (https://tauri.app/start/prerequisites/)
       - name: The packages of the system (Linux)
@@ -72,16 +95,12 @@ jobs:
           workspaces: ". -> target"
           key: ${{ matrix.target }}
 
-      # The action of Tauri runs "tauri build" (it brings the Tauri CLI itself) and puts the installers into a
-      # draft release named after the tag. Without a tag ("Run workflow") it only builds.
+      # The action of Tauri runs "tauri build" (it brings the Tauri CLI itself) and puts the installers into the
+      # draft of the job above. Without a tag ("Run workflow") it only builds.
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
-          releaseName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
-          releaseBody: "Download the file of your system below. macOS: the .dmg (aarch64: Apple Silicon, x64: Intel). Windows: the -setup.exe or the .msi. Linux: the .AppImage, the .deb or the .rpm."
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ needs.release.outputs.id }}
           args: --target ${{ matrix.target }}
           uploadWorkflowArtifacts: ${{ !startsWith(github.ref, 'refs/tags/') }}
