@@ -731,9 +731,11 @@ WindowCheck.run = async function () {
     const slowId = saved.id;
     const realOpen = Backend.openConnection;
     let lateHandle = null;
+    let isSlowAsked = false;
     Backend.openConnection = function (id, password, sshSecret, acceptedHostKey) {
         const opened = realOpen(id, password, sshSecret, acceptedHostKey);
         if (id != slowId) return opened;
+        isSlowAsked = true;
         return opened.then(function (answer) {
             return new Promise(function (resolve) {
                 setTimeout(function () { lateHandle = answer.handle; resolve(answer); }, WindowCheck.LATE_OPEN_MS);
@@ -741,7 +743,7 @@ WindowCheck.run = async function () {
         });
     };
     App.selConnection.setValue(slowId);
-    await WindowCheck.until(function () { return App.open == null; }, "the connection over SSH closes for the slow one");
+    await WindowCheck.until(function () { return isSlowAsked; }, "the slow connection is asked to Rust (the one over SSH closed)");
     App.selConnection.setValue(sshSaved.id);
     await WindowCheck.until(function () { return lateHandle != null; }, "the late answer of the slow connection");
     Backend.openConnection = realOpen;

@@ -905,8 +905,11 @@ const openConnection = async function (connection, givenSecrets = null) {
     const secrets = givenSecrets || await getSecrets(connection);
     if (!secrets) return false;
 
-    await closeConnection();
+    // WHY the number before the close: closing the open connection waits (an SSH tunnel), and a connection chosen in
+    // that time must win over this one
     const openNumber = ++App.openNumber;
+    await closeConnection();
+    if (openNumber != App.openNumber) return false;
     setStatus("Connecting to " + describeConnection(connection) + "...", "info");
     App.statusBar.setBusy(1);
 
