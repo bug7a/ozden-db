@@ -1,11 +1,12 @@
 // Bismillah
 //
 // mysql_import.rs - Ozden DB v0.3
-// A CSV FILE INTO A MYSQL TABLE: its rows as INSERT statements of many rows, all in one transaction and in a strict
-// sql_mode, so a value the server would change (a text in a number, a text too long) stops the import and nothing is
-// written. The error names the line of the file. A table that can not take changes back (MyISAM...) gets one row a
-// statement, so the error can say exactly how many rows stay written. Not LOAD DATA LOCAL: it is off in MySQL 8, and
-// it can not refuse a value the way a strict INSERT does.
+// A CSV FILE INTO A MYSQL TABLE: its rows as INSERT statements of many rows (fewer when they are long: a statement
+// stays under max_allowed_packet of the server), all in one transaction and in a strict sql_mode, so a value the
+// server would change (a text in a number, a text too long) stops the import and nothing is written. The error names
+// the line of the file. A table that can not take changes back (MyISAM...) gets one row a statement, so the error can
+// say exactly how many rows stay written. Not LOAD DATA LOCAL: it is off in MySQL 8, and it can not refuse a value
+// the way a strict INSERT does.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -24,6 +25,8 @@ use std::io::BufRead;
 /// The rows of one INSERT (fewer when the table has many columns: a statement takes at most 65 535 values)
 const ROWS_PER_INSERT: usize = 500;
 const VALUES_PER_STATEMENT: usize = 65_535;
+/// Bytes a value takes in a statement besides its own: its type, its length, its bit of NULL
+const VALUE_OVERHEAD: usize = 12;
 const AT_ROW: &str = " at row ";
 
 /// The columns of the table the values go into: (the place of the value in a row of the file, is it binary)
@@ -32,9 +35,16 @@ struct Target {
     places: Vec<(usize, bool)>,
     field_count: usize,
     rows_per_insert: usize,
+    /// The bytes of the values of one statement: fewer rows when they are long (a row longer goes alone)
+    statement_bytes: usize,
 }
 
-fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<Target> {
+/// max_allowed_packet: of the session of the import
+fn make_target(
+    info: &TableInfo,
+    import: &CsvImport,
+    max_allowed_packet: usize,
+) -> DbResult<Target> {
     let mut names = Vec::new();
     let mut places = Vec::new();
     for (place, column) in import.columns.iter().enumerate() {
@@ -74,7 +84,20 @@ fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<Target> {
         places,
         field_count: import.columns.len(),
         rows_per_insert,
+        // WHY half: the server refuses a statement longer than its max_allowed_packet, and the bytes of the values are
+        // counted here only nearly (the statement has a head too)
+        statement_bytes: max_allowed_packet / 2,
     })
+}
+
+fn bytes_of(values: &[Value]) -> usize {
+    values
+        .iter()
+        .map(|value| match value {
+            Value::Bytes(bytes) => bytes.len() + VALUE_OVERHEAD,
+            _ => VALUE_OVERHEAD,
+        })
+        .sum()
 }
 
 /// The values of a row as the statement sends them: a text as its bytes, a binary value from its 0x hex
@@ -142,7 +165,12 @@ pub(crate) async fn import_rows(
             info.table
         ));
     }
-    let target = make_target(info, import)?;
+    let max_allowed_packet: u64 = conn
+        .query_first("SELECT @@max_allowed_packet")
+        .await
+        .map_err(describe)?
+        .unwrap_or_default();
+    let target = make_target(info, import, max_allowed_packet as usize)?;
     let mut reader = CsvReader::new(input, import.options.delimiter_byte()?);
     if import.options.has_header {
         reader.next_record()?;
@@ -170,17 +198,32 @@ async fn write_all_rows(
     reader: &mut CsvReader<'_>,
 ) -> Result<u64, (String, u64)> {
     let mut count: u64 = 0;
+    // A row read that the statement before had no room for: (its line, its values)
+    let mut waiting: Option<(u64, Vec<Value>)> = None;
     loop {
         let mut values = Vec::new();
         let mut lines = Vec::new();
+        let mut bytes = 0;
         while lines.len() < target.rows_per_insert {
-            let record = match reader.next_record() {
-                Ok(Some(record)) => record,
-                Ok(None) => break,
-                Err(error) => return Err((error, count)),
+            let (line, row) = match waiting.take() {
+                Some(read) => read,
+                None => match reader.next_record() {
+                    Ok(Some(record)) => (
+                        record.line,
+                        row_values(target, record).map_err(|error| (error, count))?,
+                    ),
+                    Ok(None) => break,
+                    Err(error) => return Err((error, count)),
+                },
             };
-            lines.push(record.line);
-            values.extend(row_values(target, record).map_err(|error| (error, count))?);
+            let row_bytes = bytes_of(&row);
+            if !lines.is_empty() && bytes + row_bytes > target.statement_bytes {
+                waiting = Some((line, row));
+                break;
+            }
+            bytes += row_bytes;
+            lines.push(line);
+            values.extend(row);
         }
         if lines.is_empty() {
             return Ok(count);

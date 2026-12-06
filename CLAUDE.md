@@ -56,7 +56,8 @@ core/src/mysql_schema.rs the statements of a change of the structure (a type rea
 core/src/sql.rs          the check of a WHERE condition (one expression, no ";") and of the statement of an export
 core/src/export.rs       the rows into a CSV file or SQL INSERT statements, one row at a time
 core/src/import.rs       a CSV file read row by row (RFC 4180, UTF-8), its preview
-core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one transaction, a strict sql_mode
+core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one transaction, a strict sql_mode (fewer rows
+                         when they are long: a statement stays under max_allowed_packet)
 core/src/mysql_links.rs  the foreign keys of a table (both sides) and the condition of a linked row (row_filter)
 core/src/mysql_sessions.rs  the session of an SQL tab: its own connection, kept from one run to the next
 core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the login, a port of 127.0.0.1
@@ -72,6 +73,7 @@ core/tests/schema.rs     the changes of the structure; a column written again ch
 core/tests/import.rs     a table exported and imported again is the same; a bad row writes nothing
 core/tests/links.rs      the foreign keys of the sample tables; a link finds exactly its row (a quote, a backslash...)
 core/tests/strict.rs     a server set otherwise (no strict sql_mode, NO_BACKSLASH_ESCAPES): the data is kept
+core/tests/packet.rs     a server with a small max_allowed_packet: an import of long rows is written whole
 core/tests/sessions.rs   the session of an SQL tab: a transaction over two runs, Commit, Roll back, a closed tab, a
                          lost session, a Stop
 core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is not written over, and a cell saved with

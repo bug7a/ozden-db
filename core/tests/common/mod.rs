@@ -50,6 +50,8 @@ pub async fn run_safely(driver: &dyn Driver, sql: &str) -> QueryRun {
 }
 
 /// A table of its own for a test: id (the key) and n, with the rows (1, 10) and (2, 20)
+// WHY allowed: each test file builds this module on its own, and one of them may not use it
+#[allow(dead_code)]
 pub async fn safety_table(driver: &dyn Driver, name: &str, engine: &str) {
     let sql = format!(
         "CREATE DATABASE IF NOT EXISTS {SAFETY_DATABASE}; USE {SAFETY_DATABASE}; DROP TABLE IF EXISTS `{name}`; \
