@@ -134,7 +134,8 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
   uygulamanın arkasında açınca WebKit kare çizmiyordu).
 - **v0.3.1'den sonra** (2026-12-06): çok satırlı hücrenin alanı kitin TextAreaField'ı (çıplak görünüm: başlıksız,
   sayaçsız, en az harf yok, sınır yok, minimal ScrollBar; js-components `ad2cda4`, `maxLength: 0` = sınır yok);
-  el yapımı textarea kalktı. Sonraki sürüme girer.
+  el yapımı textarea kalktı. Bağlantı seçimi: sıra numarası artık açık bağlantı kapanmadan önce alınıyor (SSH tüneli
+  yavaş kapanırken seçilen ikinci bağlantı kaybediyordu; macOS CI buldu). Sonraki sürüme girer.
 
 ## Web sitesi (2026-12-06)
 
