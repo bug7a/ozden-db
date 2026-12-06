@@ -111,6 +111,10 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
                 })),
             });
             let script = format!("window.CHECK = {facts};\n{SCRIPT}");
+            // WHY on top: macOS does not bring the window of the check in front while the person works in another
+            // app; behind it the page is hidden, WebKit runs no frame (requestAnimationFrame) and a step that waits
+            // for one never comes
+            let _ = webview.window().set_always_on_top(true);
             let _ = webview.eval(&script);
         })
         .build();
