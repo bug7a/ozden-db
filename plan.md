@@ -132,6 +132,9 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
   işaretlenince şifre sorulur ve kayıtlı şifreye 1045 gelince yeniden sorulur; CSV içe alma uzun satırları
   max_allowed_packet'e göre böler (`core/tests/packet.rs`). Pencere kontrolü penceresi üstte açılır (macOS onu başka
   uygulamanın arkasında açınca WebKit kare çizmiyordu).
+- **v0.3.1'den sonra** (2026-12-06): çok satırlı hücrenin alanı kitin TextAreaField'ı (çıplak görünüm: başlıksız,
+  sayaçsız, en az harf yok, sınır yok, minimal ScrollBar; js-components `ad2cda4`, `maxLength: 0` = sınır yok);
+  el yapımı textarea kalktı. Sonraki sürüme girer.
 
 ## Web sitesi (2026-12-06)
 

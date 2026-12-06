@@ -6,6 +6,7 @@ components.min.js <- comp/search-input.js
 components.min.js <- comp/context-menu.js
 components.min.js <- comp/tooltip.js
 components.min.js <- comp/text-field.js
+components.min.js <- comp/text-area-field.js
 components.min.js <- comp/password-field.js
 components.min.js <- comp/select-box.js
 components.min.js <- comp/dialog.js

@@ -29,7 +29,7 @@ const COLUMN_MIN_WIDTH = 120;
 const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
 const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8 };
 const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
-const CELL_AREA = { minWidth: 360, lines: 6, lineHeight: 18, padding: [9, 6] }; // the field of a value of more lines
+const CELL_AREA = { minWidth: 360, height: 120 }; // px: the field of a value of more lines (about 6 lines)
 const LINK_VALUE_LENGTH = 24; // the letters of a value in the menu item of a link
 // What a Save does to the rows of other tables that point at a deleted row or at a changed key (ON DELETE / ON
 // UPDATE): the end of "The rows of orders that point at the deleted rows ..."; " in": the columns come after it
@@ -847,37 +847,34 @@ TableTab.createLineField = function (view, place, rowIndex, columnIndex) {
     return { field: input, textElem: input.inputElement };
 };
 
-// BOX: The field of a value of more lines: a <textarea> (basic.js has no object of it) in a box over the cell, as many
-// lines high as CELL_AREA.lines, down from the cell (up when the window ends before it): { field, textElem }
+// TEXTAREAFIELD: The field of a value of more lines, with nothing around it (no title, no count, no minimum, no limit:
+// the text and the scroll bar of the minimal look), down from the cell (up when the window ends before it):
+// { field, textElem }
 TableTab.createAreaField = function (place, value) {
-    const height = CELL_AREA.lines * CELL_AREA.lineHeight + 2 * CELL_AREA.padding[1] + 2 * SIZE.line;
-    const top = Math.max(0, Math.min(place.top, page.height - height));
-    const box = createIn(page, function () {
-        return Box({ left: place.left, top: top, width: place.width, height: height, color: COLORS.ground, border: SIZE.line, borderColor: COLORS.ink, round: 2 });
+    const top = Math.max(0, Math.min(place.top, page.height - CELL_AREA.height));
+    const field = createIn(page, function () {
+        return TextAreaField({
+            left: place.left,
+            top: top,
+            width: place.width,
+            height: CELL_AREA.height,
+            styleName: STYLE_NAME,
+            titleText: "",
+            titlePosition: "above",
+            placeholder: "",
+            required: 0,
+            minCharCount: 0,
+            showCount: 0,
+            maxLength: 0,
+            // WHY a ground: minimal is transparent (a field on its page), and this one lies over the cells
+            backgroundColor: COLORS.ground,
+            focusBackgroundColor: COLORS.ground,
+            value: value,
+        });
     });
-    const area = document.createElement("textarea");
-    area.value = value;
-    area.spellcheck = false;
-    // WHY elem.style: a raw element has no props; a box of basic.css takes no mouse and no selection, its field must
-    Object.assign(area.style, {
-        width: "100%",
-        height: "100%",
-        boxSizing: "border-box",
-        margin: "0",
-        padding: CELL_AREA.padding[1] + "px " + CELL_AREA.padding[0] + "px",
-        border: "0",
-        outline: "none",
-        resize: "none",
-        background: "transparent",
-        color: COLORS.text,
-        fontFamily: "inherit",
-        fontSize: SIZE.text + "px",
-        lineHeight: CELL_AREA.lineHeight + "px",
-        pointerEvents: "auto",
-        userSelect: "text",
-    });
-    box.elem.appendChild(area);
-    return { field: box, textElem: area };
+    // WHY: a value of a table is data, not prose: no lines under its words
+    field.textareaElem.spellcheck = false;
+    return { field: field, textElem: field.textareaElem };
 };
 
 // The line break of a value: "" (one line), "\n" or "\r\n"; null when they are mixed (or a "\r" alone): a field

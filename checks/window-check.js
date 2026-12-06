@@ -265,11 +265,11 @@ WindowCheck.run = async function () {
     };
     await setNameTo("CONCAT('Line one', CHAR(10), 'Line two')");
     TableTab.startEdit(view, 2, 1);
-    const isAreaOpened = Boolean(view.editor) && view.editor.textElem.tagName == "TEXTAREA";
+    const isAreaOpened = Boolean(view.editor) && view.editor.textElem == view.editor.field.textareaElem && Boolean(view.editor.field.inputBox.scrollBar);
     if (view.editor) pressInCell("Enter", true);
     const isOpenAfterShiftEnter = (view.editor != null);
     if (view.editor) pressInCell("Enter");
-    WindowCheck.expect(isAreaOpened && isOpenAfterShiftEnter && view.getChangeCount() == 0 && (await nameOfRow()) == "Line one\nLine two", "a value of two lines opens in a field of more lines (Shift+Enter keeps it open); closed without a change, its line break is kept");
+    WindowCheck.expect(isAreaOpened && isOpenAfterShiftEnter && view.getChangeCount() == 0 && (await nameOfRow()) == "Line one\nLine two", "a value of two lines opens in a TextAreaField with the scroll bar of the kit (Shift+Enter keeps it open); closed without a change, its line break is kept");
     await writeInCell("Line one\nLine two\nLine three");
     WindowCheck.expect((await nameOfRow()) == "Line one\nLine two\nLine three", "a line written in the field of more lines is saved");
     await setNameTo("CONCAT('a', CHAR(13, 10), 'b')");
