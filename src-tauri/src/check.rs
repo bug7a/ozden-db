@@ -24,7 +24,7 @@ use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::menu::{MenuEvent, MenuId, MenuItemKind};
 use tauri::webview::PageLoadEvent;
@@ -38,8 +38,12 @@ static SSH_SERVER: OnceLock<TestSshServer> = OnceLock::new();
 // The SSH agent of the check (it holds the key of the user of SSH_SERVER), alive while the app runs
 #[cfg(unix)]
 static SSH_AGENT: OnceLock<ozden_db_core::ssh_test_server::TestSshAgent> = OnceLock::new();
-// WHY: a page that never answers (an error in its code) must not keep the window open
+// WHY: a page that never answers (an error in its code, a command that hangs) must not keep the window open
 const TIME_LIMIT: Duration = Duration::from_secs(60);
+// How long the page has to say what it waits for, after the time limit
+const WAIT_ANSWER: Duration = Duration::from_secs(2);
+// The lines the page sent so far ("check-line"): printed at the time limit, when its report never comes
+static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 // The errors of the page, kept from its first line (window-check.js reads them).
 // WHY before the scripts of the page: an error while the page loads (a file that is not there or that the security
 // policy stops, a mistake in a script) comes before window-check.js runs.
@@ -91,7 +95,9 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
             });
             let quit_handle = app.clone();
             app.listen("check-quit", move |_| press_quit(&quit_handle));
-            std::thread::spawn(stop_at_the_time_limit);
+            app.listen("check-line", |event| keep_line(event.payload()));
+            let limit_handle = app.clone();
+            std::thread::spawn(move || stop_at_the_time_limit(&limit_handle));
             let server = tauri::async_runtime::block_on(TestSshServer::start())?;
             server.write_client_key(&ssh_key_file(), None)?;
             #[cfg(unix)]
@@ -225,13 +231,34 @@ fn has_own_quit(app: &tauri::AppHandle) -> bool {
     has_own
 }
 
-fn stop_at_the_time_limit() {
+// A line of the page (a JSON text): kept for the time limit
+fn keep_line(payload: &str) {
+    let line = serde_json::from_str::<String>(payload).unwrap_or_else(|_| payload.to_string());
+    LINES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(line);
+}
+
+// WHY the lines and the wait: a hang on a runner of CI (once, 2026-12-07) showed no step at all; now the steps that
+// passed, the until() that waits and the commands of Rust not answered are printed
+fn stop_at_the_time_limit(app: &tauri::AppHandle) {
     std::thread::sleep(TIME_LIMIT);
+    let _ = app.emit("check-time-limit", ());
+    std::thread::sleep(WAIT_ANSWER);
     let _ = fs::remove_dir_all(settings_folder());
+    let lines = LINES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    for line in &lines {
+        println!("{line}");
+    }
+    let failed = lines.iter().filter(|line| line.starts_with("FAIL")).count();
     println!(
         "FAIL the page did not answer in {} seconds",
         TIME_LIMIT.as_secs()
     );
-    println!("WINDOW CHECK: 1 FAILED");
+    println!("WINDOW CHECK: {} FAILED", failed + 1);
     std::process::exit(1);
 }

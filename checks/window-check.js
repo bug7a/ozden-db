@@ -42,22 +42,59 @@ WindowCheck.IZMIR_COUNT = 129;
 WindowCheck.CITY_COUNT = 10;
 WindowCheck.lines = [];
 WindowCheck.failed = 0;
+WindowCheck.waitingFor = ""; // the text of the until() that waits now
+WindowCheck.pendingCalls = new Map(); // a number -> { command, startedAt }: the commands of Rust not answered yet
 // WHY from check.rs: it keeps the errors of the page from its first line, also the ones while the page loaded
 WindowCheck.pageErrors = window.CHECK_PAGE_ERRORS || [];
 
 // USAGE: WindowCheck.expect(view.total == 1284, "the table has its rows")
 WindowCheck.expect = function (isTrue, text) {
-    WindowCheck.lines.push((isTrue ? "PASS " : "FAIL ") + text);
+    const line = (isTrue ? "PASS " : "FAIL ") + text;
+    WindowCheck.lines.push(line);
     if (!isTrue) WindowCheck.failed++;
+    // WHY each line at once: a page that hangs never sends its report, and check.rs prints these at its time limit
+    window.__TAURI__.event.emit("check-line", line);
+};
+
+// The commands of Rust the page waits for: check.rs asks for them at its time limit ("check-time-limit")
+WindowCheck.watchCalls = function () {
+    const call = Backend.call;
+    let number = 0;
+    Backend.call = function (command, args) {
+        const callNumber = ++number;
+        WindowCheck.pendingCalls.set(callNumber, { command: command, startedAt: Date.now() });
+        const done = function () { WindowCheck.pendingCalls.delete(callNumber); };
+        const answer = call(command, args);
+        answer.then(done, done);
+        return answer;
+    };
+    window.__TAURI__.event.listen("check-time-limit", function () {
+        window.__TAURI__.event.emit("check-line", "WAIT " + WindowCheck.describeWait());
+    });
+};
+
+// "until: the rows of items; commands: table_page (61.2 s), cancel_query (0.4 s)"
+WindowCheck.describeWait = function () {
+    const now = Date.now();
+    const calls = Array.from(WindowCheck.pendingCalls.values()).map(function (call) {
+        return call.command + " (" + ((now - call.startedAt) / 1000).toFixed(1) + " s)";
+    });
+    const until = WindowCheck.waitingFor ? "until: " + WindowCheck.waitingFor : "no until";
+    return until + "; commands not answered: " + (calls.length ? calls.join(", ") : "none");
 };
 
 // Waits until isReady() is true. A step that never comes is a FAIL line, and the check goes on.
 WindowCheck.until = function (isReady, text) {
+    WindowCheck.waitingFor = text;
     return new Promise(function (resolve) {
         const started = Date.now();
         const look = function () {
-            if (isReady()) return resolve(true);
+            if (isReady()) {
+                WindowCheck.waitingFor = "";
+                return resolve(true);
+            }
             if (Date.now() - started > WindowCheck.WAIT_LIMIT) {
+                WindowCheck.waitingFor = "";
                 WindowCheck.expect(false, "waited " + (WindowCheck.WAIT_LIMIT / 1000) + " s for: " + text);
                 return resolve(false);
             }
@@ -1115,6 +1152,7 @@ WindowCheck.run = async function () {
 
 };
 
+WindowCheck.watchCalls();
 WindowCheck.run()
     .catch(function (error) {
         // WHY the errors of the page too: a mistake in a script shows here first as a name that is missing
