@@ -13,6 +13,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::grid::check_new_columns;
 use crate::sqlite::{
     default_text, describe, quote, read_columns, read_table_info, read_table_names, real_text,
     value_of, ColumnRow,
@@ -24,6 +25,11 @@ use crate::{
 use rusqlite::types::Value;
 use rusqlite::Connection;
 use std::collections::HashMap;
+
+// The key of a new table: one INTEGER PRIMARY KEY is the rowid, a new row gets the next number
+const NEW_TABLE_KEY: &str = "id";
+const AUTO_TEXT: &str =
+    "SQLite numbers the rows of a table itself (the rowid): an added column is never auto increment.";
 
 // The name the structure shows for the index of the primary key (as MySQL names it)
 const PRIMARY: &str = "PRIMARY";
@@ -398,6 +404,17 @@ fn default_sql(default: &ColumnDefault) -> String {
 }
 
 /// What SQLite can not keep of a column the dialog writes
+/// "name TYPE NOT NULL DEFAULT ...": a column in ADD COLUMN or in CREATE TABLE (checked before)
+fn column_part(column: &ColumnDefinition) -> String {
+    let not_null = if column.is_nullable { "" } else { " NOT NULL" };
+    format!(
+        "{} {}{not_null}{}",
+        quote(&column.name),
+        column.type_name.trim(),
+        default_sql(&column.default)
+    )
+}
+
 fn check_column(column: &ColumnDefinition) -> DbResult<()> {
     if column.name.trim().is_empty() {
         return Err("A column needs a name.".to_string());
@@ -439,17 +456,11 @@ pub(crate) fn statement_of(
                 return Err("SQLite adds a column at the end of the table.".to_string());
             }
             if column.is_auto {
-                return Err(
-                    "SQLite numbers the rows of a table itself (the rowid): an added column is never auto increment."
-                        .to_string(),
-                );
+                return Err(AUTO_TEXT.to_string());
             }
-            let not_null = if column.is_nullable { "" } else { " NOT NULL" };
             Ok(format!(
-                "ALTER TABLE {target} ADD COLUMN {} {}{not_null}{}",
-                quote(&column.name),
-                column.type_name.trim(),
-                default_sql(&column.default)
+                "ALTER TABLE {target} ADD COLUMN {}",
+                column_part(column)
             ))
         }
         SchemaChange::ChangeColumn { name, column } => {
@@ -531,8 +542,17 @@ pub(crate) fn statement_of(
             let what = if info.kind == "view" { "VIEW" } else { "TABLE" };
             Ok(format!("DROP {what} {target}"))
         }
-        SchemaChange::CreateTable => Ok(format!(
-            "CREATE TABLE {target} (\"id\" INTEGER PRIMARY KEY)"
-        )),
+        SchemaChange::CreateTable { columns } => {
+            check_new_columns(columns, NEW_TABLE_KEY)?;
+            let mut parts = vec![format!("{} INTEGER PRIMARY KEY", quote(NEW_TABLE_KEY))];
+            for column in columns {
+                check_column(column)?;
+                if column.is_auto {
+                    return Err(AUTO_TEXT.to_string());
+                }
+                parts.push(column_part(column));
+            }
+            Ok(format!("CREATE TABLE {target} ({})", parts.join(", ")))
+        }
     }
 }

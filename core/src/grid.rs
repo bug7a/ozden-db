@@ -11,7 +11,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{CellEdit, CellValue, ColumnInfo, DbResult, PageRequest, TableInfo};
+use crate::{CellEdit, CellValue, ColumnDefinition, ColumnInfo, DbResult, PageRequest, TableInfo};
 
 // The bytes of a binary value the page shows (as hex)
 const PREVIEW_BYTES: usize = 16;
@@ -124,6 +124,25 @@ pub(crate) fn value_filter(
         return Ok(condition);
     }
     Ok(format!("({filter}) AND {condition}"))
+}
+
+/// The columns of a new table: none takes the name of its key, id, and no two have one name. WHY in any case:
+/// MySQL and SQLite see Name and name as one column
+pub(crate) fn check_new_columns(columns: &[ColumnDefinition], key: &str) -> DbResult<()> {
+    let mut seen: Vec<String> = vec![key.to_lowercase()];
+    for column in columns {
+        let name = column.name.trim().to_lowercase();
+        if name == key {
+            return Err(format!(
+                "The table has its key {key} already: give the column another name."
+            ));
+        }
+        if seen.contains(&name) {
+            return Err(format!("Two columns are named {}.", column.name.trim()));
+        }
+        seen.push(name);
+    }
+    Ok(())
 }
 
 pub(crate) fn row_gone_text(row: &str) -> String {

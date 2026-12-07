@@ -922,8 +922,29 @@ async fn the_structure_changes_as_sqlite_can() {
         )
         .await
         .unwrap();
+    let mut title = added.clone();
+    title.name = "title".to_string();
+    title.is_nullable = false;
+    title.default = ozden_db_core::ColumnDefault::None;
+    let create = SchemaChange::CreateTable {
+        columns: vec![title, added.clone()],
+    };
+    assert_eq!(
+        driver.schema_sql("main", "people", &create).await.unwrap(),
+        "CREATE TABLE \"main\".\"people\" (\"id\" INTEGER PRIMARY KEY, \"title\" TEXT NOT NULL, \
+         \"note\" TEXT DEFAULT 'none yet')"
+    );
+    let mut key_again = added.clone();
+    key_again.name = "Id".to_string();
+    let key_again = SchemaChange::CreateTable {
+        columns: vec![key_again],
+    };
+    assert!(driver
+        .schema_sql("main", "people", &key_again)
+        .await
+        .is_err());
     driver
-        .change_schema("main", "people", &SchemaChange::CreateTable)
+        .change_schema("main", "people", &create)
         .await
         .unwrap();
     let rename = SchemaChange::RenameTable {
@@ -935,6 +956,8 @@ async fn the_structure_changes_as_sqlite_can() {
         .unwrap();
     let persons = driver.table_info("main", "persons").await.unwrap();
     assert_eq!(persons.key, vec!["id"]);
+    let names: Vec<&str> = persons.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, vec!["id", "title", "note"]);
     assert!(persons.columns[0].is_auto);
     driver
         .change_schema("main", "persons", &SchemaChange::DropTable)

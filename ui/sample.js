@@ -107,8 +107,8 @@ Sample.statementOf = function (database, table, change) {
     const action = change.action;
     if (!table) return { error: "A table needs a name." };
     if (action == "addColumn" || action == "changeColumn") {
-        if (!change.column.name) return { error: "A column needs a name." };
-        if (!/^[a-z]+(\([0-9, ]+\))?( unsigned)?$/i.test(change.column.typeName.trim())) return { error: "\"" + change.column.typeName + "\" is not a type this editor writes: write it in the SQL tab." };
+        const error = Sample.checkColumn(change.column);
+        if (error) return { error: error };
     }
     if (action == "addColumn") {
         let position = "";
@@ -125,8 +125,32 @@ Sample.statementOf = function (database, table, change) {
     if (action == "dropIndex") return { sql: "ALTER TABLE " + target + " DROP INDEX " + Sample.quote(change.name) };
     if (action == "renameTable") return { sql: "RENAME TABLE " + target + " TO " + Sample.quote(database) + "." + Sample.quote(change.newName) };
     if (action == "dropTable") return { sql: "DROP TABLE " + target };
-    if (action == "createTable") return { sql: "CREATE TABLE " + target + " (`id` INT UNSIGNED NOT NULL AUTO_INCREMENT, PRIMARY KEY (`id`))" };
+    if (action == "createTable") return Sample.createTableSql(target, change.columns || []);
     return { error: "The sample has no change " + action + "." };
+};
+
+// The error of a column the sample can not write ("": it can)
+Sample.checkColumn = function (column) {
+    if (!column.name) return "A column needs a name.";
+    if (!/^[a-z]+(\([0-9, ]+\))?( unsigned)?$/i.test(column.typeName.trim())) return "\"" + column.typeName + "\" is not a type this editor writes: write it in the SQL tab.";
+    return "";
+};
+
+// The new table with its key id, then its columns (the checks of the app: none named id, no two with one name)
+Sample.createTableSql = function (target, columns) {
+    const parts = ["`id` INT UNSIGNED NOT NULL AUTO_INCREMENT"];
+    const seen = ["id"];
+    for (const column of columns) {
+        const error = Sample.checkColumn(column);
+        if (error) return { error: error };
+        const name = column.name.trim().toLowerCase();
+        if (name == "id") return { error: "The table has its key id already: give the column another name." };
+        if (seen.includes(name)) return { error: "Two columns are named " + column.name.trim() + "." };
+        seen.push(name);
+        parts.push(Sample.columnSql(column));
+    }
+    parts.push("PRIMARY KEY (`id`)");
+    return { sql: "CREATE TABLE " + target + " (" + parts.join(", ") + ")" };
 };
 
 Sample.kindOfType = function (typeName) {
@@ -150,7 +174,9 @@ Sample.changeSchema = function (name, change) {
     const action = change.action;
     if (action == "createTable") {
         if (table) return "Error 1050 (42S01): Table '" + name + "' already exists";
-        Sample.tables[name] = { kind: "table", key: ["id"], columns: [Sample.column("id", "number", "int unsigned", 0, null, 1)], rows: [] };
+        const columns = [Sample.column("id", "number", "int unsigned", 0, null, 1)];
+        (change.columns || []).forEach(function (definition) { columns.push(Sample.makeColumn(definition)); });
+        Sample.tables[name] = { kind: "table", key: ["id"], columns: columns, rows: [] };
         return "";
     }
     if (!table) return "Error 1146 (42S02): Table '" + name + "' doesn't exist";

@@ -314,8 +314,12 @@ pub enum SchemaChange {
         new_name: String,
     },
     DropTable,
-    /// A table with one column, id (INT UNSIGNED AUTO_INCREMENT, its primary key): the others are added after it
-    CreateTable,
+    /// A table with its key id (a number the server gives, the primary key), then these columns (none: the others are
+    /// added in its Structure later)
+    CreateTable {
+        #[serde(default)]
+        columns: Vec<ColumnDefinition>,
+    },
 }
 
 /// A column of a table or a view of a database, as a query editor offers its name

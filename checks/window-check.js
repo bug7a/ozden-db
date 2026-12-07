@@ -965,8 +965,20 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(many, function () { return many.refresh(); });
     WindowCheck.expect(Date.now() - closedAt < 3000, "a tab closed while its page is read stops its query (the next page in " + (Date.now() - closedAt) + " ms)");
 
-    // FROM NOTHING: the commands of New table… and of the structure dialog (a required column too: SQLite takes it
-    // while the table is empty), then a row added in the grid and saved
+    // FROM NOTHING: New table… with its columns written in its dialog (a row added by its button, a row removed, an
+    // empty row left out), a column of the structure dialog (required: SQLite takes it while the table is empty), then
+    // a row added in the grid and saved
+    SchemaDialog.createTable("main");
+    await WindowCheck.until(function () { return Dialog.getTop() != null; }, "the dialog of New table");
+    WindowCheck.pressDialogButton("Add a column");
+    await WindowCheck.until(function () { return Dialog.getTop().elem.querySelectorAll("input:not([type=checkbox])").length == 7; }, "a third row of a column");
+    [[0, "items"], [1, "name"], [2, "TEXT"], [3, "gone"], [4, "TEXT"]].forEach(function (write) { WindowCheck.typeInDialog(write[0], write[1]); });
+    WindowCheck.pressDialogButton("Required");
+    Dialog.getTop().elem.querySelectorAll("[aria-label='Remove the row']")[1].click();
+    const itemsSql = "CREATE TABLE \"main\".\"items\" (\"id\" INTEGER PRIMARY KEY, \"name\" TEXT NOT NULL)";
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes(itemsSql); }, "the statement of items: " + itemsSql);
+    WindowCheck.pressDialogButton("Make");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "items is made");
     const changeItems = async function (change) {
         const error = await WindowCheck.errorOf(Backend.changeSchema(App.open.handle, "main", "items", change));
         if (!error) onSchemaChanged("main", "items", change);
@@ -975,12 +987,8 @@ WindowCheck.run = async function () {
     const itemColumn = function (name, typeName, isNullable) {
         return { name: name, typeName: typeName, isNullable: isNullable, default: { kind: "none" }, isAuto: false, onUpdate: "", comment: "", charset: "", collation: "" };
     };
-    const itemErrors = [
-        await changeItems({ action: "createTable" }),
-        await changeItems({ action: "addColumn", column: itemColumn("name", "TEXT", false), after: null }),
-        await changeItems({ action: "addColumn", column: itemColumn("price", "REAL", true), after: null }),
-    ].filter(Boolean);
-    WindowCheck.expect(itemErrors.length == 0, "SQLite from nothing: New table and two columns, one of them required" + (itemErrors.length ? ": " + itemErrors.join(" / ") : ""));
+    const itemError = await changeItems({ action: "addColumn", column: itemColumn("price", "REAL", false), after: null });
+    WindowCheck.expect(itemError == "", "SQLite from nothing: New table with a required column written in its dialog, then a required column added" + (itemError ? ": " + itemError : ""));
     await WindowCheck.until(function () { return (App.tablesOf.get("main") || []).some(function (item) { return item.name == "items"; }); }, "items in the tree");
     const items = findTableTabs("main", "items")[0].view;
     items.modeTabs.setValue("rows");

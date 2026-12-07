@@ -15,6 +15,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::grid::check_new_columns;
 use crate::mysql::quote;
 use crate::{ColumnDefault, ColumnDefinition, DbResult, SchemaChange};
 
@@ -159,7 +160,10 @@ pub(crate) fn statement_of(
         } => add_index_sql(&target, name, columns, *is_unique, context.columns),
         SchemaChange::DropIndex { name } => {
             if name.eq_ignore_ascii_case("PRIMARY") {
-                return Err("The primary key is changed in the SQL tab: the rows are found by it.".to_string());
+                return Err(
+                    "The primary key is changed in the SQL tab: the rows are found by it."
+                        .to_string(),
+                );
             }
             Ok(format!("ALTER TABLE {target} DROP INDEX {}", quote(name)))
         }
@@ -172,10 +176,16 @@ pub(crate) fn statement_of(
             ))
         }
         SchemaChange::DropTable => Ok(format!("DROP TABLE {target}")),
-        SchemaChange::CreateTable => Ok(format!(
-            "CREATE TABLE {target} ({key} INT UNSIGNED NOT NULL AUTO_INCREMENT, PRIMARY KEY ({key}))",
-            key = quote(NEW_TABLE_KEY)
-        )),
+        SchemaChange::CreateTable { columns } => {
+            check_new_columns(columns, NEW_TABLE_KEY)?;
+            let key = quote(NEW_TABLE_KEY);
+            let mut parts = vec![format!("{key} INT UNSIGNED NOT NULL AUTO_INCREMENT")];
+            for column in columns {
+                parts.push(column_sql(column, context.backslashes)?);
+            }
+            parts.push(format!("PRIMARY KEY ({key})"));
+            Ok(format!("CREATE TABLE {target} ({})", parts.join(", ")))
+        }
     }
 }
 
@@ -784,10 +794,26 @@ mod tests {
             new_name: " c".to_string()
         })
         .is_err());
+        let create = |columns: Vec<ColumnDefinition>| {
+            statement_of(
+                "shop",
+                "new",
+                &SchemaChange::CreateTable { columns },
+                &CONTEXT,
+            )
+        };
         assert_eq!(
-            statement_of("shop", "new", &SchemaChange::CreateTable, &CONTEXT).unwrap(),
+            create(Vec::new()).unwrap(),
             "CREATE TABLE `shop`.`new` (`id` INT UNSIGNED NOT NULL AUTO_INCREMENT, PRIMARY KEY (`id`))"
         );
+        assert_eq!(
+            create(vec![column("title", "varchar(40)"), column("price", "int")]).unwrap(),
+            "CREATE TABLE `shop`.`new` (`id` INT UNSIGNED NOT NULL AUTO_INCREMENT, `title` varchar(40) NOT NULL, \
+             `price` int NOT NULL, PRIMARY KEY (`id`))"
+        );
+        assert!(create(vec![column("ID", "int")]).is_err());
+        assert!(create(vec![column("n", "int"), column("N", "text")]).is_err());
+        assert!(create(vec![column("n", "int); DROP TABLE a; --")]).is_err());
     }
 
     #[test]

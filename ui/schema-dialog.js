@@ -402,23 +402,98 @@ SchemaDialog.dropIndex = async function (structure) {
 
 // *** A TABLE
 
+// The rows of the columns of a new table: two at first, "Add a column" adds one more
+const NEW_TABLE = { firstRows: 2, nameWidth: 150, rowGap: 8 };
+
 SchemaDialog.createTable = function (database) {
     SchemaDialog.open({
         database: database,
         table: "",
-        width: SCHEMA.smallWidth,
         titleText: "New table in " + database,
-        messageText: "It is made with one column, id (its primary key, a number the server gives). Add the others in its Structure.",
+        messageText: "Its key is id, a number the server gives. Write its other columns here (an empty row is left out), or add them later in its Structure.",
         confirmText: "Make",
         createFields: function (fields, onEdit) {
             fields.name = SchemaDialog.createField("Name", "", { maxLength: 64, onChange: onEdit });
+            SchemaDialog.createNewColumns(fields, onEdit);
         },
         readChange: function (fields) {
             const name = fields.name.getValue();
             if (!name) return { error: "A table needs a name." };
-            return { change: { action: "createTable" }, table: name };
+            const read = SchemaDialog.readNewColumns(fields.columnRows);
+            if (read.error) return read;
+            return { change: { action: "createTable", columns: read.columns }, table: name };
         },
     });
+};
+
+// The titles, the rows and the button that adds a row
+SchemaDialog.createNewColumns = function (fields, onEdit) {
+    fields.columnRows = [];
+
+    // GROUP: The titles of the rows
+    HGroup({ width: "100%", height: "auto", align: "left center", gap: SCHEMA.rowGap, clipContent: 0 });
+        Label({ text: "Columns", width: NEW_TABLE.nameWidth, fontSize: SIZE.small, textColor: COLORS.softText });
+        Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText }).plainText = SchemaDialog.typeExamples();
+    endGroup();
+
+    // GROUP: The rows
+    fields.columnList = VGroup({ width: "100%", height: "auto", align: "left top", gap: NEW_TABLE.rowGap, clipContent: 0 });
+    endGroup();
+
+    const addRow = function () {
+        return createIn(fields.columnList, function () { return SchemaDialog.createNewColumnRow(fields, onEdit); });
+    };
+    for (let i = 0; i < NEW_TABLE.firstRows; i++) addRow();
+
+    fields.btnAddColumn = createQuietButton("Add a column", "plus", function () {
+        const row = addRow();
+        row.name.input.inputElement.focus();
+    });
+    // WHY: under the rows, at their left edge (the items of the dialog are centered)
+    fields.btnAddColumn.css = { alignSelf: "flex-start" };
+};
+
+// One column: its name, its type, Required (NOT NULL) and a button that removes the row
+SchemaDialog.createNewColumnRow = function (fields, onEdit) {
+    const row = {};
+    const number = fields.columnRows.length + 1;
+
+    // GROUP: The row
+    row.box = HGroup({ width: "100%", height: "auto", align: "left center", gap: SCHEMA.rowGap, clipContent: 0 });
+        row.name = SchemaDialog.createField("", "", { width: NEW_TABLE.nameWidth, maxLength: 64, placeholder: "Name", onChange: onEdit });
+        row.name.input.aria = { label: "The name of column " + number };
+        row.type = SchemaDialog.createField("", "", { placeholder: "Type", onChange: onEdit });
+        row.type.css = { minWidth: "0px", flex: "1 1 0px" };
+        row.type.input.aria = { label: "The type of column " + number };
+        row.required = CheckBox({ styleName: STYLE_NAME, labelText: "Required", onChange: onEdit });
+        row.btnRemove = createIconButton("trash", "Remove the row", function () {
+            fields.columnRows.splice(fields.columnRows.indexOf(row), 1);
+            row.box.remove();
+            onEdit();
+        });
+    endGroup();
+
+    fields.columnRows.push(row);
+    return row;
+};
+
+// The columns of the rows that are filled in (a row with no name and no type is left out)
+SchemaDialog.readNewColumns = function (rows) {
+    const columns = [];
+    for (const row of rows) {
+        const name = row.name.getValue().trim();
+        const typeName = row.type.getValue().trim();
+        if (!name && !typeName) continue;
+        if (!name) return { error: "The column of the type " + typeName + " needs a name." };
+        if (!typeName) return { error: "The column " + name + " needs a type." };
+        columns.push(Object.assign({}, SchemaDialog.NEW_COLUMN, {
+            name: name,
+            typeName: typeName,
+            isNullable: !row.required.checked,
+            default: { kind: "none" },
+        }));
+    }
+    return { columns: columns };
 };
 
 SchemaDialog.renameTable = async function (database, table) {

@@ -93,8 +93,9 @@ SchemaChange    { action: "addColumn", column: ColumnDefinition, after }   after
                 | { action: "dropIndex", name }                  not "PRIMARY"
                 | { action: "renameTable", newName }
                 | { action: "dropTable" }
-                | { action: "createTable" }   table is the new name: one column, id (INT UNSIGNED AUTO_INCREMENT,
-                                              its primary key)
+                | { action: "createTable", columns: [ColumnDefinition] }   table is the new name: its key id
+                                              (INT UNSIGNED AUTO_INCREMENT, the primary key), then the columns
+                                              (none: [] or no key); none named id, no two with one name
 CsvPreview      { delimiter, header: [names], rows: [[text or null]] }   header: [] when the first row is not names;
                   rows: the first 10 after it
 CsvImport       { database, table, options: { delimiter, hasHeader }, columns: [column name or null] }

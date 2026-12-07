@@ -158,7 +158,9 @@ async fn a_table_is_made_changed_and_dropped() {
             .await
     };
 
-    let create = SchemaChange::CreateTable;
+    let create = SchemaChange::CreateTable {
+        columns: Vec::new(),
+    };
     assert_eq!(
         driver.schema_sql(SAFETY_DATABASE, "steps", &create).await,
         Ok("CREATE TABLE `ozden_safety`.`steps` (`id` INT UNSIGNED NOT NULL AUTO_INCREMENT, PRIMARY KEY (`id`))".to_string())
