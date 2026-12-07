@@ -27,10 +27,10 @@ The details are in [Your data](#your-data).
 - **Connections**: a list of servers (host, port, user, a database or all of them, TLS). A password is kept in the
   store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux), or asked
   each time: it is never written to a file.
-- **SQLite** (after v0.3, in the next release): a connection can be a SQLite file of your computer (**Choose...**, or
+- **SQLite** (since v0.4): a connection can be a SQLite file of your computer (**Choose...**, or
   **New file...** to make an empty one): no password, no server. The same tree, grid, SQL tab, import and export; a
   table with no primary key is changed by its `rowid`.
-- **PostgreSQL** (after v0.3, in the next release): a connection opens one database of the server (`postgres` when
+- **PostgreSQL** (since v0.4): a connection opens one database of the server (`postgres` when
   none is written); the tree shows its schemas, with their tables and views. The same grid, SQL tab, structure,
   import, export, TLS and SSH tunnel; a table with no primary key is only read.
 - **The tree**: the databases of the server, their tables and views, with a filter.
