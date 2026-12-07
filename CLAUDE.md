@@ -118,7 +118,7 @@ tools/test-postgres.sh   the test server of PostgreSQL (test-postgres.ps1 on Win
 cargo fmt --all --check                           # the code is formatted (cargo fmt --all writes it)
 cargo clippy --workspace --all-targets --features ozden-db/window-check -- -D warnings
 cargo test --workspace                            # the core, the driver on the test server, the project tests
-cd src-tauri && cargo run --features window-check # the page in its real window (under a minute)
+cd src-tauri && cargo run --features window-check # the page in its real window (15 s; stopped at 2 min)
 ```
 
 - The window check prints a line for every step and ends with `WINDOW CHECK: ALL PASS` (exit code 0). It keeps its

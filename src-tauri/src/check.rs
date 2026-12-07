@@ -38,10 +38,11 @@ static SSH_SERVER: OnceLock<TestSshServer> = OnceLock::new();
 // The SSH agent of the check (it holds the key of the user of SSH_SERVER), alive while the app runs
 #[cfg(unix)]
 static SSH_AGENT: OnceLock<ozden_db_core::ssh_test_server::TestSshAgent> = OnceLock::new();
-// WHY: a page that never answers (an error in its code, a command that hangs) must not keep the window open
-const TIME_LIMIT: Duration = Duration::from_secs(60);
-// How long the page has to say what it waits for, after the time limit
-const WAIT_ANSWER: Duration = Duration::from_secs(2);
+// WHY: a page that never answers (an error in its code, a command that hangs) must not keep the window open. WHY 120:
+// the check takes 15 s on a Mac, 42 s on a macOS runner of GitHub, and a slow one has needed more than 70
+const TIME_LIMIT: Duration = Duration::from_secs(120);
+// How long the page has to say what it waits for, after the time limit (a slow runner answers late too)
+const WAIT_ANSWER: Duration = Duration::from_secs(5);
 // The lines the page sent so far ("check-line"): printed at the time limit, when its report never comes
 static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 // The errors of the page, kept from its first line (window-check.js reads them).
