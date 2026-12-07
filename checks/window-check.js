@@ -229,6 +229,12 @@ WindowCheck.run = async function () {
     const view = await WindowCheck.openTable("customers");
     WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT && view.rows.length == TABLE_PAGE_SIZE, "customers: " + view.total + " rows, a page of " + view.rows.length);
     WindowCheck.expect(view.lblPage.elem.textContent == "1–" + TABLE_PAGE_SIZE + " of 1,284", "the footer: " + view.lblPage.elem.textContent);
+    // The last page and the first one (a page turn keeps the count: no COUNT again)
+    WindowCheck.expect(view.btnFirst.enabled == 0 && view.btnLast.enabled == 1, "on the first page: First off, Last on");
+    await WindowCheck.reload(view, function () { view.btnLast.press(); });
+    WindowCheck.expect(view.lblPage.elem.textContent == "1,001–1,284 of 1,284" && view.btnLast.enabled == 0 && view.btnFirst.enabled == 1, "Last: the last page: " + view.lblPage.elem.textContent);
+    await WindowCheck.reload(view, function () { view.btnFirst.press(); });
+    WindowCheck.expect(view.lblPage.elem.textContent == "1–" + TABLE_PAGE_SIZE + " of 1,284" && WindowCheck.cellText(view, 0, "id") == "1", "First: the first page again: " + view.lblPage.elem.textContent);
     WindowCheck.expect(view.info.canEdit && view.info.key.join() == "id", "customers can be changed, by its key id");
     WindowCheck.expect(WindowCheck.cellText(view, 4, "external_id") == "9007199254740998", "a BIGINT over 2^53 is not rounded: " + WindowCheck.cellText(view, 4, "external_id"));
     WindowCheck.expect(view.dataTable.elem.textContent.includes("9007199254740998"), "the table shows it as it is");
@@ -916,6 +922,21 @@ WindowCheck.run = async function () {
     await Backend.runQuery(App.open.handle, "main", "DELETE FROM many WHERE id > 400;", true, "");
     await WindowCheck.reload(many, function () { return many.refresh(); });
     WindowCheck.expect(pageOfMany() == "1–400 of 400", "Pages: another session deleted the rows of the page: Refresh shows the last page with rows: " + pageOfMany());
+
+    // FILTER BY THIS VALUE (the menu of a cell): Rust writes the condition, after the one of the rows shown
+    const manyId = many.info.columns.findIndex(function (column) { return column.name == "id"; });
+    const filterItem = TableTab.makeMenuItems(many, 4, manyId).find(function (item) { return item.key == "filterByValue"; });
+    many.menuCell = { rowIndex: 4, columnIndex: manyId };
+    await WindowCheck.reload(many, function () { return TableTab.onMenuClick(many, "filterByValue"); });
+    await WindowCheck.until(function () { return many.filter != "" && !many.isLoading(); }, "the rows of the value");
+    WindowCheck.expect(filterItem && filterItem.enabled && many.filter == "\"id\" = 5" && many.txtWhere.value == many.filter && pageOfMany() == "1–1 of 1", "Filter by this value: " + many.filter + ", " + pageOfMany());
+    await WindowCheck.reload(many, function () { return TableTab.applyFilter(many, "id > 300"); });
+    many.menuCell = { rowIndex: 0, columnIndex: manyId };
+    TableTab.onMenuClick(many, "filterByValue");
+    await WindowCheck.until(function () { return many.filter.includes("AND") && !many.isLoading(); }, "the value after the condition");
+    WindowCheck.expect(many.filter == "(id > 300) AND \"id\" = 301" && pageOfMany() == "1–1 of 1", "Filter by this value after a condition: " + many.filter);
+    many.txtWhere.value = "";
+    await WindowCheck.reload(many, function () { return TableTab.applyFilter(many, ""); });
 
     // STOP: a page that takes long shows that it is read, and Stop lets it go: the rows of before stay with their
     // condition (the field keeps the one written). SQLite reads one query at a time, so a page that comes at once

@@ -478,6 +478,9 @@ pub trait Driver: Send + Sync {
     /// The condition (the text after WHERE) of the rows whose columns have these values: the rows a foreign key
     /// links. It means the same in every sql_mode of the server.
     fn row_filter(&self, columns: &[String], values: &[CellValue]) -> DbResult<String>;
+    /// The condition of the rows whose column has this value (NULL: IS NULL), after filter (the condition of the rows
+    /// shown) when it has one: "Filter by this value" of the menu of a cell
+    fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String>;
     /// The columns of every table and view of a database, table by table in their order (at most COLUMN_NAMES_MAX)
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>>;
     async fn table_structure(&self, database: &str, table: &str) -> DbResult<TableStructure>;

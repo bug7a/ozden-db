@@ -465,6 +465,11 @@ Sample.commands = {
         return Sample.later(parts.join(" AND "));
     },
 
+    value_filter: function (args) {
+        const condition = (args.value === null) ? Sample.quote(args.column) + " IS NULL" : Sample.quote(args.column) + " = '" + String(args.value).replace(/'/g, "''") + "'";
+        return Sample.later(args.filter.trim() ? "(" + args.filter.trim() + ") AND " + condition : condition);
+    },
+
     preview_csv: function (args) {
         const header = ["id", "name", "Email", "city", "note"];
         const rows = [

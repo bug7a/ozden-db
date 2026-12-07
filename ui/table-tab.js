@@ -294,9 +294,11 @@ TableTab.createFooter = function (view) {
         view.btnImport.visible = 0;
         view.btnExport = createExportButton(view.box, function (format) { TableTab.exportRows(view, format); });
 
+        view.btnFirst = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsLeft"), ariaLabel: "The first page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, 0); } });
         view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
         view.lblPage = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText });
         view.btnNext = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronRight"), ariaLabel: "The next page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset + TABLE_PAGE_SIZE); } });
+        view.btnLast = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsRight"), ariaLabel: "The last page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, TableTab.lastPageOffset(view.total)); } });
 
     endGroup();
 
@@ -795,8 +797,10 @@ TableTab.paintFooter = function (view) {
     const first = (view.total == 0) ? 0 : view.offset + 1;
     const last = view.offset + view.serverRowCount;
     view.lblPage.text = formatCount(first) + "–" + formatCount(last) + " of " + formatCount(view.total);
+    view.btnFirst.setEnabled(view.offset > 0 ? 1 : 0);
     view.btnPrevious.setEnabled(view.offset > 0 ? 1 : 0);
     view.btnNext.setEnabled(last < view.total ? 1 : 0);
+    view.btnLast.setEnabled(last < view.total ? 1 : 0);
 };
 
 // *** THE CELLS
@@ -1350,6 +1354,8 @@ TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
         { key: "copy", text: "Copy the value" },
         { key: "copyRows", text: "Copy " + rowsText },
         { key: "copyRowsWithNames", text: "Copy " + rowsText + " with the column names" },
+        "-",
+        { key: "filterByValue", text: "Filter by this value", enabled: TableTab.canFilterByValue(view, rowIndex, columnIndex) },
     ];
     if (view.menuLinks.length) items.push("-");
     view.menuLinks.forEach(function (link, index) {
@@ -1442,7 +1448,32 @@ TableTab.onMenuClick = function (view, key) {
     if (key == "copyRows" || key == "copyRowsWithNames") TableTab.copyRows(view, cell.rowIndex, (key == "copyRowsWithNames") ? 1 : 0);
     if (key == "addRow") TableTab.addRow(view);
     if (key == "deleteRow") TableTab.toggleDeleteRows(view, TableTab.findMenuRows(view, cell.rowIndex));
+    if (key == "filterByValue") TableTab.filterByValue(view, cell);
     if (key.startsWith("link")) TableTab.openLink(view.menuLinks[Number(key.slice(4))]);
+};
+
+// A saved value of the server: not a new row, not bytes cut by the page (their rows can not be found from them)
+TableTab.canFilterByValue = function (view, rowIndex, columnIndex) {
+    if (rowIndex >= view.serverRowCount) return false;
+    const value = view.rows[rowIndex][columnIndex];
+    if (value === null || typeof value != "object") return true;
+    return value.hex.length == value.binary * 2;
+};
+
+// The rows whose column has the value the server sent for this cell, in the condition of the rows shown
+TableTab.filterByValue = async function (view, cell) {
+    const handle = App.open.handle;
+    const column = view.info.columns[cell.columnIndex].name;
+    let filter = "";
+    try {
+        filter = await Backend.valueFilter(handle, view.filter, column, view.rows[cell.rowIndex][cell.columnIndex]);
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    if (!isOpenHandle(handle)) return;
+    view.txtWhere.value = filter;
+    TableTab.applyFilter(view, filter);
 };
 
 TableTab.copyValue = function (view, cell) {

@@ -298,6 +298,27 @@ async fn a_page_turn_counts_the_rows_only_when_they_changed() {
 }
 
 #[tokio::test]
+async fn filter_by_a_value_adds_it_to_the_condition() {
+    let driver = shop().await;
+    let made = driver
+        .run_query("", "INSERT INTO notes VALUES (NULL), ('it''s')", false)
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
+    let null = driver.value_filter("", "body", &CellValue::Null).unwrap();
+    assert_eq!(null, "\"body\" IS NULL");
+    assert_eq!(rows(driver.as_ref(), "notes", &null).await.len(), 1);
+    let quoted = driver
+        .value_filter("rowid > 1", "body", &text("it's"))
+        .unwrap();
+    assert_eq!(quoted, "(rowid > 1) AND \"body\" = 'it''s'");
+    assert_eq!(
+        rows(driver.as_ref(), "notes", &quoted).await,
+        vec![vec![text("4"), text("it's")]]
+    );
+}
+
+#[tokio::test]
 async fn a_table_without_a_primary_key_is_edited_by_its_rowid() {
     let driver = shop().await;
     let page = driver.table_page(&request("notes", "")).await.unwrap();

@@ -21,7 +21,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::grid::{
-    binary_cell, known_total, make_order, make_where, order_column, read_only_reason,
+    binary_cell, known_total, make_order, make_where, order_column, read_only_reason, value_filter,
     NOT_ALONE_TEXT,
 };
 use crate::mysql_sessions::{LOST_IN_RUN_TEXT, LOST_TEXT};
@@ -1131,6 +1131,10 @@ impl Driver for PostgresDriver {
 
     fn row_filter(&self, columns: &[String], values: &[CellValue]) -> DbResult<String> {
         row_filter(columns, values)
+    }
+
+    fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String> {
+        value_filter(filter, column, value, quote, row_filter)
     }
 
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>> {

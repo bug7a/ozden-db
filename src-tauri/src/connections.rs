@@ -214,6 +214,18 @@ pub fn row_filter(
     open.get(handle)?.row_filter(&columns, &values)
 }
 
+/// The condition of the rows whose column has the value of a cell, after the condition of the rows shown
+#[tauri::command]
+pub fn value_filter(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    filter: String,
+    column: String,
+    value: CellValue,
+) -> Result<String, String> {
+    open.get(handle)?.value_filter(&filter, &column, &value)
+}
+
 #[tauri::command]
 pub async fn save_changes(
     open: State<'_, OpenConnections>,

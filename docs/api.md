@@ -151,6 +151,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `table_structure` | `handle`, `database`, `table` | `TableStructure` |
 | `database_columns` | `handle`, `database` | `[{ table, name, typeName }]`: every column of its tables and views (at most 20 000), the names the SQL editor offers |
 | `row_filter` | `handle`, `columns`, `values: [Cell]` | the condition of the rows whose columns have these values (a text) |
+| `value_filter` | `handle`, `filter`, `column`, `value: Cell` | "Filter by this value": the condition of the rows whose column has the value (`IS NULL` for null), as `(filter) AND ...` when filter is not "" |
 | `save_changes` | `handle`, `database`, `table`, `edits: TableEdits` | the count of the changed, new and deleted rows |
 | `schema_sql` | `handle`, `database`, `table`, `change: SchemaChange` | the statement the change would run (a text) |
 | `change_schema` | `handle`, `database`, `table`, `change: SchemaChange` | `null` |

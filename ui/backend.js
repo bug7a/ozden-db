@@ -132,6 +132,12 @@ Backend.rowFilter = function (handle, columns, values) {
     return Backend.call("row_filter", { handle: handle, columns: columns, values: values });
 };
 
+// "Filter by this value": the condition of the rows whose column has the value of a cell (null: IS NULL), after
+// filter (the condition of the rows shown); Rust writes it
+Backend.valueFilter = function (handle, filter, column, value) {
+    return Backend.call("value_filter", { handle: handle, filter: filter, column: column, value: value });
+};
+
 // edits: { updates: [{ key: [values of info.key], values: [{ column, value }], old: [{ column, value }] }],
 // inserts: [[{ column, value }]], deletes: [[values of info.key]], deletedOld: [[{ column, value }]] }. All or none;
 // the answer: the count of the changed, new and deleted rows

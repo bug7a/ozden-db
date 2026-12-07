@@ -105,6 +105,27 @@ pub(crate) fn known_total(request: &PageRequest, row_count: usize, limit: u64) -
     agrees.then_some(total)
 }
 
+/// "(filter) AND condition" of the rows whose column has the value (NULL: IS NULL). quote and row_filter: the ones of
+/// the driver.
+// WHY the condition of the person first: it is read as it was written, the new one after it
+pub(crate) fn value_filter(
+    filter: &str,
+    column: &str,
+    value: &CellValue,
+    quote: fn(&str) -> String,
+    row_filter: fn(&[String], &[CellValue]) -> DbResult<String>,
+) -> DbResult<String> {
+    let condition = match value {
+        CellValue::Null => format!("{} IS NULL", quote(column)),
+        _ => row_filter(&[column.to_string()], std::slice::from_ref(value))?,
+    };
+    let filter = filter.trim();
+    if filter.is_empty() {
+        return Ok(condition);
+    }
+    Ok(format!("({filter}) AND {condition}"))
+}
+
 pub(crate) fn row_gone_text(row: &str) -> String {
     format!(
         "The row {row} is not in the table any more (another session deleted it or changed its key). Nothing is \

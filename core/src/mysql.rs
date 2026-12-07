@@ -14,7 +14,7 @@
 
 use crate::grid::{
     binary_cell, changed_text, check_editable, describe_row, known_total, make_order, make_where,
-    order_column, read_only_reason, row_gone_text, NOT_ADDED_TEXT, NOT_ALONE_TEXT,
+    order_column, read_only_reason, row_gone_text, value_filter, NOT_ADDED_TEXT, NOT_ALONE_TEXT,
 };
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{read_foreign_keys, row_filter};
@@ -1001,6 +1001,10 @@ impl Driver for MySqlDriver {
 
     fn row_filter(&self, columns: &[String], values: &[CellValue]) -> DbResult<String> {
         row_filter(columns, values)
+    }
+
+    fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String> {
+        value_filter(filter, column, value, quote, row_filter)
     }
 
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>> {
