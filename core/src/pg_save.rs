@@ -512,6 +512,7 @@ mod tests {
             updates: Vec::new(),
             inserts: vec![Vec::new(), vec![edit("note", Some("a"))]],
             deletes: vec![vec![Some("2".to_string()), Some("5".to_string())]],
+            ..TableEdits::default()
         };
         let statements = make_statements(&info(), &edits).unwrap();
         let sqls: Vec<&str> = statements.iter().map(|item| item.sql.as_str()).collect();

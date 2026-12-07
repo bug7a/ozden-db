@@ -43,39 +43,66 @@ pub(crate) fn make_where(filter: &str) -> String {
     format!(" WHERE (\n{filter}\n)")
 }
 
-/// " ORDER BY ...": the column of the request, then the key. quote: how the driver writes a name.
+/// The column a page is ordered by: the one of the request, or "" when the table has it no more (a tab keeps the name
+/// of a column that may be renamed or dropped since)
+pub(crate) fn order_column<'a>(request: &'a PageRequest, info: &TableInfo) -> &'a str {
+    let is_there = info
+        .columns
+        .iter()
+        .any(|column| column.name == request.order_by);
+    if is_there {
+        &request.order_by
+    } else {
+        ""
+    }
+}
+
+/// " ORDER BY ...": the column of the request (order_column), then the key. term: how the driver writes a column in
+/// the order (its name; PostgreSQL the text of a type it can not order).
 // WHY the key after a chosen column too: rows with the same value of it have no order of their own (MySQL and
 // PostgreSQL do not keep one from page to page), so a row could be shown on two pages or on none
 pub(crate) fn make_order(
     request: &PageRequest,
     info: &TableInfo,
-    quote: fn(&str) -> String,
-) -> DbResult<String> {
-    let direction = if request.descending { "DESC" } else { "ASC" };
+    term: impl Fn(&ColumnInfo) -> String,
+) -> String {
+    let ordered = order_column(request, info);
+    // WHY ascending when the column is gone: the order of a new tab, as the page shows it then (no arrow)
+    let is_descending = request.descending && ordered == request.order_by;
+    let direction = if is_descending { "DESC" } else { "ASC" };
     let mut names: Vec<&str> = Vec::new();
-    if !request.order_by.is_empty() {
-        if !info
-            .columns
-            .iter()
-            .any(|column| column.name == request.order_by)
-        {
-            return Err(format!("The table has no column \"{}\".", request.order_by));
-        }
-        names.push(&request.order_by);
+    if !ordered.is_empty() {
+        names.push(ordered);
     }
     for name in &info.key {
         if !names.contains(&name.as_str()) {
             names.push(name);
         }
     }
-    if names.is_empty() {
-        return Ok(String::new());
-    }
     let parts: Vec<String> = names
         .iter()
-        .map(|name| format!("{} {direction}", quote(name)))
+        .filter_map(|name| info.columns.iter().find(|column| column.name == *name))
+        .map(|column| format!("{} {direction}", term(column)))
         .collect();
-    Ok(format!(" ORDER BY {}", parts.join(", ")))
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(" ORDER BY {}", parts.join(", "))
+}
+
+/// The count of the rows of the condition the page knows, when the rows read agree with it: no COUNT then. None: they
+/// are counted (the first page, a new condition, or a page that shows rows were added or deleted since).
+// WHY: COUNT(*) reads every row of the condition (seconds on a big table), and a page turn does not change it
+pub(crate) fn known_total(request: &PageRequest, row_count: usize, limit: u64) -> Option<u64> {
+    let total = request.known_total?;
+    let row_count = row_count as u64;
+    let end = request.offset + row_count;
+    let agrees = if row_count < limit {
+        end == total
+    } else {
+        end <= total
+    };
+    agrees.then_some(total)
 }
 
 pub(crate) fn row_gone_text(row: &str) -> String {

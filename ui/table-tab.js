@@ -70,6 +70,7 @@ const TableTab = function (database, table, filter = "") {
         info: null, // the table: its columns, its key, if it can be changed
         rows: [], // the rows of the page, as the server sent them (a cell: a text, null or { binary, hex })
         total: 0,
+        knownTotal: null, // the count of the rows of the condition, sent with a page turn (null: the server counts them)
         offset: 0,
         filter: filter,
         orderBy: "",
@@ -133,6 +134,7 @@ const TableTab = function (database, table, filter = "") {
         setNumbers(view.numbersText);
     };
     view.refresh = function () {
+        view.knownTotal = null;
         if (view.mode == "structure") TableTab.loadStructure(view);
         else TableTab.leavePage(view, view.offset);
     };
@@ -159,6 +161,7 @@ const TableTab = function (database, table, filter = "") {
     // After a change of the structure: the changes were let go before it (SchemaDialog.askAboutChanges)
     view.reloadAfterSchemaChange = function () {
         TableTab.finishEdit(view, 0);
+        view.knownTotal = null;
         view.changes.clear();
         view.added.clear();
         view.deleted.clear();
@@ -585,7 +588,14 @@ TableTab.makeRequest = function (view) {
         descending: view.descending,
         offset: view.offset,
         limit: TABLE_PAGE_SIZE,
+        knownTotal: view.knownTotal,
     };
+};
+
+// The offset of the last page of total rows
+TableTab.lastPageOffset = function (total) {
+    if (total == 0) return 0;
+    return Math.floor((total - 1) / TABLE_PAGE_SIZE) * TABLE_PAGE_SIZE;
 };
 
 TableTab.loadPage = async function (view) {
@@ -606,6 +616,13 @@ TableTab.loadPage = async function (view) {
     if (loadNumber != view.loadNumber || !isOpenHandle(handle)) return;
     view.waitedLoad = 0;
 
+    // WHY: the rows of a later page went (a Save, another session): the last page that has rows comes in its place,
+    // not an empty "1,001–1,000 of 900"
+    const lastOffset = page ? TableTab.lastPageOffset(page.total) : 0;
+    if (page && page.rows.length == 0 && lastOffset < page.offset) {
+        view.offset = lastOffset;
+        return TableTab.loadPage(view);
+    }
     TableTab.showError(view, error);
     if (page) TableTab.showPage(view, page);
 
@@ -617,10 +634,18 @@ TableTab.showPage = function (view, page) {
     view.rows = page.rows;
     view.serverRowCount = page.rows.length;
     view.total = page.total;
+    view.knownTotal = page.total;
     view.offset = page.offset;
     view.changes.clear();
     view.added.clear();
     view.deleted.clear();
+    // WHY: a column the table has no more (renamed or dropped since the tab was opened) orders nothing: the server
+    // ordered the rows by the key, ascending, and the arrow goes
+    if (page.orderBy != view.orderBy) {
+        view.orderBy = page.orderBy;
+        view.descending = false;
+        if (view.dataTable) view.dataTable.clearSort();
+    }
     if (signature != view.columnsSignature) {
         view.columnsSignature = signature;
         TableTab.createDataTable(view);
@@ -646,6 +671,7 @@ TableTab.leavePage = async function (view, offset) {
 TableTab.applyFilter = async function (view, filter) {
     const oldFilter = view.filter;
     view.filter = filter.trim();
+    view.knownTotal = null;
     const isLeft = await TableTab.leavePage(view, 0);
     if (isLeft) return;
     view.filter = oldFilter;
@@ -1067,7 +1093,8 @@ TableTab.sayCopied = function () {
 // *** SAVE
 
 // What Save writes: the changed cells of the rows (each found by its key as the server sent it, with the values the
-// cells had then: a cell another session changed since is not written over), the new rows, the deleted rows
+// cells had then: a cell another session changed since is not written over), the new rows, the deleted rows (with
+// their values too: SQLite compares them when it finds a row by its rowid, which VACUUM may give to another row)
 TableTab.makeEdits = function (view) {
     const keyIndexes = view.info.key.map(function (name) {
         return view.info.columns.findIndex(function (column) { return column.name == name; });
@@ -1079,23 +1106,26 @@ TableTab.makeEdits = function (view) {
         const edits = view.changes.get(rowIndex) || new Map();
         return Array.from(edits, function (edit) { return { column: edit[0], value: edit[1] }; });
     };
-    // WHY no bytes: Rust does not compare them (a cell of bytes is not edited in the grid)
-    const oldValuesOf = function (rowIndex) {
-        const old = [];
-        view.changes.get(rowIndex).forEach(function (value, column) {
-            const columnIndex = view.info.columns.findIndex(function (item) { return item.name == column; });
-            const read = view.rows[rowIndex][columnIndex];
-            if (read !== null && typeof read == "object") return;
-            old.push({ column: column, value: read });
+    // Every cell as the grid read it: Rust picks the ones it compares. WHY no bytes: Rust does not compare them (the
+    // page has only their first bytes)
+    const readValuesOf = function (rowIndex) {
+        const read = [];
+        view.info.columns.forEach(function (column, columnIndex) {
+            const value = view.rows[rowIndex][columnIndex];
+            if (value !== null && typeof value == "object") return;
+            read.push({ column: column.name, value: value });
         });
-        return old;
+        return read;
     };
-    const edits = { updates: [], inserts: [], deletes: [] };
+    const edits = { updates: [], inserts: [], deletes: [], deletedOld: [] };
     view.changes.forEach(function (cells, rowIndex) {
         if (view.added.has(rowIndex) || view.deleted.has(rowIndex)) return;
-        edits.updates.push({ key: keyOf(rowIndex), values: valuesOf(rowIndex), old: oldValuesOf(rowIndex) });
+        edits.updates.push({ key: keyOf(rowIndex), values: valuesOf(rowIndex), old: readValuesOf(rowIndex) });
     });
-    view.deleted.forEach(function (rowIndex) { edits.deletes.push(keyOf(rowIndex)); });
+    view.deleted.forEach(function (rowIndex) {
+        edits.deletes.push(keyOf(rowIndex));
+        edits.deletedOld.push(readValuesOf(rowIndex));
+    });
     view.added.forEach(function (rowIndex) { edits.inserts.push(valuesOf(rowIndex)); });
     return edits;
 };
@@ -1133,7 +1163,9 @@ TableTab.writeChanges = async function (view) {
     }
 };
 
+// After a Save or an import: the rows are counted again
 TableTab.forgetChangesAndLoad = async function (view) {
+    view.knownTotal = null;
     view.changes.clear();
     view.added.clear();
     view.deleted.clear();

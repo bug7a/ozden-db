@@ -72,6 +72,7 @@ async fn first_page(driver: &dyn Driver, table: &str) -> ozden_db_core::TablePag
         descending: false,
         offset: 0,
         limit: ROWS_SAVED,
+        known_total: None,
     };
     driver.table_page(&request).await.unwrap()
 }

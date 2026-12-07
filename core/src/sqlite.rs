@@ -16,7 +16,10 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::grid::{binary_cell, make_order, make_where, read_only_reason, NOT_ALONE_TEXT};
+use crate::grid::{
+    binary_cell, known_total, make_order, make_where, order_column, read_only_reason,
+    NOT_ALONE_TEXT,
+};
 use crate::sql::first_word;
 use crate::sqlite_save::{import_rows, make_statements, write_statements};
 use crate::sqlite_schema::{read_foreign_keys, read_structure, row_filter, statement_of};
@@ -491,7 +494,7 @@ fn make_select_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> 
         table_name(info),
         make_where(&request.filter)
     );
-    sql.push_str(&make_order(request, info, quote)?);
+    sql.push_str(&make_order(request, info, |column| quote(&column.name)));
     Ok(sql)
 }
 
@@ -514,19 +517,27 @@ fn read_page(conn: &Connection, request: &PageRequest) -> DbResult<TablePage> {
     while let Some(row) = found.next().map_err(describe)? {
         rows.push(read_cells(row, count).map_err(describe)?);
     }
-    let count_sql = format!(
-        "SELECT COUNT(*) FROM {}{}",
-        table_name(&info),
-        make_where(&request.filter)
-    );
-    let total: i64 = conn
-        .query_row(&count_sql, [], |row| row.get(0))
-        .map_err(describe)?;
+    let total = match known_total(request, rows.len(), limit) {
+        Some(total) => total,
+        None => {
+            let count_sql = format!(
+                "SELECT COUNT(*) FROM {}{}",
+                table_name(&info),
+                make_where(&request.filter)
+            );
+            let counted: i64 = conn
+                .query_row(&count_sql, [], |row| row.get(0))
+                .map_err(describe)?;
+            counted.max(0) as u64
+        }
+    };
+    let order_by = order_column(request, &info).to_string();
     Ok(TablePage {
         info,
         rows,
-        total: total.max(0) as u64,
+        total,
         offset: request.offset,
+        order_by,
         millis: started.elapsed().as_millis() as u64,
     })
 }

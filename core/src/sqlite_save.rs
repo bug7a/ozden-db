@@ -14,7 +14,7 @@
 
 use crate::grid::{changed_text, check_editable, describe_row, row_gone_text, NOT_ADDED_TEXT};
 use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
-use crate::sqlite::{describe, quote, table_name, text_value, value_of};
+use crate::sqlite::{describe, quote, table_name, text_value, value_of, ROWID_TYPE};
 use crate::{CellEdit, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, Transaction, TransactionBehavior};
@@ -67,6 +67,56 @@ fn read_value_condition(column: &ColumnInfo) -> Option<String> {
     ))
 }
 
+/// true: the rows of the table are found by their rowid (it has no primary key)
+// WHY it matters: VACUUM gives the rows of such a table new numbers, so the number the page read may be another row
+fn is_rowid_key(info: &TableInfo) -> bool {
+    let [key] = info.key.as_slice() else {
+        return false;
+    };
+    info.columns
+        .iter()
+        .any(|column| &column.name == key && column.type_name == ROWID_TYPE)
+}
+
+/// The error of a row found by its rowid whose cells are not the ones the page read
+fn rowid_moved_text(row: &str) -> String {
+    format!(
+        "The row {row} is not the row that was read: another session changed it, or VACUUM gave the rows of the \
+         table new numbers. Nothing is saved: show the rows again."
+    )
+}
+
+/// The conditions that a row still has the cells the page read: its changed cells, or every cell of a table found
+/// by its rowid. Returns the conditions, their values and the names of the compared columns.
+fn read_conditions(
+    info: &TableInfo,
+    old: &[CellEdit],
+    changed: &[CellEdit],
+) -> (Vec<String>, Vec<Value>, Vec<String>) {
+    let compares_every_cell = is_rowid_key(info);
+    let mut conditions = Vec::new();
+    let mut values = Vec::new();
+    let mut names = Vec::new();
+    for cell in old {
+        let is_changed = changed.iter().any(|edit| edit.column == cell.column);
+        if info.key.contains(&cell.column) || !(is_changed || compares_every_cell) {
+            continue;
+        }
+        let column = info
+            .columns
+            .iter()
+            .find(|column| column.name == cell.column);
+        let Some(condition) = column.and_then(read_value_condition) else {
+            continue;
+        };
+        conditions.push(condition);
+        values.push(value_of(&cell.value));
+        values.push(text_value(&cell.value));
+        names.push(cell.column.clone());
+    }
+    (conditions, values, names)
+}
+
 /// The UPDATE of a changed row, and the names of the cells it compares with the values the page read
 fn make_update(
     info: &TableInfo,
@@ -94,18 +144,9 @@ fn make_update(
     let (key_part, key_values) = find_by_key(info, &change.key);
     let mut where_part = vec![key_part];
     values.extend(key_values);
-    let mut compared = Vec::new();
-    for old in &change.old {
-        let is_changed = change.values.iter().any(|edit| edit.column == old.column);
-        let column = info.columns.iter().find(|column| column.name == old.column);
-        let Some(condition) = column.filter(|_| is_changed).and_then(read_value_condition) else {
-            continue;
-        };
-        where_part.push(condition);
-        values.push(value_of(&old.value));
-        values.push(text_value(&old.value));
-        compared.push(old.column.clone());
-    }
+    let (conditions, read_values, compared) = read_conditions(info, &change.old, &change.values);
+    where_part.extend(conditions);
+    values.extend(read_values);
     let sql = format!(
         "UPDATE {} SET {} WHERE {}",
         table_name(info),
@@ -139,14 +180,52 @@ fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<V
     ))
 }
 
-fn make_delete(info: &TableInfo, key: &[Option<String>]) -> DbResult<(String, Vec<Value>)> {
+/// The DELETE of a row, and the names of the cells it compares with the values the page read (a table found by its
+/// rowid only)
+fn make_delete(
+    info: &TableInfo,
+    key: &[Option<String>],
+    old: &[CellEdit],
+) -> DbResult<(String, Vec<Value>, Vec<String>)> {
     if key.len() != info.key.len() || key.iter().any(Option::is_none) {
         return Err("A deleted row has no key: nothing is saved.".to_string());
     }
-    let (key_part, values) = find_by_key(info, key);
-    Ok((
-        format!("DELETE FROM {} WHERE {key_part}", table_name(info)),
-        values,
+    let (key_part, mut values) = find_by_key(info, key);
+    let mut where_part = vec![key_part];
+    let (conditions, read_values, compared) = read_conditions(info, old, &[]);
+    where_part.extend(conditions);
+    values.extend(read_values);
+    let sql = format!(
+        "DELETE FROM {} WHERE {}",
+        table_name(info),
+        where_part.join(" AND ")
+    );
+    Ok((sql, values, compared))
+}
+
+/// What a statement that compared cells says when it changes no row although its key is still there
+fn changed_error(info: &TableInfo, compared: &[String], row: &str) -> String {
+    if is_rowid_key(info) {
+        return rowid_moved_text(row);
+    }
+    changed_text(compared, row)
+}
+
+/// The statement that finds the row of a compared statement by its key alone, its values and its error
+fn find_changed(
+    info: &TableInfo,
+    key: &[Option<String>],
+    compared: &[String],
+    row: &str,
+) -> Option<(String, Vec<Value>, String)> {
+    if compared.is_empty() {
+        return None;
+    }
+    let (key_part, key_values) = find_by_key(info, key);
+    Some((
+        find_row_sql(info, &key_part),
+        key_values,
+        changed_error(info, compared, row),
     ))
 }
 
@@ -166,14 +245,7 @@ pub(crate) fn make_statements(
     for change in &edits.updates {
         let (sql, values, compared) = make_update(info, change)?;
         let row = describe_row(info, &change.key);
-        let changed = (!compared.is_empty()).then(|| {
-            let (key_part, key_values) = find_by_key(info, &change.key);
-            (
-                find_row_sql(info, &key_part),
-                key_values,
-                changed_text(&compared, &row),
-            )
-        });
+        let changed = find_changed(info, &change.key, &compared, &row);
         statements.push(SaveStatement {
             sql,
             values,
@@ -182,15 +254,17 @@ pub(crate) fn make_statements(
             changed,
         });
     }
-    for key in &edits.deletes {
-        let (sql, values) = make_delete(info, key)?;
+    for (place, key) in edits.deletes.iter().enumerate() {
+        let old = edits.deleted_old.get(place).map_or(&[][..], Vec::as_slice);
+        let (sql, values, compared) = make_delete(info, key, old)?;
         let row = describe_row(info, key);
+        let changed = find_changed(info, key, &compared, &row);
         statements.push(SaveStatement {
             sql,
             values,
             gone: row_gone_text(&row),
             row,
-            changed: None,
+            changed,
         });
     }
     for values in &edits.inserts {

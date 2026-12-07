@@ -132,8 +132,9 @@ Backend.rowFilter = function (handle, columns, values) {
     return Backend.call("row_filter", { handle: handle, columns: columns, values: values });
 };
 
-// edits: { updates: [{ key: [values of info.key], values: [{ column, value }] }], inserts: [[{ column, value }]],
-// deletes: [[values of info.key]] }. All or none; the answer: the count of the changed, new and deleted rows
+// edits: { updates: [{ key: [values of info.key], values: [{ column, value }], old: [{ column, value }] }],
+// inserts: [[{ column, value }]], deletes: [[values of info.key]], deletedOld: [[{ column, value }]] }. All or none;
+// the answer: the count of the changed, new and deleted rows
 Backend.saveChanges = function (handle, database, table, edits) {
     return Backend.call("save_changes", { handle: handle, database: database, table: table, edits: edits });
 };

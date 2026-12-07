@@ -115,6 +115,7 @@ fn request(table: &str, filter: &str) -> PageRequest {
         descending: false,
         offset: 0,
         limit: 100,
+        known_total: None,
     }
 }
 
@@ -277,6 +278,25 @@ async fn the_condition_of_the_rows_runs_no_second_statement() {
 }
 
 #[tokio::test]
+async fn a_page_turn_counts_the_rows_only_when_they_changed() {
+    let driver = shop().await;
+    let turn = |known: u64, offset: u64, limit: u64| PageRequest {
+        offset,
+        limit,
+        known_total: Some(known),
+        ..request("notes", "")
+    };
+    // notes has 2 rows. A full page inside the known count: it is not counted again (7 is kept, wrong as it is)
+    let full = driver.table_page(&turn(7, 0, 1)).await.unwrap();
+    assert_eq!(full.total, 7);
+    // a page with fewer rows than the count says: another session deleted some, they are counted
+    let fewer = driver.table_page(&turn(7, 0, 100)).await.unwrap();
+    assert_eq!(fewer.total, 2);
+    let last = driver.table_page(&turn(2, 1, 100)).await.unwrap();
+    assert_eq!((last.total, last.rows.len()), (2, 1));
+}
+
+#[tokio::test]
 async fn a_table_without_a_primary_key_is_edited_by_its_rowid() {
     let driver = shop().await;
     let page = driver.table_page(&request("notes", "")).await.unwrap();
@@ -315,6 +335,88 @@ async fn a_table_without_a_primary_key_is_edited_by_its_rowid() {
         vec!["_rowid_"],
         "a column named rowid: the next name of the rowid"
     );
+}
+
+#[tokio::test]
+async fn a_rowid_that_vacuum_gave_to_another_row_is_not_written() {
+    let driver = shop().await;
+    let made = driver
+        .run_query(
+            "",
+            "CREATE TABLE tasks (name TEXT, done INTEGER); \
+             INSERT INTO tasks VALUES ('a', 0), ('b', 0)",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
+    let read = |name: &str| {
+        vec![
+            edit("rowid", Some("1")),
+            edit("name", Some(name)),
+            edit("done", Some("0")),
+        ]
+    };
+    // Another session deletes the first rows; VACUUM gives the rows left the numbers 1, 2...
+    let vacuum = driver
+        .run_query(
+            "",
+            "DELETE FROM tasks WHERE name = 'a'; DELETE FROM notes WHERE rowid = 1; VACUUM",
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(vacuum.error, None);
+    let moved = "The row rowid = 1 is not the row that was read";
+    let update = TableEdits {
+        updates: vec![RowChange {
+            key: vec![Some("1".to_string())],
+            values: vec![edit("done", Some("1"))],
+            old: read("a"),
+        }],
+        ..TableEdits::default()
+    };
+    let error = driver
+        .save_changes("main", "tasks", &update)
+        .await
+        .unwrap_err();
+    assert!(error.starts_with(moved), "{error}");
+    let delete = TableEdits {
+        deletes: vec![vec![Some("1".to_string())]],
+        deleted_old: vec![vec![edit("rowid", Some("1")), edit("body", Some("first"))]],
+        ..TableEdits::default()
+    };
+    let error = driver
+        .save_changes("main", "notes", &delete)
+        .await
+        .unwrap_err();
+    assert!(error.starts_with(moved), "{error}");
+    assert_eq!(
+        rows(driver.as_ref(), "tasks", "").await,
+        vec![vec![text("1"), text("b"), text("0")]],
+        "the row b is not changed"
+    );
+    assert_eq!(
+        rows(driver.as_ref(), "notes", "").await,
+        vec![vec![text("1"), text("second")]],
+        "the row second is not deleted"
+    );
+    // The values read again: the same Save is written
+    let update = TableEdits {
+        updates: vec![RowChange {
+            key: vec![Some("1".to_string())],
+            values: vec![edit("done", Some("1"))],
+            old: read("b"),
+        }],
+        ..TableEdits::default()
+    };
+    assert_eq!(driver.save_changes("main", "tasks", &update).await, Ok(1));
+    let delete = TableEdits {
+        deletes: vec![vec![Some("1".to_string())]],
+        deleted_old: vec![vec![edit("body", Some("second"))]],
+        ..TableEdits::default()
+    };
+    assert_eq!(driver.save_changes("main", "notes", &delete).await, Ok(1));
 }
 
 #[tokio::test]
@@ -395,6 +497,7 @@ async fn a_save_is_all_or_nothing() {
         }],
         inserts: vec![vec![edit("id", Some("1")), edit("name", Some("again"))]],
         deletes: vec![],
+        ..TableEdits::default()
     };
     let error = driver
         .save_changes("main", "customers", &edits)

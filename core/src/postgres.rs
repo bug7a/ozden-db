@@ -20,7 +20,10 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::grid::{binary_cell, make_order, make_where, read_only_reason, NOT_ALONE_TEXT};
+use crate::grid::{
+    binary_cell, known_total, make_order, make_where, order_column, read_only_reason,
+    NOT_ALONE_TEXT,
+};
 use crate::mysql_sessions::{LOST_IN_RUN_TEXT, LOST_TEXT};
 use crate::pg_save::{import_rows, make_statements, write_statements};
 use crate::pg_schema::{read_foreign_keys, read_structure, row_filter, run_change, statements_of};
@@ -638,8 +641,23 @@ fn make_select_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> 
         columns.join(", "),
         table_name(info),
         make_where(&request.filter),
-        make_order(request, info, quote)?
+        make_order(request, info, order_term)
     ))
+}
+
+// The types PostgreSQL can not order (no btree operator class), an array of them too: a page orders them by their text
+const UNORDERED_TYPES: &[&str] = &[
+    "json", "xml", "point", "line", "lseg", "box", "path", "polygon", "circle",
+];
+
+/// A column in the ORDER BY of a page: its name, or its text for a type PostgreSQL can not order (it would refuse
+/// the page)
+fn order_term(column: &ColumnInfo) -> String {
+    let element_type = column.type_name.trim_end_matches("[]");
+    if UNORDERED_TYPES.contains(&element_type) {
+        return format!("{}::text", quote(&column.name));
+    }
+    quote(&column.name)
 }
 
 /// A cell of a value the server wrote as text; bytea is written as \x and its hex
@@ -677,7 +695,7 @@ async fn read_page(client: &Client, request: &PageRequest) -> DbResult<TablePage
     );
     // WHY query, not simple_query: the extended protocol runs one statement, whatever the condition holds
     let rows = client.query(&sql, &[]).await.map_err(describe)?;
-    let cells = rows
+    let cells: Vec<Vec<CellValue>> = rows
         .iter()
         .map(|row| {
             info.columns
@@ -687,21 +705,29 @@ async fn read_page(client: &Client, request: &PageRequest) -> DbResult<TablePage
                 .collect()
         })
         .collect();
-    let count_sql = format!(
-        "SELECT count(*) FROM {}{}",
-        table_name(&info),
-        make_where(&request.filter)
-    );
-    let total: i64 = client
-        .query_one(&count_sql, &[])
-        .await
-        .map_err(describe)?
-        .get(0);
+    let total = match known_total(request, cells.len(), limit) {
+        Some(total) => total,
+        None => {
+            let count_sql = format!(
+                "SELECT count(*) FROM {}{}",
+                table_name(&info),
+                make_where(&request.filter)
+            );
+            let counted: i64 = client
+                .query_one(&count_sql, &[])
+                .await
+                .map_err(describe)?
+                .get(0);
+            counted.max(0) as u64
+        }
+    };
+    let order_by = order_column(request, &info).to_string();
     Ok(TablePage {
         info,
         rows: cells,
-        total: total.max(0) as u64,
+        total,
         offset: request.offset,
+        order_by,
         millis: started.elapsed().as_millis() as u64,
     })
 }

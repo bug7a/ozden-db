@@ -29,6 +29,7 @@ fn page(table: &str, filter: &str, offset: u64, limit: u64) -> PageRequest {
         descending: false,
         offset,
         limit,
+        known_total: None,
     }
 }
 

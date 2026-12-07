@@ -13,8 +13,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::grid::{
-    binary_cell, changed_text, check_editable, describe_row, make_order, make_where,
-    read_only_reason, row_gone_text, NOT_ADDED_TEXT, NOT_ALONE_TEXT,
+    binary_cell, changed_text, check_editable, describe_row, known_total, make_order, make_where,
+    order_column, read_only_reason, row_gone_text, NOT_ADDED_TEXT, NOT_ALONE_TEXT,
 };
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{read_foreign_keys, row_filter};
@@ -556,7 +556,7 @@ fn make_select_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> 
         quote(&info.table),
         make_where(&request.filter)
     );
-    sql.push_str(&make_order(request, info, quote)?);
+    sql.push_str(&make_order(request, info, |column| quote(&column.name)));
     Ok(sql)
 }
 
@@ -1147,22 +1147,31 @@ impl Driver for MySqlDriver {
         let started = Instant::now();
         let mut conn = get_conn(&self.pool).await?;
         let found: Vec<mysql_async::Row> = conn.query(sql).await.map_err(describe)?;
-        let rows = found
+        let rows: Vec<Vec<CellValue>> = found
             .into_iter()
             .map(|row| row_to_cells(row, &is_binary))
             .collect();
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM {}.{}{}",
-            quote(&info.database),
-            quote(&info.table),
-            make_where(&request.filter)
-        );
-        let total: Option<u64> = conn.query_first(count_sql).await.map_err(describe)?;
+        let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
+        let total = match known_total(request, rows.len(), limit) {
+            Some(total) => total,
+            None => {
+                let count_sql = format!(
+                    "SELECT COUNT(*) FROM {}.{}{}",
+                    quote(&info.database),
+                    quote(&info.table),
+                    make_where(&request.filter)
+                );
+                let counted: Option<u64> = conn.query_first(count_sql).await.map_err(describe)?;
+                counted.unwrap_or(0)
+            }
+        };
+        let order_by = order_column(request, &info).to_string();
         Ok(TablePage {
             info,
             rows,
-            total: total.unwrap_or(0),
+            total,
             offset: request.offset,
+            order_by,
             millis: started.elapsed().as_millis() as u64,
         })
     }
@@ -1373,6 +1382,7 @@ mod tests {
             descending: true,
             offset: 200,
             limit: 5000,
+            known_total: None,
         }
     }
 
@@ -1397,7 +1407,12 @@ mod tests {
             by_key.ends_with(" ORDER BY `id` DESC LIMIT 1000 OFFSET 200"),
             "{by_key}"
         );
-        assert!(make_page_sql(&request("", "nothing"), &customers()).is_err());
+        // a column the table has no more (a tab kept its name): the order of the key
+        let gone = make_page_sql(&request("", "nothing"), &customers()).unwrap();
+        assert!(
+            gone.ends_with(" ORDER BY `id` ASC LIMIT 1000 OFFSET 200"),
+            "ascending, as a new tab: {gone}"
+        );
     }
 
     #[test]
@@ -1460,6 +1475,7 @@ mod tests {
             updates: vec![change],
             inserts: Vec::new(),
             deletes: vec![vec![Some("9".to_string())]],
+            ..TableEdits::default()
         };
         let statements = make_statements(&info, &edits).unwrap();
         let (find_sql, _, text) = statements[0].changed.clone().unwrap();
@@ -1536,6 +1552,7 @@ mod tests {
             }],
             inserts: vec![Vec::new()],
             deletes: vec![vec![Some("9".to_string())]],
+            ..TableEdits::default()
         };
         let order: Vec<String> = make_statements(&customers(), &edits)
             .unwrap()

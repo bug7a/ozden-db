@@ -346,7 +346,8 @@ WindowCheck.run = async function () {
     const twiceIds = await WindowCheck.firstValue("SELECT GROUP_CONCAT(id) FROM customers WHERE name = 'Check Twice'");
     WindowCheck.expect(Boolean(twiceIds) && twiceIds.split(",").length == 1, "⌘S twice while the Save waits: the new row is written once (id " + twiceIds + ")");
     if (twiceIds) await Backend.runQuery(App.open.handle, "shop", "DELETE FROM customers WHERE id IN (" + twiceIds + ");");
-    await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
+    // WHY Refresh: a row deleted in the SQL tab is counted again by Refresh (a page turn keeps the count)
+    await WindowCheck.reload(view, function () { return view.refresh(); });
     WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT, "customers has its " + view.total + " rows again");
 
     // THE KEYS OF A ROW: Enter and F2 write the selected cell (at first the first cell a person writes, not the auto
@@ -873,12 +874,48 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(fruits, function () { return fruits.save(); });
     const savedName = await WindowCheck.firstValueIn("main", "SELECT name FROM fruits WHERE id = 2;");
     WindowCheck.expect(savedName == "Pear (check)" && fruits.getChangeCount() == 0, "SQLite: Save writes the cell into the file: " + savedName);
+    // A column of the order that gets a new name: the rows come in the order of the key, the arrow goes
+    fruits.dataTable.sortBy("price", "desc");
+    await WindowCheck.reload(fruits, function () { return TableTab.onSort(fruits, fruits.dataTable); });
+    const fruitsStructure = await Backend.tableStructure(App.open.handle, "main", "fruits");
+    const priceColumn = fruitsStructure.columns.find(function (column) { return column.name == "price"; }).definition;
+    const renamePrice = { action: "changeColumn", name: "price", column: Object.assign({}, priceColumn, { name: "cost" }) };
+    const renameError = await WindowCheck.errorOf(Backend.changeSchema(App.open.handle, "main", "fruits", renamePrice));
+    onSchemaChanged("main", "fruits", renamePrice);
+    await WindowCheck.until(function () { return !fruits.isLoading() && fruits.info.columns.some(function (column) { return column.name == "cost"; }); }, "fruits with the column cost");
+    WindowCheck.expect(!renameError && fruits.lblError.visible == 0 && fruits.orderBy == "" && fruits.dataTable.sortKey == "" && WindowCheck.cellText(fruits, 0, "id") == "1", "SQLite: the column of the order renamed: the rows in the order of the key, no arrow: " + (renameError || fruits.lblError.elem.textContent || "the first id " + WindowCheck.cellText(fruits, 0, "id")));
     const notes = await openFileTable("notes");
     WindowCheck.expect(notes.info.canEdit && notes.info.key.join() == "rowid" && WindowCheck.cellText(notes, 1, "rowid") == "2", "SQLite: a table with no primary key is changed by its rowid (a column of the grid)");
     TableTab.setCell(notes, 1, notes.info.columns.findIndex(function (column) { return column.name == "body"; }), "second (check)");
     await WindowCheck.reload(notes, function () { return notes.save(); });
     const savedNote = await WindowCheck.firstValueIn("main", "SELECT group_concat(body, ' | ') FROM notes;");
     WindowCheck.expect(savedNote == "first | second (check)", "SQLite: Save changes only that row: " + savedNote);
+    // VACUUM gives the rows of a table with no primary key new numbers: the row the grid read as rowid 1 is gone, and
+    // the next one has its number now. Save compares the cells it read, so it deletes nothing
+    await Backend.runQuery(App.open.handle, "main", "DELETE FROM notes WHERE rowid = 1; VACUUM;", true, "");
+    TableTab.toggleDelete(notes, 0);
+    await notes.save();
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("is not the row that was read"); }, "the error of a rowid VACUUM gave to another row");
+    WindowCheck.pressDialogButton("OK");
+    const keptNote = await WindowCheck.firstValueIn("main", "SELECT group_concat(rowid || ' ' || body, ' | ') FROM notes;");
+    WindowCheck.expect(keptNote == "1 second (check)" && notes.getChangeCount() == 1, "SQLite: a rowid VACUUM gave to another row deletes nothing: " + keptNote);
+    TableTab.discardChanges(notes);
+
+    // PAGES: a turn keeps the count; the rows of the last page deleted (a Save, another session): the last page that
+    // has rows comes, not an empty page
+    await Backend.runQuery(App.open.handle, "main",
+        "CREATE TABLE many (id INTEGER PRIMARY KEY);" +
+        " WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1200) INSERT INTO many SELECT i FROM n;", true, "");
+    const many = await openFileTable("many");
+    const pageOfMany = function () { return many.lblPage.elem.textContent; };
+    await WindowCheck.reload(many, function () { return TableTab.leavePage(many, 2 * TABLE_PAGE_SIZE); });
+    WindowCheck.expect(pageOfMany() == "1,001–1,200 of 1,200" && many.knownTotal == 1200, "Pages: the third page of 1,200 rows: " + pageOfMany());
+    TableTab.toggleDeleteRows(many, many.rows.map(function (row, rowIndex) { return rowIndex; }));
+    await WindowCheck.reload(many, function () { return many.save(); });
+    WindowCheck.expect(pageOfMany() == "501–1,000 of 1,000", "Pages: the rows of the last page saved as deleted: the page before it comes: " + pageOfMany());
+    await Backend.runQuery(App.open.handle, "main", "DELETE FROM many WHERE id > 400;", true, "");
+    await WindowCheck.reload(many, function () { return many.refresh(); });
+    WindowCheck.expect(pageOfMany() == "1–400 of 400", "Pages: another session deleted the rows of the page: Refresh shows the last page with rows: " + pageOfMany());
 
     // FROM NOTHING: the commands of New table… and of the structure dialog (a required column too: SQLite takes it
     // while the table is empty), then a row added in the grid and saved

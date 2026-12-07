@@ -424,7 +424,8 @@ Sample.commands = {
         const engine = (table.kind == "view") ? "" : "InnoDB";
         const info = { database: request.database, table: request.table, kind: table.kind, columns: columns, key: table.key, canEdit: (reason == ""), readOnlyReason: reason, engine: engine, isTransactional: (engine != "") };
         Object.assign(info, Sample.linksOf(request.table));
-        return Sample.later({ info: info, rows: rows.slice(request.offset, request.offset + request.limit), total: rows.length, offset: request.offset, millis: 8 });
+        const orderBy = table.columns.some(function (column) { return column.name == request.orderBy; }) ? request.orderBy : "";
+        return Sample.later({ info: info, rows: rows.slice(request.offset, request.offset + request.limit), total: rows.length, offset: request.offset, orderBy: orderBy, millis: 8 });
     },
 
     table_structure: function (args) {

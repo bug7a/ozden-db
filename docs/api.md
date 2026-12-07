@@ -54,14 +54,22 @@ ForeignKey      { name, database, table, columns, referencedDatabase, referenced
                   onDelete, onUpdate } referencedColumns: in the order of columns; onDelete / onUpdate: "CASCADE",
                   "SET NULL", "SET DEFAULT", "RESTRICT" or "NO ACTION" (what a delete or a change of a key does
                   to the rows that point at it)
-PageRequest     { database, table, filter, orderBy, descending, offset, limit }
+PageRequest     { database, table, filter, orderBy, descending, offset, limit, knownTotal }
                   filter: the text after WHERE ("" = all rows); orderBy: "" = the order of the key; limit <= 1000
                   (a column of orderBy is followed by the key: rows of the same value keep one order across pages)
-TablePage       { info: TableInfo, rows: [[Cell]], total, offset, millis }
+                  knownTotal: the count of the rows of this condition the page got before (a page turn, a sort;
+                  null: count them): the server does not count them again while the rows it reads agree with it
+TablePage       { info: TableInfo, rows: [[Cell]], total, offset, orderBy, millis }
+                  orderBy: the column of the order: the one of the request, or "" when the table has it no more (a
+                  tab keeps the name of a column renamed or dropped since: the key, ascending); json, xml and the
+                  geometric types of PostgreSQL are ordered by their text
 RowChange       { key: [the values of info.key, as the page got them], values: [{ column, value }],
-                  old: [{ column, value }: the changed cells as the page read them; may be empty] }
-                  value: null = NULL
-TableEdits      { updates: [RowChange], inserts: [[{ column, value }]], deletes: [[the values of info.key]] }
+                  old: [{ column, value }: the cells as the page read them (at least the changed ones); may be
+                  empty] }  value: null = NULL. The changed cells are compared; SQLite compares every cell of a
+                  table it finds by its rowid (VACUUM gives its rows new numbers)
+TableEdits      { updates: [RowChange], inserts: [[{ column, value }]], deletes: [[the values of info.key]],
+                  deletedOld: [[{ column, value }]: the cells of each deleted row as the page read them, in the
+                  order of deletes; may be empty: only SQLite compares them, for a table found by its rowid] }
                   a new row names only the columns it was given (the others take their defaults)
 TableStructure  { database, table, kind, columns: [{ name, typeName, isNullable, isKey, defaultValue, extra,
                   comment, definition, lockedReason }], indexes: [Index], foreignKeys, referencedBy, createSql,

@@ -71,6 +71,7 @@ async fn an_exported_table_comes_back_the_same() {
             descending: false,
             offset: 0,
             limit: 0,
+            known_total: None,
         };
         let mut file: Vec<u8> = Vec::new();
         let exported = driver

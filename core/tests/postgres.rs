@@ -88,6 +88,7 @@ fn request(schema: &str, table: &str, filter: &str) -> PageRequest {
         descending: false,
         offset: 0,
         limit: 100,
+        known_total: None,
     }
 }
 
@@ -426,6 +427,7 @@ async fn a_save_is_all_or_nothing_and_waits_for_a_held_row_only_a_while() {
         }],
         inserts: vec![vec![edit("n", Some("-5"))]],
         deletes: Vec::new(),
+        ..TableEdits::default()
     };
     let failed = driver
         .save_changes(schema, "items", &edits)
@@ -1250,6 +1252,49 @@ async fn an_import_writes_every_row_or_none() {
     );
     assert_eq!(all[1][1], text("Can, Jr."));
     assert_eq!(all[1][2], CellValue::Null);
+}
+
+#[tokio::test]
+async fn a_page_is_ordered_by_a_column_of_any_type() {
+    // json, xml and the geometric types have no order of their own: the page orders them by their text
+    let driver = test_schema(
+        "t_order",
+        "CREATE TABLE shapes (id integer PRIMARY KEY, doc json, docs json[], page xml, spot point, area box, \
+         ring circle, note text); \
+         INSERT INTO shapes VALUES (1, '{\"b\": 1}', ARRAY['{}'::json], '<b/>', '(2,1)', '((0,0),(1,1))', \
+         '<(0,0),2>', 'x'), (2, '{\"a\": 1}', ARRAY['[]'::json], '<a/>', '(1,1)', '((0,0),(2,2))', '<(0,0),1>', 'y')",
+    )
+    .await;
+    for column in ["doc", "docs", "page", "spot", "area", "ring", "note"] {
+        let page = driver
+            .table_page(&PageRequest {
+                order_by: column.to_string(),
+                ..request("t_order", "shapes", "")
+            })
+            .await;
+        assert!(page.is_ok(), "{column}: {page:?}");
+        assert_eq!(page.unwrap().order_by, column);
+    }
+    let by_doc = driver
+        .table_page(&PageRequest {
+            order_by: "doc".to_string(),
+            ..request("t_order", "shapes", "")
+        })
+        .await
+        .unwrap();
+    assert_eq!(by_doc.rows[0][0], text("2"), "a before b, as texts");
+    // A column the table has no more (a tab kept its name): the order of the key, and the page says so
+    let gone = driver
+        .table_page(&PageRequest {
+            order_by: "renamed".to_string(),
+            descending: true,
+            ..request("t_order", "shapes", "")
+        })
+        .await
+        .unwrap();
+    assert_eq!(gone.order_by, "");
+    assert_eq!(gone.rows[0][0], text("1"), "ascending, as a new tab");
+    driver.close().await;
 }
 
 #[tokio::test]

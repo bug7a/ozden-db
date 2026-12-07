@@ -362,6 +362,10 @@ pub struct PageRequest {
     pub descending: bool,
     pub offset: u64,
     pub limit: u64,
+    /// The count of the rows of this condition the page got before (a page turn, a new order): the server does not
+    /// count them again while the rows it reads agree with it. None: count them.
+    #[serde(default)]
+    pub known_total: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -372,6 +376,9 @@ pub struct TablePage {
     /// The rows that match the condition, in all the pages
     pub total: u64,
     pub offset: u64,
+    /// The column the rows are ordered by (then by the key): the one of the request, or "" when the table has it no
+    /// more
+    pub order_by: String,
     pub millis: u64,
 }
 
@@ -382,8 +389,9 @@ pub struct RowChange {
     /// The values of TableInfo::key, in its order, as the page got them
     pub key: Vec<Option<String>>,
     pub values: Vec<CellEdit>,
-    /// The values of the changed cells as the page read them: a cell another session changed since then is not
-    /// written over (the Save fails). Empty: not checked.
+    /// The values of the cells as the page read them (it may send only the changed ones): a changed cell another
+    /// session changed since then is not written over (the Save fails). SQLite compares every cell of a table it
+    /// finds by its rowid (VACUUM gives its rows new numbers). Empty: not checked.
     #[serde(default)]
     pub old: Vec<CellEdit>,
 }
@@ -408,6 +416,10 @@ pub struct TableEdits {
     /// A deleted row: the values of TableInfo::key, in its order
     #[serde(default)]
     pub deletes: Vec<Vec<Option<String>>>,
+    /// The cells of each deleted row as the page read them, in the order of deletes (may be empty): SQLite compares
+    /// them for a table it finds by its rowid; the other kinds find a row by its primary key alone
+    #[serde(default)]
+    pub deleted_old: Vec<Vec<CellEdit>>,
 }
 
 impl TableEdits {
