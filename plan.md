@@ -284,7 +284,7 @@ satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeği
    hepsi ya hiçbiri, üzerine yazılmaz, önce sorulur), sitede hero'nun düğmeleri ile demo arasında aynı dört madde (EN,
    TR; 390 px'te kesik yok). Sitenin meta satırından boyut çıktı (ilk cümlede), JSON-LD açıklaması ve `<noscript>` aynı
    cümleyle, bağlantı önizlemesi (`og-image.jpg`) yeniden. Site yayında (`gh-pages` `5cbe1eb`).
-6. **Izgara** (sırada: "Sıradaki işler" 1): bir veritabanı editörünün en çok kullanılan yeri, günlük kullanımda
+6. **Izgara** (bitti, 2026-12-07: "Sıradaki işler" 1): bir veritabanı editörünün en çok kullanılan yeri, günlük kullanımda
    eksiği ilk hissedilecek yer. Önce `ui/table-tab.js` ve DataTable'da olanı ve olmayanı listelemek. İlk bakışta eksik görünenler (liste
    doğrular): sütun genişliğini sürükleyerek değiştirmek, birden çok satır seçip kopyalamak (TSV: bir tabloya
    yapıştırılır; DataTable bugün tek satır seçiyor), hücreler arasında klavyeyle gezmek. Eksikler kite eklenir
