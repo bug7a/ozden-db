@@ -56,6 +56,7 @@ ForeignKey      { name, database, table, columns, referencedDatabase, referenced
                   to the rows that point at it)
 PageRequest     { database, table, filter, orderBy, descending, offset, limit }
                   filter: the text after WHERE ("" = all rows); orderBy: "" = the order of the key; limit <= 1000
+                  (a column of orderBy is followed by the key: rows of the same value keep one order across pages)
 TablePage       { info: TableInfo, rows: [[Cell]], total, offset, millis }
 RowChange       { key: [the values of info.key, as the page got them], values: [{ column, value }],
                   old: [{ column, value }: the changed cells as the page read them; may be empty] }

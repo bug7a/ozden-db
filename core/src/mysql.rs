@@ -1389,7 +1389,14 @@ mod tests {
     fn a_page_puts_the_condition_on_its_own_lines() {
         let sql =
             make_page_sql(&request("city = 'Bursa' -- a note", "city"), &customers()).unwrap();
-        assert!(sql.contains(" WHERE (\ncity = 'Bursa' -- a note\n) ORDER BY `city` DESC LIMIT"));
+        assert!(sql.contains(
+            " WHERE (\ncity = 'Bursa' -- a note\n) ORDER BY `city` DESC, `id` DESC LIMIT"
+        ));
+        let by_key = make_page_sql(&request("", "id"), &customers()).unwrap();
+        assert!(
+            by_key.ends_with(" ORDER BY `id` DESC LIMIT 1000 OFFSET 200"),
+            "{by_key}"
+        );
         assert!(make_page_sql(&request("", "nothing"), &customers()).is_err());
     }
 

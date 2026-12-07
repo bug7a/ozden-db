@@ -43,14 +43,16 @@ pub(crate) fn make_where(filter: &str) -> String {
     format!(" WHERE (\n{filter}\n)")
 }
 
-/// " ORDER BY ...": the column of the request, else the key. quote: how the driver writes a name.
-// WHY the key when no column is chosen: the pages of a table without an order may show a row twice
+/// " ORDER BY ...": the column of the request, then the key. quote: how the driver writes a name.
+// WHY the key after a chosen column too: rows with the same value of it have no order of their own (MySQL and
+// PostgreSQL do not keep one from page to page), so a row could be shown on two pages or on none
 pub(crate) fn make_order(
     request: &PageRequest,
     info: &TableInfo,
     quote: fn(&str) -> String,
 ) -> DbResult<String> {
     let direction = if request.descending { "DESC" } else { "ASC" };
+    let mut names: Vec<&str> = Vec::new();
     if !request.order_by.is_empty() {
         if !info
             .columns
@@ -59,20 +61,21 @@ pub(crate) fn make_order(
         {
             return Err(format!("The table has no column \"{}\".", request.order_by));
         }
-        return Ok(format!(
-            " ORDER BY {} {direction}",
-            quote(&request.order_by)
-        ));
+        names.push(&request.order_by);
     }
-    if info.key.is_empty() {
+    for name in &info.key {
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
         return Ok(String::new());
     }
-    let keys: Vec<String> = info
-        .key
+    let parts: Vec<String> = names
         .iter()
         .map(|name| format!("{} {direction}", quote(name)))
         .collect();
-    Ok(format!(" ORDER BY {}", keys.join(", ")))
+    Ok(format!(" ORDER BY {}", parts.join(", ")))
 }
 
 pub(crate) fn row_gone_text(row: &str) -> String {

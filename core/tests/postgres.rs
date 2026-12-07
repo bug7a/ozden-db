@@ -1248,3 +1248,26 @@ async fn an_import_writes_every_row_or_none() {
     assert_eq!(all[1][1], text("Can, Jr."));
     assert_eq!(all[1][2], CellValue::Null);
 }
+
+#[tokio::test]
+async fn the_pages_of_a_sorted_column_show_each_row_once() {
+    // city: a few values for 1284 rows, so most rows tie; the key after it gives them an order across the pages
+    let driver = open("shop").await;
+    let mut seen = std::collections::HashSet::new();
+    for offset in (0..1284).step_by(100) {
+        let found = driver
+            .table_page(&PageRequest {
+                order_by: "city".to_string(),
+                offset,
+                ..request("public", "customers", "")
+            })
+            .await
+            .unwrap();
+        for row in &found.rows {
+            let id = format!("{:?}", row[0]);
+            assert!(seen.insert(id.clone()), "{id} on two pages");
+        }
+    }
+    assert_eq!(seen.len(), 1284);
+    driver.close().await;
+}
