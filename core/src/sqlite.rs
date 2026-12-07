@@ -1,0 +1,1082 @@
+// Bismillah
+//
+// sqlite.rs - Ozden DB v0.4
+// THE DRIVER OF SQLITE: a database in one file of this computer, through rusqlite (SQLite is built into the app). A
+// connection works on one thread at a time: the tree, the pages and the Saves share one; each run of the SQL tab
+// without a session, each export and each import opens its own; each session of an SQL tab keeps its own. SQLite
+// blocks while it reads the file, so the work runs on threads of tokio for it (spawn_blocking, block_in_place).
+// A value reaches the page as a text: an INTEGER as its digits, a REAL as the shortest text that reads back as the
+// same number (so a Save compares it exactly), a BLOB as Binary. A table without a primary key is edited by its rowid
+// (as DB Browser for SQLite does): a column "rowid" is shown before its columns.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::grid::{binary_cell, make_order, make_where, read_only_reason, NOT_ALONE_TEXT};
+use crate::sql::first_word;
+use crate::sqlite_save::{import_rows, make_statements, write_statements};
+use crate::sqlite_schema::{read_foreign_keys, read_structure, row_filter, statement_of};
+use crate::tunnel::expand_home;
+use crate::{
+    check_condition, one_statement, CellValue, ColumnInfo, ConnectionSettings, CsvImport, DbResult,
+    Driver, ExportFormat, ExportWriter, PageRequest, QueryResult, QueryRun, SchemaChange,
+    SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
+    COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+};
+use async_trait::async_trait;
+use rusqlite::fallible_iterator::FallibleIterator;
+use rusqlite::types::{Value, ValueRef};
+use rusqlite::{Batch, Connection, ErrorCode, InterruptHandle, OpenFlags, Statement};
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tokio::runtime::{Handle, RuntimeFlavor};
+
+/// The database of the file (another one is attached in the SQL tab)
+pub(crate) const MAIN: &str = "main";
+// WHY 5 s: a Save waits that long for the write of another connection to end (an SQL tab in a transaction, another
+// program), then says so
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+// The names of the rowid: a table may have a column of one of them, then the next one is used
+const ROWID_NAMES: &[&str] = &["rowid", "_rowid_", "oid"];
+// The type the column of the rowid shows
+pub(crate) const ROWID_TYPE: &str = "rowid";
+// The words of the types of the numbers (the rules of the affinity of SQLite: "INT", "REAL"...)
+const NUMBER_WORDS: &[&str] = &["INT", "REAL", "FLOA", "DOUB", "NUM", "DEC", "BOOL"];
+// WHY UPDATE, DELETE and WITH: the statements that change the rows of a table they find (WITH ... DELETE)
+const FINDING_WORDS: &[&str] = &["UPDATE", "DELETE", "WITH"];
+const EVERY_ROW_TEXT: &str =
+    "This UPDATE or DELETE finds its rows without an index (no WHERE on a key column): \
+     it may change every row of its table.";
+const LEFT_OPEN_TEXT: &str =
+    "The run left a transaction open (BEGIN without COMMIT): Ozden DB took it back, so \
+     its changes are not saved. Write COMMIT in the same run to keep them.";
+const BUSY_TEXT: &str =
+    "The database is locked: another connection is writing to it (an SQL tab with an open \
+     transaction, or another program). Try again when it ends.";
+const STOPPED_TEXT: &str = "The query was stopped.";
+
+type Shared = Arc<Mutex<Connection>>;
+/// The connection of a session of an SQL tab (None until its first run)
+type Slot = Arc<Mutex<Option<Connection>>>;
+/// The interrupt handle of the run of each session while it runs ("": a run_query): cancel_query() stops it
+type Running = Arc<Mutex<HashMap<String, InterruptHandle>>>;
+
+pub struct SqliteDriver {
+    file: PathBuf,
+    version: String,
+    // The tree, the pages, the Saves and the changes of the structure, one after the other
+    main: Shared,
+    sessions: Mutex<HashMap<String, Slot>>,
+    running: Running,
+}
+
+impl SqliteDriver {
+    pub async fn connect(settings: &ConnectionSettings) -> DbResult<Self> {
+        if settings.ssh.is_some() {
+            return Err(
+                "A SQLite file is opened on this computer: it has no SSH server.".to_string(),
+            );
+        }
+        let file = file_of(settings)?;
+        let opened = file.clone();
+        let conn = blocking(move || open(&opened)).await?;
+        Ok(Self {
+            file,
+            version: rusqlite::version().to_string(),
+            main: Arc::new(Mutex::new(conn)),
+            sessions: Mutex::default(),
+            running: Running::default(),
+        })
+    }
+
+    /// Runs work with the main connection, on a thread of its own
+    async fn with_main<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> DbResult<T> + Send + 'static,
+    ) -> DbResult<T> {
+        let main = self.main.clone();
+        blocking(move || work(&mut lock(&main))).await
+    }
+
+    fn slot(&self, session: &str) -> Slot {
+        lock(&self.sessions)
+            .entry(session.to_string())
+            .or_default()
+            .clone()
+    }
+}
+
+fn file_of(settings: &ConnectionSettings) -> DbResult<PathBuf> {
+    let file = settings.file.trim();
+    if file.is_empty() {
+        return Err("Choose the file of the SQLite database.".to_string());
+    }
+    Ok(expand_home(file))
+}
+
+/// Opens the file of a database. WHY never made: a file that is not there is an error, not a new empty database.
+fn open(file: &Path) -> DbResult<Connection> {
+    if !file.is_file() {
+        return Err(format!("There is no file {}.", file.display()));
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(file, flags).map_err(describe)?;
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(describe)?;
+    // WHY on: SQLite checks the foreign keys only on a connection that asks, so the links a table shows (CASCADE,
+    // RESTRICT...) do what they say
+    conn.execute_batch("PRAGMA foreign_keys = ON")
+        .map_err(describe)?;
+    // WHY a read: a file that is not a database opens without an error; its first read says so
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+        .map_err(|error| format!("{}: {}", file.display(), describe(error)))?;
+    Ok(conn)
+}
+
+/// Makes a new empty database file (a file that is there already is never written over)
+pub fn create_file(path: &str) -> DbResult<()> {
+    let file = expand_home(path.trim());
+    if path.trim().is_empty() {
+        return Err("Choose where the new file goes.".to_string());
+    }
+    if file.exists() {
+        return Err(format!("There is a file {} already.", file.display()));
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(&file, flags).map_err(describe)?;
+    // WHY a write: an empty file is a database to SQLite, but the other programs know a database by its first page
+    conn.execute_batch("PRAGMA user_version = 1; PRAGMA user_version = 0; VACUUM")
+        .map_err(describe)
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> DbResult<T> + Send + 'static,
+) -> DbResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| format!("The work of SQLite stopped: {error}"))?
+}
+
+// WHY in place: an export writes into out and an import reads from input, which a thread of its own can not take;
+// tokio moves the other work of this thread away while SQLite reads the file
+fn in_place<T>(work: impl FnOnce() -> T) -> T {
+    let is_multi_thread = Handle::try_current()
+        .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread);
+    if is_multi_thread {
+        tokio::task::block_in_place(work)
+    } else {
+        work()
+    }
+}
+
+// WHY into_inner: a panic in an earlier work does not break the connection, it only marks its lock
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The error of SQLite as the person reads it (Ex: "no such column: nmae")
+pub(crate) fn describe(error: rusqlite::Error) -> String {
+    match error.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy) | Some(ErrorCode::DatabaseLocked) => {
+            return BUSY_TEXT.to_string()
+        }
+        Some(ErrorCode::OperationInterrupted) => return STOPPED_TEXT.to_string(),
+        _ => {}
+    }
+    // WHY only the message of a syntax error: rusqlite adds the statement and an offset, and the tab shows the statement
+    match error {
+        rusqlite::Error::SqlInputError { msg, .. } => msg,
+        other => other.to_string(),
+    }
+}
+
+/// A name in double quotes (a double quote in it is written twice)
+pub(crate) fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// "main"."customers"
+pub(crate) fn table_name(info: &TableInfo) -> String {
+    format!("{}.{}", quote(&info.database), quote(&info.table))
+}
+
+/// The database of a request ("": the one of the file)
+pub(crate) fn schema_of(database: &str) -> &str {
+    if database.is_empty() {
+        MAIN
+    } else {
+        database
+    }
+}
+
+/// The kind of a column from its declared type, by the rules of the affinity of SQLite (and the words of a date)
+fn kind_of_type(declared: &str) -> &'static str {
+    let upper = declared.to_uppercase();
+    if upper.contains("BLOB") {
+        return "binary";
+    }
+    if upper.contains("JSON") {
+        return "json";
+    }
+    if upper.contains("DATE") || upper.contains("TIME") {
+        return "date";
+    }
+    if NUMBER_WORDS.iter().any(|word| upper.contains(word)) {
+        return "number";
+    }
+    "text"
+}
+
+/// The kind and the type of a value (a column of a result without a declared type takes the ones of its first value)
+fn kind_of_value(value: ValueRef) -> Option<(&'static str, &'static str)> {
+    match value {
+        ValueRef::Null => None,
+        ValueRef::Integer(_) => Some(("number", "integer")),
+        ValueRef::Real(_) => Some(("number", "real")),
+        ValueRef::Text(_) => Some(("text", "text")),
+        ValueRef::Blob(_) => Some(("binary", "blob")),
+    }
+}
+
+// WHY {:?}: the shortest text that reads back as the same number, and a REAL keeps its point ("3.0", "1e20")
+pub(crate) fn real_text(number: f64) -> String {
+    format!("{number:?}")
+}
+
+fn to_cell(value: ValueRef) -> CellValue {
+    match value {
+        ValueRef::Null => CellValue::Null,
+        ValueRef::Integer(number) => CellValue::Text(number.to_string()),
+        ValueRef::Real(number) => CellValue::Text(real_text(number)),
+        ValueRef::Text(bytes) => match std::str::from_utf8(bytes) {
+            Ok(text) => CellValue::Text(text.to_string()),
+            Err(_) => binary_cell(bytes),
+        },
+        ValueRef::Blob(bytes) => binary_cell(bytes),
+    }
+}
+
+/// The bytes of a value as an export writes them
+fn bytes_of(value: ValueRef) -> Option<Vec<u8>> {
+    match value {
+        ValueRef::Null => None,
+        ValueRef::Integer(number) => Some(number.to_string().into_bytes()),
+        ValueRef::Real(number) => Some(real_text(number).into_bytes()),
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => Some(bytes.to_vec()),
+    }
+}
+
+/// A text of the page as SQLite keeps it: a whole number as an INTEGER and a number with a point as a REAL when it
+/// reads back as the same text, any other text as a TEXT. WHY: the page has only texts, and a column without a type
+/// keeps what it is given (a column with a type turns it into its own kind anyway).
+pub(crate) fn value_of(text: &Option<String>) -> Value {
+    let Some(text) = text else {
+        return Value::Null;
+    };
+    if let Ok(number) = text.parse::<i64>() {
+        if number.to_string() == *text {
+            return Value::Integer(number);
+        }
+    }
+    if let Ok(number) = text.parse::<f64>() {
+        if number.is_finite() && real_text(number) == *text {
+            return Value::Real(number);
+        }
+    }
+    Value::Text(text.clone())
+}
+
+pub(crate) fn text_value(text: &Option<String>) -> Value {
+    match text {
+        None => Value::Null,
+        Some(text) => Value::Text(text.clone()),
+    }
+}
+
+/// A column as PRAGMA table_xinfo gives it
+pub(crate) struct ColumnRow {
+    pub name: String,
+    pub type_name: String,
+    pub is_nullable: bool,
+    /// The SQL of its default (Ex: "'new'", "0", "CURRENT_TIMESTAMP"); None: no default
+    pub default_value: Option<String>,
+    /// Its place in the primary key, from 1 (0: not in it)
+    pub key_place: i64,
+    /// 2, 3: a generated column (virtual, stored)
+    pub hidden: i64,
+}
+
+/// The columns of a table or a view (a hidden column of a virtual table is left out)
+pub(crate) fn read_columns(
+    conn: &Connection,
+    database: &str,
+    table: &str,
+) -> DbResult<Vec<ColumnRow>> {
+    let mut statement = conn
+        .prepare(
+            "SELECT name, type, \"notnull\", dflt_value, pk, hidden FROM pragma_table_xinfo(?1, ?2) \
+             WHERE hidden <> 1 ORDER BY cid",
+        )
+        .map_err(describe)?;
+    let rows = statement
+        .query_map((table, database), |row| {
+            Ok(ColumnRow {
+                name: row.get(0)?,
+                type_name: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                is_nullable: row.get::<_, i64>(2)? == 0,
+                default_value: row.get(3)?,
+                key_place: row.get(4)?,
+                hidden: row.get(5)?,
+            })
+        })
+        .map_err(describe)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(describe)
+}
+
+/// The tables and the views of a database, without the tables of SQLite itself (sqlite_sequence, sqlite_stat1...)
+pub(crate) fn read_table_names(
+    conn: &Connection,
+    database: &str,
+) -> DbResult<Vec<(String, String)>> {
+    let sql = format!(
+        "SELECT name, type FROM {}.sqlite_master WHERE type IN ('table', 'view') \
+         AND substr(name, 1, 7) <> 'sqlite_' ORDER BY name COLLATE NOCASE",
+        quote(database)
+    );
+    let mut statement = conn.prepare(&sql).map_err(describe)?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(describe)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(describe)
+}
+
+/// "table" or "view", and whether a table has a rowid (None: there is no such table)
+fn read_table_kind(
+    conn: &Connection,
+    database: &str,
+    table: &str,
+) -> DbResult<Option<(String, bool)>> {
+    let found = conn.query_row(
+        "SELECT type, wr FROM pragma_table_list(?1) WHERE schema = ?2",
+        (table, database),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+    );
+    match found {
+        Ok((kind, without_rowid)) => {
+            let kind = if kind == "view" { "view" } else { "table" };
+            Ok(Some((
+                kind.to_string(),
+                kind == "table" && without_rowid == 0,
+            )))
+        }
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(error) => Err(describe(error)),
+    }
+}
+
+/// The name the rowid is reached by: the first one no column of the table has
+fn rowid_name(rows: &[ColumnRow]) -> Option<&'static str> {
+    ROWID_NAMES
+        .iter()
+        .copied()
+        .find(|name| !rows.iter().any(|row| row.name.eq_ignore_ascii_case(name)))
+}
+
+/// A default as the page shows it: a text without its quotes (Ex: "'new'" → "new")
+pub(crate) fn default_text(sql: &str) -> String {
+    let inner = sql
+        .strip_prefix('\'')
+        .and_then(|rest| rest.strip_suffix('\''));
+    match inner {
+        Some(inner) if !inner.replace("''", "").contains('\'') => inner.replace("''", "'"),
+        _ => sql.to_string(),
+    }
+}
+
+pub(crate) fn read_table_info(
+    conn: &Connection,
+    database: &str,
+    table: &str,
+) -> DbResult<TableInfo> {
+    let Some((kind, has_rowid)) = read_table_kind(conn, database, table)? else {
+        return Err(format!("There is no table \"{table}\" in \"{database}\"."));
+    };
+    let rows = read_columns(conn, database, table)?;
+    let mut places: Vec<(i64, String)> = rows
+        .iter()
+        .filter(|row| row.key_place > 0)
+        .map(|row| (row.key_place, row.name.clone()))
+        .collect();
+    places.sort();
+    let mut key: Vec<String> = places.into_iter().map(|(_, name)| name).collect();
+    // WHY: one INTEGER PRIMARY KEY is the rowid itself, and a new row gets the next number
+    let is_rowid_key = has_rowid
+        && key.len() == 1
+        && rows
+            .iter()
+            .any(|row| row.key_place > 0 && row.type_name.eq_ignore_ascii_case("INTEGER"));
+    let rowid = if has_rowid && key.is_empty() {
+        rowid_name(&rows)
+    } else {
+        None
+    };
+    let mut columns: Vec<ColumnInfo> = rows
+        .into_iter()
+        .map(|row| ColumnInfo {
+            is_key: row.key_place > 0,
+            kind: kind_of_type(&row.type_name).to_string(),
+            is_auto: (row.key_place > 0 && is_rowid_key) || row.hidden >= 2,
+            default_value: row.default_value.as_deref().map(default_text),
+            name: row.name,
+            type_name: row.type_name,
+            is_nullable: row.is_nullable,
+        })
+        .collect();
+    if let Some(name) = rowid {
+        columns.insert(0, rowid_column(name));
+        key = vec![name.to_string()];
+    }
+    let reason = read_only_reason(&kind, &key, &columns);
+    let (foreign_keys, referenced_by) = if kind == "table" {
+        read_foreign_keys(conn, database, table)?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    Ok(TableInfo {
+        database: database.to_string(),
+        table: table.to_string(),
+        kind,
+        columns,
+        key,
+        can_edit: reason.is_empty(),
+        read_only_reason: reason,
+        engine: String::new(),
+        is_transactional: true,
+        foreign_keys,
+        referenced_by,
+    })
+}
+
+fn rowid_column(name: &str) -> ColumnInfo {
+    ColumnInfo {
+        name: name.to_string(),
+        kind: "number".to_string(),
+        type_name: ROWID_TYPE.to_string(),
+        is_key: true,
+        is_nullable: false,
+        default_value: None,
+        is_auto: true,
+    }
+}
+
+fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
+    columns.iter().map(|column| quote(&column.name)).collect()
+}
+
+/// "SELECT "a", "b" FROM "main"."table" WHERE (...) ORDER BY ...": all the rows of the condition (an export)
+fn make_select_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
+    let mut sql = format!(
+        "SELECT {} FROM {}{}",
+        quoted_names(&info.columns).join(", "),
+        table_name(info),
+        make_where(&request.filter)
+    );
+    sql.push_str(&make_order(request, info, quote)?);
+    Ok(sql)
+}
+
+fn read_cells(row: &rusqlite::Row, count: usize) -> rusqlite::Result<Vec<CellValue>> {
+    (0..count)
+        .map(|place| row.get_ref(place).map(to_cell))
+        .collect()
+}
+
+fn read_page(conn: &Connection, request: &PageRequest) -> DbResult<TablePage> {
+    let info = read_table_info(conn, schema_of(&request.database), &request.table)?;
+    let started = Instant::now();
+    let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
+    let mut sql = make_select_sql(request, &info)?;
+    sql.push_str(&format!(" LIMIT {limit} OFFSET {}", request.offset));
+    let mut statement = conn.prepare(&sql).map_err(describe)?;
+    let count = statement.column_count();
+    let mut found = statement.raw_query();
+    let mut rows = Vec::new();
+    while let Some(row) = found.next().map_err(describe)? {
+        rows.push(read_cells(row, count).map_err(describe)?);
+    }
+    let count_sql = format!(
+        "SELECT COUNT(*) FROM {}{}",
+        table_name(&info),
+        make_where(&request.filter)
+    );
+    let total: i64 = conn
+        .query_row(&count_sql, [], |row| row.get(0))
+        .map_err(describe)?;
+    Ok(TablePage {
+        info,
+        rows,
+        total: total.max(0) as u64,
+        offset: request.offset,
+        millis: started.elapsed().as_millis() as u64,
+    })
+}
+
+fn read_database_columns(conn: &Connection, database: &str) -> DbResult<Vec<TableColumn>> {
+    let mut columns = Vec::new();
+    for (table, _) in read_table_names(conn, database)? {
+        // WHY each table alone: a view whose table was dropped has no columns, and it must not hide the others
+        let Ok(rows) = read_columns(conn, database, &table) else {
+            continue;
+        };
+        for row in rows {
+            if columns.len() as u64 >= COLUMN_NAMES_MAX {
+                return Ok(columns);
+            }
+            columns.push(TableColumn {
+                table: table.clone(),
+                name: row.name,
+                type_name: row.type_name,
+            });
+        }
+    }
+    Ok(columns)
+}
+
+/// Why a run stopped before its end
+enum Stop {
+    /// An UPDATE or a DELETE that may change every row; alone: no other statement is in the run
+    EveryRow {
+        alone: bool,
+    },
+    Failed(String),
+}
+
+fn failed(error: rusqlite::Error) -> Stop {
+    Stop::Failed(describe(error))
+}
+
+/// The statements of sql on conn, one after the other: run_query and run_in_session run them. An error keeps the
+/// results before it (an INSERT before a failed SELECT was done).
+fn run_on(conn: &Connection, sql: &str, allow_every_row: bool) -> QueryRun {
+    let mut run = QueryRun::default();
+    let started = Instant::now();
+    let mut results = Vec::new();
+    let stopped = run_statements(conn, sql, allow_every_row, &mut results);
+    run.millis = started.elapsed().as_millis() as u64;
+    match stopped {
+        Ok(()) => {}
+        Err(Stop::EveryRow { alone }) => {
+            run.every_row = alone;
+            run.error = Some(if alone {
+                EVERY_ROW_TEXT.to_string()
+            } else {
+                format!("{EVERY_ROW_TEXT}{NOT_ALONE_TEXT}")
+            });
+        }
+        Err(Stop::Failed(error)) => run.error = Some(error),
+    }
+    run.results = results;
+    run
+}
+
+// WHY a Batch of rusqlite: SQLite finds where each statement ends (a ";" in a trigger does not end it), and a
+// statement is made only after the one before it ran (it may use the table that one made)
+fn run_statements(
+    conn: &Connection,
+    sql: &str,
+    allow_every_row: bool,
+    results: &mut Vec<QueryResult>,
+) -> Result<(), Stop> {
+    let mut batch = Batch::new(conn, sql);
+    while let Some(mut statement) = batch.next().map_err(failed)? {
+        if !allow_every_row && may_change_every_row(conn, &statement) {
+            // WHY the next one is made: the person is asked only when the statement is alone in the run
+            let alone = results.is_empty() && matches!(batch.next(), Ok(None));
+            return Err(Stop::EveryRow { alone });
+        }
+        results.push(run_statement(conn, &mut statement).map_err(failed)?);
+    }
+    Ok(())
+}
+
+/// An UPDATE or a DELETE that finds its rows with no index (no WHERE on a key column, or none): SQLite has no safe
+/// updates of its own, so its plan is read (SEARCH: by a key or an index, SCAN or nothing: every row)
+fn may_change_every_row(conn: &Connection, statement: &Statement) -> bool {
+    if statement.readonly() {
+        return false;
+    }
+    let Some(text) = statement.expanded_sql() else {
+        return false;
+    };
+    let word = first_word(&text).to_uppercase();
+    if !FINDING_WORDS.contains(&word.as_str()) {
+        return false;
+    }
+    // WHY true when the plan can not be read: it is asked, not run
+    let Ok(mut explain) = conn.prepare(&format!("EXPLAIN QUERY PLAN {text}")) else {
+        return true;
+    };
+    let Ok(lines) = explain.query_map([], |row| {
+        Ok((row.get::<_, i64>(1)?, row.get::<_, String>(3)?))
+    }) else {
+        return true;
+    };
+    let mut is_found_by_key = false;
+    for (parent, detail) in lines.flatten() {
+        if parent == 0 && detail.starts_with("SEARCH ") {
+            is_found_by_key = true;
+        }
+    }
+    !is_found_by_key
+}
+
+fn run_statement(conn: &Connection, statement: &mut Statement) -> rusqlite::Result<QueryResult> {
+    if statement.column_count() > 0 {
+        return read_result(statement);
+    }
+    let changes_before = conn.total_changes();
+    let rowid_before = conn.last_insert_rowid();
+    statement.raw_execute()?;
+    // WHY the total: changes() keeps the count of the last INSERT, UPDATE or DELETE after a CREATE TABLE
+    let is_change = conn.total_changes() != changes_before;
+    let rowid = conn.last_insert_rowid();
+    Ok(QueryResult {
+        has_rows: false,
+        columns: Vec::new(),
+        rows: Vec::new(),
+        row_count: 0,
+        affected_rows: if is_change { conn.changes() } else { 0 },
+        last_insert_id: (rowid != rowid_before)
+            .then(|| u64::try_from(rowid).ok())
+            .flatten(),
+        warnings: 0,
+    })
+}
+
+fn read_result(statement: &mut Statement) -> rusqlite::Result<QueryResult> {
+    let declared: Vec<(String, Option<String>)> = statement
+        .columns()
+        .iter()
+        .map(|column| {
+            (
+                column.name().to_string(),
+                column.decl_type().map(str::to_string),
+            )
+        })
+        .collect();
+    let count = declared.len();
+    let mut first_kinds: Vec<Option<(&str, &str)>> = vec![None; count];
+    let mut rows = Vec::new();
+    let mut row_count: u64 = 0;
+    let mut found = statement.raw_query();
+    while let Some(row) = found.next()? {
+        row_count += 1;
+        if rows.len() >= QUERY_ROW_LIMIT {
+            continue;
+        }
+        let mut cells = Vec::with_capacity(count);
+        for (place, first_kind) in first_kinds.iter_mut().enumerate() {
+            let value = row.get_ref(place)?;
+            if first_kind.is_none() {
+                *first_kind = kind_of_value(value);
+            }
+            cells.push(to_cell(value));
+        }
+        rows.push(cells);
+    }
+    let columns = declared
+        .into_iter()
+        .zip(first_kinds)
+        .map(|((name, declared), first_kind)| column_of_result(name, declared, first_kind))
+        .collect();
+    Ok(QueryResult {
+        has_rows: true,
+        columns,
+        rows,
+        row_count,
+        affected_rows: 0,
+        last_insert_id: None,
+        warnings: 0,
+    })
+}
+
+/// A column of a result: its declared type when it is a column of a table, else the one of its first value
+fn column_of_result(
+    name: String,
+    declared: Option<String>,
+    first_kind: Option<(&str, &str)>,
+) -> ColumnInfo {
+    let (kind, type_name) = match declared {
+        Some(declared) => (kind_of_type(&declared), declared),
+        None => {
+            let (kind, type_name) = first_kind.unwrap_or(("text", ""));
+            (kind, type_name.to_string())
+        }
+    };
+    ColumnInfo {
+        name,
+        kind: kind.to_string(),
+        type_name,
+        is_key: false,
+        is_nullable: true,
+        default_value: None,
+        is_auto: false,
+    }
+}
+
+fn set_running(running: &Running, session: &str, handle: Option<InterruptHandle>) {
+    let mut held = lock(running);
+    match handle {
+        Some(handle) => held.insert(session.to_string(), handle),
+        None => held.remove(session),
+    };
+}
+
+/// run_on with its interrupt handle where cancel_query() finds it
+fn run_watched(
+    running: &Running,
+    session: &str,
+    conn: &Connection,
+    sql: &str,
+    allow_every_row: bool,
+) -> QueryRun {
+    set_running(running, session, Some(conn.get_interrupt_handle()));
+    let run = run_on(conn, sql, allow_every_row);
+    set_running(running, session, None);
+    run
+}
+
+/// A transaction the run left open is taken back here, and said, so a change is never thought saved when it is not
+fn take_back_open_transaction(conn: &Connection) -> Option<String> {
+    if conn.is_autocommit() {
+        return None;
+    }
+    let _ = conn.execute_batch("ROLLBACK");
+    Some(LEFT_OPEN_TEXT.to_string())
+}
+
+/// Ends a session: a transaction still open is taken back, its connection closed
+fn end_session(slot: &Slot) {
+    let Some(conn) = lock(slot).take() else {
+        return;
+    };
+    if !conn.is_autocommit() {
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+}
+
+/// Writes the rows of a statement one by one, as their bytes are (the cells of the page keep only 16 bytes of a BLOB)
+fn export_rows(
+    statement: &mut Statement,
+    columns: &[ColumnInfo],
+    names: SqlNames,
+    format: ExportFormat,
+    out: &mut (dyn Write + Send),
+) -> DbResult<u64> {
+    let count = statement.column_count();
+    let mut writer = ExportWriter::start(out, format, columns, names)?;
+    let mut found = statement.raw_query();
+    while let Some(row) = found.next().map_err(describe)? {
+        let values: Vec<Option<Vec<u8>>> = (0..count)
+            .map(|place| row.get_ref(place).map(bytes_of))
+            .collect::<Result<_, _>>()
+            .map_err(describe)?;
+        let cells: Vec<Option<&[u8]>> = values.iter().map(|value| value.as_deref()).collect();
+        writer.write_row(&cells)?;
+    }
+    writer.finish()
+}
+
+/// The table the INSERT statements of a result name: the table of its columns when they all come from one
+fn table_of_result(statement: &Statement) -> String {
+    let tables: Vec<Option<String>> = statement
+        .columns_with_metadata()
+        .iter()
+        .map(|column| column.table_name().map(str::to_string))
+        .collect();
+    match tables.first() {
+        Some(Some(first)) if tables.iter().all(|table| table.as_ref() == Some(first)) => {
+            quote(first)
+        }
+        _ => quote("result"),
+    }
+}
+
+fn export_statement(
+    conn: &Connection,
+    sql: &str,
+    format: ExportFormat,
+    out: &mut (dyn Write + Send),
+) -> DbResult<u64> {
+    let mut statement = conn.prepare(sql).map_err(describe)?;
+    if !statement.readonly() {
+        return Err("An export runs a statement that only reads rows.".to_string());
+    }
+    if statement.column_count() == 0 {
+        return Err("The statement gives no rows to export.".to_string());
+    }
+    let columns: Vec<ColumnInfo> = statement
+        .columns()
+        .iter()
+        .map(|column| {
+            column_of_result(
+                column.name().to_string(),
+                column.decl_type().map(str::to_string),
+                None,
+            )
+        })
+        .collect();
+    let names = SqlNames {
+        table: table_of_result(&statement),
+        columns: quoted_names(&columns),
+        source: "a query".to_string(),
+        dialect: SqlDialect::Sqlite,
+    };
+    export_rows(&mut statement, &columns, names, format, out)
+}
+
+#[async_trait]
+impl Driver for SqliteDriver {
+    fn server_version(&self) -> String {
+        self.version.clone()
+    }
+
+    async fn children(&self, path: &[String]) -> DbResult<Vec<TreeNode>> {
+        match path {
+            [] => Ok(vec![TreeNode {
+                name: MAIN.to_string(),
+                kind: "database".to_string(),
+                has_children: true,
+            }]),
+            [database] => {
+                let database = database.clone();
+                let tables = self
+                    .with_main(move |conn| read_table_names(conn, &database))
+                    .await?;
+                Ok(tables
+                    .into_iter()
+                    .map(|(name, kind)| TreeNode {
+                        name,
+                        kind,
+                        has_children: false,
+                    })
+                    .collect())
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    async fn table_info(&self, database: &str, table: &str) -> DbResult<TableInfo> {
+        let (database, table) = (schema_of(database).to_string(), table.to_string());
+        self.with_main(move |conn| read_table_info(conn, &database, &table))
+            .await
+    }
+
+    fn row_filter(&self, columns: &[String], values: &[CellValue]) -> DbResult<String> {
+        row_filter(columns, values)
+    }
+
+    async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>> {
+        let database = schema_of(database).to_string();
+        self.with_main(move |conn| read_database_columns(conn, &database))
+            .await
+    }
+
+    async fn table_structure(&self, database: &str, table: &str) -> DbResult<TableStructure> {
+        let (database, table) = (schema_of(database).to_string(), table.to_string());
+        self.with_main(move |conn| read_structure(conn, &database, &table))
+            .await
+    }
+
+    async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage> {
+        check_condition(&request.filter)?;
+        let request = request.clone();
+        self.with_main(move |conn| read_page(conn, &request)).await
+    }
+
+    async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64> {
+        let (database, table) = (schema_of(database).to_string(), table.to_string());
+        let edits = edits.clone();
+        self.with_main(move |conn| {
+            let info = read_table_info(conn, &database, &table)?;
+            if !info.can_edit {
+                return Err(info.read_only_reason);
+            }
+            let statements = make_statements(&info, &edits)?;
+            write_statements(conn, &statements)?;
+            Ok(edits.count() as u64)
+        })
+        .await
+    }
+
+    async fn run_query(
+        &self,
+        _database: &str,
+        sql: &str,
+        allow_every_row: bool,
+    ) -> DbResult<QueryRun> {
+        let (file, running, sql) = (self.file.clone(), self.running.clone(), sql.to_string());
+        blocking(move || {
+            let conn = open(&file)?;
+            let mut run = run_watched(&running, "", &conn, &sql, allow_every_row);
+            run.notice = take_back_open_transaction(&conn);
+            Ok(run)
+        })
+        .await
+    }
+
+    async fn run_in_session(
+        &self,
+        session: &str,
+        _database: &str,
+        sql: &str,
+        allow_every_row: bool,
+    ) -> DbResult<QueryRun> {
+        let slot = self.slot(session);
+        let (file, running) = (self.file.clone(), self.running.clone());
+        let (session, sql) = (session.to_string(), sql.to_string());
+        blocking(move || {
+            let mut held = lock(&slot);
+            if held.is_none() {
+                match open(&file) {
+                    Ok(conn) => *held = Some(conn),
+                    Err(error) => {
+                        return Ok(QueryRun {
+                            error: Some(error),
+                            ..QueryRun::default()
+                        })
+                    }
+                }
+            }
+            let Some(conn) = held.as_ref() else {
+                return Err("The session of this tab could not be opened.".to_string());
+            };
+            let mut run = run_watched(&running, &session, conn, &sql, allow_every_row);
+            run.in_transaction = !conn.is_autocommit();
+            Ok(run)
+        })
+        .await
+    }
+
+    async fn close_session(&self, session: &str) {
+        let Some(slot) = lock(&self.sessions).remove(session) else {
+            return;
+        };
+        // WHY stopped first: its run holds the session until it ends
+        let _ = self.cancel_query(session).await;
+        let _ = blocking(move || {
+            end_session(&slot);
+            Ok(())
+        })
+        .await;
+    }
+
+    async fn schema_sql(
+        &self,
+        database: &str,
+        table: &str,
+        change: &SchemaChange,
+    ) -> DbResult<String> {
+        let (database, table) = (schema_of(database).to_string(), table.to_string());
+        let change = change.clone();
+        self.with_main(move |conn| statement_of(conn, &database, &table, &change))
+            .await
+    }
+
+    async fn change_schema(
+        &self,
+        database: &str,
+        table: &str,
+        change: &SchemaChange,
+    ) -> DbResult<()> {
+        let (database, table) = (schema_of(database).to_string(), table.to_string());
+        let change = change.clone();
+        self.with_main(move |conn| {
+            let sql = statement_of(conn, &database, &table, &change)?;
+            // WHY execute: it runs one statement, never a second one a name or a type could hide
+            conn.execute(&sql, []).map(|_| ()).map_err(describe)
+        })
+        .await
+    }
+
+    async fn export_table(
+        &self,
+        request: &PageRequest,
+        format: ExportFormat,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<u64> {
+        check_condition(&request.filter)?;
+        in_place(|| {
+            let conn = open(&self.file)?;
+            let info = read_table_info(&conn, schema_of(&request.database), &request.table)?;
+            let sql = make_select_sql(request, &info)?;
+            let names = SqlNames {
+                table: quote(&info.table),
+                columns: quoted_names(&info.columns),
+                source: table_name(&info),
+                dialect: SqlDialect::Sqlite,
+            };
+            let mut statement = conn.prepare(&sql).map_err(describe)?;
+            export_rows(&mut statement, &info.columns, names, format, out)
+        })
+    }
+
+    async fn import_csv(
+        &self,
+        import: &CsvImport,
+        input: &mut (dyn BufRead + Send),
+    ) -> DbResult<u64> {
+        in_place(|| {
+            let mut conn = open(&self.file)?;
+            let info = read_table_info(&conn, schema_of(&import.database), &import.table)?;
+            import_rows(&mut conn, &info, import, input)
+        })
+    }
+
+    async fn export_query(
+        &self,
+        _database: &str,
+        sql: &str,
+        format: ExportFormat,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<u64> {
+        let statement = one_statement(sql)?;
+        in_place(|| {
+            let conn = open(&self.file)?;
+            export_statement(&conn, statement, format, out)
+        })
+    }
+
+    async fn cancel_query(&self, session: &str) -> DbResult<bool> {
+        let running = lock(&self.running);
+        let Some(handle) = running.get(session) else {
+            return Ok(false);
+        };
+        handle.interrupt();
+        Ok(true)
+    }
+
+    async fn close(&self) {
+        for handle in lock(&self.running).values() {
+            handle.interrupt();
+        }
+        let slots: Vec<Slot> = lock(&self.sessions).drain().map(|(_, slot)| slot).collect();
+        let _ = blocking(move || {
+            for slot in &slots {
+                end_session(slot);
+            }
+            Ok(())
+        })
+        .await;
+    }
+}

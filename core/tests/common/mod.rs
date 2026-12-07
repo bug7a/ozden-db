@@ -27,6 +27,7 @@ pub fn settings() -> ConnectionSettings {
         host: host.to_string(),
         port: port.parse().expect("a port number"),
         user: "root".to_string(),
+        file: String::new(),
         database: String::new(),
         use_tls: false,
         ssh: None,

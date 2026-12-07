@@ -2,7 +2,7 @@
 
 /*
 
-window-check.js - Ozden DB v0.3
+window-check.js - Ozden DB v0.4
 
 THE WINDOW CHECK: this script plays the page in the real window of the app, on the test server, and tells Rust
 what it saw. Run it in src-tauri/ (the test server must run: ./tools/test-mysql.sh start):
@@ -12,7 +12,8 @@ touched), runs this script when the page is loaded (window.CHECK: { host, port }
 lines and closes the app. The exit code is 0 when no line failed. No password is kept: the Keychain is not touched.
 The errors of the page are kept by check.rs from its first line (window.CHECK_PAGE_ERRORS), also the ones of its load.
 
-What it changes on the test server: the name of the customer 3 (put back at the end) and nothing else.
+What it changes on the test server: the name of the customer 3 (put back at the end) and nothing else. A SQLite file
+is made in the folder of the check (CHECK.sqliteFile), deleted with it.
 
 A CHECK OF YOUR OWN: add a step to WindowCheck.run() below. A step waits for what the page shows
 (await WindowCheck.until(...)) and says what it saw (WindowCheck.expect(...)).
@@ -166,9 +167,13 @@ WindowCheck.changeSchema = async function (openDialog, writes, sqlPart, button) 
 };
 
 // The text of the first cell of the first row of a query (the page of the check reads a value with it)
-WindowCheck.firstValue = async function (sql) {
-    const run = await Backend.runQuery(App.open.handle, "shop", sql);
+WindowCheck.firstValueIn = async function (database, sql) {
+    const run = await Backend.runQuery(App.open.handle, database, sql);
     return run.results.length ? run.results[0].rows[0][0] : null;
+};
+
+WindowCheck.firstValue = function (sql) {
+    return WindowCheck.firstValueIn("shop", sql);
 };
 
 WindowCheck.cellText = function (view, rowIndex, columnName) {
@@ -821,6 +826,59 @@ WindowCheck.run = async function () {
     await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
     const lateError = await WindowCheck.errorOf(Backend.treeChildren(lateHandle, []));
     WindowCheck.expect(Boolean(App.open) && App.open.connection.id == sshSaved.id && App.selConnection.value == sshSaved.id && lateError.startsWith("The connection is closed"), "two connections chosen one after the other: the second stays open, the late one is closed in Rust: " + lateError);
+
+    // SQLITE: a new file made by the app, a connection to it saved and opened with no question of a password, a table
+    // made by a query, its rows in the grid, a cell saved; a table with no primary key is changed by its rowid
+    const created = await WindowCheck.errorOf(Backend.newSqliteFile(CHECK.sqliteFile));
+    WindowCheck.expect(created == "", "SQLite: a new file is made" + (created ? ": " + created : ""));
+    const madeAgain = await WindowCheck.errorOf(Backend.newSqliteFile(CHECK.sqliteFile));
+    WindowCheck.expect(madeAgain != "", "SQLite: a file that is there is not made again: " + madeAgain);
+    const fileSettings = { kind: "sqlite", file: CHECK.sqliteFile, database: "", useTls: false, ssh: null };
+    const sqliteVersion = await Backend.testConnection(fileSettings, "", null, "").catch(function (error) { return "ERROR " + error; });
+    WindowCheck.expect(/^3\.\d+/.test(sqliteVersion), "SQLite: Test answers with the version of SQLite: " + sqliteVersion);
+    const missingFile = await WindowCheck.errorOf(Backend.testConnection(Object.assign({}, fileSettings, { file: CHECK.sqliteFile + "-missing" }), "", null, ""));
+    WindowCheck.expect(missingFile != "", "SQLite: a file that is not there is an error, not a new file: " + missingFile.slice(0, 80));
+    const fileSaved = await Backend.saveConnection(Object.assign({ id: "", name: "check file", keepPassword: false }, fileSettings), null, null);
+    WindowCheck.expect(fileSaved.kind == "sqlite" && fileSaved.file == CHECK.sqliteFile && !fileSaved.ssh, "SQLite: the connection is saved with its file");
+    // WHY a stand-in: the question is a dialog that waits for a person; it must not come for a file
+    const realAsk = ConnectionDialog.askSecrets;
+    let askedForFile = 0;
+    ConnectionDialog.askSecrets = function () { askedForFile++; return Promise.resolve(null); };
+    await onConnectionSaved(fileSaved);
+    App.selConnection.setValue(fileSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id) || askedForFile > 0; }, "the SQLite file opens");
+    ConnectionDialog.askSecrets = realAsk;
+    await WindowCheck.until(function () { return App.tablesOf.has("main"); }, "main, empty, in the tree");
+    WindowCheck.expect(askedForFile == 0 && App.statusBar.elem.textContent.includes("SQLite 3."), "SQLite: it opens without a question of a password, the status bar says SQLite: " + App.statusBar.elem.textContent);
+    const madeTables = await Backend.runQuery(App.open.handle, "main",
+        "CREATE TABLE fruits (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price REAL);" +
+        " INSERT INTO fruits (name, price) VALUES ('Apple', 1.5), ('Pear', 2.25), ('Fig', 0.1);" +
+        " CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('first'), ('second');");
+    const madeError = madeTables.results.find(function (result) { return result.error; });
+    WindowCheck.expect(!madeError, "SQLite: a query of four statements makes two tables" + (madeError ? ": " + madeError.error : ""));
+    refreshAll();
+    await WindowCheck.until(function () { return (App.tablesOf.get("main") || []).length == 2; }, "the tables of main in the tree");
+    const fileTables = (App.tablesOf.get("main") || []).map(function (item) { return item.name; }).join(", ");
+    WindowCheck.expect(fileTables == "fruits, notes", "SQLite: after Refresh the open database main shows its new tables: " + fileTables);
+    const openFileTable = async function (table) {
+        const tab = openTableTab("main", table);
+        await WindowCheck.until(function () { return Boolean(tab.view.info) || tab.view.lblError.visible == 1; }, "the rows of " + table);
+        return tab.view;
+    };
+    const fruits = await openFileTable("fruits");
+    WindowCheck.expect(fruits.total == 3 && WindowCheck.cellText(fruits, 1, "price") == "2.25" && WindowCheck.cellText(fruits, 2, "price") == "0.1", "SQLite: the grid shows the rows, a real number as it was written (0.1)");
+    WindowCheck.expect(fruits.info.canEdit && fruits.info.key.join() == "id", "SQLite: fruits can be changed, by its key id");
+    TableTab.setCell(fruits, 1, fruits.info.columns.findIndex(function (column) { return column.name == "name"; }), "Pear (check)");
+    await WindowCheck.reload(fruits, function () { return fruits.save(); });
+    const savedName = await WindowCheck.firstValueIn("main", "SELECT name FROM fruits WHERE id = 2;");
+    WindowCheck.expect(savedName == "Pear (check)" && fruits.getChangeCount() == 0, "SQLite: Save writes the cell into the file: " + savedName);
+    const notes = await openFileTable("notes");
+    WindowCheck.expect(notes.info.canEdit && notes.info.key.join() == "rowid" && WindowCheck.cellText(notes, 1, "rowid") == "2", "SQLite: a table with no primary key is changed by its rowid (a column of the grid)");
+    TableTab.setCell(notes, 1, notes.info.columns.findIndex(function (column) { return column.name == "body"; }), "second (check)");
+    await WindowCheck.reload(notes, function () { return notes.save(); });
+    const savedNote = await WindowCheck.firstValueIn("main", "SELECT group_concat(body, ' | ') FROM notes;");
+    WindowCheck.expect(savedNote == "first | second (check)", "SQLite: Save changes only that row: " + savedNote);
+    closeAllTabs();
 
     // ABOUT: the version of the app, what it is made with, the author; a link opens only an address the app allows
     await AboutDialog.open();

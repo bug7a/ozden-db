@@ -2,11 +2,13 @@
 
 /*
 
-connection-dialog.js - Ozden DB v0.2
+connection-dialog.js - Ozden DB v0.4
 
 THE DIALOGS OF A CONNECTION:
 - ConnectionDialog.open(connection): a new connection (null) or the settings of a saved one. Test opens it and
   closes it (the version of the server, or the error); Save writes it into the list of the app; the trash deletes it.
+- Its kind: a MySQL server, or a SQLite database (a file of this computer: its file is chosen or made, and it has no
+  host, password or SSH server).
 - The password: kept in the store of the system (the Keychain of macOS...) when its box is checked, never in the
   file of the list. An empty field of a saved connection keeps the kept password as it is; one that kept none
   takes the password given in this run, or asks it before Save (an empty password is never kept without a word).
@@ -35,7 +37,17 @@ ConnectionDialog.PORT_WIDTH = 90;
 ConnectionDialog.ROW_GAP = 8;
 ConnectionDialog.MAX_PORT = 65535;
 ConnectionDialog.SSH_PORT = 22;
-ConnectionDialog.NEW = { id: "", name: "", kind: "mysql", host: "127.0.0.1", port: 3306, user: "root", database: "", useTls: false, keepPassword: true, ssh: null };
+ConnectionDialog.NEW = { id: "", name: "", kind: "mysql", host: "127.0.0.1", port: 3306, user: "root", file: "", database: "", useTls: false, keepPassword: true, ssh: null };
+ConnectionDialog.KIND_WIDTH = 120;
+// The kinds of database (KINDS of Rust)
+ConnectionDialog.KINDS = [
+    { value: "mysql", label: "MySQL" },
+    { value: "sqlite", label: "SQLite" },
+];
+// The kinds whose database is a file of this computer (FILE_KINDS of Rust)
+ConnectionDialog.FILE_KINDS = ["sqlite"];
+// The end of the name of a database file, taken off when the file names a new connection
+const FILE_ENDING = /\.(sqlite3?|db3?|s3db)$/i;
 ConnectionDialog.NEW_SSH = { host: "", port: 22, user: "", keyFile: "", useAgent: false };
 ConnectionDialog.LOGIN_WIDTH = 140;
 // How the SSH user logs in (the value of the box "Log in with")
@@ -60,14 +72,28 @@ ConnectionDialog.open = function (connection) {
     buttons.push({ key: "cancel", text: "Cancel", type: "secondary" });
     buttons.push({ key: "save", text: "Save", type: "primary", onClick: function (dialog) { return ConnectionDialog.save(dialog, fields, data); } });
 
-    return Dialog({
+    const dialog = Dialog({
         styleName: STYLE_NAME,
         width: ConnectionDialog.WIDTH,
         titleText: isNew ? "New connection" : "Edit connection",
         content: function () { ConnectionDialog.createFields(fields, data); },
         buttons: buttons,
     });
+    // WHY kept: the buttons of the file say there what they did
+    fields.dialog = dialog;
+    return dialog;
 
+};
+
+// The database is a file of this computer: no host, no password, no SSH server
+ConnectionDialog.usesFile = function (connection) {
+    return ConnectionDialog.FILE_KINDS.includes(connection.kind);
+};
+
+// Ex: "MySQL", "SQLite"
+ConnectionDialog.kindName = function (kind) {
+    const found = ConnectionDialog.KINDS.find(function (item) { return item.value == kind; });
+    return found ? found.label : kind;
 };
 
 // A text field of the minimal theme, its title over it
@@ -84,7 +110,22 @@ ConnectionDialog.createField = function (titleText, value, params = {}) {
 
 ConnectionDialog.createFields = function (fields, data) {
 
-    fields.name = ConnectionDialog.createField("Name", data.name, { placeholder: "Ex: local, the shop server" });
+    // GROUP: The name and the kind in a row
+    HGroup({ width: "100%", height: "auto", align: "left top", gap: ConnectionDialog.ROW_GAP, clipContent: 0 });
+        fields.name = ConnectionDialog.createField("Name", data.name, { placeholder: "Ex: local, the shop server" });
+        fields.name.css = { minWidth: "0px" };
+        fields.kind = SchemaDialog.createSelect("Kind", ConnectionDialog.KIND_WIDTH, {
+            options: ConnectionDialog.KINDS,
+            value: data.kind,
+            onChange: function () { ConnectionDialog.showKindFields(fields); },
+        });
+    endGroup();
+
+    ConnectionDialog.createFileFields(fields, data);
+
+    // GROUP: The server (seen with a kind of server)
+    fields.serverGroup = VGroup({ width: "100%", height: "auto", align: "left top", gap: ConnectionDialog.ROW_GAP, clipContent: 0 });
+    fields.serverGroup.css = { flexShrink: "0" };
 
     // GROUP: The host and its port in a row
     HGroup({ width: "100%", height: "auto", align: "left top", gap: ConnectionDialog.ROW_GAP, clipContent: 0 });
@@ -116,6 +157,78 @@ ConnectionDialog.createFields = function (fields, data) {
 
     ConnectionDialog.createSshFields(fields, data);
 
+    endGroup();
+
+    // WHY after the fields: objects made in a hidden group are not laid out (CLAUDE.md of js-components)
+    ConnectionDialog.showKindFields(fields);
+
+};
+
+// GROUP: The file of a SQLite database and its buttons (seen with a kind of file)
+ConnectionDialog.createFileFields = function (fields, data) {
+
+    fields.fileGroup = VGroup({ width: "100%", height: "auto", align: "left top", gap: ConnectionDialog.ROW_GAP, clipContent: 0 });
+    fields.fileGroup.css = { flexShrink: "0" };
+
+        // GROUP: The file and its buttons in a row
+        HGroup({ width: "100%", height: "auto", align: "left bottom", gap: ConnectionDialog.ROW_GAP, clipContent: 0 });
+            fields.file = ConnectionDialog.createField("File", data.file || "", { placeholder: "Ex: ~/data/shop.sqlite", maxLength: 1000 });
+            fields.file.css = { minWidth: "0px" };
+            const btnChoose = createQuietButton("Choose...", "", function () { ConnectionDialog.chooseDatabaseFile(fields); });
+            btnChoose.shrink = 0;
+            const btnNew = createQuietButton("New file...", "", function () { ConnectionDialog.makeDatabaseFile(fields); });
+            btnNew.shrink = 0;
+        endGroup();
+
+        // LABEL: What a file connection is
+        Label({
+            width: "100%",
+            text: "The database is this file of this computer: no server and no password.",
+            fontSize: SIZE.small,
+            textColor: COLORS.softText,
+            css: { whiteSpace: "normal" },
+        });
+
+    endGroup();
+
+};
+
+// The fields of the kind: the file, or the server
+ConnectionDialog.showKindFields = function (fields) {
+    const usesFile = ConnectionDialog.usesFile({ kind: fields.kind.getValue() });
+    fields.fileGroup.visible = usesFile ? 1 : 0;
+    fields.serverGroup.visible = usesFile ? 0 : 1;
+};
+
+// A file chosen names a new connection that has no name yet (Ex: "shop" for shop.sqlite)
+ConnectionDialog.setFile = function (fields, path) {
+    fields.file.setValue(path);
+    if (fields.name.getValue().trim()) return;
+    const fileName = path.split(/[\\/]/).pop().replace(FILE_ENDING, "");
+    fields.name.setValue(fileName);
+};
+
+ConnectionDialog.chooseDatabaseFile = async function (fields) {
+    try {
+        const path = await Backend.chooseSqliteFile();
+        if (path) ConnectionDialog.setFile(fields, path);
+    } catch (error) {
+        showError(error);
+    }
+};
+
+// A new empty database file, where the person chooses (a file that is there is never written over)
+ConnectionDialog.makeDatabaseFile = async function (fields) {
+    try {
+        const path = await Backend.chooseNewSqliteFile();
+        if (!path) return;
+        await Backend.newSqliteFile(path);
+        ConnectionDialog.setFile(fields, path);
+        if (fields.dialog) fields.dialog.setStatus("A new empty database. Save the connection, then add its tables.", "success");
+    } catch (error) {
+        if (fields.dialog) fields.dialog.setStatus(String(error), "error");
+        else showError(error);
+    }
 };
 
 // GROUP: The SSH server (seen when its box is checked). The host and the port above are then the database server as
@@ -243,6 +356,8 @@ ConnectionDialog.readSshFields = function (fields) {
 
 // The connection of the fields: { connection, password, sshSecret, error }
 ConnectionDialog.readFields = function (fields, data) {
+    const kind = fields.kind.getValue();
+    if (ConnectionDialog.usesFile({ kind: kind })) return ConnectionDialog.readFileFields(fields, data, kind);
     const name = fields.name.getValue().trim();
     const host = fields.host.getValue().trim();
     const port = ConnectionDialog.readPort(fields.port);
@@ -255,15 +370,27 @@ ConnectionDialog.readFields = function (fields, data) {
     answer.connection = {
         id: data.id,
         name: name,
-        kind: data.kind,
+        kind: kind,
         host: host,
         port: port,
         user: fields.user.getValue().trim(),
+        file: "",
         database: fields.database.getValue().trim(),
         useTls: Boolean(fields.useTls.checked),
         keepPassword: Boolean(fields.keepPassword.checked),
         ssh: sshRead.ssh,
     };
+    return answer;
+};
+
+// A connection to a file: its name and its file (no password, no SSH server)
+ConnectionDialog.readFileFields = function (fields, data, kind) {
+    const name = fields.name.getValue().trim();
+    const file = fields.file.getValue().trim();
+    const answer = { connection: null, password: null, sshSecret: null, error: "" };
+    if (!name) answer.error = "A connection needs a name.";
+    else if (!file) answer.error = "Choose the file of the database.";
+    answer.connection = { id: data.id, name: name, kind: kind, host: "", port: 0, user: "", file: file, database: "", useTls: false, keepPassword: false, ssh: null };
     return answer;
 };
 
@@ -281,7 +408,7 @@ ConnectionDialog.test = function (dialog, fields, data) {
         return Backend.testConnection(read.connection, password, sshSecret, data.id, acceptedHostKey);
     };
     return connectTrusting(read.connection.ssh, connect).then(function (version) {
-        dialog.setStatus("It works: MySQL " + version, "success");
+        dialog.setStatus("It works: " + ConnectionDialog.kindName(read.connection.kind) + " " + version, "success");
         return false;
     }, function (error) {
         dialog.setStatus(String(error), "error");

@@ -37,13 +37,23 @@ impl ExportFormat {
     }
 }
 
-/// The names an export writes into an SQL file, quoted by the driver (`name` in MySQL)
+/// How the texts of an SQL file are written: for the kind of database it goes back into
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SqlDialect {
+    /// The escapes of mysqldump, and SET NAMES
+    MySql,
+    /// A quote written twice; a backslash and a new line are themselves
+    Sqlite,
+}
+
+/// The names an export writes into an SQL file, quoted by the driver (`name` in MySQL, "name" in SQLite)
 pub struct SqlNames {
     /// The table of the INSERT statements
     pub table: String,
     pub columns: Vec<String>,
     /// The comment at the top (Ex: "`shop`.`customers`")
     pub source: String,
+    pub dialect: SqlDialect,
 }
 
 pub struct ExportWriter<'a> {
@@ -79,10 +89,10 @@ impl<'a> ExportWriter<'a> {
                 writer.write_text(&(header.join(",") + CSV_LINE_END))?;
             }
             ExportFormat::Sql => {
-                let top = format!(
-                    "-- Exported by Ozden DB from {}\n\nSET NAMES utf8mb4;\n",
-                    writer.names.source
-                );
+                let mut top = format!("-- Exported by Ozden DB from {}\n", writer.names.source);
+                if writer.names.dialect == SqlDialect::MySql {
+                    top.push_str("\nSET NAMES utf8mb4;\n");
+                }
                 writer.write_text(&top)?;
             }
         }
@@ -122,7 +132,7 @@ impl<'a> ExportWriter<'a> {
         let cells: Vec<String> = values
             .iter()
             .zip(self.kinds.iter())
-            .map(|(value, kind)| sql_value(*value, kind))
+            .map(|(value, kind)| sql_value(*value, kind, self.names.dialect))
             .collect();
         let row = format!("({})", cells.join(", "));
         let is_first_of_statement = (self.rows as usize).is_multiple_of(ROWS_PER_INSERT);
@@ -169,12 +179,17 @@ fn csv_text(text: &str) -> String {
 }
 
 /// NULL, a number as it is, bytes as X'..', every other value a quoted text
-fn sql_value(value: Option<&[u8]>, kind: &str) -> String {
+fn sql_value(value: Option<&[u8]>, kind: &str, dialect: SqlDialect) -> String {
     let Some(bytes) = value else {
         return "NULL".to_string();
     };
     match text_of(bytes, kind) {
         Some(text) if kind == "number" && is_plain_number(text) => text.to_string(),
+        // WHY the hex of a text with a NUL: SQLite ends the statement at a NUL in it
+        Some(text) if dialect == SqlDialect::Sqlite && text.contains('\0') => {
+            format!("CAST(X'{}' AS TEXT)", hex(bytes))
+        }
+        Some(text) if dialect == SqlDialect::Sqlite => format!("'{}'", text.replace('\'', "''")),
         Some(text) => format!("'{}'", sql_text(text)),
         None => format!("X'{}'", hex(bytes)),
     }
@@ -244,6 +259,7 @@ mod tests {
             table: "`people`".to_string(),
             columns: vec!["`id`".into(), "`name, full`".into(), "`photo`".into()],
             source: "`shop`.`people`".to_string(),
+            dialect: SqlDialect::MySql,
         };
         let mut out: Vec<u8> = Vec::new();
         let mut writer = ExportWriter::start(&mut out, format, &columns, names).unwrap();
@@ -284,10 +300,29 @@ mod tests {
         ));
         assert_eq!(text.matches("INSERT INTO").count(), 2);
         assert!(text.ends_with("NULL);\n\nINSERT INTO `people` (`id`, `name, full`, `photo`) VALUES\n(7, 'it\\'s \\\\ a\\nline', NULL);\n"));
-        assert_eq!(sql_value(Some(&[0x00, 0xFF]), "binary"), "X'00FF'");
-        assert_eq!(sql_value(Some(b"12.50"), "number"), "12.50");
-        assert_eq!(sql_value(Some(b"abc"), "number"), "'abc'");
-        assert_eq!(sql_value(Some(b"2026-12-05"), "date"), "'2026-12-05'");
+        let mysql = SqlDialect::MySql;
+        assert_eq!(sql_value(Some(&[0x00, 0xFF]), "binary", mysql), "X'00FF'");
+        assert_eq!(sql_value(Some(b"12.50"), "number", mysql), "12.50");
+        assert_eq!(sql_value(Some(b"abc"), "number", mysql), "'abc'");
+        assert_eq!(
+            sql_value(Some(b"2026-12-05"), "date", mysql),
+            "'2026-12-05'"
+        );
+    }
+
+    #[test]
+    fn an_sql_file_of_sqlite_writes_its_texts_as_sqlite_reads_them() {
+        let sqlite = SqlDialect::Sqlite;
+        assert_eq!(
+            sql_value(Some("it's \\ a\nline".as_bytes()), "text", sqlite),
+            "'it''s \\ a\nline'"
+        );
+        assert_eq!(
+            sql_value(Some(b"a\0b"), "text", sqlite),
+            "CAST(X'610062' AS TEXT)"
+        );
+        assert_eq!(sql_value(Some(b"42"), "number", sqlite), "42");
+        assert_eq!(sql_value(Some(&[0x00, 0xFF]), "binary", sqlite), "X'00FF'");
     }
 
     #[test]

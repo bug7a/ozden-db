@@ -118,6 +118,7 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
                 "host": host,
                 "port": port.parse::<u16>().unwrap_or(3307),
                 "exportFolder": export_folder(),
+                "sqliteFile": settings_folder().join("check.sqlite"),
                 "ssh": SSH_SERVER.get().map(|server| serde_json::json!({
                     "port": server.port,
                     "user": USER,

@@ -57,7 +57,7 @@ const READING_WORDS: &[&str] = &[
 ];
 
 /// The first word of a statement, after its spaces and comments ("(" for a SELECT in parentheses)
-fn first_word(sql: &str) -> String {
+pub(crate) fn first_word(sql: &str) -> String {
     let mut letters = sql.chars().peekable();
     while let Some(&letter) = letters.peek() {
         if letter.is_whitespace() {

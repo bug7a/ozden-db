@@ -27,7 +27,7 @@ mod tabs;
 
 fn main() {
     let builder = tauri::Builder::default()
-        // The save dialog of the system (an export): the page may use only its "save" (capabilities/default.json)
+        // The dialogs of the system to choose a file: the page may use only "save" and "open" (capabilities/default.json)
         .plugin(tauri_plugin_dialog::init())
         // WHY not the links of the page by themselves: a link opens only through Backend.openLink, and only an address
         // the capability allows (the About dialog)
@@ -44,6 +44,7 @@ fn main() {
             settings::save_connection,
             settings::delete_connection,
             connections::test_connection,
+            connections::new_sqlite_file,
             connections::open_connection,
             connections::close_connection,
             connections::tree_children,

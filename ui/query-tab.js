@@ -29,15 +29,25 @@ const RESULT_COLUMN_WIDTHS = { number: 110, date: 160 };
 const QUERY_STOP_ATTEMPTS = 20;
 const QUERY_STOP_WAIT = 100; // ms between two asks to stop
 
-// The functions of MySQL the editor offers (after the tables and the columns; the keywords come from CodeEditor)
-const SQL_FUNCTIONS = [
-    "COUNT", "SUM", "AVG", "MIN", "MAX", "GROUP_CONCAT", "COALESCE", "IFNULL", "NULLIF", "IF", "CAST", "CONVERT",
-    "CONCAT", "CONCAT_WS", "LENGTH", "CHAR_LENGTH", "LOWER", "UPPER", "TRIM", "SUBSTRING", "REPLACE", "LEFT", "RIGHT",
-    "LOCATE", "LPAD", "RPAD", "ROUND", "FLOOR", "CEIL", "ABS", "MOD", "RAND", "NOW", "CURDATE", "CURTIME", "DATE",
-    "TIME", "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "DATE_FORMAT", "DATE_ADD", "DATE_SUB", "DATEDIFF",
-    "TIMESTAMPDIFF", "UNIX_TIMESTAMP", "FROM_UNIXTIME", "JSON_EXTRACT", "JSON_OBJECT", "JSON_ARRAY", "UUID",
-    "ROW_NUMBER", "RANK", "LAG", "LEAD",
-];
+// The functions the editor offers for each kind of database (after the tables and the columns; the keywords come from
+// CodeEditor)
+const SQL_FUNCTIONS = {
+    mysql: [
+        "COUNT", "SUM", "AVG", "MIN", "MAX", "GROUP_CONCAT", "COALESCE", "IFNULL", "NULLIF", "IF", "CAST", "CONVERT",
+        "CONCAT", "CONCAT_WS", "LENGTH", "CHAR_LENGTH", "LOWER", "UPPER", "TRIM", "SUBSTRING", "REPLACE", "LEFT", "RIGHT",
+        "LOCATE", "LPAD", "RPAD", "ROUND", "FLOOR", "CEIL", "ABS", "MOD", "RAND", "NOW", "CURDATE", "CURTIME", "DATE",
+        "TIME", "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "DATE_FORMAT", "DATE_ADD", "DATE_SUB", "DATEDIFF",
+        "TIMESTAMPDIFF", "UNIX_TIMESTAMP", "FROM_UNIXTIME", "JSON_EXTRACT", "JSON_OBJECT", "JSON_ARRAY", "UUID",
+        "ROW_NUMBER", "RANK", "LAG", "LEAD",
+    ],
+    sqlite: [
+        "COUNT", "SUM", "TOTAL", "AVG", "MIN", "MAX", "GROUP_CONCAT", "COALESCE", "IFNULL", "NULLIF", "IIF", "CAST",
+        "LENGTH", "LOWER", "UPPER", "TRIM", "LTRIM", "RTRIM", "SUBSTR", "REPLACE", "INSTR", "PRINTF", "FORMAT", "CHAR",
+        "UNICODE", "HEX", "QUOTE", "TYPEOF", "ROUND", "ABS", "RANDOM", "DATE", "TIME", "DATETIME", "JULIANDAY",
+        "STRFTIME", "UNIXEPOCH", "JSON", "JSON_EXTRACT", "JSON_OBJECT", "JSON_ARRAY", "JSON_EACH", "LAST_INSERT_ROWID",
+        "CHANGES", "ROW_NUMBER", "RANK", "LAG", "LEAD",
+    ],
+};
 // A column name offered alone (not after "table.") names at most these tables in its description
 const COLUMN_TABLES_SHOWN = 3;
 const TRANSACTION_DONE_MS = 5000;
@@ -123,7 +133,7 @@ const QueryTab = function (database) {
 
 QueryTab.loadCompletion = async function (view) {
     const handle = App.open.handle;
-    const database = view.database || App.open.connection.database;
+    const database = view.database || getDefaultDatabase();
     let columns = [];
     try {
         if (database) columns = await Backend.databaseColumns(handle, database);
@@ -154,7 +164,8 @@ QueryTab.makeCompletionItems = function (columns) {
         const shown = tables.slice(0, COLUMN_TABLES_SHOWN).join(", ") + (tables.length > COLUMN_TABLES_SHOWN ? "…" : "");
         plainColumns.push({ text: name, kind: "column", description: shown });
     });
-    const functions = SQL_FUNCTIONS.map(function (name) { return { text: name, kind: "function" }; });
+    const kind = App.open ? App.open.connection.kind : "";
+    const functions = (SQL_FUNCTIONS[kind] || SQL_FUNCTIONS.mysql).map(function (name) { return { text: name, kind: "function" }; });
     return tableItems.concat(plainColumns, columnItems, functions);
 };
 

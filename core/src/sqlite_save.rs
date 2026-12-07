@@ -1,0 +1,343 @@
+// Bismillah
+//
+// sqlite_save.rs - Ozden DB v0.4
+// THE SAVE OF A TABLE OF SQLITE, and the import of a CSV file into it: all the statements in one transaction, all of
+// them or none. Each changed or deleted row is found by its key (or its rowid) and must be exactly one row; a changed
+// cell is compared with the value the page read, so the change of another connection is never written over.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::grid::{changed_text, check_editable, describe_row, row_gone_text, NOT_ADDED_TEXT};
+use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
+use crate::sqlite::{describe, quote, table_name, text_value, value_of};
+use crate::{CellEdit, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo};
+use rusqlite::types::Value;
+use rusqlite::{params_from_iter, Connection, Transaction, TransactionBehavior};
+use std::io::BufRead;
+
+/// A statement of a Save, and what its error says when it does not change exactly one row
+pub(crate) struct SaveStatement {
+    sql: String,
+    values: Vec<Value>,
+    /// Ex: "id = 7"
+    row: String,
+    gone: String,
+    /// A changed row whose cells were compared: the statement that finds it by its key alone (the error can then say
+    /// it is still there) and the error when it is
+    changed: Option<(String, Vec<Value>, String)>,
+}
+
+/// The WHERE of a row found by its key, and its values
+fn find_by_key(info: &TableInfo, key: &[Option<String>]) -> (String, Vec<Value>) {
+    let mut parts = Vec::new();
+    let mut values = Vec::new();
+    for (name, value) in info.key.iter().zip(key) {
+        let is_untyped = info
+            .columns
+            .iter()
+            .any(|column| &column.name == name && column.type_name.is_empty());
+        if is_untyped {
+            // WHY both: a column without a type keeps "5" as a text and 5 as a number, and the page has only "5"
+            parts.push(format!("{} IN (?, ?)", quote(name)));
+            values.push(value_of(value));
+            values.push(text_value(value));
+            continue;
+        }
+        parts.push(format!("{} = ?", quote(name)));
+        values.push(value_of(value));
+    }
+    (parts.join(" AND "), values)
+}
+
+/// How a cell is compared with the value the page read: as the value SQLite keeps or as its text (a column without
+/// a type may keep "5" as a text). None: it can not be compared (the page has only the first bytes of a BLOB).
+// WHY COLLATE BINARY: in a column of COLLATE NOCASE "a" would be taken for "A", a change missed
+fn read_value_condition(column: &ColumnInfo) -> Option<String> {
+    if column.kind == "binary" {
+        return None;
+    }
+    let name = quote(&column.name);
+    Some(format!(
+        "({name} IS ? COLLATE BINARY OR CAST({name} AS TEXT) IS ? COLLATE BINARY)"
+    ))
+}
+
+/// The UPDATE of a changed row, and the names of the cells it compares with the values the page read
+fn make_update(
+    info: &TableInfo,
+    change: &RowChange,
+) -> DbResult<(String, Vec<Value>, Vec<String>)> {
+    if change.key.len() != info.key.len() || change.key.iter().any(Option::is_none) {
+        return Err("A changed row has no key: nothing is saved.".to_string());
+    }
+    if change.values.is_empty() {
+        return Err("A changed row has no changed cell: nothing is saved.".to_string());
+    }
+    for edit in &change.values {
+        check_editable(info, edit)?;
+    }
+    let set_part: Vec<String> = change
+        .values
+        .iter()
+        .map(|edit| format!("{} = ?", quote(&edit.column)))
+        .collect();
+    let mut values: Vec<Value> = change
+        .values
+        .iter()
+        .map(|edit| value_of(&edit.value))
+        .collect();
+    let (key_part, key_values) = find_by_key(info, &change.key);
+    let mut where_part = vec![key_part];
+    values.extend(key_values);
+    let mut compared = Vec::new();
+    for old in &change.old {
+        let is_changed = change.values.iter().any(|edit| edit.column == old.column);
+        let column = info.columns.iter().find(|column| column.name == old.column);
+        let Some(condition) = column.filter(|_| is_changed).and_then(read_value_condition) else {
+            continue;
+        };
+        where_part.push(condition);
+        values.push(value_of(&old.value));
+        values.push(text_value(&old.value));
+        compared.push(old.column.clone());
+    }
+    let sql = format!(
+        "UPDATE {} SET {} WHERE {}",
+        table_name(info),
+        set_part.join(", "),
+        where_part.join(" AND ")
+    );
+    Ok((sql, values, compared))
+}
+
+/// "INSERT INTO "main"."table" ("a", "b") VALUES (?, ?)": the columns the person gave; the others take their defaults
+fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<Value>)> {
+    for edit in values {
+        check_editable(info, edit)?;
+    }
+    let names: Vec<String> = values.iter().map(|edit| quote(&edit.column)).collect();
+    let marks: Vec<&str> = values.iter().map(|_| "?").collect();
+    // WHY DEFAULT VALUES: a new row the person gave no value keeps every default
+    let sql = if values.is_empty() {
+        format!("INSERT INTO {} DEFAULT VALUES", table_name(info))
+    } else {
+        format!(
+            "INSERT INTO {} ({}) VALUES ({})",
+            table_name(info),
+            names.join(", "),
+            marks.join(", ")
+        )
+    };
+    Ok((
+        sql,
+        values.iter().map(|edit| value_of(&edit.value)).collect(),
+    ))
+}
+
+fn make_delete(info: &TableInfo, key: &[Option<String>]) -> DbResult<(String, Vec<Value>)> {
+    if key.len() != info.key.len() || key.iter().any(Option::is_none) {
+        return Err("A deleted row has no key: nothing is saved.".to_string());
+    }
+    let (key_part, values) = find_by_key(info, key);
+    Ok((
+        format!("DELETE FROM {} WHERE {key_part}", table_name(info)),
+        values,
+    ))
+}
+
+fn find_row_sql(info: &TableInfo, key_part: &str) -> String {
+    format!(
+        "SELECT 1 FROM {} WHERE {key_part} LIMIT 1",
+        table_name(info)
+    )
+}
+
+/// The statements of the edits, in the order they run: the changed rows, the deleted ones, the new ones
+pub(crate) fn make_statements(
+    info: &TableInfo,
+    edits: &TableEdits,
+) -> DbResult<Vec<SaveStatement>> {
+    let mut statements = Vec::new();
+    for change in &edits.updates {
+        let (sql, values, compared) = make_update(info, change)?;
+        let row = describe_row(info, &change.key);
+        let changed = (!compared.is_empty()).then(|| {
+            let (key_part, key_values) = find_by_key(info, &change.key);
+            (
+                find_row_sql(info, &key_part),
+                key_values,
+                changed_text(&compared, &row),
+            )
+        });
+        statements.push(SaveStatement {
+            sql,
+            values,
+            gone: row_gone_text(&row),
+            row,
+            changed,
+        });
+    }
+    for key in &edits.deletes {
+        let (sql, values) = make_delete(info, key)?;
+        let row = describe_row(info, key);
+        statements.push(SaveStatement {
+            sql,
+            values,
+            gone: row_gone_text(&row),
+            row,
+            changed: None,
+        });
+    }
+    for values in &edits.inserts {
+        let (sql, values) = make_insert(info, values)?;
+        statements.push(SaveStatement {
+            sql,
+            values,
+            row: String::new(),
+            gone: NOT_ADDED_TEXT.to_string(),
+            changed: None,
+        });
+    }
+    Ok(statements)
+}
+
+/// Runs the statements of a Save in one transaction: all of them, or (an error, a row that is gone) none of them
+pub(crate) fn write_statements(
+    conn: &mut Connection,
+    statements: &[SaveStatement],
+) -> DbResult<()> {
+    // WHY IMMEDIATE: the lock of the writer is taken at once, so a Save waits for another writer before it starts
+    let transaction = Transaction::new(conn, TransactionBehavior::Immediate).map_err(describe)?;
+    for statement in statements {
+        let count = transaction
+            .execute(&statement.sql, params_from_iter(statement.values.iter()))
+            .map_err(describe)?;
+        // WHY no rollback() here: a transaction that is dropped is taken back
+        match count {
+            1 => continue,
+            0 => return Err(why_not_written(&transaction, statement)),
+            more => {
+                return Err(format!(
+                    "{more} rows have the key {}: nothing is saved.",
+                    statement.row
+                ))
+            }
+        }
+    }
+    transaction.commit().map_err(describe)
+}
+
+/// The error of a statement that changed no row: the row is there (so another connection changed a cell of it) or not
+fn why_not_written(transaction: &Transaction, statement: &SaveStatement) -> String {
+    let Some((find_sql, key, changed_text)) = &statement.changed else {
+        return statement.gone.clone();
+    };
+    let found = transaction.query_row(find_sql, params_from_iter(key.iter()), |_| Ok(()));
+    if found.is_ok() {
+        changed_text.clone()
+    } else {
+        statement.gone.clone()
+    }
+}
+
+/// The columns of the table the values of a file go into: (the place of the value in a row of the file, is it binary)
+fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<(String, Vec<(usize, bool)>)> {
+    let mut names = Vec::new();
+    let mut places = Vec::new();
+    for (place, column) in import.columns.iter().enumerate() {
+        let Some(name) = column else {
+            continue;
+        };
+        let Some(found) = info.columns.iter().find(|item| &item.name == name) else {
+            return Err(format!("There is no column \"{name}\" in {}.", info.table));
+        };
+        if names.contains(&quote(name)) {
+            return Err(format!(
+                "Two values of the file go into the column \"{name}\"."
+            ));
+        }
+        names.push(quote(name));
+        places.push((place, found.kind == "binary"));
+    }
+    if names.is_empty() {
+        return Err(
+            "Choose the column of the table at least one value of the file goes into.".to_string(),
+        );
+    }
+    let marks = vec!["?"; names.len()].join(", ");
+    let sql = format!(
+        "INSERT INTO {} ({}) VALUES ({marks})",
+        table_name(info),
+        names.join(", ")
+    );
+    Ok((sql, places))
+}
+
+/// The values of a row as the statement binds them: a binary value from its 0x hex, a text as SQLite would keep it
+fn row_values(
+    places: &[(usize, bool)],
+    field_count: usize,
+    record: CsvRecord,
+) -> DbResult<Vec<Value>> {
+    if record.values.len() != field_count {
+        return Err(format!(
+            "Line {}: it has {} values, the first row has {}.",
+            record.line,
+            record.values.len(),
+            field_count
+        ));
+    }
+    let mut values = record.values;
+    Ok(places
+        .iter()
+        .map(|(place, is_binary)| match values[*place].take() {
+            None => Value::Null,
+            Some(text) if *is_binary => match hex_bytes(&text) {
+                Some(bytes) => Value::Blob(bytes),
+                None => Value::Blob(text.into_bytes()),
+            },
+            text => value_of(&text),
+        })
+        .collect())
+}
+
+/// Writes the rows of the file in one transaction; returns their count (an error names the line of the file, and no
+/// row stays written)
+pub(crate) fn import_rows(
+    conn: &mut Connection,
+    info: &TableInfo,
+    import: &CsvImport,
+    input: &mut (dyn BufRead + Send),
+) -> DbResult<u64> {
+    if info.kind != "table" {
+        return Err(format!(
+            "{} is a view: rows are imported into a table.",
+            info.table
+        ));
+    }
+    let (sql, places) = make_target(info, import)?;
+    let mut reader = CsvReader::new(input, import.options.delimiter_byte()?);
+    if import.options.has_header {
+        reader.next_record()?;
+    }
+    let transaction = Transaction::new(conn, TransactionBehavior::Immediate).map_err(describe)?;
+    let mut count: u64 = 0;
+    {
+        let mut statement = transaction.prepare(&sql).map_err(describe)?;
+        while let Some(record) = reader.next_record()? {
+            let line = record.line;
+            let values = row_values(&places, import.columns.len(), record)?;
+            statement
+                .execute(params_from_iter(values.iter()))
+                .map_err(|error| format!("Line {line}: {}", describe(error)))?;
+            count += 1;
+        }
+    }
+    transaction.commit().map_err(describe)?;
+    Ok(count)
+}

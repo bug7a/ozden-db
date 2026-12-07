@@ -1,0 +1,538 @@
+// Bismillah
+//
+// sqlite_schema.rs - Ozden DB v0.4
+// THE STRUCTURE OF A TABLE OF SQLITE: its columns, its indexes, its foreign keys (and the ones that point at its
+// rows), the statements that make it; the changes ALTER TABLE of SQLite can make (a column is added at the end, a
+// column only gets a new name: another change is a new table, written in the SQL tab); the condition of the rows a
+// link reaches, written by Rust from the values of a row.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::sqlite::{
+    default_text, describe, quote, read_columns, read_table_info, read_table_names, real_text,
+    value_of, ColumnRow,
+};
+use crate::{
+    CellValue, ColumnDefault, ColumnDefinition, ColumnDetail, DbResult, ForeignKey, IndexInfo,
+    SchemaChange, TableStructure,
+};
+use rusqlite::types::Value;
+use rusqlite::Connection;
+use std::collections::HashMap;
+
+// The name the structure shows for the index of the primary key (as MySQL names it)
+const PRIMARY: &str = "PRIMARY";
+const INDEX_TYPE: &str = "BTREE";
+// The words of a default that is the time of now
+const TIME_WORDS: &[&str] = &["CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME"];
+const ONLY_NAME_TEXT: &str =
+    "SQLite changes only the name of a column. A new type, NULL or default is a new \
+     table with the rows copied into it: write it in the SQL tab.";
+
+const FOREIGN_KEYS_SQL: &str =
+    "SELECT m.name, f.id, f.\"table\", f.\"from\", f.\"to\", f.on_update, f.on_delete \
+     FROM {database}.sqlite_master AS m JOIN pragma_foreign_key_list(m.name, ?2) AS f \
+     WHERE m.type = 'table' AND (m.name = ?1 COLLATE NOCASE OR f.\"table\" = ?1 COLLATE NOCASE) \
+     ORDER BY m.name, f.id, f.seq";
+
+/// A row of FOREIGN_KEYS_SQL: the table of the key, its id, the referenced table, a column and the one it points at
+type KeyRow = (String, i64, String, String, Option<String>, String, String);
+
+pub(crate) fn read_structure(
+    conn: &Connection,
+    database: &str,
+    table: &str,
+) -> DbResult<TableStructure> {
+    let info = read_table_info(conn, database, table)?;
+    let is_table = info.kind == "table";
+    let rows = read_columns(conn, database, table)?;
+    let indexes = read_indexes(conn, database, table, &rows)?;
+    let columns = rows
+        .into_iter()
+        .map(|row| {
+            let is_auto = info
+                .columns
+                .iter()
+                .any(|column| column.name == row.name && column.is_auto);
+            detail_of(row, is_table, is_auto)
+        })
+        .collect();
+    Ok(TableStructure {
+        create_sql: read_create_sql(conn, database, table)?,
+        database: info.database,
+        table: info.table,
+        kind: info.kind,
+        columns,
+        indexes,
+        foreign_keys: info.foreign_keys,
+        referenced_by: info.referenced_by,
+        engine: String::new(),
+    })
+}
+
+fn detail_of(row: ColumnRow, is_table: bool, is_auto: bool) -> ColumnDetail {
+    let extra = match row.hidden {
+        2 => "generated (virtual)",
+        3 => "generated (stored)",
+        _ if is_auto => "rowid: a new row gets the next number",
+        _ => "",
+    };
+    let (definition, locked_reason) = if !is_table {
+        (None, "A view is changed in the SQL tab.")
+    } else if row.hidden >= 2 {
+        (None, "A generated column is changed in the SQL tab.")
+    } else {
+        (Some(definition_of(&row, is_auto)), "")
+    };
+    ColumnDetail {
+        is_key: row.key_place > 0,
+        default_value: row.default_value.as_deref().map(default_text),
+        name: row.name,
+        type_name: row.type_name,
+        is_nullable: row.is_nullable,
+        extra: extra.to_string(),
+        comment: String::new(),
+        definition,
+        locked_reason: locked_reason.to_string(),
+    }
+}
+
+fn definition_of(row: &ColumnRow, is_auto: bool) -> ColumnDefinition {
+    ColumnDefinition {
+        name: row.name.clone(),
+        type_name: row.type_name.clone(),
+        is_nullable: row.is_nullable,
+        default: default_of(row.default_value.as_deref()),
+        is_auto,
+        on_update: String::new(),
+        comment: String::new(),
+        charset: String::new(),
+        collation: String::new(),
+    }
+}
+
+/// The default of a column from its SQL (None: no DEFAULT)
+fn default_of(sql: Option<&str>) -> ColumnDefault {
+    let Some(sql) = sql else {
+        return ColumnDefault::None;
+    };
+    if sql.eq_ignore_ascii_case("NULL") {
+        return ColumnDefault::Null;
+    }
+    if TIME_WORDS.iter().any(|word| sql.eq_ignore_ascii_case(word)) {
+        return ColumnDefault::Expression(sql.to_uppercase());
+    }
+    let text = default_text(sql);
+    let is_literal = text != sql
+        || matches!(
+            value_of(&Some(sql.to_string())),
+            Value::Integer(_) | Value::Real(_)
+        );
+    if is_literal {
+        return ColumnDefault::Text(text);
+    }
+    ColumnDefault::Expression(sql.to_string())
+}
+
+/// The indexes of a table, the primary key first (named PRIMARY)
+fn read_indexes(
+    conn: &Connection,
+    database: &str,
+    table: &str,
+    rows: &[ColumnRow],
+) -> DbResult<Vec<IndexInfo>> {
+    let mut statement = conn
+        .prepare("SELECT name, \"unique\", origin FROM pragma_index_list(?1, ?2) ORDER BY name")
+        .map_err(describe)?;
+    let list: Vec<(String, bool, String)> = statement
+        .query_map((table, database), |row| {
+            Ok((row.get(0)?, row.get::<_, i64>(1)? == 1, row.get(2)?))
+        })
+        .map_err(describe)?
+        .collect::<Result<_, _>>()
+        .map_err(describe)?;
+    let mut indexes = Vec::new();
+    let has_key_index = list.iter().any(|(_, _, origin)| origin == "pk");
+    if !has_key_index {
+        // WHY: an INTEGER PRIMARY KEY is the rowid, which has no index of its own
+        let mut places: Vec<(i64, String)> = rows
+            .iter()
+            .filter(|row| row.key_place > 0)
+            .map(|row| (row.key_place, row.name.clone()))
+            .collect();
+        places.sort();
+        if !places.is_empty() {
+            indexes.push(IndexInfo {
+                name: PRIMARY.to_string(),
+                columns: places.into_iter().map(|(_, name)| name).collect(),
+                is_unique: true,
+                index_type: INDEX_TYPE.to_string(),
+            });
+        }
+    }
+    for (name, is_unique, origin) in list {
+        let mut statement = conn
+            .prepare("SELECT name FROM pragma_index_info(?1, ?2) ORDER BY seqno")
+            .map_err(describe)?;
+        let columns: Vec<String> = statement
+            .query_map((&name, database), |row| row.get::<_, Option<String>>(0))
+            .map_err(describe)?
+            .map(|column| column.map(|name| name.unwrap_or_else(|| "(expression)".to_string())))
+            .collect::<Result<_, _>>()
+            .map_err(describe)?;
+        let is_primary = origin == "pk";
+        let index = IndexInfo {
+            name: if is_primary {
+                PRIMARY.to_string()
+            } else {
+                name
+            },
+            columns,
+            is_unique,
+            index_type: INDEX_TYPE.to_string(),
+        };
+        if is_primary {
+            indexes.insert(0, index);
+        } else {
+            indexes.push(index);
+        }
+    }
+    Ok(indexes)
+}
+
+/// The statements that make the table or the view, then its indexes and its triggers
+fn read_create_sql(conn: &Connection, database: &str, table: &str) -> DbResult<String> {
+    let sql = format!(
+        "SELECT sql FROM {}.sqlite_master WHERE tbl_name = ?1 COLLATE NOCASE AND sql IS NOT NULL \
+         ORDER BY type NOT IN ('table', 'view'), type, name",
+        quote(database)
+    );
+    let mut statement = conn.prepare(&sql).map_err(describe)?;
+    let parts: Vec<String> = statement
+        .query_map([table], |row| row.get(0))
+        .map_err(describe)?
+        .collect::<Result<_, _>>()
+        .map_err(describe)?;
+    Ok(parts
+        .iter()
+        .map(|part| format!("{part};"))
+        .collect::<Vec<_>>()
+        .join("\n\n"))
+}
+
+/// The columns of the primary key of a table, in its order (a foreign key that names no column points at them)
+fn primary_key_of(conn: &Connection, database: &str, table: &str) -> Vec<String> {
+    let Ok(rows) = read_columns(conn, database, table) else {
+        return Vec::new();
+    };
+    let mut places: Vec<(i64, String)> = rows
+        .into_iter()
+        .filter(|row| row.key_place > 0)
+        .map(|row| (row.key_place, row.name))
+        .collect();
+    places.sort();
+    places.into_iter().map(|(_, name)| name).collect()
+}
+
+/// The foreign keys of a table (its columns that point at other rows) and the ones that point at its rows. SQLite
+/// names no foreign key: each is named as PostgreSQL would (Ex: "orders_customer_id_fkey").
+pub(crate) fn read_foreign_keys(
+    conn: &Connection,
+    database: &str,
+    table: &str,
+) -> DbResult<(Vec<ForeignKey>, Vec<ForeignKey>)> {
+    let sql = FOREIGN_KEYS_SQL.replace("{database}", &quote(database));
+    let mut statement = conn.prepare(&sql).map_err(describe)?;
+    let rows: Vec<KeyRow> = statement
+        .query_map((table, database), |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+            ))
+        })
+        .map_err(describe)?
+        .collect::<Result<_, _>>()
+        .map_err(describe)?;
+    // WHY the names of the tree: a key may write the name of its table in other letters ("Customers")
+    let names: HashMap<String, String> = read_table_names(conn, database)?
+        .into_iter()
+        .map(|(name, _)| (name.to_lowercase(), name))
+        .collect();
+    let real_name = |name: &str| {
+        names
+            .get(&name.to_lowercase())
+            .cloned()
+            .unwrap_or_else(|| name.to_string())
+    };
+    let mut keys: Vec<(ForeignKey, bool)> = Vec::new();
+    for (key_table, id, referenced, column, referenced_column, on_update, on_delete) in rows {
+        let is_same_key = keys
+            .last()
+            .is_some_and(|(key, _)| key.table == key_table && key.name == id.to_string());
+        if !is_same_key {
+            let key = ForeignKey {
+                // WHY the id first: the name is made when its columns are known
+                name: id.to_string(),
+                database: database.to_string(),
+                table: key_table.clone(),
+                columns: Vec::new(),
+                referenced_database: database.to_string(),
+                referenced_table: real_name(&referenced),
+                referenced_columns: Vec::new(),
+                on_delete,
+                on_update,
+            };
+            keys.push((key, referenced_column.is_none()));
+        }
+        let Some((key, _)) = keys.last_mut() else {
+            continue;
+        };
+        key.columns.push(column);
+        key.referenced_columns
+            .push(referenced_column.unwrap_or_default());
+    }
+    let mut own = Vec::new();
+    let mut referencing = Vec::new();
+    for (mut key, points_at_key) in keys {
+        if points_at_key {
+            key.referenced_columns = primary_key_of(conn, database, &key.referenced_table);
+        }
+        key.name = format!("{}_{}_fkey", key.table, key.columns.join("_"));
+        if key.referenced_table.eq_ignore_ascii_case(table) {
+            referencing.push(key.clone());
+        }
+        if key.table.eq_ignore_ascii_case(table) {
+            own.push(key);
+        }
+    }
+    Ok((own, referencing))
+}
+
+/// The condition of the rows whose columns have these values (Ex: "id" = 5 AND "code" = 'a''b')
+pub(crate) fn row_filter(columns: &[String], values: &[CellValue]) -> DbResult<String> {
+    if columns.is_empty() || columns.len() != values.len() {
+        return Err("A link needs a value for each of its columns.".to_string());
+    }
+    let mut parts = Vec::new();
+    for (column, value) in columns.iter().zip(values) {
+        parts.push(format!("{} = {}", quote(column), literal_of(value)?));
+    }
+    Ok(parts.join(" AND "))
+}
+
+/// A value as SQLite keeps it (a number as a number: a column without a type compares 5 and '5' apart), a text with
+/// a control character as the hex of its UTF-8 bytes (the field of the condition is one line), bytes as their hex
+fn literal_of(value: &CellValue) -> DbResult<String> {
+    match value {
+        CellValue::Null => Err("The value is NULL: it points at no row.".to_string()),
+        CellValue::Binary { binary, hex } => {
+            // WHY checked: the hex comes from the page and goes into the condition as it is
+            let is_hex = hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
+            if !is_hex {
+                return Err("The bytes of the value are not hex.".to_string());
+            }
+            if hex.len() != binary * 2 {
+                return Err(
+                    "The value is longer than the bytes the table shows: its rows can not be found from it."
+                        .to_string(),
+                );
+            }
+            Ok(format!("X'{hex}'"))
+        }
+        CellValue::Text(text) => match value_of(&Some(text.clone())) {
+            Value::Integer(number) => Ok(number.to_string()),
+            Value::Real(number) => Ok(real_text(number)),
+            _ if text.chars().any(char::is_control) => {
+                let hex: String = text.bytes().map(|byte| format!("{byte:02X}")).collect();
+                Ok(format!("CAST(X'{hex}' AS TEXT)"))
+            }
+            _ => Ok(format!("'{}'", text.replace('\'', "''"))),
+        },
+    }
+}
+
+// WHY a check of the letters: the type is written into the statement as it is (Ex: "VARCHAR(80)", "DECIMAL(12, 2)",
+// "UNSIGNED BIG INT"), so a quote or a ";" in it must never reach SQLite
+fn check_type_name(type_name: &str) -> DbResult<()> {
+    let is_plain = type_name
+        .chars()
+        .all(|letter| letter.is_ascii_alphanumeric() || " (),_+-.".contains(letter));
+    if !is_plain {
+        return Err(format!(
+            "\"{type_name}\" is not a type of SQLite (Ex: INTEGER, REAL, TEXT, BLOB, NUMERIC)."
+        ));
+    }
+    Ok(())
+}
+
+/// The DEFAULT of a new column ("" when it has none)
+fn default_sql(default: &ColumnDefault) -> String {
+    match default {
+        ColumnDefault::None => String::new(),
+        ColumnDefault::Null => " DEFAULT NULL".to_string(),
+        ColumnDefault::Text(text) => match value_of(&Some(text.clone())) {
+            Value::Integer(_) | Value::Real(_) => format!(" DEFAULT {text}"),
+            _ => format!(" DEFAULT '{}'", text.replace('\'', "''")),
+        },
+        ColumnDefault::Expression(expression) => {
+            if TIME_WORDS
+                .iter()
+                .any(|word| expression.eq_ignore_ascii_case(word))
+            {
+                format!(" DEFAULT {expression}")
+            } else {
+                format!(" DEFAULT ({expression})")
+            }
+        }
+    }
+}
+
+/// What SQLite can not keep of a column the dialog writes
+fn check_column(column: &ColumnDefinition) -> DbResult<()> {
+    if column.name.trim().is_empty() {
+        return Err("A column needs a name.".to_string());
+    }
+    check_type_name(&column.type_name)?;
+    if !column.on_update.is_empty() {
+        return Err(
+            "SQLite has no ON UPDATE of a column: a trigger does it (in the SQL tab).".to_string(),
+        );
+    }
+    if !column.comment.is_empty() {
+        return Err("SQLite keeps no comment of a column.".to_string());
+    }
+    Ok(())
+}
+
+/// The definitions are the same but their names
+fn is_only_renamed(old: &ColumnDefinition, new: &ColumnDefinition) -> bool {
+    old.type_name
+        .trim()
+        .eq_ignore_ascii_case(new.type_name.trim())
+        && old.is_nullable == new.is_nullable
+        && old.default == new.default
+        && old.is_auto == new.is_auto
+}
+
+/// The statement of a change of the structure of table (createTable: the new table)
+pub(crate) fn statement_of(
+    conn: &Connection,
+    database: &str,
+    table: &str,
+    change: &SchemaChange,
+) -> DbResult<String> {
+    let target = format!("{}.{}", quote(database), quote(table));
+    match change {
+        SchemaChange::AddColumn { column, after } => {
+            check_column(column)?;
+            if after.is_some() {
+                return Err("SQLite adds a column at the end of the table.".to_string());
+            }
+            if column.is_auto {
+                return Err(
+                    "SQLite numbers the rows of a table itself (the rowid): an added column is never auto increment."
+                        .to_string(),
+                );
+            }
+            let not_null = if column.is_nullable { "" } else { " NOT NULL" };
+            Ok(format!(
+                "ALTER TABLE {target} ADD COLUMN {} {}{not_null}{}",
+                quote(&column.name),
+                column.type_name.trim(),
+                default_sql(&column.default)
+            ))
+        }
+        SchemaChange::ChangeColumn { name, column } => {
+            check_column(column)?;
+            let rows = read_columns(conn, database, table)?;
+            let Some(row) = rows.iter().find(|row| &row.name == name) else {
+                return Err(format!("The table has no column \"{name}\"."));
+            };
+            let info = read_table_info(conn, database, table)?;
+            let is_auto = info
+                .columns
+                .iter()
+                .any(|item| &item.name == name && item.is_auto);
+            if !is_only_renamed(&definition_of(row, is_auto), column) {
+                return Err(ONLY_NAME_TEXT.to_string());
+            }
+            if column.name == *name {
+                return Err("The column is as it was: nothing to change.".to_string());
+            }
+            Ok(format!(
+                "ALTER TABLE {target} RENAME COLUMN {} TO {}",
+                quote(name),
+                quote(&column.name)
+            ))
+        }
+        SchemaChange::DropColumn { name } => {
+            Ok(format!("ALTER TABLE {target} DROP COLUMN {}", quote(name)))
+        }
+        SchemaChange::AddIndex {
+            name,
+            columns,
+            is_unique,
+        } => {
+            if columns.is_empty() {
+                return Err("Choose the columns of the index.".to_string());
+            }
+            if columns.iter().any(|column| column.contains('(')) {
+                return Err(
+                    "SQLite has no index of the first characters of a column: index the whole column."
+                        .to_string(),
+                );
+            }
+            let index_name = if name.trim().is_empty() {
+                format!("{table}_{}_index", columns.join("_"))
+            } else {
+                name.trim().to_string()
+            };
+            let names: Vec<String> = columns.iter().map(|column| quote(column)).collect();
+            let unique = if *is_unique { "UNIQUE " } else { "" };
+            // WHY the database on the index: CREATE INDEX names the table without it
+            Ok(format!(
+                "CREATE {unique}INDEX {}.{} ON {} ({})",
+                quote(database),
+                quote(&index_name),
+                quote(table),
+                names.join(", ")
+            ))
+        }
+        SchemaChange::DropIndex { name } => {
+            if name == PRIMARY {
+                return Err(
+                    "The primary key is changed in the SQL tab (the rows are found by it)."
+                        .to_string(),
+                );
+            }
+            Ok(format!("DROP INDEX {}.{}", quote(database), quote(name)))
+        }
+        SchemaChange::RenameTable { new_name } => {
+            if new_name.trim().is_empty() {
+                return Err("A table needs a name.".to_string());
+            }
+            Ok(format!(
+                "ALTER TABLE {target} RENAME TO {}",
+                quote(new_name.trim())
+            ))
+        }
+        SchemaChange::DropTable => {
+            let info = read_table_info(conn, database, table)?;
+            let what = if info.kind == "view" { "VIEW" } else { "TABLE" };
+            Ok(format!("DROP {what} {target}"))
+        }
+        SchemaChange::CreateTable => Ok(format!(
+            "CREATE TABLE {target} (\"id\" INTEGER PRIMARY KEY)"
+        )),
+    }
+}

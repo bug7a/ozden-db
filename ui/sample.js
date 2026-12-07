@@ -27,6 +27,7 @@ const Sample = {};
 Sample.WAIT = 60; // ms: an answer comes a little later, as from a server
 Sample.QUERY_WAIT = 400; // ms: a query runs long enough to see its Stop button
 Sample.VERSION = "8.4.3";
+Sample.SQLITE_VERSION = "3.50.2";
 Sample.CUSTOMER_COUNT = 1284;
 Sample.FIRST_NAMES = ["Ayşe", "John", "Elif", "Marco", "Zeynep", "Lena", "Mehmet", "Sofia", "Can", "Emma", "Deniz"];
 Sample.LAST_NAMES = ["Yılmaz", "Smith", "Kaya", "Rossi", "Demir", "Fischer", "Öz", "García", "Arslan", "Brown", "Şahin"];
@@ -376,11 +377,17 @@ Sample.commands = {
         const sshServer = ssh ? ssh.host + ":" + ssh.port : "";
         if (ssh && args.acceptedHostKey == Sample.HOST_KEY) Sample.knownHosts.add(sshServer);
         if (ssh && !Sample.knownHosts.has(sshServer)) return Sample.fail("SSH_UNKNOWN_HOST_KEY " + Sample.HOST_KEY + " ssh-ed25519", 300);
-        return Sample.later(Sample.VERSION, 300);
+        return Sample.later(args.settings.kind == "sqlite" ? Sample.SQLITE_VERSION : Sample.VERSION, 300);
     },
 
-    open_connection: function () {
-        return Sample.later({ handle: 1, serverVersion: Sample.VERSION });
+    new_sqlite_file: function () {
+        return Sample.later(null);
+    },
+
+    open_connection: function (args) {
+        const connection = Sample.connections.find(function (item) { return item.id == args.id; });
+        const isSqlite = Boolean(connection && connection.kind == "sqlite");
+        return Sample.later({ handle: 1, serverVersion: isSqlite ? Sample.SQLITE_VERSION : Sample.VERSION });
     },
 
     close_connection: function () {

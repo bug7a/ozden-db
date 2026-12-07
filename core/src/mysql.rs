@@ -12,6 +12,10 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::grid::{
+    binary_cell, changed_text, check_editable, describe_row, make_order, make_where,
+    read_only_reason, row_gone_text, NOT_ADDED_TEXT, NOT_ALONE_TEXT,
+};
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{read_foreign_keys, row_filter};
 use crate::mysql_schema::{definition_of, statement_of, ColumnRow, SchemaContext};
@@ -19,9 +23,9 @@ use crate::mysql_sessions::{end_session, make_ready, QuerySessions, LOST_IN_RUN_
 use crate::{
     check_condition, is_one_statement, one_statement, CellEdit, CellValue, ColumnDetail,
     ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter,
-    IndexInfo, PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlNames, TableColumn,
-    TableEdits, TableInfo, TablePage, TableStructure, TreeNode, Tunnel, COLUMN_NAMES_MAX,
-    PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    IndexInfo, PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlDialect, SqlNames,
+    TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode, Tunnel,
+    COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use mysql_async::consts::{ColumnType, StatusFlags};
@@ -39,8 +43,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 4;
 // The character set number of the bytes (not a text) in the columns of a result
 const BINARY_CHARSET: u16 = 63;
-// The bytes of a binary value the page shows (as hex)
-const PREVIEW_BYTES: usize = 16;
 // Where the driver finds an SSH tunnel (tunnel.rs listens there)
 const TUNNEL_HOST: &str = "127.0.0.1";
 // The engines that take a whole transaction back (MyISAM, MEMORY, ARCHIVE, CSV... write each statement at once)
@@ -56,8 +58,6 @@ const SAFE_UPDATE_ERROR: u16 = 1175;
 const EVERY_ROW_TEXT: &str =
     "Error 1175 (HY000): This UPDATE or DELETE has no WHERE on a key column and no LIMIT: \
      it may change every row of its table.";
-const NOT_ALONE_TEXT: &str =
-    " It did not run, nor the statements after it: run it alone to be asked about it.";
 const LEFT_OPEN_TEXT: &str = "The run left a transaction open (START TRANSACTION, or autocommit = 0, without \
      COMMIT): Ozden DB took it back, so its changes are not saved. Write COMMIT in the same run to keep them.";
 
@@ -379,18 +379,6 @@ fn to_cell(value: Value, is_binary: bool) -> CellValue {
     }
 }
 
-fn binary_cell(bytes: &[u8]) -> CellValue {
-    let hex: String = bytes
-        .iter()
-        .take(PREVIEW_BYTES)
-        .map(|byte| format!("{byte:02X}"))
-        .collect();
-    CellValue::Binary {
-        binary: bytes.len(),
-        hex,
-    }
-}
-
 fn to_value(text: &Option<String>) -> Value {
     match text {
         None => Value::NULL,
@@ -568,7 +556,7 @@ fn make_select_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> 
         quote(&info.table),
         make_where(&request.filter)
     );
-    sql.push_str(&make_order(request, info)?);
+    sql.push_str(&make_order(request, info, quote)?);
     Ok(sql)
 }
 
@@ -618,6 +606,7 @@ async fn export_result(
         table: quote(&table_of_result(&columns)),
         columns: quoted_names(&infos),
         source: "a query".to_string(),
+        dialect: SqlDialect::MySql,
     };
     let mut writer = ExportWriter::start(out, format, &infos, names)?;
     write_rows(&mut result, &mut writer).await?;
@@ -632,41 +621,6 @@ fn table_of_result(columns: &[Column]) -> String {
         return "result".to_string();
     }
     first.to_string()
-}
-
-// WHY the new lines: a "-- comment" at the end of the condition ends at its line, not at the end of the SELECT
-fn make_where(filter: &str) -> String {
-    if filter.trim().is_empty() {
-        return String::new();
-    }
-    format!(" WHERE (\n{filter}\n)")
-}
-
-// WHY the key when no column is chosen: the pages of a table without an order may show a row twice
-fn make_order(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
-    let direction = if request.descending { "DESC" } else { "ASC" };
-    if !request.order_by.is_empty() {
-        if !info
-            .columns
-            .iter()
-            .any(|column| column.name == request.order_by)
-        {
-            return Err(format!("The table has no column \"{}\".", request.order_by));
-        }
-        return Ok(format!(
-            " ORDER BY {} {direction}",
-            quote(&request.order_by)
-        ));
-    }
-    if info.key.is_empty() {
-        return Ok(String::new());
-    }
-    let keys: Vec<String> = info
-        .key
-        .iter()
-        .map(|name| format!("{} {direction}", quote(name)))
-        .collect();
-    Ok(format!(" ORDER BY {}", keys.join(", ")))
 }
 
 /// "UPDATE `db`.`table` SET `a` = ?, `b` = ? WHERE `id` = ? LIMIT 1" and its values (the new ones, then the key)
@@ -847,18 +801,17 @@ struct SaveStatement {
 }
 
 fn make_statements(info: &TableInfo, edits: &TableEdits) -> DbResult<Vec<SaveStatement>> {
-    const NOT_ADDED: &str = "A new row was not added. Nothing is saved.";
     let mut statements = Vec::new();
     for change in &edits.updates {
         let (sql, values, compared) = make_update(info, change)?;
         let row = describe_row(info, &change.key);
         let changed = (!compared.is_empty()).then(|| {
-            let text = format!(
-                "Another session changed {} of the row {row} after it was read. Nothing is saved: show the rows \
-                 again to see the value it has now, then change it again.",
-                compared.join(", ")
-            );
-            (find_row_sql(info), change.key.iter().map(to_value).collect(), text)
+            let text = changed_text(&compared, &row);
+            (
+                find_row_sql(info),
+                change.key.iter().map(to_value).collect(),
+                text,
+            )
         });
         statements.push(SaveStatement {
             sql,
@@ -881,18 +834,11 @@ fn make_statements(info: &TableInfo, edits: &TableEdits) -> DbResult<Vec<SaveSta
         statements.push(SaveStatement {
             sql,
             values,
-            gone: NOT_ADDED.to_string(),
+            gone: NOT_ADDED_TEXT.to_string(),
             changed: None,
         });
     }
     Ok(statements)
-}
-
-fn row_gone_text(row: &str) -> String {
-    format!(
-        "The row {row} is not in the table any more (another session deleted it or changed its key). Nothing is \
-         saved: show the rows again."
-    )
 }
 
 fn find_row_sql(info: &TableInfo) -> String {
@@ -907,60 +853,6 @@ fn find_row_sql(info: &TableInfo) -> String {
         quote(&info.table),
         where_part.join(" AND ")
     )
-}
-
-/// Ex: "id = 7", "order_id = 1, product_id = 4" (a long value cut)
-fn describe_row(info: &TableInfo, key: &[Option<String>]) -> String {
-    const SHOWN_LETTERS: usize = 40;
-    let parts: Vec<String> = info
-        .key
-        .iter()
-        .zip(key)
-        .map(|(name, value)| {
-            let text = value.as_deref().unwrap_or("NULL");
-            let shown: String = text.chars().take(SHOWN_LETTERS).collect();
-            let cut = if shown.len() < text.len() { "…" } else { "" };
-            format!("{name} = {shown}{cut}")
-        })
-        .collect();
-    parts.join(", ")
-}
-
-fn check_editable(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
-    let Some(column) = info
-        .columns
-        .iter()
-        .find(|column| column.name == edit.column)
-    else {
-        return Err(format!("The table has no column \"{}\".", edit.column));
-    };
-    if column.kind == "binary" {
-        return Err(format!(
-            "\"{}\" holds bytes: it is not changed here.",
-            column.name
-        ));
-    }
-    if edit.value.is_none() && !column.is_nullable {
-        return Err(format!("\"{}\" can not be NULL.", column.name));
-    }
-    Ok(())
-}
-
-fn read_only_reason(kind: &str, key: &[String], columns: &[ColumnInfo]) -> String {
-    if kind == "view" {
-        return "A view: its rows are changed in its tables.".to_string();
-    }
-    if key.is_empty() {
-        return "The table has no primary key: a row can not be told apart from another."
-            .to_string();
-    }
-    let has_binary_key = columns
-        .iter()
-        .any(|column| column.is_key && column.kind == "binary");
-    if has_binary_key {
-        return "The primary key holds bytes: the rows are not changed here.".to_string();
-    }
-    String::new()
 }
 
 #[async_trait]
@@ -1363,6 +1255,7 @@ impl Driver for MySqlDriver {
             table: quote(&info.table),
             columns: quoted_names(&info.columns),
             source: format!("{}.{}", quote(&info.database), quote(&info.table)),
+            dialect: SqlDialect::MySql,
         };
         let mut conn = get_conn(&self.pool).await?;
         let mut result = conn.query_iter(sql).await.map_err(describe)?;

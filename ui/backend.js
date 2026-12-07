@@ -37,7 +37,8 @@ Backend.call = function (command, args = {}) {
     return window.__TAURI__.core.invoke(command, args);
 };
 
-// *** THE SAVED CONNECTIONS (a connection: { id, name, kind, host, port, user, database, useTls, keepPassword, ssh });
+// *** THE SAVED CONNECTIONS (a connection: { id, name, kind, host, port, user, file, database, useTls, keepPassword,
+// ssh }; kind "mysql" or "sqlite": a SQLite database is its file, with no host, password or SSH server);
 // ssh: null, or the SSH server it goes through: { host, port, user, keyFile, useAgent } (keyFile "": a password;
 // useAgent: the keys of the SSH agent of the computer). The secrets: password (the database) and sshSecret (the SSH
 // password, or the passphrase of the key file; none with the agent).
@@ -234,6 +235,26 @@ Backend.chooseKeyFile = async function () {
     const path = window.__TAURI__.path;
     const folder = await path.join(await path.homeDir(), ".ssh");
     return window.__TAURI__.dialog.open({ defaultPath: folder, multiple: false, directory: false });
+};
+
+// *** A SQLITE FILE
+
+// The open dialog of the system for a database file. The answer: its path, null when the person closed the dialog.
+// WHY no filter: a database file has many endings (.sqlite, .db, .sqlite3, .db3...); a file that is not one is said
+Backend.chooseSqliteFile = function () {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/shop.sqlite");
+    return window.__TAURI__.dialog.open({ multiple: false, directory: false });
+};
+
+// The save dialog of the system for a new database file. The answer: its path, null when the person closed the dialog
+Backend.chooseNewSqliteFile = function () {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/new.sqlite");
+    return window.__TAURI__.dialog.save({ defaultPath: "database.sqlite", filters: [{ name: "SQLite", extensions: ["sqlite", "db"] }] });
+};
+
+// Makes a new empty database file (a file that is there is never written over)
+Backend.newSqliteFile = function (path) {
+    return Backend.call("new_sqlite_file", { path: path });
 };
 
 // The save dialog of the system. The answer: the path the person chose, null when they closed the dialog

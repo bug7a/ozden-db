@@ -1,6 +1,6 @@
 # Ozden DB: rules for an AI assistant
 
-A small editor of MySQL databases: a **Tauri 2** desktop app whose window is a page written with **basic.js** and the
+A small editor of MySQL and SQLite databases: a **Tauri 2** desktop app whose window is a page written with **basic.js** and the
 **OzdenUI** components in their minimal look (plain JavaScript, no npm, no build step), and whose work is done in
 **Rust**. Do not guess from React, Vue, Vite or a web framework: there is no `package.json`, no bundler, no HTML
 markup to write, no CSS file. The page reaches Tauri through `window.__TAURI__` (`withGlobalTauri: true`), and only
@@ -61,6 +61,11 @@ core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one trans
                          when they are long: a statement stays under max_allowed_packet)
 core/src/mysql_links.rs  the foreign keys of a table (both sides) and the condition of a linked row (row_filter)
 core/src/mysql_sessions.rs  the session of an SQL tab: its own connection, kept from one run to the next
+core/src/sqlite.rs       the SQLite driver (rusqlite, SQLite bundled in the app): the file, the tree, the pages, the
+                         runs (the every-row ask from EXPLAIN QUERY PLAN), the sessions, Stop (interrupt), export
+core/src/sqlite_save.rs  a Save (BEGIN IMMEDIATE, each statement exactly one row, the old-value check) and an import
+core/src/sqlite_schema.rs  the structure, the indexes, the foreign keys, row_filter and the changes of the structure
+core/src/grid.rs         what the drivers share for the grid: the WHERE and ORDER BY of a page, the texts of a Save
 core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the login (a password, a key file or the
                          SSH agent), a port of 127.0.0.1
 core/src/ssh_test_server.rs  an SSH server and an SSH agent (Unix) for the tests and the window check only (feature
@@ -79,6 +84,8 @@ core/tests/strict.rs     a server set otherwise (no strict sql_mode, NO_BACKSLAS
 core/tests/packet.rs     a server with a small max_allowed_packet: an import of long rows is written whole
 core/tests/sessions.rs   the session of an SQL tab: a transaction over two runs, Commit, Roll back, a closed tab, a
                          lost session, a Stop
+core/tests/sqlite.rs     the SQLite driver on a file of its own (no server): values, Save, rowid, conflicts, every
+                         row, sessions, Stop, structure, export and import
 core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is not written over, and a cell saved with
                          the value read never meets a conflict (a float, a collation, a zero date...)
 checks/window-check.js   the page played in its real window
@@ -109,6 +116,9 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   (`ssh_test_server.rs`, a free port of 127.0.0.1, one user, forwarding only to 127.0.0.1). The SSH agent too
   (`TestSshAgent`, macOS and Linux: a socket in their folder; the window check points SSH_AUTH_SOCK of the app to it):
   **never the agent of the person** (its keys are theirs). On Windows the agent is checked by hand.
+- SQLite needs no server: `core/tests/sqlite.rs` makes its files in the folder of the system for temporary files
+  (`ozden-db-test-...`, the ones of an earlier run deleted), the window check one in its own folder
+  (`CHECK.sqliteFile`). **Never a SQLite file of the person** (an app's database, a file in their folders).
 - **On Windows** (winpc of the author: `%USERPROFILE%\claude\ozden-db`, MySQL in `%USERPROFILE%\claude\mysql-8.4.11`):
   `powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start` (`MYSQL_BIN` = the bin folder of the MySQL
   ZIP), `cargo test --workspace`, and the window check built with `cargo build --features window-check` in
@@ -135,7 +145,9 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   asks before a statement of every row) in a session of its own: a transaction stays open there only while the
   page shows it, and is asked about before the tab, the connection or the window closes; whatever ends a session
   takes it back, never commits it, and a lost one is said (`mysql_sessions.rs`); a table that can
-  not take changes back (MyISAM) is asked about. Nothing may loosen these, and a new way of writing (an import, a
+  not take changes back (MyISAM) is asked about. SQLite keeps the same rules its own way (`sqlite_save.rs`: `BEGIN
+  IMMEDIATE`, exactly one row a statement, the old value compared as a value and as a text; the every-row ask from
+  `EXPLAIN QUERY PLAN`; a table with no primary key by its `rowid`; a missing file is an error, never made). Nothing may loosen these, and a new way of writing (an import, a
   change of the structure) gets the same care and its test in `core/tests/` (`strict.rs` for a server that is not
   strict). A change of the structure (`mysql_schema.rs`) writes what Rust read, never the text of the person as it
   is, and a column it can not write again exactly is locked, not guessed.

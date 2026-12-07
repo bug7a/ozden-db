@@ -1,0 +1,145 @@
+// Bismillah
+//
+// grid.rs - Ozden DB v0.4
+// THE RULES OF THE GRID that every driver shares: the condition and the order of a page of rows, how a Save names a
+// row in its errors, which cell can be changed and why a table is read only.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::{CellEdit, CellValue, ColumnInfo, DbResult, PageRequest, TableInfo};
+
+// The bytes of a binary value the page shows (as hex)
+const PREVIEW_BYTES: usize = 16;
+// The letters of a value of a key an error shows (a long one is cut)
+const SHOWN_LETTERS: usize = 40;
+
+pub(crate) const NOT_ADDED_TEXT: &str = "A new row was not added. Nothing is saved.";
+pub(crate) const NOT_ALONE_TEXT: &str =
+    " It did not run, nor the statements after it: run it alone to be asked about it.";
+
+/// Bytes that are not a text: their count and the hex of the first ones
+pub(crate) fn binary_cell(bytes: &[u8]) -> CellValue {
+    let hex: String = bytes
+        .iter()
+        .take(PREVIEW_BYTES)
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    CellValue::Binary {
+        binary: bytes.len(),
+        hex,
+    }
+}
+
+// WHY the new lines: a "-- comment" at the end of the condition ends at its line, not at the end of the SELECT
+pub(crate) fn make_where(filter: &str) -> String {
+    if filter.trim().is_empty() {
+        return String::new();
+    }
+    format!(" WHERE (\n{filter}\n)")
+}
+
+/// " ORDER BY ...": the column of the request, else the key. quote: how the driver writes a name.
+// WHY the key when no column is chosen: the pages of a table without an order may show a row twice
+pub(crate) fn make_order(
+    request: &PageRequest,
+    info: &TableInfo,
+    quote: fn(&str) -> String,
+) -> DbResult<String> {
+    let direction = if request.descending { "DESC" } else { "ASC" };
+    if !request.order_by.is_empty() {
+        if !info
+            .columns
+            .iter()
+            .any(|column| column.name == request.order_by)
+        {
+            return Err(format!("The table has no column \"{}\".", request.order_by));
+        }
+        return Ok(format!(
+            " ORDER BY {} {direction}",
+            quote(&request.order_by)
+        ));
+    }
+    if info.key.is_empty() {
+        return Ok(String::new());
+    }
+    let keys: Vec<String> = info
+        .key
+        .iter()
+        .map(|name| format!("{} {direction}", quote(name)))
+        .collect();
+    Ok(format!(" ORDER BY {}", keys.join(", ")))
+}
+
+pub(crate) fn row_gone_text(row: &str) -> String {
+    format!(
+        "The row {row} is not in the table any more (another session deleted it or changed its key). Nothing is \
+         saved: show the rows again."
+    )
+}
+
+/// The error of a changed row whose cells are not the ones the page read
+pub(crate) fn changed_text(columns: &[String], row: &str) -> String {
+    format!(
+        "Another session changed {} of the row {row} after it was read. Nothing is saved: show the rows again to \
+         see the value it has now, then change it again.",
+        columns.join(", ")
+    )
+}
+
+/// Ex: "id = 7", "order_id = 1, product_id = 4" (a long value cut)
+pub(crate) fn describe_row(info: &TableInfo, key: &[Option<String>]) -> String {
+    let parts: Vec<String> = info
+        .key
+        .iter()
+        .zip(key)
+        .map(|(name, value)| {
+            let text = value.as_deref().unwrap_or("NULL");
+            let shown: String = text.chars().take(SHOWN_LETTERS).collect();
+            let cut = if shown.len() < text.len() { "…" } else { "" };
+            format!("{name} = {shown}{cut}")
+        })
+        .collect();
+    parts.join(", ")
+}
+
+pub(crate) fn check_editable(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
+    let Some(column) = info
+        .columns
+        .iter()
+        .find(|column| column.name == edit.column)
+    else {
+        return Err(format!("The table has no column \"{}\".", edit.column));
+    };
+    if column.kind == "binary" {
+        return Err(format!(
+            "\"{}\" holds bytes: it is not changed here.",
+            column.name
+        ));
+    }
+    if edit.value.is_none() && !column.is_nullable {
+        return Err(format!("\"{}\" can not be NULL.", column.name));
+    }
+    Ok(())
+}
+
+pub(crate) fn read_only_reason(kind: &str, key: &[String], columns: &[ColumnInfo]) -> String {
+    if kind == "view" {
+        return "A view: its rows are changed in its tables.".to_string();
+    }
+    if key.is_empty() {
+        return "The table has no primary key: a row can not be told apart from another."
+            .to_string();
+    }
+    let has_binary_key = columns
+        .iter()
+        .any(|column| column.is_key && column.kind == "binary");
+    if has_binary_key {
+        return "The primary key holds bytes: the rows are not changed here.".to_string();
+    }
+    String::new()
+}

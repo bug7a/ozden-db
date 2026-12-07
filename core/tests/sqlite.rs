@@ -1,0 +1,864 @@
+// Bismillah
+//
+// sqlite.rs - Ozden DB v0.4
+// THE DRIVER OF SQLITE on a file of its own in the folder of the temporary files (no server is needed): the values as
+// the page gets them, the rowid of a table without a primary key, a Save that finds a change of another connection,
+// the question before an UPDATE or a DELETE of every row, the sessions of the SQL tabs and their Stop, the structure
+// and its changes, an export and an import.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use ozden_db_core::{
+    connect, create_sqlite_file, CellEdit, CellValue, ConnectionSettings, CsvImport, CsvOptions,
+    Driver, ExportFormat, PageRequest, QueryRun, RowChange, SchemaChange, Secrets, SshTrust,
+    TableEdits,
+};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+static LAST_FILE: AtomicU32 = AtomicU32::new(0);
+
+const SHOP: &str = "
+    CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, code TEXT COLLATE NOCASE, score REAL,
+        photo BLOB, joined DATETIME DEFAULT CURRENT_TIMESTAMP, city TEXT DEFAULT 'İzmir');
+    CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers ON DELETE CASCADE,
+        total NUMERIC);
+    CREATE INDEX orders_by_customer ON orders (customer_id);
+    CREATE TABLE notes (body TEXT);
+    CREATE TABLE loose (k PRIMARY KEY, v);
+    CREATE TABLE odd (rowid TEXT, v TEXT);
+    CREATE VIEW big_orders AS SELECT * FROM orders WHERE total > 100;
+    INSERT INTO customers (id, name, code, score, photo) VALUES
+        (1, 'Ayşe', 'a', 0.1, X'89504E47'), (2, 'Can', 'b', 3.0, NULL), (3, 'it''s', NULL, 1e20, NULL);
+    INSERT INTO orders (id, customer_id, total) VALUES (10, 1, 250), (11, 1, 40), (12, 2, 99.5);
+    CREATE TRIGGER orders_count AFTER INSERT ON orders BEGIN
+        UPDATE customers SET score = coalesce(score, 0) + 1 WHERE id = new.customer_id;
+    END;
+    INSERT INTO notes (body) VALUES ('first'), ('second');
+    INSERT INTO loose VALUES ('5', 'text five'), (6, 'number six');
+";
+
+const FILE_START: &str = "ozden-db-test-";
+
+/// A new database file of the test, in the folder of the temporary files (the first one deletes the files of the
+/// runs before: a file of this run stays until the next one, to be looked at)
+fn new_file() -> PathBuf {
+    let number = LAST_FILE.fetch_add(1, Ordering::SeqCst);
+    let folder = std::env::temp_dir();
+    let start = format!("{FILE_START}{}-", std::process::id());
+    if number == 0 {
+        delete_old_files(&folder, &start);
+    }
+    let path = folder.join(format!("{start}{number}.sqlite"));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+fn delete_old_files(folder: &std::path::Path, start_of_this_run: &str) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(FILE_START) && !name.starts_with(start_of_this_run) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn settings_of(file: &Path) -> ConnectionSettings {
+    ConnectionSettings {
+        kind: "sqlite".to_string(),
+        host: String::new(),
+        port: 0,
+        user: String::new(),
+        file: file.to_string_lossy().to_string(),
+        database: String::new(),
+        use_tls: false,
+        ssh: None,
+    }
+}
+
+async fn open(file: &Path) -> Box<dyn Driver> {
+    connect(
+        &settings_of(file),
+        &Secrets::default(),
+        &SshTrust::default(),
+    )
+    .await
+    .expect("the file opens")
+}
+
+/// A new file with the tables of SHOP
+async fn shop() -> Box<dyn Driver> {
+    let file = new_file();
+    create_sqlite_file(&file.to_string_lossy()).expect("a new file");
+    let driver = open(&file).await;
+    let run = driver.run_query("", SHOP, false).await.unwrap();
+    assert_eq!(run.error, None);
+    driver
+}
+
+fn request(table: &str, filter: &str) -> PageRequest {
+    PageRequest {
+        database: "main".to_string(),
+        table: table.to_string(),
+        filter: filter.to_string(),
+        order_by: String::new(),
+        descending: false,
+        offset: 0,
+        limit: 100,
+    }
+}
+
+fn text(value: &str) -> CellValue {
+    CellValue::Text(value.to_string())
+}
+
+fn edit(column: &str, value: Option<&str>) -> CellEdit {
+    CellEdit {
+        column: column.to_string(),
+        value: value.map(str::to_string),
+    }
+}
+
+fn change(key: &[&str], values: Vec<CellEdit>, old: Vec<CellEdit>) -> TableEdits {
+    TableEdits {
+        updates: vec![RowChange {
+            key: key.iter().map(|value| Some(value.to_string())).collect(),
+            values,
+            old,
+        }],
+        ..TableEdits::default()
+    }
+}
+
+async fn rows(driver: &dyn Driver, table: &str, filter: &str) -> Vec<Vec<CellValue>> {
+    driver
+        .table_page(&request(table, filter))
+        .await
+        .unwrap()
+        .rows
+}
+
+async fn first_value(driver: &dyn Driver, sql: &str) -> CellValue {
+    let run: QueryRun = driver.run_query("", sql, false).await.unwrap();
+    assert_eq!(run.error, None, "{sql}");
+    run.results[0].rows[0][0].clone()
+}
+
+#[tokio::test]
+async fn a_file_is_opened_only_when_it_is_a_database() {
+    let missing = new_file();
+    let opened = connect(
+        &settings_of(&missing),
+        &Secrets::default(),
+        &SshTrust::default(),
+    )
+    .await;
+    assert!(opened.err().unwrap().starts_with("There is no file "));
+    assert!(!missing.exists(), "a missing file is never made");
+    std::fs::write(&missing, "name,city\n").unwrap();
+    let opened = connect(
+        &settings_of(&missing),
+        &Secrets::default(),
+        &SshTrust::default(),
+    )
+    .await;
+    assert!(opened.err().unwrap().contains("not a database"));
+    let made = create_sqlite_file(&missing.to_string_lossy());
+    assert!(made.unwrap_err().starts_with("There is a file "));
+    let new = new_file();
+    create_sqlite_file(&new.to_string_lossy()).unwrap();
+    assert!(std::fs::read(&new)
+        .unwrap()
+        .starts_with(b"SQLite format 3\0"));
+    let driver = open(&new).await;
+    assert!(driver.server_version().starts_with("3."));
+    let tree = driver.children(&[]).await.unwrap();
+    assert_eq!(tree.len(), 1);
+    assert_eq!(tree[0].name, "main");
+    assert!(driver
+        .children(&["main".to_string()])
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn the_tree_lists_the_tables_and_the_views() {
+    let driver = shop().await;
+    let tables = driver.children(&["main".to_string()]).await.unwrap();
+    let names: Vec<(&str, &str)> = tables
+        .iter()
+        .map(|node| (node.name.as_str(), node.kind.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            ("big_orders", "view"),
+            ("customers", "table"),
+            ("loose", "table"),
+            ("notes", "table"),
+            ("odd", "table"),
+            ("orders", "table"),
+        ]
+    );
+    let columns = driver.database_columns("main").await.unwrap();
+    assert!(columns.iter().any(|column| column.table == "orders"
+        && column.name == "total"
+        && column.type_name == "NUMERIC"));
+}
+
+#[tokio::test]
+async fn a_value_reaches_the_page_as_sqlite_keeps_it() {
+    let driver = shop().await;
+    let page = driver.table_page(&request("customers", "")).await.unwrap();
+    assert_eq!(page.total, 3);
+    assert_eq!(page.info.key, vec!["id"]);
+    assert!(page.info.can_edit);
+    let kinds: Vec<&str> = page
+        .info
+        .columns
+        .iter()
+        .map(|column| column.kind.as_str())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec!["number", "text", "text", "number", "binary", "date", "text"]
+    );
+    assert!(
+        page.info.columns[0].is_auto,
+        "an INTEGER PRIMARY KEY is the rowid"
+    );
+    assert_eq!(page.info.columns[6].default_value.as_deref(), Some("İzmir"));
+    let first = &page.rows[0];
+    assert_eq!(first[0], text("1"));
+    assert_eq!(first[3], text("0.1"));
+    assert_eq!(
+        first[4],
+        CellValue::Binary {
+            binary: 4,
+            hex: "89504E47".to_string()
+        }
+    );
+    assert_eq!(page.rows[1][3], text("3.0"));
+    assert_eq!(page.rows[2][3], text("1e20"));
+    assert_eq!(page.rows[2][2], CellValue::Null);
+    let found = rows(driver.as_ref(), "customers", "name = 'it''s' -- the third").await;
+    assert_eq!(found.len(), 1);
+    let mut descending = request("customers", "");
+    descending.order_by = "score".to_string();
+    descending.descending = true;
+    let page = driver.table_page(&descending).await.unwrap();
+    assert_eq!(page.rows[0][1], text("it's"));
+}
+
+#[tokio::test]
+async fn the_condition_of_the_rows_runs_no_second_statement() {
+    let driver = shop().await;
+    for filter in ["1 = 1; DROP TABLE notes", "1 = 1 # ; DROP TABLE notes"] {
+        assert!(
+            driver
+                .table_page(&request("customers", filter))
+                .await
+                .is_err(),
+            "{filter}"
+        );
+    }
+    assert_eq!(rows(driver.as_ref(), "notes", "").await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_table_without_a_primary_key_is_edited_by_its_rowid() {
+    let driver = shop().await;
+    let page = driver.table_page(&request("notes", "")).await.unwrap();
+    assert_eq!(page.info.key, vec!["rowid"]);
+    assert_eq!(page.info.columns[0].name, "rowid");
+    assert_eq!(page.info.columns[0].type_name, "rowid");
+    assert!(page.info.can_edit);
+    assert_eq!(page.rows[1], vec![text("2"), text("second")]);
+    let written = driver
+        .save_changes(
+            "main",
+            "notes",
+            &change(
+                &["2"],
+                vec![edit("body", Some("2nd"))],
+                vec![edit("body", Some("second"))],
+            ),
+        )
+        .await;
+    assert_eq!(written, Ok(1));
+    let deleted = TableEdits {
+        deletes: vec![vec![Some("1".to_string())]],
+        inserts: vec![vec![edit("body", Some("third"))], vec![]],
+        ..TableEdits::default()
+    };
+    assert_eq!(driver.save_changes("main", "notes", &deleted).await, Ok(3));
+    let left: Vec<CellValue> = rows(driver.as_ref(), "notes", "")
+        .await
+        .into_iter()
+        .map(|row| row[1].clone())
+        .collect();
+    assert_eq!(left, vec![text("2nd"), text("third"), CellValue::Null]);
+    let odd = driver.table_info("main", "odd").await.unwrap();
+    assert_eq!(
+        odd.key,
+        vec!["_rowid_"],
+        "a column named rowid: the next name of the rowid"
+    );
+}
+
+#[tokio::test]
+async fn a_save_finds_a_change_of_another_connection() {
+    let driver = shop().await;
+    let updated = driver
+        .run_query(
+            "",
+            "UPDATE customers SET name = 'Ayşe K.', code = 'A' WHERE id = 1",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.error, None);
+    assert_eq!(updated.results[0].affected_rows, 1);
+    let edits = change(
+        &["1"],
+        vec![edit("name", Some("Ayşe B."))],
+        vec![edit("name", Some("Ayşe"))],
+    );
+    let error = driver
+        .save_changes("main", "customers", &edits)
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("Another session changed name of the row id = 1"),
+        "{error}"
+    );
+    // WHY "A" for "a": the column is COLLATE NOCASE, and the change is still found
+    let edits = change(
+        &["1"],
+        vec![edit("code", Some("c"))],
+        vec![edit("code", Some("a"))],
+    );
+    assert!(driver
+        .save_changes("main", "customers", &edits)
+        .await
+        .is_err());
+    // a REAL read as "0.1" is the same number
+    let edits = change(
+        &["1"],
+        vec![edit("score", Some("0.5"))],
+        vec![edit("score", Some("0.1"))],
+    );
+    assert_eq!(
+        driver.save_changes("main", "customers", &edits).await,
+        Ok(1)
+    );
+    let gone = change(&["99"], vec![edit("name", Some("x"))], vec![]);
+    let error = driver
+        .save_changes("main", "customers", &gone)
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("The row id = 99 is not in the table any more"),
+        "{error}"
+    );
+    let not_null = change(&["2"], vec![edit("name", None)], vec![]);
+    assert_eq!(
+        driver.save_changes("main", "customers", &not_null).await,
+        Err("\"name\" can not be NULL.".to_string())
+    );
+    let bytes = change(&["2"], vec![edit("photo", Some("x"))], vec![]);
+    assert!(driver
+        .save_changes("main", "customers", &bytes)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn a_save_is_all_or_nothing() {
+    let driver = shop().await;
+    let edits = TableEdits {
+        updates: vec![RowChange {
+            key: vec![Some("2".to_string())],
+            values: vec![edit("name", Some("Can K."))],
+            old: vec![],
+        }],
+        inserts: vec![vec![edit("id", Some("1")), edit("name", Some("again"))]],
+        deletes: vec![],
+    };
+    let error = driver
+        .save_changes("main", "customers", &edits)
+        .await
+        .unwrap_err();
+    assert!(error.contains("UNIQUE"), "{error}");
+    assert_eq!(
+        rows(driver.as_ref(), "customers", "id = 2").await[0][1],
+        text("Can")
+    );
+}
+
+#[tokio::test]
+async fn a_key_without_a_type_finds_a_text_and_a_number() {
+    let driver = shop().await;
+    let page = driver.table_page(&request("loose", "")).await.unwrap();
+    // WHY 6 first: SQLite puts the numbers before the texts
+    assert_eq!(page.rows[0][0], text("6"));
+    assert_eq!(page.rows[1][0], text("5"));
+    for key in ["5", "6"] {
+        let edits = change(&[key], vec![edit("v", Some("changed"))], vec![]);
+        assert_eq!(
+            driver.save_changes("main", "loose", &edits).await,
+            Ok(1),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        first_value(
+            driver.as_ref(),
+            "SELECT typeof(k) FROM loose WHERE v = 'changed' ORDER BY rowid"
+        )
+        .await,
+        text("text")
+    );
+}
+
+#[tokio::test]
+async fn a_change_of_every_row_is_asked_first() {
+    let driver = shop().await;
+    for sql in [
+        "DELETE FROM orders",
+        "UPDATE orders SET total = 0 WHERE total > 1",
+        "DELETE FROM orders WHERE 1",
+        "WITH limit_of AS (SELECT 100 AS total) DELETE FROM orders WHERE total > (SELECT total FROM limit_of)",
+    ] {
+        let run = driver.run_query("", sql, false).await.unwrap();
+        assert!(run.every_row, "{sql}: {:?}", run.error);
+        assert!(run.error.unwrap().contains("may change every row"), "{sql}");
+    }
+    assert_eq!(rows(driver.as_ref(), "orders", "").await.len(), 3);
+    let by_key = driver
+        .run_query("", "UPDATE orders SET total = 1 WHERE id = 10", false)
+        .await
+        .unwrap();
+    assert_eq!(by_key.error, None);
+    let by_index = driver
+        .run_query("", "DELETE FROM orders WHERE customer_id = 2", false)
+        .await
+        .unwrap();
+    assert_eq!(by_index.error, None);
+    assert_eq!(by_index.results[0].affected_rows, 1);
+    let two = driver
+        .run_query("", "SELECT 1; DELETE FROM orders", false)
+        .await
+        .unwrap();
+    assert!(!two.every_row);
+    assert!(two.error.unwrap().contains("run it alone"));
+    assert_eq!(two.results.len(), 1);
+    let allowed = driver
+        .run_query("", "DELETE FROM orders", true)
+        .await
+        .unwrap();
+    assert_eq!(allowed.error, None);
+    assert_eq!(rows(driver.as_ref(), "orders", "").await.len(), 0);
+}
+
+#[tokio::test]
+async fn a_run_reads_each_statement_and_takes_back_an_open_transaction() {
+    let driver = shop().await;
+    let run = driver
+        .run_query(
+            "",
+            "CREATE TABLE t (a); CREATE TRIGGER t_twice AFTER INSERT ON t BEGIN SELECT 1; SELECT 2; END; \
+             INSERT INTO t VALUES (1), (2); SELECT a, a * 1.5 AS half, count(*) OVER () AS n FROM t",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    assert_eq!(run.results.len(), 4);
+    assert_eq!(
+        run.results[0].affected_rows, 0,
+        "a CREATE TABLE changes no row"
+    );
+    assert_eq!(run.results[2].affected_rows, 2);
+    assert_eq!(run.results[2].last_insert_id, Some(2));
+    let result = &run.results[3];
+    assert_eq!(result.row_count, 2);
+    let kinds: Vec<&str> = result
+        .columns
+        .iter()
+        .map(|column| column.kind.as_str())
+        .collect();
+    assert_eq!(kinds, vec!["number", "number", "number"]);
+    assert_eq!(result.rows[1], vec![text("2"), text("3.0"), text("2")]);
+    let left_open = driver
+        .run_query("", "BEGIN; INSERT INTO t VALUES (3)", false)
+        .await
+        .unwrap();
+    assert!(left_open.notice.unwrap().contains("took it back"));
+    assert_eq!(
+        first_value(driver.as_ref(), "SELECT count(*) FROM t").await,
+        text("2")
+    );
+    let failed = driver
+        .run_query("", "INSERT INTO t VALUES (4); SELECT missing FROM t", false)
+        .await
+        .unwrap();
+    assert_eq!(
+        failed.results.len(),
+        1,
+        "the INSERT before the error was done"
+    );
+    let error = failed.error.unwrap();
+    assert!(error.contains("no such column"), "{error}");
+}
+
+#[tokio::test]
+async fn a_session_keeps_its_transaction_until_it_ends() {
+    let driver = shop().await;
+    let run = driver
+        .run_in_session(
+            "tab1",
+            "main",
+            "BEGIN; DELETE FROM notes WHERE rowid = 1",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    assert!(run.in_transaction);
+    assert_eq!(
+        rows(driver.as_ref(), "notes", "").await.len(),
+        2,
+        "the other connections do not see it yet"
+    );
+    let run = driver
+        .run_in_session("tab1", "main", "SELECT count(*) FROM notes", false)
+        .await
+        .unwrap();
+    assert_eq!(run.results[0].rows[0][0], text("1"));
+    assert!(run.in_transaction);
+    driver.close_session("tab1").await;
+    assert_eq!(
+        rows(driver.as_ref(), "notes", "").await.len(),
+        2,
+        "closed: taken back"
+    );
+    let run = driver
+        .run_in_session(
+            "tab2",
+            "main",
+            "BEGIN; DELETE FROM notes WHERE rowid = 1; COMMIT",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!run.in_transaction);
+    assert_eq!(rows(driver.as_ref(), "notes", "").await.len(), 1);
+}
+
+#[tokio::test]
+async fn stop_ends_a_long_query() {
+    let driver: Arc<dyn Driver> = Arc::from(shop().await);
+    assert_eq!(driver.cancel_query("tab").await, Ok(false));
+    let running = driver.clone();
+    let run = tokio::spawn(async move {
+        running
+            .run_in_session(
+                "tab",
+                "main",
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n",
+                false,
+            )
+            .await
+    });
+    let mut stopped = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if driver.cancel_query("tab").await == Ok(true) {
+            stopped = true;
+            break;
+        }
+    }
+    assert!(stopped);
+    let run = run.await.unwrap().unwrap();
+    assert_eq!(run.error.as_deref(), Some("The query was stopped."));
+}
+
+#[tokio::test]
+async fn the_structure_shows_the_keys_the_indexes_and_the_links() {
+    let driver = shop().await;
+    let structure = driver.table_structure("main", "orders").await.unwrap();
+    let indexes: Vec<(&str, Vec<String>)> = structure
+        .indexes
+        .iter()
+        .map(|index| (index.name.as_str(), index.columns.clone()))
+        .collect();
+    assert_eq!(
+        indexes,
+        vec![
+            ("PRIMARY", vec!["id".to_string()]),
+            ("orders_by_customer", vec!["customer_id".to_string()])
+        ]
+    );
+    assert_eq!(
+        structure.columns[0].extra,
+        "rowid: a new row gets the next number"
+    );
+    assert!(structure.create_sql.starts_with("CREATE TABLE orders"));
+    assert!(structure
+        .create_sql
+        .contains("CREATE INDEX orders_by_customer"));
+    let key = &structure.foreign_keys[0];
+    assert_eq!(key.name, "orders_customer_id_fkey");
+    assert_eq!(key.referenced_table, "customers");
+    assert_eq!(
+        key.referenced_columns,
+        vec!["id"],
+        "a key that names no column points at the primary key"
+    );
+    assert_eq!(key.on_delete, "CASCADE");
+    let customers = driver.table_info("main", "customers").await.unwrap();
+    assert_eq!(customers.referenced_by.len(), 1);
+    let filter = driver.row_filter(&key.columns, &[text("1")]).unwrap();
+    assert_eq!(filter, "\"customer_id\" = 1");
+    assert_eq!(rows(driver.as_ref(), "orders", &filter).await.len(), 2);
+    assert_eq!(
+        driver
+            .row_filter(&["name".to_string()], &[text("it's")])
+            .unwrap(),
+        "\"name\" = 'it''s'"
+    );
+    assert_eq!(
+        driver
+            .row_filter(&["name".to_string()], &[text("a\nb")])
+            .unwrap(),
+        "\"name\" = CAST(X'610A62' AS TEXT)"
+    );
+    // CASCADE does what it says: the foreign keys are on
+    let deleted = TableEdits {
+        deletes: vec![vec![Some("1".to_string())]],
+        ..TableEdits::default()
+    };
+    assert_eq!(
+        driver.save_changes("main", "customers", &deleted).await,
+        Ok(1)
+    );
+    assert_eq!(rows(driver.as_ref(), "orders", "").await.len(), 1);
+    let view = driver.table_info("main", "big_orders").await.unwrap();
+    assert!(!view.can_edit);
+}
+
+#[tokio::test]
+async fn the_structure_changes_as_sqlite_can() {
+    let driver = shop().await;
+    let structure = driver.table_structure("main", "customers").await.unwrap();
+    let name = structure.columns[1].definition.clone().unwrap();
+    let mut renamed = name.clone();
+    renamed.name = "full_name".to_string();
+    let rename = SchemaChange::ChangeColumn {
+        name: "name".to_string(),
+        column: renamed.clone(),
+    };
+    assert_eq!(
+        driver
+            .schema_sql("main", "customers", &rename)
+            .await
+            .unwrap(),
+        "ALTER TABLE \"main\".\"customers\" RENAME COLUMN \"name\" TO \"full_name\""
+    );
+    driver
+        .change_schema("main", "customers", &rename)
+        .await
+        .unwrap();
+    let mut retyped = renamed.clone();
+    retyped.type_name = "VARCHAR(80)".to_string();
+    let retype = SchemaChange::ChangeColumn {
+        name: "full_name".to_string(),
+        column: retyped,
+    };
+    assert!(driver
+        .change_schema("main", "customers", &retype)
+        .await
+        .unwrap_err()
+        .starts_with("SQLite changes only the name"));
+    let mut added = name.clone();
+    added.name = "note".to_string();
+    added.type_name = "TEXT".to_string();
+    added.is_nullable = true;
+    added.default = ozden_db_core::ColumnDefault::Text("none yet".to_string());
+    let add = SchemaChange::AddColumn {
+        column: added.clone(),
+        after: None,
+    };
+    assert_eq!(
+        driver.schema_sql("main", "customers", &add).await.unwrap(),
+        "ALTER TABLE \"main\".\"customers\" ADD COLUMN \"note\" TEXT DEFAULT 'none yet'"
+    );
+    driver
+        .change_schema("main", "customers", &add)
+        .await
+        .unwrap();
+    let first = SchemaChange::AddColumn {
+        column: added.clone(),
+        after: Some(String::new()),
+    };
+    assert!(driver
+        .schema_sql("main", "customers", &first)
+        .await
+        .is_err());
+    let mut injected = added.clone();
+    injected.type_name = "TEXT); DROP TABLE orders; --".to_string();
+    let injected = SchemaChange::AddColumn {
+        column: injected,
+        after: None,
+    };
+    assert!(driver
+        .change_schema("main", "customers", &injected)
+        .await
+        .is_err());
+    let index = SchemaChange::AddIndex {
+        name: String::new(),
+        columns: vec!["note".to_string()],
+        is_unique: false,
+    };
+    driver
+        .change_schema("main", "customers", &index)
+        .await
+        .unwrap();
+    let structure = driver.table_structure("main", "customers").await.unwrap();
+    assert!(structure
+        .indexes
+        .iter()
+        .any(|index| index.name == "customers_note_index"));
+    let drop_index = SchemaChange::DropIndex {
+        name: "customers_note_index".to_string(),
+    };
+    driver
+        .change_schema("main", "customers", &drop_index)
+        .await
+        .unwrap();
+    driver
+        .change_schema(
+            "main",
+            "customers",
+            &SchemaChange::DropColumn {
+                name: "note".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+    driver
+        .change_schema("main", "people", &SchemaChange::CreateTable)
+        .await
+        .unwrap();
+    let rename = SchemaChange::RenameTable {
+        new_name: "persons".to_string(),
+    };
+    driver
+        .change_schema("main", "people", &rename)
+        .await
+        .unwrap();
+    let persons = driver.table_info("main", "persons").await.unwrap();
+    assert_eq!(persons.key, vec!["id"]);
+    assert!(persons.columns[0].is_auto);
+    driver
+        .change_schema("main", "persons", &SchemaChange::DropTable)
+        .await
+        .unwrap();
+    driver
+        .change_schema("main", "big_orders", &SchemaChange::DropTable)
+        .await
+        .unwrap();
+    assert!(driver.table_info("main", "big_orders").await.is_err());
+    assert_eq!(rows(driver.as_ref(), "orders", "").await.len(), 3);
+}
+
+#[tokio::test]
+async fn an_export_writes_the_rows_as_sqlite_reads_them_back() {
+    let driver = shop().await;
+    let mut out: Vec<u8> = Vec::new();
+    let count = driver
+        .export_table(&request("customers", ""), ExportFormat::Sql, &mut out)
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
+    let sql = String::from_utf8(out).unwrap();
+    assert!(sql.starts_with("-- Exported by Ozden DB from \"main\".\"customers\"\n"));
+    assert!(!sql.contains("SET NAMES"));
+    assert!(sql.contains("(3, 'it''s', NULL, 1e20, NULL,"), "{sql}");
+    assert!(sql.contains("X'89504E47'"));
+    let copy = new_file();
+    create_sqlite_file(&copy.to_string_lossy()).unwrap();
+    let other = open(&copy).await;
+    let schema = driver
+        .table_structure("main", "customers")
+        .await
+        .unwrap()
+        .create_sql;
+    let run = other
+        .run_query("", &format!("{schema}\n{sql}"), false)
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    assert_eq!(
+        rows(other.as_ref(), "customers", "").await,
+        rows(driver.as_ref(), "customers", "").await
+    );
+    let mut out: Vec<u8> = Vec::new();
+    let count = driver
+        .export_query(
+            "main",
+            "SELECT name, total FROM customers JOIN orders ON customer_id = customers.id;",
+            ExportFormat::Csv,
+            &mut out,
+        )
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
+    let mut out: Vec<u8> = Vec::new();
+    assert!(driver
+        .export_query("main", "DELETE FROM notes", ExportFormat::Csv, &mut out)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn an_import_writes_every_row_or_none() {
+    let driver = shop().await;
+    let import = CsvImport {
+        database: "main".to_string(),
+        table: "customers".to_string(),
+        options: CsvOptions {
+            delimiter: ",".to_string(),
+            has_header: true,
+        },
+        columns: vec![
+            Some("name".to_string()),
+            Some("code".to_string()),
+            Some("score".to_string()),
+        ],
+    };
+    let mut good =
+        std::io::Cursor::new("name,code,score\nDeniz,007,2.5\n\"Ece, E.\",,10\n".as_bytes());
+    assert_eq!(driver.import_csv(&import, &mut good).await, Ok(2));
+    let found = rows(driver.as_ref(), "customers", "name = 'Deniz'").await;
+    assert_eq!(found[0][2], text("007"), "a text column keeps its zeros");
+    assert_eq!(found[0][3], text("2.5"));
+    let mut bad = std::io::Cursor::new("name,code,score\nFatma,f,1\n,g,2\n".as_bytes());
+    let error = driver.import_csv(&import, &mut bad).await.unwrap_err();
+    assert!(error.starts_with("Line 3: "), "{error}");
+    assert!(rows(driver.as_ref(), "customers", "name = 'Fatma'")
+        .await
+        .is_empty());
+}

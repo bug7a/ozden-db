@@ -357,7 +357,7 @@ fn read_key(path: &str, passphrase: Option<&str>) -> DbResult<PrivateKey> {
 }
 
 // "~/.ssh/id_ed25519" as a person writes it
-fn expand_home(path: &str) -> PathBuf {
+pub(crate) fn expand_home(path: &str) -> PathBuf {
     let home = std::env::home_dir();
     match (path.strip_prefix("~/"), home) {
         (Some(rest), Some(home)) => home.join(rest),

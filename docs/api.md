@@ -25,8 +25,10 @@ every command of the app is called by the page. `ui/sample.js` answers the same 
 ## The shapes
 
 ```text
-Connection      { id, name, kind, host, port, user, database, useTls, keepPassword, ssh }
-                  id: "" for a new one; kind: "mysql"; database: "" = all the databases of the server
+Connection      { id, name, kind, host, port, user, file, database, useTls, keepPassword, ssh }
+                  id: "" for a new one; kind: "mysql" | "sqlite"; database: "" = all the databases of the server
+                  file: the database file of "sqlite" ("~/" = the home folder), "" for a server; a file has no
+                  host, port, user, password or SSH (Save keeps keepPassword false and ssh null)
                   ssh: null, or the SSH server it goes through (host and port are then the database server as
                   the SSH server sees it: 127.0.0.1 is the SSH server itself)
 Ssh             { host, port, user, keyFile, useAgent }
@@ -34,7 +36,7 @@ Ssh             { host, port, user, keyFile, useAgent }
                   useAgent: true, the keys of the SSH agent of the computer (keyFile and sshSecret are not used;
                   SSH_AUTH_SOCK on macOS and Linux, on Windows the OpenSSH agent, then Pageant). false when it is
                   missing (a file of v0.3)
-Settings        { kind, host, port, user, database, useTls, ssh }     (a Connection without id, name, keepPassword)
+Settings        { kind, host, port, user, file, database, useTls, ssh }     (a Connection without id, name, keepPassword)
 TreeNode        { name, kind: "database" | "table" | "view", hasChildren }
 Column          { name, kind: "number" | "text" | "date" | "json" | "binary", typeName, isKey, isNullable,
                   defaultValue, isAuto }
@@ -106,7 +108,8 @@ QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, not
 | `list_connections` | | `[Connection]` |
 | `save_connection` | `connection`, `password`, `sshSecret` | the saved `Connection` (a new one gets its `id`) |
 | `delete_connection` | `id` | `null` (its kept secrets and its history are forgotten too) |
-| `test_connection` | `settings`, `password`, `sshSecret`, `id`, `acceptedHostKey` | the version of the server (`"8.4.3"`) |
+| `test_connection` | `settings`, `password`, `sshSecret`, `id`, `acceptedHostKey` | the version of the server (`"8.4.3"`; SQLite: the version of its library, `"3.50.2"`) |
+| `new_sqlite_file` | `path` | `null`: an empty SQLite database at `path` (a file that is there already is an error: it is never written over) |
 
 - The list is `connections.json` in the folder of the settings of the app (`OZDEN_DB_CONFIG_DIR` puts it elsewhere).
   **A password is never in that file**: when `keepPassword` is true it is in the store of the system (the Keychain of
@@ -215,10 +218,37 @@ closed or unknown gives the error "The connection is closed: open it again."
   page says so before). Not `LOAD DATA LOCAL`: it is off in MySQL 8 and it can not refuse a value.
   `core/tests/import.rs` exports tables and imports them again: their checksums are the same.
 - `cancel_query` sends `KILL QUERY` on a second connection, for the query of that session (the open transaction of
-  the session stays open). **Its `false` is normal**: a Stop pressed right after Run
+  the session stays open); SQLite interrupts the statement of that session (`sqlite3_interrupt`). **Its `false` is normal**: a Stop pressed right after Run
   can come before the query reached the server. The page asks again every 100 ms while it waits for the answer, at
   most 20 times (`QueryTab.stop` in `ui/query-tab.js`). The stopped query answers with its error ("Query execution was
   interrupted").
+
+### SQLite (`core/src/sqlite.rs`, `sqlite_save.rs`, `sqlite_schema.rs`)
+
+The same commands and shapes; what is not the same as MySQL:
+
+- **The file**: `open_connection` opens the file of the connection, never makes one (a missing file is an error, so a
+  typo does not leave an empty database); a new file is `new_sqlite_file`. `PRAGMA foreign_keys = ON`, and 5 s of
+  waiting for a file another program writes. The library is in the app (rusqlite, `bundled`): nothing to install.
+- **The tree** has one database, `main` (the file), and the page opens it. A database an `ATTACH` of the SQL tab
+  adds is not in the tree.
+- **The values**: an integer and a text are sent as they are; a real number as its shortest exact text (`0.1`,
+  `1e20`); a blob and a text that is not UTF-8 as bytes. A value the page sends is stored as a number when the text is
+  one and comes back the same, else as a text (the column's type affinity does the rest, as in SQLite itself).
+- **A table with no primary key** is changed by its `rowid`: `info.key` is `["rowid"]` and the grid shows it as a
+  column (its name is `_rowid_` or `oid` when a column has the name `rowid`). A `WITHOUT ROWID` table always has a key.
+- **A Save** is one `BEGIN IMMEDIATE` transaction; each statement must change exactly one row (`<>` 1: nothing is
+  saved). The `old` check compares the value and its text (`IS` in a binary collation), so a `COLLATE NOCASE` column
+  still sees a change of case.
+- **`run_query`** has no `sql_safe_updates`: Rust asks SQLite how it will run an `UPDATE` or a `DELETE`
+  (`EXPLAIN QUERY PLAN`); when it would read every row (no `SEARCH`), it stops before it runs with `everyRow`, as MySQL's
+  `Error 1175` does. A session is a connection of its own to the file, as in MySQL.
+- **The structure**: `addColumn` only at the end (`after: null`), not an auto column; `changeColumn` changes only the
+  name (SQLite can not change a type, NULL or a default without a new table: the dialog says to write it in the SQL
+  tab); `createTable` makes `"id" INTEGER PRIMARY KEY` (its rowid). `createSql` is the `CREATE` statements of the
+  table and its indexes and triggers, as SQLite keeps them. `engine` is `""` and `isTransactional` true.
+- **An export as SQL** writes the texts as SQLite reads them (no `SET NAMES`, `''` for a quote, a text with a NUL as
+  `CAST(X'..' AS TEXT)`).
 
 ### The query history
 
@@ -253,20 +283,24 @@ SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql
 
 ### The dialogs of the system (in the page, through Tauri's dialog plugin)
 
-`Backend.chooseSaveFile(name, format)` (the save dialog of an export) and `Backend.chooseKeyFile()` (the open dialog,
-in `~/.ssh`). They are not commands of the app: `capabilities/default.json` gives the page only `dialog:allow-save` and
+`Backend.chooseSaveFile(name, format)` (the save dialog of an export), `Backend.chooseKeyFile()` (the open dialog,
+in `~/.ssh`), `Backend.chooseSqliteFile()` (the open dialog of a SQLite file) and `Backend.chooseNewSqliteFile()` (the
+save dialog of a new one, then `new_sqlite_file`). They are not commands of the app: `capabilities/default.json` gives the page only `dialog:allow-save` and
 `dialog:allow-open`, not the message or ask dialogs of the plugin.
 
 ## Another kind of database
 
-A kind is a struct that implements `Driver` (`core/src/lib.rs`), like `MySqlDriver` in `core/src/mysql.rs`:
+A kind is a struct that implements `Driver` (`core/src/lib.rs`), like `MySqlDriver` in `core/src/mysql.rs` and
+`SqliteDriver` in `core/src/sqlite.rs` (the parts of the grid both use are in `core/src/grid.rs`):
 
 1. Write the driver: the quoting of the names, the pages of rows, the names of the types and the stop of a query are
    its own. The page never sees the SQL of a kind.
-2. Add its name to `KINDS` and its line to `connect()` in `core/src/lib.rs`.
-3. Give the page its choice: a field of the kind in `ui/connection-dialog.js` (today a new connection is always
-   `"mysql"`: `ConnectionDialog.NEW`) and its default port.
-4. Its tests in `core/tests/` with a test server of its own (never the server of the computer).
+2. Add its name to `KINDS` and its line to `connect()` in `core/src/lib.rs` (a kind that is a file: `FILE_KINDS`
+   too, so no password, host or SSH is asked or kept).
+3. Give the page its choice: its line in `ConnectionDialog.KINDS` of `ui/connection-dialog.js` (and `FILE_KINDS`), its
+   default port, and the functions of its SQL in `SQL_FUNCTIONS` of `ui/query-tab.js`.
+4. Its tests in `core/tests/` with a test server of its own (never the server of the computer); a file needs none
+   (`core/tests/sqlite.rs`: a file of the folder of the system for temporary files).
 
 The commands, the shapes and the page stay as they are.
 

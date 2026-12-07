@@ -138,7 +138,11 @@ fn check_connection(connection: &SavedConnection) -> Result<(), String> {
     if connection.name.trim().is_empty() {
         return Err("A connection needs a name.".to_string());
     }
-    if connection.settings.host.trim().is_empty() {
+    if connection.settings.uses_file() {
+        if connection.settings.file.trim().is_empty() {
+            return Err("A connection needs the file of its database.".to_string());
+        }
+    } else if connection.settings.host.trim().is_empty() {
         return Err("A connection needs a host.".to_string());
     }
     if !KINDS.contains(&connection.settings.kind.as_str()) {
@@ -174,6 +178,11 @@ pub fn save_connection(
     let mut saved = connection;
     if saved.id.is_empty() {
         saved.id = new_id();
+    }
+    // WHY: a file has no password and no SSH server to keep
+    if saved.settings.uses_file() {
+        saved.keep_password = false;
+        saved.settings.ssh = None;
     }
     let ssh_name = ssh_entry_name(&saved.id);
     if !saved.keep_password {

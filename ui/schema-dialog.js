@@ -188,23 +188,29 @@ SchemaDialog.NEW_COLUMN = {
     collation: "",
 };
 
+// The open connection is a SQLite file: ALTER TABLE adds a column at the end and changes only the name of a column
+SchemaDialog.isSqlite = function () {
+    return Boolean(App.open) && App.open.connection.kind == "sqlite";
+};
+
 // after: undefined for a column that is changed (it stays in its place)
 SchemaDialog.createColumnFields = function (fields, onEdit, structure, definition, after) {
 
+    const isSqlite = SchemaDialog.isSqlite();
     fields.name = SchemaDialog.createField("Name", definition.name, { maxLength: 64, onChange: onEdit });
     fields.type = SchemaDialog.createField("Type", definition.typeName, {
-        placeholder: "Ex: varchar(80), int unsigned, decimal(12,2), datetime",
+        placeholder: isSqlite ? "Ex: INTEGER, TEXT, REAL, NUMERIC, BLOB" : "Ex: varchar(80), int unsigned, decimal(12,2), datetime",
         onChange: onEdit,
     });
 
     // GROUP: NULL and AUTO_INCREMENT
-    HGroup({ width: "100%", height: "auto", align: "left center", gap: SCHEMA.rowGap * 2, clipContent: 0 });
+    fields.nullRow = HGroup({ width: "100%", height: "auto", align: "left center", gap: SCHEMA.rowGap * 2, clipContent: 0 });
         fields.nullable = CheckBox({ styleName: STYLE_NAME, labelText: "Can be NULL", checked: definition.isNullable ? 1 : 0, onChange: onEdit });
         fields.auto = CheckBox({ styleName: STYLE_NAME, labelText: "Auto increment", checked: definition.isAuto ? 1 : 0, onChange: onEdit });
     endGroup();
 
     // GROUP: The default: its kind, and the value of "A value"
-    HGroup({ width: "100%", height: "auto", align: "left bottom", gap: SCHEMA.rowGap, clipContent: 0 });
+    fields.defaultRow = HGroup({ width: "100%", height: "auto", align: "left bottom", gap: SCHEMA.rowGap, clipContent: 0 });
         fields.defaultKind = SchemaDialog.createSelect("Default", SCHEMA.valueWidth, {
             options: DEFAULT_KINDS,
             value: definition.default.kind,
@@ -221,12 +227,33 @@ SchemaDialog.createColumnFields = function (fields, onEdit, structure, definitio
     fields.onUpdate = CheckBox({ styleName: STYLE_NAME, labelText: "On a change of its row: the time of now", checked: definition.onUpdate ? 1 : 0, onChange: onEdit });
     fields.comment = SchemaDialog.createField("Comment", definition.comment, { maxLength: 1024, onChange: onEdit });
 
-    if (after !== undefined) fields.position = SchemaDialog.createPositionBox(structure, after, onEdit);
+    if (after !== undefined && !isSqlite) fields.position = SchemaDialog.createPositionBox(structure, after, onEdit);
 
     if (definition.collation) {
         Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText }).plainText = "Character set " + definition.charset + ", collation " + definition.collation + ": kept as they are.";
     }
 
+    if (isSqlite) SchemaDialog.showSqliteFields(fields, after === undefined);
+
+};
+
+// WHY hidden: SQLite has no AUTO_INCREMENT to add, no ON UPDATE and no comment of a column; a column it changes only
+// gets a new name (the hidden fields keep their values, so the change is the name alone)
+SchemaDialog.showSqliteFields = function (fields, isChanged) {
+    fields.auto.visible = 0;
+    fields.onUpdate.visible = 0;
+    fields.comment.visible = 0;
+    if (!isChanged) return;
+    fields.type.visible = 0;
+    fields.nullRow.visible = 0;
+    fields.defaultRow.visible = 0;
+    Label({
+        width: "100%",
+        text: "SQLite changes only the name of a column. A new type, NULL or default is a new table with the rows copied into it: write it in the SQL tab.",
+        fontSize: SIZE.small,
+        textColor: COLORS.softText,
+        css: { whiteSpace: "normal" },
+    });
 };
 
 // Where a new column goes: at the end, first, or after a column
@@ -260,7 +287,8 @@ SchemaDialog.readColumn = function (fields, definition, column) {
     if (!typeName) return { error: "A column needs a type." };
     if (kind == "text" && fields.defaultValue.getValue() === "" && !SchemaDialog.isTextType(typeName)) return { error: "Write the value of the default." };
     if (column) return { change: { action: "changeColumn", name: column.name, column: newColumn } };
-    return { change: { action: "addColumn", column: newColumn, after: SchemaDialog.readPosition(fields.position.value) } };
+    const after = fields.position ? SchemaDialog.readPosition(fields.position.value) : null;
+    return { change: { action: "addColumn", column: newColumn, after: after } };
 };
 
 SchemaDialog.readDefault = function (fields, definition, typeName) {

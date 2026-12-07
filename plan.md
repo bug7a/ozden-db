@@ -193,11 +193,32 @@ PostgreSQL v0.6.
    Testler `TestSshAgent` ile (Unix: testin klasöründe bir soket): iki anahtardan ikincisi girer, tanınmayan anahtar
    ve boş agent; pencere kontrolü `SSH_AUTH_SOCK`'u kendi agent'ına çevirir: test bağlantısı, kayıt (`useAgent`), şifre
    sorulmadan açılış ve satırlar. Windows'ta agent elle denenmedi (winpc'de OpenSSH agent servisi açılınca).
-3. **SQLite** ("Daha sonra" 3; uygulamayı yaklaşık 1 MB büyütür): `Driver` trait'inin sunucusuz ilk denemesi.
+3. **SQLite** (bitti, 2026-12-07; "Daha sonra" 3; uygulamayı yaklaşık 1 MB büyütür): `Driver` trait'inin sunucusuz ilk denemesi.
    Bağlantı bir dosya (şifre, SSH, port yok); ağaçta tek veritabanı (dosya), altında tablolar ve view'lar. Test için
    sunucu gerekmez: geçici bir dosya, üç sistemde CI. Karar gerekecek: birincil anahtarı olmayan tablo MySQL'deki
    gibi salt okunur mu, yoksa `rowid` ile mi düzenlenir (`WITHOUT ROWID` tablolar hariç). SQLite'ta
    `sql_safe_updates` yok: SQL sekmesinde her satırı değiştirebilecek ifadeyi kendimiz bulup sorarız.
+   Yapıldı (2026-12-07; Buğra "Önce SQLite": v0.4 etiketinden önce, sürüm yine sorulur): rusqlite 0.37 `bundled`
+   (SQLite 3.50, uygulamanın içinde). Karar: anahtarsız tablo `rowid` ile düzenlenir (DB Browser for SQLite gibi);
+   ızgarada bir sütun olarak görünür (bir sütunun adı `rowid` ise `_rowid_` ya da `oid`). Rust: `core/src/sqlite.rs`
+   (dosya, ağaç: tek veritabanı `main`, sayfalar, değerler: tam sayı ve metin olduğu gibi, real en kısa tam metniyle,
+   blob bayt; her SQL sekmesine kendi bağlantısı, Stop `interrupt`), `sqlite_save.rs` (Save tek `BEGIN IMMEDIATE`,
+   her ifade tam bir satır, eski değer hem değer hem metin olarak karşılaştırılır: `COLLATE NOCASE` bir sütunda harf
+   büyüklüğü de görülür; import), `sqlite_schema.rs` (yapı, indeksler, yabancı anahtarlar, `row_filter`, yapı
+   değişikliği: sütun yalnız sona eklenir, değiştirmek yalnız ad: tip / NULL / varsayılan yeni tablo ister, pencere
+   SQL sekmesini söyler). "Her satır" denetimi: `UPDATE` / `DELETE` için `EXPLAIN QUERY PLAN`, üst katta `SEARCH`
+   yoksa sorulur. MySQL ile ortak ızgara parçaları `core/src/grid.rs`'e taşındı; SQL dışa aktarma SQLite'ın
+   okuduğu biçimde (`SqlDialect`). Dosya yoksa hata, asla boş bir veritabanı açılmaz; yeni dosya ayrı bir komut
+   (`new_sqlite_file`, var olan dosyanın üstüne yazmaz). Pencere: bağlantı formunda Kind (MySQL / SQLite); SQLite'ta
+   sunucu alanlarının yerine File, "Choose..." ve "New file..." (sistemin açma / kaydetme penceresi, yeni izin yok);
+   şifre ne sorulur ne saklanır, SSH yok; durum çubuğu "SQLite 3.50.2 · dosya"; SQL tamamlamada SQLite'ın
+   fonksiyonları; yapı penceresinde SQLite'ın yapamadığı alanlar gizli. Testler: `core/tests/sqlite.rs` (16 test,
+   sunucusuz; CI'da Windows'ta da), pencere kontrolüne 13 adım (yeni dosya, aynı dosya ikinci kez yapılmaz, Test,
+   olmayan dosya, kayıt, şifresiz açılış, sorguyla iki tablo, Refresh'te ağaç, ızgarada `0.1`, Save, `rowid` ile
+   Save). Yolda bulunan: Refresh (F5) açık bir veritabanını tablolarıyla yeniden çizmiyordu (MySQL'de de): ağaç
+   onları bir daha istemiyordu; `loadDatabases` açık ve tablosuz veritabanının tablolarını yükler.
+   Boyut (macOS, release): uygulama 7.4 MB'tan 9.1 MB'a, sıkıştırılmış 3.6 MB'tan 4.6 MB'a (6 Aralık yapısına göre;
+   ızgara ve SSH agent da içinde): SQLite yaklaşık 1 MB indirme; README'deki "3 to 5 MB" geçerli, kurulu 9 MB.
 4. **PostgreSQL** ("Daha sonra" 3; yaklaşık 0.3 MB): ağaca bir kat eklenir (veritabanı, şema, tablo); başka bir
    veritabanı başka bir bağlantı demek; Stop sunucunun iptal anahtarıyla; değerler yine metin. SQLite'ta yazılan
    "her satır" denetimi burada da kullanılır. Testler projenin kendi PostgreSQL'inde (MySQL'deki gibi kendi portu,
@@ -209,7 +230,7 @@ PostgreSQL v0.6.
    kod imzalama sertifikası. İmzasız sürümde kullanıcı bir kez "yine de aç" der (README'de yazıyor).
 2. **SSH agent** (bitti: "Sıradaki işler" 2): anahtar dosyasının ve şifrenin yanına üçüncü yol, ssh-agent'ın
    anahtarları (macOS / Linux soketi, Windows'ta OpenSSH agent ya da Pageant).
-3. **Başka veritabanları** (sırada: "Sıradaki işler" 3 ve 4, önce SQLite): PostgreSQL ve SQLite ilk adaylar
+3. **Başka veritabanları** (SQLite bitti, 2026-12-07; sırada PostgreSQL: "Sıradaki işler" 4): PostgreSQL ve SQLite ilk adaylar
    (`docs/api.md` "Another kind of database"); ölçüldü: uygulamayı SQLite yaklaşık 1 MB, PostgreSQL yaklaşık 0.3 MB
    büyütür.
 4. **Web sürümü** (şimdilik yok: Buğra, 2026-12-07, "belki sonra"): aynı core üstünde bir web sunucusu (axum);

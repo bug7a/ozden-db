@@ -2,8 +2,8 @@
 
 # Ozden DB
 
-A small, free MySQL editor for macOS, Windows and Linux: a download of 3 to 5 MB, with defaults that keep your data
-safe. Tables, edits, SQL and SSH tunnels, in a quiet window that follows the light or dark look of the system.
+A small, free editor of MySQL and SQLite databases for macOS, Windows and Linux: a download of 3 to 5 MB, with
+defaults that keep your data safe. Tables, edits, SQL and SSH tunnels, in a quiet window that follows the light or dark look of the system.
 
 **[Download](https://github.com/bug7a/ozden-db/releases/latest)** · **[Website](https://bug7a.github.io/ozden-db/)**, with
 a live demo of its real window
@@ -12,7 +12,7 @@ a live demo of its real window
 
 ## Why Ozden DB
 
-- **Small**: the whole download is 3 to 5 MB (7 MB once installed on macOS). The window is the web view of the
+- **Small**: the whole download is 3 to 5 MB (9 MB once installed on macOS). The window is the web view of the
   system, and the work is done in Rust.
 - **A Save is all or nothing**: every change in one transaction, each row found by its primary key, in a strict
   `sql_mode`. When one change fails, none is written.
@@ -27,6 +27,9 @@ The details are in [Your data](#your-data).
 - **Connections**: a list of servers (host, port, user, a database or all of them, TLS). A password is kept in the
   store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux), or asked
   each time: it is never written to a file.
+- **SQLite** (after v0.3, in the next release): a connection can be a SQLite file of your computer (**Choose...**, or
+  **New file...** to make an empty one): no password, no server. The same tree, grid, SQL tab, import and export; a
+  table with no primary key is changed by its `rowid`.
 - **The tree**: the databases of the server, their tables and views, with a filter.
 - **An SSH tunnel**: a connection can go through an SSH server. The user logs in with a password, a key file (and
   its passphrase), or the keys of your SSH agent (`ssh-add`; on Windows the OpenSSH agent or Pageant): the agent signs,
@@ -66,7 +69,7 @@ The details are in [Your data](#your-data).
 
 ![The SQL tab](docs/images/query-light.png)
 
-Not yet: other databases (SQLite, then PostgreSQL). The plan is in [plan.md](plan.md) (Turkish).
+Not yet: PostgreSQL. The plan is in [plan.md](plan.md) (Turkish).
 
 ## Your data
 
@@ -93,6 +96,10 @@ Ozden DB writes only what you ask it to write, and it is careful with it:
   (⌘Q on macOS too). Whatever ends it takes it back, never commits it (the Quit of the Dock or a log out do not wait
   for a question: the server takes it back). A lost connection is said, never hidden. The warnings of the server are
   shown.
+- **SQLite** keeps the same rules: a Save is one transaction and each statement must change exactly one row (found by
+  its primary key, or its `rowid`); a cell another session changed is not written over; the SQL tab asks before an
+  `UPDATE` or a `DELETE` that would read every row (SQLite has no `sql_safe_updates`: the app asks SQLite how it would
+  run it). A file that is not there is an error, never a new empty database.
 - Reading, the tree and an export never write.
 
 A database is precious all the same: **back it up before you change the data of a live server**, and try a change on
@@ -143,7 +150,7 @@ The same list is in the app: the ⓘ button at the right of the tool bar (About)
 | Part | What |
 |---|---|
 | `ui/` | The window: a page written with [basic.js](https://bug7a.github.io/basic.js/) and the [OzdenUI](https://bug7a.github.io/js-components/) components in their minimal look. Plain JavaScript, no npm, no build step. |
-| `core/` | `ozden-db-core`: the databases, without a window. Each kind of database is a driver (`core/src/mysql.rs`, on [mysql_async](https://crates.io/crates/mysql_async)); the SSH tunnel (`core/src/tunnel.rs`, on [russh](https://crates.io/crates/russh)); the export (`core/src/export.rs`). |
+| `core/` | `ozden-db-core`: the databases, without a window. Each kind of database is a driver (`core/src/mysql.rs`, on [mysql_async](https://crates.io/crates/mysql_async); `core/src/sqlite.rs`, on [rusqlite](https://crates.io/crates/rusqlite) with SQLite in it); the SSH tunnel (`core/src/tunnel.rs`, on [russh](https://crates.io/crates/russh)); the export (`core/src/export.rs`). |
 | `src-tauri/` | The app ([Tauri 2](https://tauri.app/)): the commands the page calls, the saved connections, the passwords, the query history. |
 | `docs/api.md` | The commands between the page and the app, and how another database or a web version would join. |
 
@@ -174,12 +181,15 @@ $env:MYSQL_BIN = "C:\mysql-8.4.11\bin"
 powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start
 ```
 
+The tests of SQLite (`core/tests/sqlite.rs`) need no server: a file of their own in the folder for temporary files.
+
 The SSH tunnel is tested without an SSH server of the computer: the tests and the window check start a small SSH
 server of their own (`core/src/ssh_test_server.rs`, on a free port of 127.0.0.1, only while they run), and on macOS
 and Linux an SSH agent of their own (a socket in their folder): your agent and your keys are never touched.
 
 `OZDEN_DB_TEST_MYSQL=host:port` points the tests at another server that holds the same sample data. The GitHub
-workflow `tests.yml` runs them on Linux and macOS (a MySQL 8.4 of its own) and the tests without a server on Windows.
+workflow `tests.yml` runs them on Linux and macOS (a MySQL 8.4 of its own) and the tests without a server (SQLite too)
+on Windows.
 
 ## License
 

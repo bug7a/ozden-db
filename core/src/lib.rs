@@ -3,7 +3,7 @@
 // lib.rs - Ozden DB v0.3
 // THE CORE: what the app does with a database, without a window. The app (src-tauri/) calls it through its commands;
 // a web server could call the same functions later, so nothing here knows Tauri. A kind of database is a driver: a
-// struct that implements Driver (mysql.rs). The page never sees the SQL of a kind: the quoting of the names, the pages
+// struct that implements Driver (mysql.rs, sqlite.rs). The page never sees the SQL of a kind: the quoting of the names, the pages
 // of rows and the names of the types are written in the driver. The commands and their answers: docs/api.md.
 //
 // Started Date: December 2026
@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod export;
+mod grid;
 mod import;
 mod mysql;
 mod mysql_import;
@@ -21,6 +22,9 @@ mod mysql_links;
 mod mysql_schema;
 mod mysql_sessions;
 mod sql;
+mod sqlite;
+mod sqlite_save;
+mod sqlite_schema;
 #[cfg(any(test, feature = "test-ssh-server"))]
 pub mod ssh_test_server;
 mod tunnel;
@@ -29,13 +33,16 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
 
-pub use export::{ExportFormat, ExportWriter, SqlNames};
+pub use export::{ExportFormat, ExportWriter, SqlDialect, SqlNames};
 pub use import::{preview as csv_preview, CsvImport, CsvOptions, CsvPreview, PREVIEW_ROWS};
 pub use sql::{check_condition, is_one_statement, one_statement};
+pub use sqlite::create_file as create_sqlite_file;
 pub use tunnel::{SshTrust, Tunnel, UNKNOWN_HOST_KEY};
 
 /// The kinds of database the app can open (ConnectionSettings::kind)
-pub const KINDS: &[&str] = &["mysql"];
+pub const KINDS: &[&str] = &["mysql", "sqlite"];
+/// The kinds whose database is a file of this computer (ConnectionSettings::file), not a server
+pub const FILE_KINDS: &[&str] = &["sqlite"];
 /// The most rows of a page of a table
 pub const PAGE_LIMIT_MAX: u64 = 1000;
 /// The most columns database_columns gives (a database of very many tables offers the first ones)
@@ -46,14 +53,21 @@ pub const QUERY_ROW_LIMIT: usize = 1000;
 /// An error is a text for the person: the page shows it as it is
 pub type DbResult<T> = Result<T, String>;
 
-/// Where the server is and who connects (the password is given apart: it is never saved with these)
+/// Where the server is and who connects (the password is given apart: it is never saved with these), or the file of
+/// a database of a FILE_KINDS kind
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionSettings {
     pub kind: String,
+    #[serde(default)]
     pub host: String,
+    #[serde(default)]
     pub port: u16,
+    #[serde(default)]
     pub user: String,
+    /// The file of a SQLite database ("~/" is the home folder); "" for a server
+    #[serde(default)]
+    pub file: String,
     /// "": all the databases of the server
     #[serde(default)]
     pub database: String,
@@ -63,6 +77,13 @@ pub struct ConnectionSettings {
     /// database server as the SSH server sees it (Ex: 127.0.0.1: the SSH server itself).
     #[serde(default)]
     pub ssh: Option<SshSettings>,
+}
+
+impl ConnectionSettings {
+    /// The database is a file of this computer: no host, no password, no SSH server
+    pub fn uses_file(&self) -> bool {
+        FILE_KINDS.contains(&self.kind.as_str())
+    }
 }
 
 /// An SSH server between the app and the database server (its secret is given apart, as the password)
@@ -409,7 +430,7 @@ pub struct QueryResult {
 
 /// The results of the statements of a query, in their order; an error stops at its statement and the results before
 /// it are kept (an INSERT before a failed SELECT was done)
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryRun {
     pub results: Vec<QueryResult>,
@@ -517,6 +538,9 @@ pub async fn connect(
     secrets: &Secrets,
     trust: &SshTrust,
 ) -> DbResult<Box<dyn Driver>> {
+    if settings.kind == "sqlite" {
+        return Ok(Box::new(sqlite::SqliteDriver::connect(settings).await?));
+    }
     let tunnel = match &settings.ssh {
         Some(ssh) => Some(
             Tunnel::open(

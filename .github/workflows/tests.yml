@@ -6,8 +6,8 @@
 # The tests of the database need the test server (tools/test-mysql.sh, port 3307, the data of tools/sample-shop.sql):
 # - Linux: MySQL 8.4 in a container of GitHub, filled with the sample data; everything runs.
 # - macOS: MySQL 8.4 of Homebrew, started by tools/test-mysql.sh; everything runs.
-# - Windows: no server (GitHub gives no container there): the tests that need none (cargo test of the code and of the
-#   project); the window of Windows is tried by hand.
+# - Windows: no server (GitHub gives no container there): the tests that need none (cargo test of the code, of SQLite
+#   (a file) and of the project); the window of Windows is tried by hand.
 #
 # Started Date: December 2026
 # Webpage: https://bug7a.github.io/
@@ -127,6 +127,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # WHY not tests/mysql.rs of core: it needs the test server
+      # WHY not tests/mysql.rs of core: it needs the test server (SQLite is a file: its tests run here too)
       - name: The tests that need no server
-        run: cargo test --workspace --lib --test project
+        run: cargo test --workspace --lib --test project --test sqlite

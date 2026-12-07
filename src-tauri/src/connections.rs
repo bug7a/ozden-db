@@ -77,6 +77,10 @@ fn secrets_of(
     password: Option<String>,
     ssh_secret: Option<String>,
 ) -> Result<Secrets, String> {
+    // WHY first: a file has no password, and the store of the system is not asked (macOS may ask the person)
+    if settings.uses_file() {
+        return Ok(Secrets::default());
+    }
     let is_saved = !id.is_empty();
     let password = match password {
         None if is_saved => settings::kept_password(id)?,
@@ -101,6 +105,13 @@ fn trust_of(app: &AppHandle, accepted_host_key: Option<String>) -> Result<SshTru
         known_hosts_file: Some(settings::known_hosts_file(app)?),
         accepted: accepted_host_key,
     })
+}
+
+/// Makes a new empty SQLite database file (path: from the save dialog of the system; a file that is there is never
+/// written over)
+#[tauri::command(async)]
+pub fn new_sqlite_file(path: String) -> Result<(), String> {
+    ozden_db_core::create_sqlite_file(&path)
 }
 
 /// Opens a connection and closes it: the version of the server, or the error. id: the kept secrets of a saved

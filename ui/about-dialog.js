@@ -57,7 +57,7 @@ AboutDialog.createContent = function (version) {
         VGroup({ width: "auto", height: "auto", grow: 1, align: "left top", gap: 2 });
             Label({ text: "Ozden DB", fontSize: ABOUT.titleSize, fontFamily: "opensans-bold", textColor: COLORS.text });
             Label({ text: (version ? "Version " + version + " · " : "") + "Free and open source (Apache 2.0)", fontSize: SIZE.small, textColor: COLORS.softText });
-            Label({ text: "A small editor of MySQL databases.", fontSize: SIZE.text, textColor: COLORS.text });
+            Label({ text: "A small editor of MySQL and SQLite databases.", fontSize: SIZE.text, textColor: COLORS.text });
         endGroup();
     endGroup();
 

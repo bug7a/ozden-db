@@ -4,7 +4,7 @@
 
 app.js - Ozden DB v0.3
 
-THE WINDOW OF THE APP: a small editor of MySQL databases, in the minimal theme of OzdenUI (light or dark, as the
+THE WINDOW OF THE APP: a small editor of MySQL and SQLite databases, in the minimal theme of OzdenUI (light or dark, as the
 system is when the app starts). The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
 - The tool bar: the connection (a list of the saved ones), a new one, its settings, refresh, a new query; Run.
 - The side: a filter and the tree of the databases and their tables (the tables are asked when a database opens).
@@ -433,7 +433,11 @@ const loadDatabases = async function () {
         if (!isOpenHandle(handle)) return;
         App.databases = nodes.map(function (node) { return node.name; });
         fillTree();
-        const database = App.open.connection.database;
+        // WHY: an open database drawn again with no tables (Refresh) does not open again, so the tree never asks them
+        App.databases.forEach(function (database) {
+            if (App.expanded.has(database) && !App.tablesOf.has(database)) loadTables(database);
+        });
+        const database = getDefaultDatabase();
         if (database && App.databases.includes(database)) App.tree.expand(databaseKey(database));
     } catch (error) {
         showError(error);
@@ -492,7 +496,14 @@ const onTreeMenuClick = function (key) {
 const getChosenDatabase = function () {
     const node = App.tree.getSelectedNode();
     if (node) return node.data.database;
-    return App.open ? App.open.connection.database : "";
+    return getDefaultDatabase();
+};
+
+// The database of the connection, else its only one ("main" of a SQLite file); "": none chosen
+const getDefaultDatabase = function () {
+    if (!App.open) return "";
+    if (App.open.connection.database) return App.open.connection.database;
+    return (App.databases.length == 1) ? App.databases[0] : "";
 };
 
 // *** THE MAIN PART: the tabs and their views
@@ -536,7 +547,7 @@ const createFirstStart = function () {
 
             const icon = Icon({ width: EMPTY.iconSize, height: EMPTY.iconSize });
             icon.load(lineIcon("database", COLORS.icon, 1.5));
-            Label({ text: "Connect to a MySQL server", fontSize: 14, fontFamily: "opensans-bold", textColor: COLORS.text });
+            Label({ text: "Connect to a database", fontSize: 14, fontFamily: "opensans-bold", textColor: COLORS.text });
             Label({ width: EMPTY.textWidth, text: "The connections are kept on this computer, the passwords in " + getPasswordStoreName() + ".", fontSize: SIZE.text, textColor: COLORS.softText, textAlign: "center", lineHeight: "1.45", css: { maxWidth: "90%" } });
             SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "New connection", iconFile: lineIcon("plus"), onClick: function () { ConnectionDialog.open(null); } });
 
@@ -839,6 +850,7 @@ const loadConnections = async function (chosenId = "") {
 };
 
 const describeConnection = function (connection) {
+    if (ConnectionDialog.usesFile(connection)) return connection.file;
     const server = connection.user + "@" + connection.host + ":" + connection.port;
     if (!connection.ssh) return server;
     return server + " through " + connection.ssh.host;
@@ -990,7 +1002,8 @@ const countChanges = function (tabs) {
 // The secrets to send: { password, sshSecret }, null in them when Rust takes the kept one; the ones of this run, or new
 // ones asked. null: the person closed the question.
 const getSecrets = async function (connection) {
-    if (connection.keepPassword) return { password: null, sshSecret: null };
+    // WHY a file too: it has no password to ask
+    if (connection.keepPassword || ConnectionDialog.usesFile(connection)) return { password: null, sshSecret: null };
     const needsSshSecret = ConnectionDialog.needsSshSecret(connection.ssh);
     const isGiven = App.passwords.has(connection.id) && (!needsSshSecret || App.sshSecrets.has(connection.id));
     if (isGiven) return { password: App.passwords.get(connection.id), sshSecret: App.sshSecrets.get(connection.id) || null };
@@ -1038,7 +1051,8 @@ const paintConnectionState = function () {
     App.btnHistory.setEnabled(isOpen ? 1 : 0);
     App.txtFilter.visible = isOpen ? 1 : 0;
     if (isOpen) {
-        setStatus("Connected · MySQL " + App.open.serverVersion + " · " + describeConnection(App.open.connection), "success");
+        const kindName = ConnectionDialog.kindName(App.open.connection.kind);
+        setStatus("Connected · " + kindName + " " + App.open.serverVersion + " · " + describeConnection(App.open.connection), "success");
     } else {
         setStatus("Not connected", "");
     }
