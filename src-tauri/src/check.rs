@@ -52,6 +52,12 @@ static STARTED: OnceLock<Instant> = OnceLock::new();
 static MAIN_THREAD_SEEN: AtomicU64 = AtomicU64::new(0);
 static LINE_SEEN: AtomicU64 = AtomicU64::new(0);
 const BEAT: Duration = Duration::from_millis(500);
+// WHY: the beats stopped on a runner of macOS while the page still sent its lines and an async command never answered;
+// where the main thread (and our code on the other threads) waits is seen only while it waits
+#[cfg(target_os = "macos")]
+const STALL_LIMIT_MILLIS: u64 = 4000;
+#[cfg(target_os = "macos")]
+const STACK_LINES: usize = 40;
 // The errors of the page, kept from its first line (window-check.js reads them).
 // WHY before the scripts of the page: an error while the page loads (a file that is not there or that the security
 // policy stops, a mistake in a script) comes before window-check.js runs.
@@ -108,6 +114,8 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
             std::thread::spawn(move || stop_at_the_time_limit(&limit_handle));
             let beat_handle = app.clone();
             std::thread::spawn(move || beat_on_the_main_thread(&beat_handle));
+            #[cfg(target_os = "macos")]
+            std::thread::spawn(watch_the_beats);
             let server = tauri::async_runtime::block_on(TestSshServer::start())?;
             server.write_client_key(&ssh_key_file(), None)?;
             #[cfg(unix)]
@@ -177,6 +185,113 @@ fn beat_on_the_main_thread(app: &tauri::AppHandle) {
         });
         std::thread::sleep(BEAT);
     }
+}
+
+// Once the beats stop for STALL_LIMIT_MILLIS: the stack of the main thread and the frames of our code (sample of macOS)
+#[cfg(target_os = "macos")]
+fn watch_the_beats() {
+    loop {
+        std::thread::sleep(BEAT);
+        let seen = MAIN_THREAD_SEEN.load(Ordering::Relaxed);
+        let now = millis_since_start();
+        if seen == 0 || now.saturating_sub(seen) < STALL_LIMIT_MILLIS {
+            continue;
+        }
+        println!(
+            "STACK at {:.1} s: no beat of the main thread since {:.1} s",
+            now as f64 / 1000.0,
+            seen as f64 / 1000.0
+        );
+        for line in sample_stacks() {
+            println!("STACK {line}");
+        }
+        return;
+    }
+}
+
+// A report of /usr/bin/sample, short: the deep end of the heaviest path of the main thread (where it waits), then each
+// other thread that runs our code, with the frames of our code and the one it waits in
+#[cfg(target_os = "macos")]
+fn sample_stacks() -> Vec<String> {
+    let file = std::env::temp_dir().join(format!("ozden-db-check-{}.sample", std::process::id()));
+    let ran = std::process::Command::new("/usr/bin/sample")
+        .arg(std::process::id().to_string())
+        .args(["1", "-file"])
+        .arg(&file)
+        .output();
+    if let Err(error) = ran {
+        return vec![format!("sample did not run: {error}")];
+    }
+    let report = fs::read_to_string(&file).unwrap_or_default();
+    let _ = fs::remove_file(&file);
+    let mut out = Vec::new();
+    for (header, frames) in sampled_threads(&report) {
+        let path = heaviest_path(&frames);
+        let is_main = header.contains("com.apple.main-thread");
+        let is_ours = path.iter().any(|frame| frame.starts_with("ozden_db"));
+        // WHY not the threads of the check itself: they only sleep (the beat, the time limit, this watch)
+        let is_check = path
+            .iter()
+            .any(|frame| frame.starts_with("ozden_db::check::"));
+        if !is_main && (!is_ours || is_check) {
+            continue;
+        }
+        out.push(header);
+        let shown: Vec<&String> = if is_main {
+            path.iter().rev().take(STACK_LINES).rev().collect()
+        } else {
+            let last = path.last();
+            path.iter()
+                .filter(|frame| frame.starts_with("ozden_db") || Some(*frame) == last)
+                .collect()
+        };
+        out.extend(shown.into_iter().map(|frame| format!("  {frame}")));
+    }
+    out
+}
+
+// The threads of a report: (the line of the thread, the lines of its frames)
+#[cfg(target_os = "macos")]
+fn sampled_threads(report: &str) -> Vec<(String, Vec<String>)> {
+    let is_thread = |line: &str| line.starts_with("    ") && line.contains(" Thread_");
+    let call_graph = report
+        .lines()
+        .skip_while(|line| !line.starts_with("Call graph:"))
+        .skip(1)
+        .take_while(|line| !line.trim().is_empty());
+    let mut threads: Vec<(String, Vec<String>)> = Vec::new();
+    for line in call_graph {
+        if is_thread(line) {
+            threads.push((line.trim().to_string(), Vec::new()));
+            continue;
+        }
+        if let Some((_, frames)) = threads.last_mut() {
+            frames.push(line.to_string());
+        }
+    }
+    threads
+}
+
+// The first child at each depth (sample puts the most seen first) down to the deepest frame, demangled
+#[cfg(target_os = "macos")]
+fn heaviest_path(frames: &[String]) -> Vec<String> {
+    let mut path = Vec::new();
+    let mut last_depth = 0;
+    for line in frames {
+        let Some(depth) = line.find(|letter: char| letter.is_ascii_digit()) else {
+            break;
+        };
+        if depth <= last_depth && !path.is_empty() {
+            break;
+        }
+        last_depth = depth;
+        let text = line[depth..].split("  [0x").next().unwrap_or("");
+        // "463 start  (in dyld) + 6688": the count, then the function
+        let function = text.split_once(' ').map(|(_, rest)| rest).unwrap_or(text);
+        let name = function.split("  (in ").next().unwrap_or(function);
+        path.push(format!("{:#}", rustc_demangle::demangle(name)));
+    }
+    path
 }
 
 fn settings_folder() -> PathBuf {
