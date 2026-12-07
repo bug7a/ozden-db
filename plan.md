@@ -147,6 +147,7 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
   dalı, `tools/make-site.sh`'ın kopyası). SEO: başlık ve açıklama farkları söylüyor (3-5 MB, tek transaction), hreflang
   (en, `?lang=tr`), canonical dile göre (`site.js`), JSON-LD (son sürüm, logo, ekran görüntüsü), `sitemap.xml` (kök
   `robots.txt`'de, bug7a.github.io), demo `noindex`, deponun "website" alanı siteye gider.
+- **v0.4.0 için hazır, yayında değil** (2026-12-07): metinler üç türü söylüyor (başlık "Your database, in a quiet window"), boyutlar 4-6 MB, `SITE_CONFIG` 0.4.0 ve dosya boyutları, og-image, sitemap. Yayın sırası: önce Buğra v0.4.0 taslağını yayınlar, sonra "yayınla" deyince site `gh-pages`'e gider (indirme bağlantıları v0.4.0'a gider: taslakta çalışmaz).
 - Demo bu pencere: `ui/index.html?dark` ve `ui/sample.js`. Sitenin çağırdığı adlar: `App.tree.expand`, `databaseKey`,
   `openTableTab`, `App.open`.
 
