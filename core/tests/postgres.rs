@@ -89,6 +89,7 @@ fn request(schema: &str, table: &str, filter: &str) -> PageRequest {
         offset: 0,
         limit: 100,
         known_total: None,
+        cancel_key: String::new(),
     }
 }
 
@@ -766,6 +767,41 @@ async fn stop_ends_a_long_query() {
         .unwrap();
     assert!(run.error.unwrap().contains("57014"));
     assert!(!driver.cancel_query("slow").await.unwrap());
+}
+
+#[tokio::test]
+async fn stop_ends_a_long_page() {
+    // its first rows come at once, the count of its rows takes long
+    let driver: Arc<dyn Driver> = Arc::from(
+        test_schema(
+            "t_stop_page",
+            "CREATE VIEW endless AS SELECT g AS i FROM generate_series(1, 2000000000) g",
+        )
+        .await,
+    );
+    let reading = driver.clone();
+    let page = tokio::spawn(async move {
+        let request = PageRequest {
+            cancel_key: "page-1".to_string(),
+            ..request("t_stop_page", "endless", "")
+        };
+        reading.table_page(&request).await
+    });
+    let mut stopped = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if driver.cancel_query("page-1").await.unwrap() {
+            stopped = true;
+            break;
+        }
+    }
+    assert!(stopped);
+    let page = tokio::time::timeout(Duration::from_secs(5), page)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(page.unwrap_err().contains("57014"));
+    assert!(!driver.cancel_query("page-1").await.unwrap());
 }
 
 #[tokio::test]

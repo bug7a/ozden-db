@@ -27,6 +27,9 @@ SPDX-License-Identifier: Apache-2.0
 
 const TABLE_PAGE_SIZE = 500; // the DataTable makes only the rows near the scroll: a big page costs little, and the person turns pages 5 times less
 const TABLE_ROW_HEIGHT = 28;
+const TABLE_LOAD_SHOWN_WAIT = 400; // ms: a page that takes longer shows that it is read, and Stop
+const TABLE_LOAD_COVER = { minDuration: 300, fadeDuration: 0.2 }; // ms, s: short, the rows come at once after it
+const TABLE_STOP = { attempts: 20, wait: 100 }; // the asks to stop a page (ms between two)
 const COLUMN_WIDTHS = { number: 110, date: 160, json: 220, binary: 180 }; // a text column takes what is left
 const COLUMN_MIN_WIDTH = 120;
 const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
@@ -88,6 +91,8 @@ const TableTab = function (database, table, filter = "") {
         menuLinks: [], // the links of the row of the right click: [{ database, table, columns, values }]
         loadNumber: 0,
         waitedLoad: 0, // the number of the page that is asked and not come yet (0: none)
+        loadKey: "", // the key Stop names the query of that page by (cancel_query)
+        shown: null, // what the rows shown were read with: { filter, orderBy, descending, offset } (null: none yet)
         mode: "rows", // "rows" or "structure"
         structureNumber: 0,
         waitedStructure: 0, // the number of the structure that is asked and not come yet (0: none)
@@ -114,6 +119,17 @@ const TableTab = function (database, table, filter = "") {
             // BOX: The place of the DataTable (made when the columns come)
             view.tableHolder = Box({ width: "100%", height: "auto", grow: 1, color: "transparent" });
             view.tableHolder.css = { flexBasis: "0px", minHeight: "0px" };
+
+                // A page that takes long: it covers the rows while they are read (open() brings it over the DataTable)
+                view.loadingCover = createIn(view.tableHolder, function () {
+                    return LoadingScreen({
+                        styleName: STYLE_NAME,
+                        messageText: "Reading the rows…",
+                        opened: 0,
+                        minDuration: TABLE_LOAD_COVER.minDuration,
+                        fadeDuration: TABLE_LOAD_COVER.fadeDuration,
+                    });
+                });
 
             // BOX: The place of the structure (its columns and its CREATE statement)
             view.structureBox = Box({ width: "100%", height: "auto", grow: 1, color: "transparent", visible: 0 });
@@ -157,6 +173,9 @@ const TableTab = function (database, table, filter = "") {
     };
     view.close = function () {
         TableTab.finishEdit(view, 0);
+        // WHY: the query of a page still read must not run on for a tab that is gone
+        if (view.waitedLoad && App.open) TableTab.stopQuery(App.open.handle, view.loadKey);
+        view.loadNumber++;
     };
     // After a change of the structure: the changes were let go before it (SchemaDialog.askAboutChanges)
     view.reloadAfterSchemaChange = function () {
@@ -266,6 +285,10 @@ TableTab.createFooter = function (view) {
 
         // BOX: The room that pushes the pages to the right
         Box({ width: 1, height: 1, color: "transparent", grow: 1 });
+
+        // BUTTON: Stop, while a page that takes long is read (with view.loadingCover)
+        view.btnStopLoad = createQuietButton("Stop", "stop", function () { TableTab.stopLoad(view); });
+        view.btnStopLoad.visible = 0;
 
         view.btnImport = createQuietButton("Import", "upload", function () { ImportDialog.start(view); });
         view.btnImport.visible = 0;
@@ -598,13 +621,23 @@ TableTab.lastPageOffset = function (total) {
     return Math.floor((total - 1) / TABLE_PAGE_SIZE) * TABLE_PAGE_SIZE;
 };
 
+TableTab.pageCount = 0;
+TableTab.waitedKeys = new Set(); // the keys of the pages asked whose answers have not come
+
 TableTab.loadPage = async function (view) {
 
     const handle = App.open.handle;
     const loadNumber = ++view.loadNumber;
     const request = TableTab.makeRequest(view);
+    // WHY: the answer of the page asked before is dropped (the number), so its query is stopped too, not left to run
+    if (view.waitedLoad) TableTab.stopQuery(handle, view.loadKey);
+    // WHY a key for each page: a Stop that comes late must not stop the next page
+    request.cancelKey = "page-" + (++TableTab.pageCount);
 
+    view.loadKey = request.cancelKey;
     view.waitedLoad = loadNumber;
+    TableTab.showLoadingLater(view, loadNumber);
+    TableTab.waitedKeys.add(request.cancelKey);
     let page = null;
     let error = "";
     try {
@@ -612,9 +645,11 @@ TableTab.loadPage = async function (view) {
     } catch (answer) {
         error = answer;
     }
+    TableTab.waitedKeys.delete(request.cancelKey);
     // WHY the number: an older answer that comes late must not cover a newer one
     if (loadNumber != view.loadNumber || !isOpenHandle(handle)) return;
     view.waitedLoad = 0;
+    TableTab.hideLoading(view);
 
     // WHY: the rows of a later page went (a Save, another session): the last page that has rows comes in its place,
     // not an empty "1,001–1,000 of 900"
@@ -624,8 +659,59 @@ TableTab.loadPage = async function (view) {
         return TableTab.loadPage(view);
     }
     TableTab.showError(view, error);
-    if (page) TableTab.showPage(view, page);
+    if (!page) return;
+    TableTab.showPage(view, page);
+    const isOrderKept = (page.orderBy == request.orderBy);
+    view.shown = { filter: request.filter, orderBy: page.orderBy, descending: isOrderKept && request.descending, offset: page.offset };
 
+};
+
+// WHY later: a page that comes at once shows no cover (no flash)
+TableTab.showLoadingLater = function (view, loadNumber) {
+    view.box.after(TABLE_LOAD_SHOWN_WAIT, function () {
+        if (view.waitedLoad != loadNumber) return;
+        view.loadingCover.open();
+        view.btnStopLoad.visible = 1;
+    });
+};
+
+TableTab.hideLoading = function (view) {
+    view.loadingCover.close();
+    view.btnStopLoad.visible = 0;
+};
+
+// WHY again: a Stop that comes before the query reached the server finds nothing to stop (cancel_query: false)
+TableTab.stopQuery = async function (handle, key) {
+    for (let attempt = 0; attempt < TABLE_STOP.attempts; attempt++) {
+        if (!TableTab.waitedKeys.has(key) || !isOpenHandle(handle)) return;
+        const isStopped = await Backend.cancelQuery(handle, key).catch(function () { return true; });
+        if (isStopped) return;
+        await new Promise(function (resolve) { setTimeout(resolve, TABLE_STOP.wait); });
+    }
+};
+
+// Stop: the page asked is let go (its answer dropped, its query stopped); the rows shown stay, with the condition,
+// the order and the page they were read with (the field keeps the condition written, to be changed)
+TableTab.stopLoad = function (view) {
+    if (!view.waitedLoad || !App.open) return;
+    TableTab.stopQuery(App.open.handle, view.loadKey);
+    view.loadNumber++;
+    view.waitedLoad = 0;
+    TableTab.hideLoading(view);
+    const shown = view.shown;
+    if (!shown) {
+        TableTab.showError(view, "Stopped: the rows were not read. Refresh (F5) reads them again.");
+        return;
+    }
+    view.filter = shown.filter;
+    view.orderBy = shown.orderBy;
+    view.descending = shown.descending;
+    view.offset = shown.offset;
+    view.knownTotal = view.total;
+    if (shown.orderBy) view.dataTable.sortBy(shown.orderBy, shown.descending ? "desc" : "asc");
+    else view.dataTable.clearSort();
+    TableTab.paintFooter(view);
+    setStatus("Stopped: the rows shown are the ones read before", "warn", 4000);
 };
 
 TableTab.showPage = function (view, page) {

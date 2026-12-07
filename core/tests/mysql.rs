@@ -30,6 +30,7 @@ fn page(table: &str, filter: &str, offset: u64, limit: u64) -> PageRequest {
         offset,
         limit,
         known_total: None,
+        cancel_key: String::new(),
     }
 }
 
@@ -445,6 +446,35 @@ async fn a_running_query_is_stopped() {
         !driver.cancel_query("").await.unwrap(),
         "after it, no query runs"
     );
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn stop_ends_a_long_page() {
+    let driver: std::sync::Arc<dyn Driver> = std::sync::Arc::from(open().await);
+    let reading = driver.clone();
+    let started = Instant::now();
+    // a condition that waits 5 s a row
+    let page = tokio::spawn(async move {
+        let request = PageRequest {
+            cancel_key: "page-1".to_string(),
+            ..page("products", "SLEEP(5) = 0", 0, 10)
+        };
+        reading.table_page(&request).await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        driver.cancel_query("page-1").await.unwrap(),
+        "the page is found to stop"
+    );
+    let page = page.await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "it ran {:?}",
+        started.elapsed()
+    );
+    assert!(page.is_err() || page.unwrap().rows.is_empty());
+    assert!(!driver.cancel_query("page-1").await.unwrap());
     driver.close().await;
 }
 

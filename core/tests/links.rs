@@ -73,6 +73,7 @@ async fn count_of(driver: &dyn Driver, table: &str, filter: &str) -> u64 {
         offset: 0,
         limit: 10,
         known_total: None,
+        cancel_key: String::new(),
     };
     let page = driver.table_page(&request).await.unwrap();
     page.total

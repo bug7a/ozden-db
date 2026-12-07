@@ -28,7 +28,7 @@ bytes = "1"
 futures = { version = "0.3", default-features = false, features = ["std"] }
 # SQLite, built into the app (bundled: no SQLite of the system is needed); the declared types and the tables of the
 # columns of a result
-rusqlite = { version = "0.37", features = ["bundled", "column_decltype", "column_metadata"] }
+rusqlite = { version = "0.37", features = ["bundled", "column_decltype", "column_metadata", "hooks"] }
 serde = { version = "1", features = ["derive"] }
 # The plan of an UPDATE or a DELETE of PostgreSQL (EXPLAIN in JSON): the every-row ask
 serde_json = "1"

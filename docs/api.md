@@ -54,11 +54,13 @@ ForeignKey      { name, database, table, columns, referencedDatabase, referenced
                   onDelete, onUpdate } referencedColumns: in the order of columns; onDelete / onUpdate: "CASCADE",
                   "SET NULL", "SET DEFAULT", "RESTRICT" or "NO ACTION" (what a delete or a change of a key does
                   to the rows that point at it)
-PageRequest     { database, table, filter, orderBy, descending, offset, limit, knownTotal }
+PageRequest     { database, table, filter, orderBy, descending, offset, limit, knownTotal, cancelKey }
                   filter: the text after WHERE ("" = all rows); orderBy: "" = the order of the key; limit <= 1000
                   (a column of orderBy is followed by the key: rows of the same value keep one order across pages)
                   knownTotal: the count of the rows of this condition the page got before (a page turn, a sort;
                   null: count them): the server does not count them again while the rows it reads agree with it
+                  cancelKey: the key cancel_query stops the page by while it is read (a key of its own for each
+                  page: a Stop that comes late never stops the next one; "": none)
 TablePage       { info: TableInfo, rows: [[Cell]], total, offset, orderBy, millis }
                   orderBy: the column of the order: the one of the request, or "" when the table has it no more (a
                   tab keeps the name of a column renamed or dropped since: the key, ascending); json, xml and the
@@ -153,7 +155,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `schema_sql` | `handle`, `database`, `table`, `change: SchemaChange` | the statement the change would run (a text) |
 | `change_schema` | `handle`, `database`, `table`, `change: SchemaChange` | `null` |
 | `run_query` | `handle`, `database`, `sql`, `allowEveryRow` (default false), `session` (default `""`: no session) | `QueryRun` |
-| `cancel_query` | `handle`, `session` (default `""`) | `true`: the running query was asked to stop; `false`: none was running yet |
+| `cancel_query` | `handle`, `session` (default `""`; or the `cancelKey` of a page) | `true`: the running query was asked to stop; `false`: none was running yet |
 | `close_query_session` | `handle`, `session` | nothing: the session ends, a transaction still open in it is taken back |
 | `export_table` | `handle`, `request: PageRequest`, `format`, `path` | the count of the rows written |
 | `export_query` | `handle`, `database`, `sql`, `format`, `path` | the count of the rows written |
@@ -228,8 +230,10 @@ closed or unknown gives the error "The connection is closed: open it again."
   page says so before). Not `LOAD DATA LOCAL`: it is off in MySQL 8 and it can not refuse a value.
   `core/tests/import.rs` exports tables and imports them again: their checksums are the same.
 - `cancel_query` sends `KILL QUERY` on a second connection, for the query of that session (the open transaction of
-  the session stays open); SQLite interrupts the statement of that session (`sqlite3_interrupt`); PostgreSQL sends the
-  cancel key of the connection of that session. **Its `false` is normal**: a Stop pressed right after Run
+  the session stays open); SQLite interrupts the statement of that session (`sqlite3_interrupt`) and the ones after it
+  (a progress handler: an interrupt between two statements would stop nothing); PostgreSQL sends the
+  cancel key of the connection of that session. A page of a table is stopped the same way by its `cancelKey`: a
+  newer page of the tab, its Stop and a closed tab stop the one still read (`TableTab.stopQuery`). **Its `false` is normal**: a Stop pressed right after Run
   can come before the query reached the server. The page asks again every 100 ms while it waits for the answer, at
   most 20 times (`QueryTab.stop` in `ui/query-tab.js`). The stopped query answers with its error ("Query execution was
   interrupted").

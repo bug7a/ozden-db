@@ -1150,7 +1150,14 @@ impl Driver for PostgresDriver {
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage> {
         check_condition(&request.filter)?;
         let conn = self.pool.get().await?;
+        let key = &request.cancel_key;
+        if !key.is_empty() {
+            self.set_running(key, Some(conn.client.cancel_token()));
+        }
         let page = read_page(&conn.client, request).await;
+        if !key.is_empty() {
+            self.set_running(key, None);
+        }
         self.pool.put(conn);
         page
     }

@@ -917,6 +917,33 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(many, function () { return many.refresh(); });
     WindowCheck.expect(pageOfMany() == "1–400 of 400", "Pages: another session deleted the rows of the page: Refresh shows the last page with rows: " + pageOfMany());
 
+    // STOP: a page that takes long shows that it is read, and Stop lets it go: the rows of before stay with their
+    // condition (the field keeps the one written). SQLite reads one query at a time, so a page that comes at once
+    // after it proves the query stopped
+    const slowFilter = "(WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n) > 0";
+    many.txtWhere.value = slowFilter;
+    const filtering = TableTab.applyFilter(many, slowFilter);
+    await WindowCheck.until(function () { return many.loadingCover.opened == 1 && many.btnStopLoad.visible == 1; }, "Reading the rows… of a slow condition");
+    TableTab.stopLoad(many);
+    await filtering;
+    WindowCheck.expect(!many.isLoading() && many.filter == "" && many.txtWhere.value == slowFilter && pageOfMany() == "1–400 of 400" && many.loadingCover.opened == 0 && many.btnStopLoad.visible == 0, "Stop: the rows of before stay, the field keeps the condition: " + pageOfMany());
+    many.txtWhere.value = "";
+    const refreshedAt = Date.now();
+    await WindowCheck.reload(many, function () { return many.refresh(); });
+    WindowCheck.expect(Date.now() - refreshedAt < 3000 && pageOfMany() == "1–400 of 400", "Stop: the query is stopped, the next page comes at once (" + (Date.now() - refreshedAt) + " ms)");
+    // the first page of a tab stopped: it says so; a tab closed while its page is read stops its query
+    await Backend.runQuery(App.open.handle, "main", "CREATE VIEW endless AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n;", true, "");
+    const endless = openTableTab("main", "endless").view;
+    await WindowCheck.until(function () { return endless.loadingCover.opened == 1; }, "Reading the rows… of a view with no end");
+    TableTab.stopLoad(endless);
+    WindowCheck.expect(!endless.isLoading() && endless.lblError.elem.textContent.startsWith("Stopped: the rows were not read"), "Stop of the first page: " + endless.lblError.elem.textContent);
+    endless.refresh();
+    await WindowCheck.until(function () { return endless.isLoading(); }, "the view read again");
+    closeTab(findTableTabs("main", "endless")[0]);
+    const closedAt = Date.now();
+    await WindowCheck.reload(many, function () { return many.refresh(); });
+    WindowCheck.expect(Date.now() - closedAt < 3000, "a tab closed while its page is read stops its query (the next page in " + (Date.now() - closedAt) + " ms)");
+
     // FROM NOTHING: the commands of New table… and of the structure dialog (a required column too: SQLite takes it
     // while the table is empty), then a row added in the grid and saved
     const changeItems = async function (change) {

@@ -366,6 +366,9 @@ pub struct PageRequest {
     /// count them again while the rows it reads agree with it. None: count them.
     #[serde(default)]
     pub known_total: Option<u64>,
+    /// The key cancel_query() stops the page by while it is read (a key of its own for each page: "" for none)
+    #[serde(default)]
+    pub cancel_key: String,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -547,6 +547,33 @@ fn make_page_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
     Ok(sql)
 }
 
+/// The rows of a page and the count of the rows of its condition (not counted again when the page knows it)
+async fn read_page_rows(
+    conn: &mut Conn,
+    sql: &str,
+    request: &PageRequest,
+    info: &TableInfo,
+    is_binary: &[bool],
+) -> DbResult<(Vec<Vec<CellValue>>, u64)> {
+    let found: Vec<mysql_async::Row> = conn.query(sql).await.map_err(describe)?;
+    let rows: Vec<Vec<CellValue>> = found
+        .into_iter()
+        .map(|row| row_to_cells(row, is_binary))
+        .collect();
+    let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
+    if let Some(total) = known_total(request, rows.len(), limit) {
+        return Ok((rows, total));
+    }
+    let count_sql = format!(
+        "SELECT COUNT(*) FROM {}.{}{}",
+        quote(&info.database),
+        quote(&info.table),
+        make_where(&request.filter)
+    );
+    let counted: Option<u64> = conn.query_first(count_sql).await.map_err(describe)?;
+    Ok((rows, counted.unwrap_or(0)))
+}
+
 /// "SELECT `a`, `b` FROM `db`.`table` WHERE (...) ORDER BY ...": all the rows of the condition (an export)
 fn make_select_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
     let mut sql = format!(
@@ -1146,25 +1173,15 @@ impl Driver for MySqlDriver {
             .collect();
         let started = Instant::now();
         let mut conn = get_conn(&self.pool).await?;
-        let found: Vec<mysql_async::Row> = conn.query(sql).await.map_err(describe)?;
-        let rows: Vec<Vec<CellValue>> = found
-            .into_iter()
-            .map(|row| row_to_cells(row, &is_binary))
-            .collect();
-        let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
-        let total = match known_total(request, rows.len(), limit) {
-            Some(total) => total,
-            None => {
-                let count_sql = format!(
-                    "SELECT COUNT(*) FROM {}.{}{}",
-                    quote(&info.database),
-                    quote(&info.table),
-                    make_where(&request.filter)
-                );
-                let counted: Option<u64> = conn.query_first(count_sql).await.map_err(describe)?;
-                counted.unwrap_or(0)
-            }
-        };
+        let key = &request.cancel_key;
+        if !key.is_empty() {
+            self.set_running_query(key, Some(conn.id()));
+        }
+        let read = read_page_rows(&mut conn, &sql, request, &info, &is_binary).await;
+        if !key.is_empty() {
+            self.set_running_query(key, None);
+        }
+        let (rows, total) = read?;
         let order_by = order_column(request, &info).to_string();
         Ok(TablePage {
             info,
@@ -1383,6 +1400,7 @@ mod tests {
             offset: 200,
             limit: 5000,
             known_total: None,
+            cancel_key: String::new(),
         }
     }
 

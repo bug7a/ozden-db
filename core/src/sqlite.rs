@@ -37,6 +37,7 @@ use rusqlite::{Batch, Connection, ErrorCode, InterruptHandle, OpenFlags, Stateme
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::runtime::{Handle, RuntimeFlavor};
@@ -68,8 +69,16 @@ const STOPPED_TEXT: &str = "The query was stopped.";
 type Shared = Arc<Mutex<Connection>>;
 /// The connection of a session of an SQL tab (None until its first run)
 type Slot = Arc<Mutex<Option<Connection>>>;
-/// The interrupt handle of the run of each session while it runs ("": a run_query): cancel_query() stops it
-type Running = Arc<Mutex<HashMap<String, InterruptHandle>>>;
+/// What stops a run or a page while it runs, by its session or its key ("": a run_query): cancel_query()
+struct Watch {
+    /// Stops the statement that runs now
+    handle: InterruptHandle,
+    /// Stops the statements after it too (the progress handler of the connection reads it)
+    stop: Arc<AtomicBool>,
+}
+type Running = Arc<Mutex<HashMap<String, Watch>>>;
+/// The VM steps between two looks of the progress handler at the stop of a watched run
+const STOP_LOOK_STEPS: i32 = 1000;
 
 pub struct SqliteDriver {
     file: PathBuf,
@@ -745,15 +754,35 @@ fn column_of_result(
     }
 }
 
-fn set_running(running: &Running, session: &str, handle: Option<InterruptHandle>) {
-    let mut held = lock(running);
-    match handle {
-        Some(handle) => held.insert(session.to_string(), handle),
-        None => held.remove(session),
+/// work on conn where cancel_query(session) finds it: a stop ends the statement that runs and every one after it
+// WHY the progress handler: an interrupt that comes between two statements stops nothing, and the next one (the
+// COUNT of a page) would run on, holding the connection
+fn watched<T>(running: &Running, session: &str, conn: &Connection, work: impl FnOnce() -> T) -> T {
+    let stop = Arc::new(AtomicBool::new(false));
+    let watch = Watch {
+        handle: conn.get_interrupt_handle(),
+        stop: stop.clone(),
     };
+    lock(running).insert(session.to_string(), watch);
+    conn.progress_handler(STOP_LOOK_STEPS, Some(move || stop.load(Ordering::Relaxed)));
+    let done = work();
+    conn.progress_handler(0, None::<fn() -> bool>);
+    lock(running).remove(session);
+    done
 }
 
-/// run_on with its interrupt handle where cancel_query() finds it
+/// Stops the watched work of a session (false: none runs)
+fn stop_watched(running: &Running, session: &str) -> bool {
+    let running = lock(running);
+    let Some(watch) = running.get(session) else {
+        return false;
+    };
+    watch.stop.store(true, Ordering::Relaxed);
+    watch.handle.interrupt();
+    true
+}
+
+/// run_on, stopped by cancel_query()
 fn run_watched(
     running: &Running,
     session: &str,
@@ -761,10 +790,9 @@ fn run_watched(
     sql: &str,
     allow_every_row: bool,
 ) -> QueryRun {
-    set_running(running, session, Some(conn.get_interrupt_handle()));
-    let run = run_on(conn, sql, allow_every_row);
-    set_running(running, session, None);
-    run
+    watched(running, session, conn, || {
+        run_on(conn, sql, allow_every_row)
+    })
 }
 
 /// A transaction the run left open is taken back here, and said, so a change is never thought saved when it is not
@@ -911,8 +939,15 @@ impl Driver for SqliteDriver {
 
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage> {
         check_condition(&request.filter)?;
-        let request = request.clone();
-        self.with_main(move |conn| read_page(conn, &request)).await
+        let (request, running) = (request.clone(), self.running.clone());
+        self.with_main(move |conn| {
+            let key = &request.cancel_key;
+            if key.is_empty() {
+                return read_page(conn, &request);
+            }
+            watched(&running, key, conn, || read_page(conn, &request))
+        })
+        .await
     }
 
     async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64> {
@@ -1069,17 +1104,13 @@ impl Driver for SqliteDriver {
     }
 
     async fn cancel_query(&self, session: &str) -> DbResult<bool> {
-        let running = lock(&self.running);
-        let Some(handle) = running.get(session) else {
-            return Ok(false);
-        };
-        handle.interrupt();
-        Ok(true)
+        Ok(stop_watched(&self.running, session))
     }
 
     async fn close(&self) {
-        for handle in lock(&self.running).values() {
-            handle.interrupt();
+        for watch in lock(&self.running).values() {
+            watch.stop.store(true, Ordering::Relaxed);
+            watch.handle.interrupt();
         }
         let slots: Vec<Slot> = lock(&self.sessions).drain().map(|(_, slot)| slot).collect();
         let _ = blocking(move || {
@@ -1089,5 +1120,34 @@ impl Driver for SqliteDriver {
             Ok(())
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Long, but it ends: the test fails, it does not wait forever
+    const LONG_COUNT: &str =
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000000) \
+                              SELECT count(*) FROM n";
+
+    #[test]
+    fn a_stop_between_two_statements_stops_the_next_one() {
+        let conn = Connection::open_in_memory().unwrap();
+        let running = Running::default();
+        let started = Instant::now();
+        let counted = watched(&running, "page-1", &conn, || {
+            let first: i64 = conn.query_row("SELECT 1", [], |row| row.get(0)).unwrap();
+            assert!(stop_watched(&running, "page-1"));
+            let count = conn.query_row(LONG_COUNT, [], |row| row.get::<_, i64>(0));
+            (first, count)
+        });
+        assert_eq!(counted.0, 1);
+        assert!(counted.1.is_err(), "the count ran: {:?}", counted.1);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!stop_watched(&running, "page-1"), "done: nothing to stop");
+        let after: i64 = conn.query_row("SELECT 2", [], |row| row.get(0)).unwrap();
+        assert_eq!(after, 2, "the connection runs the next statement");
     }
 }

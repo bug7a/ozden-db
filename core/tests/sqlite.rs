@@ -116,6 +116,7 @@ fn request(table: &str, filter: &str) -> PageRequest {
         offset: 0,
         limit: 100,
         known_total: None,
+        cancel_key: String::new(),
     }
 }
 
@@ -696,6 +697,45 @@ async fn stop_ends_a_long_query() {
     assert!(stopped);
     let run = run.await.unwrap().unwrap();
     assert_eq!(run.error.as_deref(), Some("The query was stopped."));
+}
+
+#[tokio::test]
+async fn stop_ends_a_long_page() {
+    let driver: Arc<dyn Driver> = Arc::from(shop().await);
+    let made = driver
+        .run_query(
+            "",
+            "CREATE VIEW endless AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
+    // its first rows come at once, the count of its rows never ends
+    let reading = driver.clone();
+    let page = tokio::spawn(async move {
+        let request = PageRequest {
+            cancel_key: "page-1".to_string(),
+            ..request("endless", "")
+        };
+        reading.table_page(&request).await
+    });
+    let mut stopped = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if driver.cancel_query("page-1").await == Ok(true) {
+            stopped = true;
+            break;
+        }
+    }
+    assert!(stopped);
+    assert!(page.await.unwrap().is_err());
+    assert_eq!(driver.cancel_query("page-1").await, Ok(false));
+    assert_eq!(
+        rows(driver.as_ref(), "notes", "").await.len(),
+        2,
+        "the next page is read"
+    );
 }
 
 #[tokio::test]

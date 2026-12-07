@@ -589,3 +589,32 @@ Functions: `setLabelText(text)`, `refresh()`
 
 Style packages: `classic`
 
+## LoadingScreen
+
+`comp/loading-screen.js` v26.12
+
+Params:
+
+- `left: 0`
+- `top: 0`
+- `width: "100%"`
+- `height: "100%"`
+- `styleName: "light"`: "light", "dark", "ozden", "ozdenDark", "minimal", "minimalDark" or a name added to LoadingScreen.styles
+- `iconFile: ""`: An image file (Ex: the app icon)
+- `iconSvg: ""`: Or an SVG text (works with no file, also offline)
+- `titleText: ""`
+- `allowHtml: 0`: 1: titleText and messageText are HTML, only for your own texts (Ex: "Please wait.<br>It takes a few seconds.")
+- `messageText: ""`
+- `spinnerType: "clock"`: "clock" (the default wait, the user), "ring", "dots", "none"
+- `progress: -1`: 0 - 1: a progress bar is shown. -1: no progress bar
+- `opened: 1`: 0: created closed, open() shows it
+- `minDuration: 600`: ms. A close() before this time waits. (No short flash on a fast load)
+- `fadeDuration: 0.35`: seconds
+- `removeOnClose: 0`: 1: The object is removed after it is closed (a splash screen that is used once)
+- `onClose: function (self)`: After the fade out
+- `style: { box, layout, icon, title, message, spinner, dots, clock, progress }`
+
+Functions: `open()`, `close()`, `setTitleText(text)`, `setMessageText(text)`, `setProgress(value)`
+
+Style packages: `light`, `ozden`, `ozdenDark`, `dark`, `minimal`, `minimalDark`
+
