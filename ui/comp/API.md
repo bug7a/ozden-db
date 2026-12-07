@@ -7,7 +7,7 @@ examples and the details are in the header of its source (`comp/<name>.js` of js
 
 ## SmartButton
 
-`comp/smart-button.js` v26.11
+`comp/smart-button.js` v26.12
 
 Params:
 
@@ -40,7 +40,7 @@ Of the component: `SmartButton.createClockSvg(clockStyle)`
 
 ## CheckBox
 
-`comp/check-box.js` v26.11
+`comp/check-box.js` v26.12
 
 Params:
 
@@ -117,7 +117,7 @@ Style packages: `original`, `light`, `dark`, `ozden`, `ozdenDark`, `classic`, `m
 
 ## ContextMenu
 
-`comp/context-menu.js` v26.09
+`comp/context-menu.js` v26.12
 
 Params:
 
@@ -143,7 +143,7 @@ Style packages: `light`, `dark`, `classic`, `minimal`, `minimalDark`
 
 ## Tooltip
 
-`comp/tooltip.js` v26.10
+`comp/tooltip.js` v26.12
 
 Params:
 
@@ -307,7 +307,7 @@ Functions: `isValid()`, `setShowPassword(show)`, `refresh()`
 
 ## SelectBox
 
-`comp/select-box.js` v26.09
+`comp/select-box.js` v26.12
 
 Params:
 

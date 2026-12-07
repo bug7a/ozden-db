@@ -174,8 +174,9 @@ PostgreSQL v0.6.
    yazdığı ilk sütun, otomatik id değil); Delete seçili satırların hepsini işaretler (hepsi işaretliyse geri alır);
    sağ tık menüsü seçili satırlarla çalışır ("Copy the 3 rows", "... with the column names", "Delete the 3 rows");
    sürüklenen genişlikler sekmeyle `tabs.json`'a yazılır (`widths`, v0.3'ün dosyası da okunur: Rust testi). Pencere
-   kontrolüne 6 adım. Bilinen: tablo klavyeyle odaklanınca odak halkası yarı saydam seçili satırların solunda ince
-   bir çizgi olarak görünüyor (eskiden tek seçili satırda da vardı; halka kaydırılan satırların altında kalıyor).
+   kontrolüne 6 adım. Odak halkası (tablo klavyeyle odaklanınca) satırların altında kalıyor, yarı saydam seçili
+   satırların solunda ince bir çizgi olarak görünüyordu: aynı gün düzeldi, halka artık satırların üstünde bir kutu,
+   tablonun çevresinde her yerde aynı (DataTable, js-components'te kendi commit'i).
 2. **SSH agent** ("Daha sonra" 2): küçük ve kendi başına bir iş. russh 0.66'nın `AgentClient`'ı hazır: macOS ve
    Linux'ta `SSH_AUTH_SOCK` soketi, Windows'ta OpenSSH agent'ın borusu (`\\.\pipe\openssh-ssh-agent`) ve Pageant.
    Bağlantı formunda SSH'ın kimlik seçeneklerine üçüncüsü: "SSH agent". Windows'ta "OpenSSH Authentication Agent"
