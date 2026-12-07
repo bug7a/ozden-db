@@ -7,9 +7,10 @@ Thumbs.db
 # Your own notes
 _notes*.md
 
-# The data of the test servers (tools/test-mysql.sh, tools/test-postgres.sh)
+# The data of the test servers (tools/test-mysql.sh, tools/test-postgres.sh) and a SQLite file to try
 /.test-mysql/
 /.test-postgres/
+/.test-sqlite/
 
 # Made by cargo: the compiled app (some GB)
 /target/
