@@ -134,11 +134,14 @@ fn names_of(nodes: &[ozden_db_core::TreeNode]) -> Vec<String> {
 #[tokio::test]
 async fn the_tree_shows_the_schemas_and_their_tables() {
     let driver = open("shop").await;
-    assert!(
-        driver.server_version().starts_with("18."),
-        "{}",
-        driver.server_version()
-    );
+    // WHY not one version: the test server is PostgreSQL 18, the one of the Windows runner of GitHub is older
+    let major: u32 = driver
+        .server_version()
+        .split('.')
+        .next()
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(0);
+    assert!(major >= 13, "{}", driver.server_version());
     let schemas = driver.children(&[]).await.unwrap();
     assert_eq!(names_of(&schemas), vec!["billing", "public"]);
     assert!(schemas

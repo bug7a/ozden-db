@@ -16,7 +16,8 @@ What is done and what comes next: `plan.md` (Turkish). The commands between the 
   `tools\test-mysql.ps1` (the ZIP of MySQL 8.4, `MYSQL_BIN`). Nothing that changes data runs anywhere else.
 - **Never connect to a PostgreSQL server of the computer** (port 5432, its data folder, its databases): the same rule.
   The test server of the project is `./tools/test-postgres.sh` (port 5433, its data in `.test-postgres/`, user
-  postgres without a password, only 127.0.0.1; PostgreSQL 18 of Homebrew or `PG_BIN`). Its tests read the database
+  postgres without a password, only 127.0.0.1; PostgreSQL 18 of Homebrew or `PG_BIN`); on Windows its twin
+  `tools\test-postgres.ps1` (the ZIP of PostgreSQL 18 of EnterpriseDB, `PG_BIN`). Its tests read the database
   `shop` and write only in schemas of their own in the database `ozden_test`.
 - **Never a password in a file**, a log or a test: it goes to the store of the system (`keyring` in `settings.rs`),
   the SSH secret too (`<id>:ssh`). The window check keeps none (it gives the page the secrets of its test servers in
@@ -104,7 +105,7 @@ core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is no
                          the value read never meets a conflict (a float, a collation, a zero date...)
 checks/window-check.js   the page played in its real window
 tools/test-mysql.sh      the test server (test-mysql.ps1 on Windows); tools/sample-shop.sql its data
-tools/test-postgres.sh   the test server of PostgreSQL; tools/sample-shop-postgres.sql its data
+tools/test-postgres.sh   the test server of PostgreSQL (test-postgres.ps1 on Windows); tools/sample-shop-postgres.sql its data
 ```
 
 ## Running and checking
@@ -135,14 +136,16 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
 - SQLite needs no server: `core/tests/sqlite.rs` makes its files in the folder of the system for temporary files
   (`ozden-db-test-...`, the ones of an earlier run deleted), the window check one in its own folder
   (`CHECK.sqliteFile`). **Never a SQLite file of the person** (an app's database, a file in their folders).
-- **On Windows** (winpc of the author: `%USERPROFILE%\claude\ozden-db`, MySQL in `%USERPROFILE%\claude\mysql-8.4.11`):
+- **On Windows** (winpc of the author: `%USERPROFILE%\claude\ozden-db`, MySQL in `%USERPROFILE%\claude\mysql-8.4.11`,
+  PostgreSQL in `%USERPROFILE%\claude\postgresql-18.7\pgsql`):
   `powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start` (`MYSQL_BIN` = the bin folder of the MySQL
-  ZIP), `cargo test --workspace`, and the window check built with `cargo build --features window-check` in
+  ZIP), the same with `tools\test-postgres.ps1` (`PG_BIN`), `cargo test --workspace`, and the window check built with `cargo build --features window-check` in
   `src-tauri`. Over SSH a program has no desktop: the window check runs in the session of the user through
   `_ai-tools/winpc-window.sh` of js-components (`--exe ...\target\debug\ozden-db.exe --exit-wait 120`).
 - `OZDEN_DB_TEST_MYSQL=host:port` and `OZDEN_DB_TEST_POSTGRES=host:port` point the tests and the window check at
-  another server with the same sample data (the Linux job of `tests.yml`). PostgreSQL has no test server script on
-  Windows yet: there the tests of `core/tests/postgres.rs` can not run (CI runs the others there).
+  another server with the same sample data (the Linux job of `tests.yml`). The Windows job of `tests.yml` starts the
+  PostgreSQL of the runner (an older version than 18) with `tools\test-postgres.ps1`: the tests of PostgreSQL run
+  there too, not the ones of MySQL.
 
 ## The rules of the code
 

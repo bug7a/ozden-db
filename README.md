@@ -184,12 +184,15 @@ cd src-tauri && cargo run --features window-check   # the page played in its rea
 ./tools/test-postgres.sh stop
 ```
 
-On Windows the test server is `tools\test-mysql.ps1` (the same commands; MySQL is the ZIP of MySQL 8.4, its `bin`
-folder in `MYSQL_BIN`):
+On Windows the test servers are `tools\test-mysql.ps1` and `tools\test-postgres.ps1` (the same commands; MySQL is
+the ZIP of MySQL 8.4, its `bin` folder in `MYSQL_BIN`; PostgreSQL the ZIP of PostgreSQL 18 of EnterpriseDB, its
+`pgsql\bin` folder in `PG_BIN`):
 
 ```powershell
 $env:MYSQL_BIN = "C:\mysql-8.4.11\bin"
 powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start
+$env:PG_BIN = "C:\postgresql-18.7\pgsql\bin"
+powershell -ExecutionPolicy Bypass -File tools\test-postgres.ps1 start
 ```
 
 The tests of SQLite (`core/tests/sqlite.rs`) need no server: a file of their own in the folder for temporary files.

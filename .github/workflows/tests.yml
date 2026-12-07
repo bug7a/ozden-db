@@ -7,8 +7,9 @@
 # tools/test-postgres.sh, port 5433, the data of tools/sample-shop-postgres.sql):
 # - Linux: MySQL 8.4 and PostgreSQL 18 in containers of GitHub, filled with the sample data; everything runs.
 # - macOS: MySQL 8.4 and PostgreSQL 18 of Homebrew, started by the two scripts; everything runs.
-# - Windows: no server (GitHub gives no container there): the tests that need none (cargo test of the code, of SQLite
-#   (a file) and of the project); the window of Windows is tried by hand.
+# - Windows: no MySQL (GitHub gives no container there); the PostgreSQL of the runner (an older version, its service
+#   off) started on port 5433 by tools/test-postgres.ps1: the tests of the code, of SQLite (a file), of PostgreSQL and
+#   of the project; the window of Windows is tried by hand.
 #
 # Started Date: December 2026
 # Webpage: https://bug7a.github.io/
@@ -148,6 +149,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # WHY not tests/mysql.rs of core: it needs the test server (SQLite is a file: its tests run here too)
-      - name: The tests that need no server
-        run: cargo test --workspace --lib --test project --test sqlite
+      - name: The test server of PostgreSQL
+        run: powershell -ExecutionPolicy Bypass -File tools\test-postgres.ps1 start
+
+      # WHY not tests/mysql.rs of core: it needs the MySQL test server (SQLite is a file: its tests run here too)
+      - name: The tests
+        run: cargo test --workspace --lib --test project --test sqlite --test postgres
