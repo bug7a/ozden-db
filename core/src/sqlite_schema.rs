@@ -13,6 +13,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::export::structure_text;
 use crate::grid::check_new_columns;
 use crate::sqlite::{
     default_text, describe, quote, read_columns, read_table_info, read_table_names, real_text,
@@ -213,8 +214,42 @@ fn read_indexes(
 
 /// The statements that make the table or the view, then its indexes and its triggers
 fn read_create_sql(conn: &Connection, database: &str, table: &str) -> DbResult<String> {
+    read_create_parts(conn, database, table, ALL_PARTS)
+}
+
+/// The statements of an export with its structure: the table and its indexes before its rows, its triggers after
+/// them. WHY after: a trigger made first would run for each row read back in (and change other tables), as
+/// sqlite3 .dump and mysqldump know.
+pub(crate) fn read_export_structure(
+    conn: &Connection,
+    database: &str,
+    table: &str,
+) -> DbResult<(String, String)> {
+    let mut structure = read_structure(conn, database, table)?;
+    structure.create_sql = read_create_parts(conn, database, table, PARTS_BEFORE_ROWS)?;
+    let before_rows = structure_text(&structure)?;
+    let triggers = read_create_parts(conn, database, table, TRIGGERS)?;
+    let after_rows = if triggers.is_empty() {
+        String::new()
+    } else {
+        triggers + "\n"
+    };
+    Ok((before_rows, after_rows))
+}
+
+// The parts of read_create_parts (a condition on the type of a row of sqlite_master)
+const ALL_PARTS: &str = "1";
+const PARTS_BEFORE_ROWS: &str = "type <> 'trigger'";
+const TRIGGERS: &str = "type = 'trigger'";
+
+fn read_create_parts(
+    conn: &Connection,
+    database: &str,
+    table: &str,
+    parts: &str,
+) -> DbResult<String> {
     let sql = format!(
-        "SELECT sql FROM {}.sqlite_master WHERE tbl_name = ?1 COLLATE NOCASE AND sql IS NOT NULL \
+        "SELECT sql FROM {}.sqlite_master WHERE tbl_name = ?1 COLLATE NOCASE AND sql IS NOT NULL AND {parts} \
          ORDER BY type NOT IN ('table', 'view'), type, name",
         quote(database)
     );
@@ -357,7 +392,7 @@ pub(crate) fn row_filter(columns: &[String], values: &[CellValue]) -> DbResult<S
 
 /// A value as SQLite keeps it (a number as a number: a column without a type compares 5 and '5' apart), a text with
 /// a control character as the hex of its UTF-8 bytes (the field of the condition is one line), bytes as their hex
-fn literal_of(value: &CellValue) -> DbResult<String> {
+pub(crate) fn literal_of(value: &CellValue) -> DbResult<String> {
     match value {
         CellValue::Null => Err("The value is NULL: it points at no row.".to_string()),
         CellValue::Binary { binary, hex } => {

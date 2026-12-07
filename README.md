@@ -54,13 +54,17 @@ The details are in [Your data](#your-data).
 - **The grid**: the arrows and Tab go from cell to cell; Shift and ⌘ (Ctrl) with a click or an arrow select more
   rows, ⌘A all of them; ⌘C copies the rows as tab-separated text (it pastes into a spreadsheet; one row: its cell),
   and the menu copies them with the column names too. Drag the edge of a column title to change its width; the tab
-  keeps it.
+  keeps it. A title cut by its column shows its whole name under the mouse.
 - **Editing**: double-click a cell, or press Enter or F2 on the selected cell (right-click it, or press the menu key:
   edit, set to NULL, undo, copy); a value of more lines opens in a field of more lines (Shift+Enter writes a line
   break, its own line breaks are kept). **Add row** puts a new row at the end (the cells it still needs are marked
   *required*); **Delete** (or the menu) marks the selected rows. The changed, new and deleted rows are colored until **Save**
-  writes them all in one transaction, each row found by its primary key. A view or a table with no primary key is
+  writes them all in one transaction, each row found by its primary key; **Show SQL** beside it shows the statements
+  Save will run, their values written in, to read or copy first. A view or a table with no primary key is
   read only, and the window says why.
+- **The whole value**: a JSON cell opens in a window, its levels on lines of their own and its numbers exactly as the
+  server wrote them; **Apply** checks that it is still JSON. A cell that can not be changed here (a view, a result of
+  a query) opens in the same window, to read and copy.
 - **SQL**: a tab with an editor of SQL; it runs the selected text or all of it (⌘↵ / Ctrl+Enter), shows a result
   for each statement and the error of the one that failed. While you type it offers the tables, the columns (after
   `customers.` the columns of that table) and the functions of its database; after `JOIN customers c ON` it offers
@@ -71,7 +75,7 @@ The details are in [Your data](#your-data).
 - **Import**: **Import** under the rows of a table reads a CSV file (UTF-8): its first rows, whether the first row
   holds the names, its delimiter, and the column each value goes into.
 - **Export**: the rows of a table (every page of its condition) or the result of a query, into a CSV file or SQL
-  `INSERT` statements. A query is run again for it, read only, so all its rows are written and nothing can change.
+  `INSERT` statements; a table also with its `CREATE TABLE` first (and its indexes), to make it again elsewhere. A query is run again for it, read only, so all its rows are written and nothing can change.
 - **Tabs**: the open tables (with their condition and the widths of their columns) and SQL tabs (with their text)
   come back when you open the connection again.
 - **Keys**: ⌘R or F5 refresh, ⌘S save, ⌘T a new query (Ctrl on Windows and Linux).

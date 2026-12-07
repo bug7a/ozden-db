@@ -156,6 +156,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `row_filter` | `handle`, `columns`, `values: [Cell]` | the condition of the rows whose columns have these values (a text) |
 | `value_filter` | `handle`, `filter`, `column`, `value: Cell` | "Filter by this value": the condition of the rows whose column has the value (`IS NULL` for null), as `(filter) AND ...` when filter is not "" |
 | `save_changes` | `handle`, `database`, `table`, `edits: TableEdits` | the count of the changed, new and deleted rows |
+| `save_sql` | `handle`, `database`, `table`, `edits: TableEdits` | the statements `save_changes` would run, their values written in (a text): Show SQL |
 | `schema_sql` | `handle`, `database`, `table`, `change: SchemaChange` | the statement the change would run (a text) |
 | `change_schema` | `handle`, `database`, `table`, `change: SchemaChange` | `null` |
 | `run_query` | `handle`, `database`, `sql`, `allowEveryRow` (default false), `session` (default `""`: no session) | `QueryRun` |
@@ -189,6 +190,13 @@ closed or unknown gives the error "The connection is closed: open it again."
   once: the page asks before a Save of more than one, and the error of a failed one tells how many stay written.
   When `referencedBy` has a key whose `onDelete` (a deleted row) or `onUpdate` (a changed key column) is CASCADE, SET
   NULL or SET DEFAULT, the page says what the server will do to the rows of that table and asks before the Save.
+- `save_sql` checks the edits as `save_changes` does (a NULL its column can not take, a view, a table with no
+  primary key in PostgreSQL: the same error) and writes the statements it would run, between the begin of its
+  transaction (`START TRANSACTION`, `BEGIN` with its `lock_timeout`, `BEGIN IMMEDIATE`) and `COMMIT`, with a comment
+  at the top. Save sends the values apart from the statements (as parameters); here they are written in, to be read:
+  a text in quotes (a quote written twice; in MySQL a text with a backslash or a control character other than a new
+  line or a tab as the hex of its UTF-8 bytes, so it means the same in every `sql_mode`), bytes in hex. It runs
+  nothing. `core/tests/sqlite.rs` and `core/tests/postgres.rs` run the text and find the rows Save makes.
 - `schema_sql` and `change_schema` write the statement of a change of the structure in Rust
   (`core/src/mysql_schema.rs`): a name is quoted, a type is read word by word against the types the editor knows and
   written again, a text (a default, a comment) is quoted for the `sql_mode` of the session (`NO_BACKSLASH_ESCAPES`
@@ -218,13 +226,16 @@ closed or unknown gives the error "The connection is closed: open it again."
   open is taken back, and `notice` says so.
 - `export_table` writes every row of the condition of `request`, in its order (its `offset` and `limit` are not
   used), to the file at `path` (chosen by the person in the save dialog of `Backend.chooseSaveFile`). `format`:
-  `"csv"` (the UTF-8 mark for Excel, a header row, NULL an empty cell and an empty text `""`, bytes `0x...`) or `"sql"`
-  (`INSERT` statements of 100 rows, the escapes of mysqldump, bytes `X'...'`). The rows are streamed: a table of
+  `"csv"` (the UTF-8 mark for Excel, a header row, NULL an empty cell and an empty text `""`, bytes `0x...`), `"sql"`
+  (`INSERT` statements of 100 rows, the escapes of mysqldump, bytes `X'...'`) or `"sqlWithStructure"` (the same, with
+  the statements that make the table before its rows: its `CREATE TABLE` and its indexes, a comment naming the
+  tables its foreign keys point at; no `DROP TABLE`; the triggers of a SQLite table after its rows, so they do not
+  run for the rows read back in; a view is refused). The rows are streamed: a table of
   millions of rows is not held in memory. The file is written as `<path>.part` and moved at the end, so an export cut
   in the middle leaves no half file.
 - `export_query` runs `sql` again, all its rows, not only the 1000 a run keeps. It must be **one statement that reads**
   (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, `VALUES`), and it runs in a read-only transaction, so it
-  can not change data. It runs on a connection of the pool, not in the session of the tab: the page refuses it while
+  can not change data (`"sqlWithStructure"` is refused: a result has no table of its own). It runs on a connection of the pool, not in the session of the tab: the page refuses it while
   the tab has a transaction open (it would not see its changes).
 - `import_csv` reads the file row by row (`core/src/import.rs`, RFC 4180: an empty value without quotes is NULL, `""`
   an empty text, a value of a binary column `0x...` its bytes, as `export_table` writes them; only UTF-8 text) and

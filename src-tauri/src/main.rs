@@ -56,6 +56,7 @@ fn main() {
             connections::row_filter,
             connections::value_filter,
             connections::save_changes,
+            connections::save_sql,
             connections::schema_sql,
             connections::change_schema,
             connections::run_query,

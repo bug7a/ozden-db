@@ -156,6 +156,11 @@ Backend.saveChanges = function (handle, database, table, edits) {
     return Backend.call("save_changes", { handle: handle, database: database, table: table, edits: edits });
 };
 
+// What saveChanges would run for edits, as a text to read (its statements with their values written in): nothing runs
+Backend.saveSql = function (handle, database, table, edits) {
+    return Backend.call("save_sql", { handle: handle, database: database, table: table, edits: edits });
+};
+
 // change: a change of the structure of table ({ action: "addColumn", column, after } and the others of docs/api.md;
 // createTable: table is the name of the new one). schemaSql answers the statement it would run (shown before it runs)
 Backend.schemaSql = function (handle, database, table, change) {
@@ -210,7 +215,8 @@ Backend.saveTabs = function (connectionId, saved) {
     return Backend.call("save_tabs", { connectionId: connectionId, saved: saved });
 };
 
-// *** EXPORT (format: "csv" or "sql"; path: a file the person chose with Backend.chooseSaveFile)
+// *** EXPORT (format: "csv", "sql" or "sqlWithStructure" (a table: its CREATE first); path: a file the person chose
+// with Backend.chooseSaveFile)
 
 // Every row of the condition of request, in its order (its offset and limit are not used). The answer: the count of the rows
 Backend.exportTable = function (handle, request, format, path) {
@@ -225,6 +231,7 @@ Backend.exportQuery = function (handle, database, sql, format, path) {
 const EXPORT_FILTERS = {
     csv: { name: "CSV", extensions: ["csv"] },
     sql: { name: "SQL", extensions: ["sql"] },
+    sqlWithStructure: { name: "SQL", extensions: ["sql"] },
 };
 
 // The open dialog of the system for a CSV file. The answer: its path, null when the person closed the dialog

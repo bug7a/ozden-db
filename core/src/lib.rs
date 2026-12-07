@@ -37,7 +37,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
 
-pub use export::{ExportFormat, ExportWriter, SqlDialect, SqlNames};
+pub use export::{structure_text, ExportFormat, ExportWriter, SqlDialect, SqlNames};
 pub use import::{preview as csv_preview, CsvImport, CsvOptions, CsvPreview, PREVIEW_ROWS};
 pub use sql::{check_condition, is_one_statement, one_statement};
 pub use sqlite::create_file as create_sqlite_file;
@@ -499,6 +499,9 @@ pub trait Driver: Send + Sync {
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage>;
     /// Writes all the edits or none of them; returns the count of the changed, new and deleted rows
     async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64>;
+    /// What save_changes would run for edits, as a text to read: the statements with their values written in, in
+    /// their transaction (the page shows it before a Save). Nothing runs.
+    async fn save_sql(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<String>;
     /// Runs the statements of sql in database ("": the default of the connection). An UPDATE or a DELETE that may
     /// change every row of its table stops the run (QueryRun::every_row) unless allow_every_row. A transaction the
     /// run leaves open is taken back (QueryRun::notice says it).
@@ -534,8 +537,24 @@ pub trait Driver: Send + Sync {
         table: &str,
         change: &SchemaChange,
     ) -> DbResult<()>;
+    /// The statements that make the table of request, when format asks for them (ExportFormat::SqlWithStructure);
+    /// else "". An export_table writes them before its rows.
+    async fn export_structure(
+        &self,
+        request: &PageRequest,
+        format: ExportFormat,
+    ) -> DbResult<String> {
+        if format != ExportFormat::SqlWithStructure {
+            return Ok(String::new());
+        }
+        let structure = self
+            .table_structure(&request.database, &request.table)
+            .await?;
+        structure_text(&structure)
+    }
     /// Writes to out every row of a table that matches the condition of request, in its order (its offset and limit
-    /// are not used); returns the count of the rows
+    /// are not used); with ExportFormat::SqlWithStructure the statements that make the table first. Returns the
+    /// count of the rows.
     async fn export_table(
         &self,
         request: &PageRequest,

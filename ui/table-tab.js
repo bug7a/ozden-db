@@ -146,7 +146,7 @@ const TableTab = function (database, table, filter = "") {
 
     endBox();
 
-    view.namedButtons = [view.btnOpenSql, view.btnAddRow, view.btnImport, view.btnExport];
+    view.namedButtons = [view.btnOpenSql, view.btnAddRow, view.btnShowSql, view.btnImport, view.btnExport];
     view.namedButtons.forEach(function (button) { button.ariaLabel = button.labelText; });
     view.box.onResize(function () { TableTab.fitButtons(view); });
 
@@ -284,6 +284,7 @@ TableTab.createFooter = function (view) {
         view.changeGroup = HGroup({ hug: 1, align: "left center", gap: TABLE_FOOTER.gap, visible: 0, clipContent: 0 });
             Box({ width: SIZE.dot, height: SIZE.dot, round: SIZE.dot / 2, color: COLORS.changedDot });
             view.lblChanges = Label({ text: "", fontSize: SIZE.text, textColor: COLORS.text });
+            view.btnShowSql = createQuietButton("Show SQL", "query", function () { TableTab.showSaveSql(view); });
             createQuietButton("Discard", "", function () { TableTab.discardChanges(view); });
             view.btnSave = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Save", onClick: function () { TableTab.saveChanges(view); } });
         endGroup();
@@ -304,7 +305,9 @@ TableTab.createFooter = function (view) {
 
         view.btnImport = createQuietButton("Import", "upload", function () { ImportDialog.start(view); });
         view.btnImport.visible = 0;
-        view.btnExport = createExportButton(view.box, function (format) { TableTab.exportRows(view, format); });
+        view.btnExport = createExportButton(view.box, function (format) { TableTab.exportRows(view, format); }, function () {
+            return (view.info.kind == "table") ? TABLE_EXPORT_FORMATS : EXPORT_FORMATS;
+        });
 
         view.btnFirst = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsLeft"), ariaLabel: "The first page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, 0); } });
         view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
@@ -799,7 +802,7 @@ TableTab.showError = function (view, error) {
     if (error) setStatus("The rows of " + view.table + " could not be read", "error");
 };
 
-// In a narrow tab Open as SQL, Add row, Import and Export show only their icons (setLabelText("")), their names in a bubble
+// In a narrow tab Open as SQL, Add row, Show SQL, Import and Export show only their icons (setLabelText("")), their names in a bubble
 TableTab.fitButtons = function (view) {
     const width = view.box.width;
     if (!width) return; // WHY: a tab that is not shown has no width
@@ -918,14 +921,19 @@ TableTab.getCellColor = function (view, rowIndex, columnIndex, isAdded, isDelete
 // The row and the column under the mouse (the cells do not take the mouse: the row does)
 TableTab.findCell = function (view, event) {
     if (!view.dataTable) return null;
-    const row = view.dataTable.rowList.find(function (item) { return item.elem.contains(event.target); });
+    return TableTab.findCellIn(view.dataTable, view.info.columns.length, event);
+};
+
+// The same in a DataTable of rows whose index is at idIndex of their arrays (the rows of a page, of a result)
+TableTab.findCellIn = function (dataTable, idIndex, event) {
+    const row = dataTable.rowList.find(function (item) { return item.elem.contains(event.target); });
     if (!row) return null;
     const columnIndex = row.cells.findIndex(function (cell) {
         const rect = cell.elem.getBoundingClientRect();
         return event.clientX >= rect.left && event.clientX < rect.right;
     });
     if (columnIndex == -1) return null;
-    return { row: row, cell: row.cells[columnIndex], rowIndex: row.data[view.info.columns.length], columnIndex: columnIndex };
+    return { row: row, cell: row.cells[columnIndex], rowIndex: row.data[idIndex], columnIndex: columnIndex };
 };
 
 // Why a cell can not be written ("": it can)
@@ -955,8 +963,9 @@ TableTab.startEdit = function (view, rowIndex, columnIndex) {
 
     if (!view.rows[rowIndex]) return;
     const reason = TableTab.whyNotEditable(view, rowIndex, columnIndex);
-    if (reason) {
-        setStatus(reason, "warn", 4000);
+    // WHY a window: a cell that is only read can still be read whole; a JSON value is written over lines of its own
+    if (reason || view.info.columns[columnIndex].kind == "json") {
+        TableTab.openValue(view, rowIndex, columnIndex);
         return;
     }
     TableTab.finishEdit(view, 1);
@@ -987,6 +996,29 @@ TableTab.startEdit = function (view, rowIndex, columnIndex) {
     editor.textElem.focus();
     editor.textElem.select();
 
+};
+
+// The whole value of a cell in a window (value-dialog.js): written when the cell can be, else read with why not
+TableTab.openValue = function (view, rowIndex, columnIndex) {
+    TableTab.finishEdit(view, 1);
+    const handle = App.open.handle;
+    const column = view.info.columns[columnIndex];
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const reason = TableTab.whyNotEditable(view, rowIndex, columnIndex);
+    const lineBreak = TableTab.findLineBreak(value);
+    const write = function (text) {
+        if (!isOpenHandle(handle) || !view.rows[rowIndex]) return;
+        // WHY: the editor gives its lines with "\n" only; a value of "\r\n" keeps its own
+        TableTab.setCell(view, rowIndex, columnIndex, lineBreak ? text.split("\n").join(lineBreak) : text);
+    };
+    ValueDialog.open({
+        titleText: view.table + " · " + column.name,
+        value: (value === undefined) ? null : value,
+        isJson: (column.kind == "json"),
+        note: reason,
+        placeholder: TableTab.getShownText(view, rowIndex, columnIndex), // (NULL, required, DEFAULT...)
+        onApply: reason ? null : write,
+    });
 };
 
 // The field of a value of one line, as high as its cell: { field, textElem }
@@ -1269,6 +1301,29 @@ TableTab.saveChanges = async function (view) {
     }
 };
 
+// Show SQL: the statements a Save would run, with their values written in (written by Rust: save_sql), to be read or
+// copied before they run; its Save button saves
+TableTab.showSaveSql = async function (view) {
+    TableTab.finishEdit(view, 1);
+    if (!view.hasChanges()) return;
+    const handle = App.open.handle;
+    let sql = "";
+    try {
+        sql = await Backend.saveSql(handle, view.database, view.table, TableTab.makeEdits(view));
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    if (!isOpenHandle(handle)) return;
+    ValueDialog.open({
+        titleText: "What Save runs on " + view.table,
+        value: sql,
+        isCode: 1,
+        actionText: "Save",
+        onAction: function () { TableTab.saveChanges(view); },
+    });
+};
+
 TableTab.writeChanges = async function (view) {
     const edits = TableTab.makeEdits(view);
     const isOneByOne = !view.info.isTransactional;
@@ -1401,6 +1456,7 @@ TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
     view.menuLinks = TableTab.findRowLinks(view, rowIndex);
     const items = [
         { key: "edit", text: "Edit", enabled: canEdit },
+        { key: "openValue", text: canEdit ? "Open the value…" : "Show the whole value…" },
         { key: "null", text: "Set to NULL", enabled: canEdit && column.isNullable && value !== null },
         { key: "revert", text: "Undo the change", enabled: TableTab.isChanged(view, rowIndex, columnIndex) },
         "-",
@@ -1495,6 +1551,7 @@ TableTab.onMenuClick = function (view, key) {
     const cell = view.menuCell;
     if (!cell) return;
     if (key == "edit") TableTab.startEdit(view, cell.rowIndex, cell.columnIndex);
+    if (key == "openValue") TableTab.openValue(view, cell.rowIndex, cell.columnIndex);
     if (key == "null") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, null);
     if (key == "revert") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, view.rows[cell.rowIndex][cell.columnIndex]);
     if (key == "copy") TableTab.copyValue(view, cell);

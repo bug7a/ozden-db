@@ -307,6 +307,21 @@ WindowCheck.run = async function () {
         const run = await Backend.runQuery(App.open.handle, "shop", "SELECT name FROM customers WHERE id = " + rowId + ";");
         return run.results[0].rows[0][0];
     };
+
+    // SHOW SQL: what Save runs, its values written in (Rust writes it); Close keeps the change, its Save saves
+    TableTab.setCell(view, 2, 1, "It's ? new");
+    await TableTab.showSaveSql(view);
+    const saveSqlText = ValueDialog.current ? ValueDialog.current.field.getText() : "";
+    const updateOfSave = "UPDATE `shop`.`customers` SET `name` = 'It''s ? new' WHERE `id` = '" + rowId + "'";
+    WindowCheck.expect(saveSqlText.includes("\nSTART TRANSACTION;\n" + updateOfSave) && saveSqlText.includes(" LIMIT 1;\nCOMMIT;"), "Show SQL: the UPDATE of Save with its value written in: " + saveSqlText.split("\n").slice(4, 5).join(""));
+    WindowCheck.pressDialogButton("Close");
+    WindowCheck.expect(ValueDialog.current == null && view.getChangeCount() == 1 && (await nameOfRow()) == original, "closed, the change still waits for Save");
+    await TableTab.showSaveSql(view);
+    WindowCheck.pressDialogButton("Save");
+    await WindowCheck.until(function () { return view.getChangeCount() == 0 && !view.isSaving; }, "the Save of the window of Show SQL");
+    WindowCheck.expect((await nameOfRow()) == "It's ? new", "the Save of that window saves the change");
+    TableTab.setCell(view, 2, 1, original);
+    await WindowCheck.reload(view, function () { return view.save(); });
     TableTab.setCell(view, 2, 1, changed);
     await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET name = 'Other Session' WHERE id = " + rowId + ";");
     await view.save();
@@ -354,9 +369,38 @@ WindowCheck.run = async function () {
     await setNameTo("CONCAT('a', CHAR(13, 10), 'b', CHAR(10), 'c')");
     TableTab.startEdit(view, 2, 1);
     const isMixedOpened = (view.editor != null);
+    const mixedWindow = ValueDialog.current;
+    const isMixedShown = Boolean(mixedWindow) && mixedWindow.field.getText() == "a\nb\nc" && mixedWindow.field.editor.textareaElem.readOnly;
+    WindowCheck.pressDialogButton("Close");
     TableTab.finishEdit(view, 1);
-    WindowCheck.expect(!isMixedOpened && view.getChangeCount() == 0, "a value of mixed line breaks is not opened in the grid (an SQL tab changes it)");
+    WindowCheck.expect(!isMixedOpened && isMixedShown && ValueDialog.current == null && view.getChangeCount() == 0, "a value of mixed line breaks is not opened in the grid: the value window shows it whole, only to read (an SQL tab changes it)");
     await setNameTo("'" + original.replace(/'/g, "''") + "'");
+
+    // THE VALUE WINDOW OF A JSON CELL: its levels on lines, its numbers as the server wrote them (9007199254740993 is
+    // not a number of JavaScript); a text that is not JSON is not applied; Apply makes a change, Save writes it
+    const preferencesIndex = view.info.columns.findIndex(function (column) { return column.name == "preferences"; });
+    const preferencesOfRow = async function () {
+        const run = await Backend.runQuery(App.open.handle, "shop", "SELECT preferences FROM customers WHERE id = " + rowId + ";");
+        return run.results[0].rows[0][0];
+    };
+    await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET preferences = '{\"big\": 9007199254740993, \"list\": [1.5, {}]}' WHERE id = " + rowId + ";");
+    await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
+    TableTab.startEdit(view, 2, preferencesIndex);
+    const jsonWindow = ValueDialog.current;
+    const jsonText = jsonWindow ? jsonWindow.field.getText() : "";
+    WindowCheck.expect(view.editor == null && jsonText == '{\n  "big": 9007199254740993,\n  "list": [\n    1.5,\n    {}\n  ]\n}', "a JSON cell opens in the value window, its levels on lines, its big number kept: " + jsonText.split("\n").join(" "));
+    if (jsonWindow) jsonWindow.field.editor.setValue('{"big": 9007199254740993, "list": [');
+    WindowCheck.pressDialogButton("Apply");
+    WindowCheck.expect(ValueDialog.current == jsonWindow && WindowCheck.dialogText().includes("This is not JSON") && view.getChangeCount() == 0, "a text that is not JSON is not applied: the window says why");
+    if (jsonWindow) jsonWindow.field.editor.setValue('{"big": 9007199254740993, "list": [2]}');
+    WindowCheck.pressDialogButton("Apply");
+    WindowCheck.expect(ValueDialog.current == null && view.getChangeCount() == 1, "Apply makes it a change of the cell");
+    await WindowCheck.reload(view, function () { return view.save(); });
+    const savedJson = await preferencesOfRow();
+    WindowCheck.expect(savedJson == '{"big": 9007199254740993, "list": [2]}', "Save writes it, its big number whole: " + savedJson);
+    // put back as tools/sample-shop.sql made it (the id is the n of its rows)
+    await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET preferences = IF(id % 4 = 0, JSON_OBJECT('lang', ELT(1 + id % 3, 'tr', 'en', 'de'), 'mails', id % 2 = 0), NULL) WHERE id = " + rowId + ";");
+    await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
 
     // A NEW ROW, SAVED WITH THE DEFAULTS, THEN DELETED
     const columnOf = function (name) { return view.info.columns.findIndex(function (column) { return column.name == name; }); };
@@ -503,14 +547,14 @@ WindowCheck.run = async function () {
     const whereWidth = view.txtWhere.elem.offsetWidth;
     view.box.width = 600;
     await WindowCheck.until(function () { return view.isNarrow == 1; }, "the narrow tab");
-    const namedButtons = [view.btnOpenSql, view.btnAddRow, view.btnImport, view.btnExport];
+    const namedButtons = [view.btnOpenSql, view.btnAddRow, view.btnShowSql, view.btnImport, view.btnExport];
     const iconsShown = namedButtons.every(function (button) { return button.labelText === "" && !button.label && button.tooltip && button.elem.offsetWidth == button.elem.offsetHeight; });
-    WindowCheck.expect(iconsShown, "a narrow tab shows Open as SQL, Add row, Import and Export as icons (square, their names in a bubble)");
+    WindowCheck.expect(iconsShown, "a narrow tab shows Open as SQL, Add row, Show SQL, Import and Export as icons (square, their names in a bubble)");
     view.box.width = "100%";
     await WindowCheck.until(function () { return view.isNarrow == 0; }, "the tab wide again");
     const namesBack = namedButtons.map(function (button) { return button.label ? button.label.elem.textContent : ""; }).join(", ");
     const isWhereBack = (view.txtWhere.elem.offsetWidth == whereWidth);
-    WindowCheck.expect(namesBack == "Open as SQL, Add row, Import, Export" && namedButtons.every(function (button) { return !button.tooltip; }) && isWhereBack, "a wide tab shows their names again: " + namesBack);
+    WindowCheck.expect(namesBack == "Open as SQL, Add row, Show SQL, Import, Export" && namedButtons.every(function (button) { return !button.tooltip; }) && isWhereBack, "a wide tab shows their names again: " + namesBack);
 
     // EXPORT, into the folder of the check (WHY not through the button: the save dialog waits for a person)
     const request = TableTab.makeRequest(view);
@@ -518,6 +562,12 @@ WindowCheck.run = async function () {
     WindowCheck.expect(exported === WindowCheck.IZMIR_COUNT && view.btnExport.visible == 1, "Export: every row of the condition, not only the page: " + exported);
     const asSql = await Backend.exportTable(App.open.handle, request, "sql", WindowCheck.exportPath("izmir.sql")).catch(String);
     WindowCheck.expect(asSql === WindowCheck.IZMIR_COUNT, "Export as SQL INSERT statements: " + asSql);
+    const withStructure = await Backend.exportTable(App.open.handle, request, "sqlWithStructure", WindowCheck.exportPath("izmir-table.sql")).catch(String);
+    WindowCheck.expect(withStructure === WindowCheck.IZMIR_COUNT, "Export as SQL with its CREATE TABLE: " + withStructure);
+    view.btnExport.elem.click();
+    const structureItem = WindowCheck.menuItem("SQL with CREATE TABLE…");
+    view.btnExport.menu.close();
+    WindowCheck.expect(Boolean(structureItem), "the Export menu of a table offers SQL with CREATE TABLE");
     const noFolder = await WindowCheck.errorOf(Backend.exportTable(App.open.handle, request, "csv", WindowCheck.exportPath("no-folder/a.csv")));
     WindowCheck.expect(noFolder.startsWith("The file could not be made"), "Export into a folder that is not there is an error: " + noFolder);
     WindowCheck.expect(typeof window.__TAURI__.dialog.save == "function", "the save dialog of the system is there (tauri-plugin-dialog)");
@@ -604,6 +654,15 @@ WindowCheck.run = async function () {
     query.editor.setValue("-- the cities\nSELECT city, COUNT(*) AS n FROM customers GROUP BY city;");
     await query.run();
     WindowCheck.expect(query.btnExport.visible == 1, "one SELECT can be exported");
+    query.btnExport.elem.click();
+    const hasNoStructureItem = !WindowCheck.menuItem("SQL with CREATE TABLE…") && Boolean(WindowCheck.menuItem("CSV…"));
+    query.btnExport.menu.close();
+    WindowCheck.expect(hasNoStructureItem, "the Export menu of a result has no CREATE TABLE (a result has no table of its own)");
+    QueryTab.openValue(query, 0, 0);
+    const resultWindow = ValueDialog.current;
+    const isResultShown = Boolean(resultWindow) && resultWindow.field.getText() == query.shownResult.rows[0][0] && resultWindow.field.editor.textareaElem.readOnly;
+    WindowCheck.pressDialogButton("Close");
+    WindowCheck.expect(isResultShown && ValueDialog.current == null, "a cell of a result opens in the value window, only to read: " + query.shownResult.rows[0][0]);
     const cities = await Backend.exportQuery(App.open.handle, "shop", query.lastSql, "csv", WindowCheck.exportPath("cities.csv")).catch(String);
     WindowCheck.expect(cities === WindowCheck.CITY_COUNT, "Export of a query: " + cities + " rows");
     const change = await WindowCheck.errorOf(Backend.exportQuery(App.open.handle, "shop", "DELETE FROM log_lines", "csv", WindowCheck.exportPath("change.csv")));

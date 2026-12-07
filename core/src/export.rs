@@ -2,7 +2,8 @@
 //
 // export.rs - Ozden DB v0.4
 // Writes rows to a file as CSV or as SQL INSERT statements, one row at a time (a table of millions of rows is never
-// held in memory). A driver reads the rows and gives their bytes; this file decides how each value is written.
+// held in memory), after the statements that make the table when it is asked for. A driver reads the rows and gives
+// their bytes; this file decides how each value is written.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -11,7 +12,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{ColumnInfo, DbResult};
+use crate::{ColumnInfo, DbResult, TableStructure};
 use std::io::Write;
 
 // WHY the mark: Excel reads a CSV file as UTF-8 only when it starts with it (without it "İzmir" is broken)
@@ -25,6 +26,8 @@ const ROWS_PER_INSERT: usize = 100;
 pub enum ExportFormat {
     Csv,
     Sql,
+    /// The statements that make the table (its CREATE, its indexes), then its rows: the file makes the table again
+    SqlWithStructure,
 }
 
 impl ExportFormat {
@@ -32,9 +35,42 @@ impl ExportFormat {
         match name {
             "csv" => Ok(Self::Csv),
             "sql" => Ok(Self::Sql),
+            "sqlWithStructure" => Ok(Self::SqlWithStructure),
             other => Err(format!("Ozden DB can not export as \"{other}\".")),
         }
     }
+}
+
+/// The statements that make a table, for the top of an export file: its CREATE (and the indexes and triggers the
+/// driver writes with it), each ending with ";". Its foreign keys that point at other tables are named first: those
+/// tables must be there before the file runs. No DROP TABLE: a file run where the table is stops at its CREATE, and
+/// its rows stay.
+pub fn structure_text(structure: &TableStructure) -> DbResult<String> {
+    if structure.kind != "table" {
+        return Err(
+            "A view has no rows of its own: export its rows as INSERT statements (its CREATE VIEW is in Structure)."
+                .to_string(),
+        );
+    }
+    let mut text = structure.create_sql.trim_end().to_string();
+    if !text.ends_with(';') {
+        text.push(';');
+    }
+    let mut others: Vec<&str> = Vec::new();
+    for key in &structure.foreign_keys {
+        let is_other = key.referenced_table != structure.table
+            || key.referenced_database != structure.database;
+        if is_other && !others.contains(&key.referenced_table.as_str()) {
+            others.push(&key.referenced_table);
+        }
+    }
+    if others.is_empty() {
+        return Ok(text + "\n");
+    }
+    Ok(format!(
+        "-- Its foreign keys point at {}: make those tables first.\n{text}\n",
+        others.join(", ")
+    ))
 }
 
 /// How the texts of an SQL file are written: for the kind of database it goes back into
@@ -57,6 +93,10 @@ pub struct SqlNames {
     /// The comment at the top (Ex: "`shop`.`customers`")
     pub source: String,
     pub dialect: SqlDialect,
+    /// The statements that make the table, written before its rows (structure_text(); "": none)
+    pub structure: String,
+    /// The statements written after its rows (the triggers of a SQLite table; "": none)
+    pub after_rows: String,
 }
 
 pub struct ExportWriter<'a> {
@@ -91,12 +131,16 @@ impl<'a> ExportWriter<'a> {
                     .collect();
                 writer.write_text(&(header.join(",") + CSV_LINE_END))?;
             }
-            ExportFormat::Sql => {
+            ExportFormat::Sql | ExportFormat::SqlWithStructure => {
                 let mut top = format!("-- Exported by Ozden DB from {}\n", writer.names.source);
                 match writer.names.dialect {
                     SqlDialect::MySql => top.push_str("\nSET NAMES utf8mb4;\n"),
                     SqlDialect::Postgres => top.push_str("\nSET client_encoding = 'UTF8';\n"),
                     SqlDialect::Sqlite => {}
+                }
+                if !writer.names.structure.is_empty() {
+                    top.push('\n');
+                    top.push_str(&writer.names.structure);
                 }
                 writer.write_text(&top)?;
             }
@@ -108,7 +152,7 @@ impl<'a> ExportWriter<'a> {
     pub fn write_row(&mut self, values: &[Option<&[u8]>]) -> DbResult<()> {
         let line = match self.format {
             ExportFormat::Csv => self.csv_line(values),
-            ExportFormat::Sql => self.sql_line(values),
+            ExportFormat::Sql | ExportFormat::SqlWithStructure => self.sql_line(values),
         };
         self.write_text(&line)?;
         self.rows += 1;
@@ -117,8 +161,12 @@ impl<'a> ExportWriter<'a> {
 
     /// Ends the last statement and writes what waits in the buffer; returns the count of the rows
     pub fn finish(mut self) -> DbResult<u64> {
-        if self.format == ExportFormat::Sql && self.rows > 0 {
+        if self.format != ExportFormat::Csv && self.rows > 0 {
             self.write_text(";\n")?;
+        }
+        if !self.names.after_rows.is_empty() {
+            let after_rows = format!("\n{}", self.names.after_rows);
+            self.write_text(&after_rows)?;
         }
         self.out.flush().map_err(|error| error.to_string())?;
         Ok(self.rows)
@@ -275,6 +323,8 @@ mod tests {
             columns: vec!["`id`".into(), "`name, full`".into(), "`photo`".into()],
             source: "`shop`.`people`".to_string(),
             dialect: SqlDialect::MySql,
+            structure: String::new(),
+            after_rows: String::new(),
         };
         let mut out: Vec<u8> = Vec::new();
         let mut writer = ExportWriter::start(&mut out, format, &columns, names).unwrap();

@@ -21,9 +21,10 @@ use crate::grid::{
     read_only_reason, value_filter, NOT_ALONE_TEXT, STOPPED_TEXT,
 };
 use crate::sql::first_word;
-use crate::sqlite_save::{import_rows, make_statements, write_statements};
+use crate::sqlite_save::{import_rows, make_statements, save_sql, write_statements};
 use crate::sqlite_schema::{
-    read_database_foreign_keys, read_foreign_keys, read_structure, row_filter, statement_of,
+    read_database_foreign_keys, read_export_structure, read_foreign_keys, read_structure,
+    row_filter, statement_of,
 };
 use crate::tunnel::expand_home;
 use crate::{
@@ -881,6 +882,8 @@ fn export_statement(
         columns: quoted_names(&columns),
         source: "a query".to_string(),
         dialect: SqlDialect::Sqlite,
+        structure: String::new(),
+        after_rows: String::new(),
     };
     export_rows(&mut statement, &columns, names, format, out)
 }
@@ -987,6 +990,19 @@ impl Driver for SqliteDriver {
         .await
     }
 
+    async fn save_sql(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<String> {
+        let (database, table) = (schema_of(database).to_string(), table.to_string());
+        let edits = edits.clone();
+        self.with_main(move |conn| {
+            let info = read_table_info(conn, &database, &table)?;
+            if !info.can_edit {
+                return Err(info.read_only_reason);
+            }
+            save_sql(&info, &edits)
+        })
+        .await
+    }
+
     async fn run_query(
         &self,
         _database: &str,
@@ -1084,6 +1100,16 @@ impl Driver for SqliteDriver {
         out: &mut (dyn Write + Send),
     ) -> DbResult<u64> {
         check_condition(&request.filter)?;
+        let (structure, after_rows) = if format == ExportFormat::SqlWithStructure {
+            let (database, table) = (
+                schema_of(&request.database).to_string(),
+                request.table.clone(),
+            );
+            self.with_main(move |conn| read_export_structure(conn, &database, &table))
+                .await?
+        } else {
+            (String::new(), String::new())
+        };
         in_place(|| {
             let conn = open(&self.file)?;
             let info = read_table_info(&conn, schema_of(&request.database), &request.table)?;
@@ -1093,6 +1119,8 @@ impl Driver for SqliteDriver {
                 columns: quoted_names(&info.columns),
                 source: table_name(&info),
                 dialect: SqlDialect::Sqlite,
+                structure,
+                after_rows,
             };
             let mut statement = conn.prepare(&sql).map_err(describe)?;
             export_rows(&mut statement, &info.columns, names, format, out)

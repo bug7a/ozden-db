@@ -1048,6 +1048,107 @@ async fn an_export_writes_the_rows_as_sqlite_reads_them_back() {
 }
 
 #[tokio::test]
+async fn an_export_with_its_structure_makes_the_table_in_a_new_file() {
+    let driver = shop().await;
+    let export = |table: &'static str| {
+        let driver = &driver;
+        async move {
+            let mut out: Vec<u8> = Vec::new();
+            driver
+                .export_table(
+                    &request(table, ""),
+                    ExportFormat::SqlWithStructure,
+                    &mut out,
+                )
+                .await
+                .map(|_| String::from_utf8(out).unwrap())
+        }
+    };
+    let customers = export("customers").await.unwrap();
+    let orders = export("orders").await.unwrap();
+    let create = orders
+        .find("CREATE TABLE orders")
+        .expect("the CREATE TABLE");
+    assert!(create < orders.find("INSERT INTO").unwrap(), "{orders}");
+    assert!(
+        orders.contains("-- Its foreign keys point at customers: make those tables first."),
+        "{orders}"
+    );
+    assert!(!orders.contains("DROP TABLE"));
+    // its trigger after its rows: made first, it would add 1 to the score of a customer for each order read back in
+    let trigger = orders
+        .find("CREATE TRIGGER orders_count")
+        .expect("the trigger");
+    assert!(orders.rfind("INSERT INTO").unwrap() < trigger, "{orders}");
+    assert!(orders.trim_end().ends_with("END;"), "{orders}");
+    let copy = new_file();
+    create_sqlite_file(&copy.to_string_lossy()).unwrap();
+    let other = open(&copy).await;
+    let run = other
+        .run_query("", &format!("{customers}\n{orders}"), false)
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    for table in ["customers", "orders"] {
+        assert_eq!(
+            rows(other.as_ref(), table, "").await,
+            rows(driver.as_ref(), table, "").await
+        );
+    }
+    let error = export("big_orders").await.unwrap_err();
+    assert!(
+        error.starts_with("A view has no rows of its own"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn show_sql_is_what_save_runs() {
+    let driver = shop().await;
+    let edits = TableEdits {
+        updates: vec![RowChange {
+            key: vec![Some("3".to_string())],
+            values: vec![
+                edit("name", Some("it's \"new\" ? $1")),
+                edit("score", Some("2.5")),
+            ],
+            old: vec![edit("name", Some("it's"))],
+        }],
+        inserts: vec![vec![
+            edit("id", Some("4")),
+            edit("name", Some("Deniz")),
+            edit("joined", Some("2026-12-07 10:00:00")),
+        ]],
+        deletes: vec![vec![Some("2".to_string())]],
+        ..TableEdits::default()
+    };
+    let sql = driver.save_sql("main", "customers", &edits).await.unwrap();
+    assert!(sql.starts_with("-- What Save runs."), "{sql}");
+    assert!(sql.contains("\nBEGIN IMMEDIATE;\n"), "{sql}");
+    assert!(sql.contains("'it''s \"new\" ? $1'"), "{sql}");
+    assert!(sql.trim_end().ends_with("COMMIT;"), "{sql}");
+    // the text shown runs as it is in another file, and does what Save does
+    let copy = new_file();
+    create_sqlite_file(&copy.to_string_lossy()).unwrap();
+    let other = open(&copy).await;
+    assert_eq!(other.run_query("", SHOP, false).await.unwrap().error, None);
+    let run = other.run_query("", &sql, false).await.unwrap();
+    assert_eq!(run.error, None, "{sql}");
+    assert!(driver
+        .save_changes("main", "customers", &edits)
+        .await
+        .is_ok());
+    for table in ["customers", "orders"] {
+        assert_eq!(
+            rows(other.as_ref(), table, "").await,
+            rows(driver.as_ref(), table, "").await
+        );
+    }
+    let read_only = driver.save_sql("main", "big_orders", &edits).await;
+    assert!(read_only.is_err());
+}
+
+#[tokio::test]
 async fn an_import_writes_every_row_or_none() {
     let driver = shop().await;
     let import = CsvImport {

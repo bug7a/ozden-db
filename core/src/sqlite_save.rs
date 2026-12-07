@@ -12,10 +12,14 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::grid::{changed_text, check_editable, describe_row, row_gone_text, NOT_ADDED_TEXT};
+use crate::grid::{
+    changed_text, check_editable, describe_row, fill_marks, row_gone_text, save_sql_text,
+    NOT_ADDED_TEXT,
+};
 use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
-use crate::sqlite::{describe, quote, table_name, text_value, value_of, ROWID_TYPE};
-use crate::{CellEdit, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo};
+use crate::sqlite::{describe, quote, real_text, table_name, text_value, value_of, ROWID_TYPE};
+use crate::sqlite_schema::literal_of;
+use crate::{CellEdit, CellValue, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection, Transaction, TransactionBehavior};
 use std::io::BufRead;
@@ -281,6 +285,34 @@ pub(crate) fn make_statements(
 }
 
 /// Runs the statements of a Save in one transaction: all of them, or (an error, a row that is gone) none of them
+/// What a Save of edits runs, as a text to read (save_sql of the driver): nothing runs
+pub(crate) fn save_sql(info: &TableInfo, edits: &TableEdits) -> DbResult<String> {
+    let texts: Vec<String> = make_statements(info, edits)?
+        .iter()
+        .map(|statement| {
+            let literals: Vec<String> = statement.values.iter().map(save_literal).collect();
+            fill_marks(&statement.sql, '"', &literals)
+        })
+        .collect();
+    Ok(save_sql_text(&["BEGIN IMMEDIATE".to_string()], &texts, ""))
+}
+
+/// A value of a Save as SQLite reads it: a number as a number (the Save sends it so), a text in quotes, bytes in hex
+fn save_literal(value: &Value) -> String {
+    match value {
+        Value::Null => "NULL".to_string(),
+        Value::Integer(number) => number.to_string(),
+        Value::Real(number) => real_text(*number),
+        Value::Text(text) => {
+            literal_of(&CellValue::Text(text.clone())).unwrap_or_else(|error| error)
+        }
+        Value::Blob(bytes) => {
+            let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+            format!("X'{hex}'")
+        }
+    }
+}
+
 pub(crate) fn write_statements(
     conn: &mut Connection,
     statements: &[SaveStatement],

@@ -25,7 +25,7 @@ use crate::grid::{
     read_only_reason, value_filter, Running, NOT_ALONE_TEXT,
 };
 use crate::mysql_sessions::{LOST_IN_RUN_TEXT, LOST_TEXT};
-use crate::pg_save::{import_rows, make_statements, write_statements};
+use crate::pg_save::{import_rows, make_statements, save_sql, write_statements};
 use crate::pg_schema::{
     read_database_foreign_keys, read_foreign_keys, read_structure, row_filter, run_change,
     statements_of,
@@ -1207,6 +1207,20 @@ impl Driver for PostgresDriver {
         saved
     }
 
+    async fn save_sql(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<String> {
+        let conn = self.pool.get().await?;
+        let text = async {
+            let info = read_table_info(&conn.client, database, table).await?;
+            if !info.can_edit {
+                return Err(info.read_only_reason);
+            }
+            save_sql(&info, edits)
+        }
+        .await;
+        self.pool.put(conn);
+        text
+    }
+
     async fn run_query(
         &self,
         database: &str,
@@ -1325,6 +1339,8 @@ impl Driver for PostgresDriver {
             columns: quoted_names(&info.columns),
             source: table_name(&info),
             dialect: SqlDialect::Postgres,
+            structure: self.export_structure(request, format).await?,
+            after_rows: String::new(),
         };
         export_select(&conn, &select, &info.columns, names, format, out).await
     }
@@ -1360,6 +1376,8 @@ impl Driver for PostgresDriver {
             columns: quoted_names(&columns),
             source: "a query".to_string(),
             dialect: SqlDialect::Postgres,
+            structure: String::new(),
+            after_rows: String::new(),
         };
         export_select(&conn, statement, &columns, names, format, out).await
     }

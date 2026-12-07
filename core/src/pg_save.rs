@@ -13,8 +13,12 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::grid::{changed_text, check_editable, describe_row, row_gone_text, NOT_ADDED_TEXT};
+use crate::grid::{
+    changed_text, check_editable, describe_row, fill_marks, row_gone_text, save_sql_text,
+    NOT_ADDED_TEXT,
+};
 use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
+use crate::pg_schema::literal_of;
 use crate::postgres::{describe, quote, table_name};
 use crate::{CellEdit, DbResult, RowChange, TableEdits, TableInfo};
 use bytes::BytesMut;
@@ -246,6 +250,29 @@ pub(crate) fn make_statements(
         });
     }
     Ok(statements)
+}
+
+/// What a Save of edits runs, as a text to read (save_sql of the driver): nothing runs
+pub(crate) fn save_sql(info: &TableInfo, edits: &TableEdits) -> DbResult<String> {
+    let texts: Vec<String> = make_statements(info, edits)?
+        .iter()
+        .map(|statement| {
+            let literals: Vec<String> = statement
+                .values
+                .iter()
+                .map(|value| match &value.0 {
+                    None => "NULL".to_string(),
+                    Some(text) => literal_of(text),
+                })
+                .collect();
+            fill_marks(&statement.sql, '"', &literals)
+        })
+        .collect();
+    let begin = vec![
+        "BEGIN".to_string(),
+        format!("SET LOCAL lock_timeout = '{LOCK_WAIT}'"),
+    ];
+    Ok(save_sql_text(&begin, &texts, ""))
 }
 
 /// A transaction of a Save or an import. WHY a limit of the wait: a row held by a transaction another session has

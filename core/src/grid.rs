@@ -2,7 +2,7 @@
 //
 // grid.rs - Ozden DB v0.4
 // THE RULES OF THE GRID that every driver shares: the condition and the order of a page of rows, how a Save names a
-// row in its errors, which cell can be changed and why a table is read only.
+// row in its errors and shows what it runs, which cell can be changed and why a table is read only.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -299,6 +299,115 @@ pub(crate) fn read_only_reason(kind: &str, key: &[String], columns: &[ColumnInfo
         return "The primary key holds bytes: the rows are not changed here.".to_string();
     }
     String::new()
+}
+
+// The top of what a Save runs, as the page shows it before it is saved
+const SAVE_SQL_NOTE: &str = "-- What Save runs. Each statement must change exactly one row, or nothing is written.\n\
+     -- The values go to the server apart from the statements (as parameters): here they are written in, to be read.";
+
+/// A statement of a Save with its values written in place of its marks, to be read (Save sends the values apart).
+/// The marks: "?" one after the other (MySQL, SQLite) or "$1", "$2"... (PostgreSQL). A name in name_quote and a text
+/// in '...' are copied as they are: a "?" or a "$1" in them is not a mark.
+pub(crate) fn fill_marks(sql: &str, name_quote: char, literals: &[String]) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut letters = sql.chars().peekable();
+    let mut next_mark = 0;
+    let mut open_quote: Option<char> = None;
+    while let Some(letter) = letters.next() {
+        out.push(letter);
+        if let Some(quote) = open_quote {
+            // a quote written twice stays in the name or the text
+            if letter == quote && letters.next_if_eq(&quote).is_some() {
+                out.push(quote);
+            } else if letter == quote {
+                open_quote = None;
+            }
+            continue;
+        }
+        if letter == name_quote || letter == '\'' {
+            open_quote = Some(letter);
+            continue;
+        }
+        let place: usize = match letter {
+            '?' => {
+                next_mark += 1;
+                next_mark
+            }
+            '$' => {
+                let mut digits = String::new();
+                while let Some(digit) = letters.next_if(char::is_ascii_digit) {
+                    digits.push(digit);
+                }
+                if digits.is_empty() {
+                    continue;
+                }
+                digits.parse().unwrap_or(0)
+            }
+            _ => continue,
+        };
+        out.pop();
+        match literals.get(place.wrapping_sub(1)) {
+            Some(literal) => out.push_str(literal),
+            None => out.push(letter),
+        }
+    }
+    out
+}
+
+/// What a Save runs, as a text for the person: begin (the statements that open its transaction), its statements
+/// with their values written in (fill_marks), then COMMIT. note: a line about this table ("": none).
+pub(crate) fn save_sql_text(begin: &[String], statements: &[String], note: &str) -> String {
+    let mut lines = vec![SAVE_SQL_NOTE.to_string()];
+    if !note.is_empty() {
+        lines.push(format!("-- {note}"));
+    }
+    lines.push(String::new());
+    lines.extend(begin.iter().map(|statement| format!("{statement};")));
+    lines.extend(statements.iter().map(|statement| format!("{statement};")));
+    lines.push("COMMIT;".to_string());
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod save_sql_tests {
+    use super::*;
+
+    #[test]
+    fn the_values_go_in_place_of_the_marks_and_not_into_names() {
+        let literals = vec!["'Elif R.'".to_string(), "'2'".to_string()];
+        assert_eq!(
+            fill_marks(
+                "UPDATE `a?b` SET `x` = ? WHERE `id` = ? LIMIT 1",
+                '`',
+                &literals
+            ),
+            "UPDATE `a?b` SET `x` = 'Elif R.' WHERE `id` = '2' LIMIT 1"
+        );
+        assert_eq!(
+            fill_marks(
+                "UPDATE \"t\"\"$1\" SET \"x\" = $1 WHERE \"id\" = $2",
+                '"',
+                &literals
+            ),
+            "UPDATE \"t\"\"$1\" SET \"x\" = 'Elif R.' WHERE \"id\" = '2'"
+        );
+        // the tenth mark is not the first one followed by a 0
+        let many: Vec<String> = (1..=10).map(|number| number.to_string()).collect();
+        assert_eq!(fill_marks("$1, $10", '"', &many), "1, 10");
+        // a mark with no value stays as it is (the text is only read: a fault is seen, not hidden)
+        assert_eq!(fill_marks("? ?", '`', &literals[..1]), "'Elif R.' ?");
+    }
+
+    #[test]
+    fn the_text_of_a_save_holds_its_transaction() {
+        let text = save_sql_text(
+            &["BEGIN".to_string()],
+            &["DELETE FROM t WHERE id = 1".to_string()],
+            "",
+        );
+        assert!(text.starts_with(SAVE_SQL_NOTE));
+        assert!(text.ends_with("\n\nBEGIN;\nDELETE FROM t WHERE id = 1;\nCOMMIT;"));
+    }
 }
 
 #[cfg(test)]

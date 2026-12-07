@@ -699,6 +699,31 @@ Sample.commands = {
         return Sample.later(null, 300);
     },
 
+    // What a Save runs, in small (the real text: grid::save_sql_text and the drivers in Rust)
+    save_sql: function (args) {
+        const table = Sample.findTable(args.database, args.table);
+        const reason = Sample.readOnlyReason(table);
+        if (reason) return Sample.fail(reason);
+        const target = Sample.quote(args.database) + "." + Sample.quote(args.table);
+        const literal = function (value) { return (value === null) ? "NULL" : "'" + String(value).replace(/'/g, "''") + "'"; };
+        const pair = function (name, value) { return Sample.quote(name) + " = " + literal(value); };
+        const findByKey = function (key) { return table.key.map(function (name, index) { return pair(name, key[index]); }).join(" AND "); };
+        const lines = [];
+        args.edits.updates.forEach(function (change) {
+            const set = change.values.map(function (edit) { return pair(edit.column, edit.value); }).join(", ");
+            lines.push("UPDATE " + target + " SET " + set + " WHERE " + findByKey(change.key) + ";");
+        });
+        args.edits.deletes.forEach(function (key) { lines.push("DELETE FROM " + target + " WHERE " + findByKey(key) + ";"); });
+        args.edits.inserts.forEach(function (values) {
+            const names = values.map(function (edit) { return Sample.quote(edit.column); }).join(", ");
+            const texts = values.map(function (edit) { return literal(edit.value); }).join(", ");
+            lines.push("INSERT INTO " + target + " (" + names + ") VALUES (" + texts + ");");
+        });
+        const begin = { mysql: "START TRANSACTION;", postgres: "BEGIN;", sqlite: "BEGIN IMMEDIATE;" }[Sample.kind] || "BEGIN;";
+        const top = ["-- What Save runs. Each statement must change exactly one row, or nothing is written.", "-- The values go to the server apart from the statements (as parameters): here they are written in, to be read.", ""];
+        return Sample.later(top.concat([begin], lines, ["COMMIT;"]).join("\n"));
+    },
+
     // All or nothing, as the server: every row is found and every new row has its values before anything changes
     save_changes: function (args) {
         const table = Sample.findTable(args.database, args.table);

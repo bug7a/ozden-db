@@ -34,6 +34,7 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-06 | Sitede ve README'de **farklar öne çıkar**: küçüklük ve veriyi koruyan varsayılanlar | Buğra'nın kararı. Ücretsiz rakipler güçlü (Sequel Ace: Mac; Beekeeper Studio: açık kaynak, üç sistem; DBeaver); farklar ilk bakışta görünmezse Ozden DB "bir editör daha" kalır. İşi: "Daha sonra" 5. |
 | 2026-12-06 | İlk yayın **v0.3.1** (v0.3.0 taslağı yeniden etiketlenmedi) | v0.3.0 derlendikten sonra 10 düzeltme geldi; aynı numaralı başka bir derleme winpc'de kurulu 0.3.0'ın `.msi`'sinin üstüne kurulmazdı (onarım ister), yeni numara güncelleme olarak kurulur; eski taslak silinmeden kalır. Buğra'nın kararı. Aynı gün v0.3.1 taslağından sonra CI bağlantı seçiminde bir yarış buldu ve hücre alanı kitin TextAreaField'ı oldu: ilk yayın **v0.3.2** (Buğra'nın kararı). |
 | 2026-12-07 | **Web sürümü şimdilik yok**; sıradaki işler ızgara, SSH agent, SQLite, PostgreSQL ("Sıradaki işler") | Buğra: "Web sürümünü yapmayacağız, belki sonra." Core'un Tauri bilmemesi kuralı kalır: ucuz, kapıyı açık tutar. |
+| 2026-12-07 | JSON hücresi **JsonEditor ile değil**, değer penceresinde girintili metin olarak düzenlenir | JsonEditor değeri `JSON.parse` ile nesneye çevirir: 2^53'ten büyük bir sayıyı yuvarlar (9007199254740993 → ...992), `1.0`'ı `1` yazar, sayı gibi anahtarları başa alır, aynı adlı iki anahtardan birini atar; Kaydet'te bu kayıp sunucuya giderdi. Pencere metni harf harf girintiler (yalnız boşluklar değişir), Apply'da JSON mu diye bakar. Buğra'nın sorusu ("önerirsen yap") üzerine. |
 | 2026-12-07 | **v0.4.0** tek sürüm: ızgara, SSH agent, SQLite, PostgreSQL; sayfa 500 satır; sıralama anahtarla biter | Buğra'nın kararı (önerilen v0.4 / v0.5 / v0.6 yerine). Sayfa 100'den 500'e (başka bir oturumun önerisi: DataTable yalnız görünen satırları yapar, sayfa çevirmek 5 kat azalır). Bir sütuna göre sıralı sayfaların sonuna anahtar eklenir (`ORDER BY "title", "id"`): eşit değerli satırların kendi sırası yoktu, bir satır iki sayfada ya da hiçbirinde görünebiliyordu (MySQL testi eski kodla "id 1 on two pages" verdi). |
 
 ## v0.1 (2026-12-05): bitti
@@ -282,6 +283,28 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      onu simge düğmesine çevirir (js-components'te aynı gün eklendi; önce her birinin bir simge ikizi vardı). Aynı
      eşikte WHERE çubuğundaki Open as SQL de simge olur (adı altta balonda): 700 px'lik pencerede koşul alanı 130 px'ten
      224 px'e çıktı (Buğra'nın seçtiği 1A).
+8. **Değer penceresi, Show SQL, yapıyla dışa aktarma, kesik başlıklar** (2026-12-07, /kalitekontrol'ün 1, 2 ve 3A'sı;
+   Buğra'nın seçtiği):
+   - **Değer penceresi** (`ui/value-dialog.js`): yazılamayan bir hücre (view, birincil anahtarı olmayan PostgreSQL
+     tablosu, karışık satır sonu) çift tıkta artık yalnız durum çubuğunda neden yazılamadığını söylemiyor: değerin
+     tamamı bir pencerede, okunur ve kopyalanır (Copy). JSON hücresi de çift tık / Enter ile bu pencerede açılır:
+     seviyeleri ayrı satırlarda, sayılar sunucunun yazdığı gibi; Apply'da JSON değilse neden söylenir, değişiklik
+     Save'e kadar bekler. Hücre menüsünde "Open the value…" / "Show the whole value…". SQL sonucunun hücresi çift tık
+     ya da Enter ile aynı pencerede (yalnız okunur). JsonEditor neden değil: "Kararlar".
+   - **Show SQL**: kaydedilmemiş değişiklik varken alt çubukta, Discard'ın yanında. Save'in çalıştıracağı ifadeler
+     (`START TRANSACTION` / `BEGIN` ... `COMMIT`), değerleri içine yazılmış (Save onları parametre olarak ayrı
+     gönderir); Rust yazar (`save_sql`: Save'in sınamaları önce, `grid::fill_marks`), pencerede Copy ve Save. MySQL'de
+     satırlı metin tırnak içinde okunur; ters bölü ve diğer kontrol karakterleri hex (her `sql_mode`'da aynı anlam).
+     Dar sekmede simge olur.
+   - **SQL with CREATE TABLE…**: tablonun Export menüsünde (view'da ve sorgu sonucunda yok); önce tablonun `CREATE`'i
+     (indeksleriyle; başka tabloya giden yabancı anahtar varsa "önce şu tabloları yapın" yorumu), sonra satırlar;
+     `DROP TABLE` yazılmaz. SQLite'ta tablonun trigger'ları satırlardan sonra (testin bulduğu: önce yazılan bir
+     trigger geri okunan her satırda çalışıp başka tabloyu değiştiriyordu; sqlite3 `.dump` ve mysqldump da böyle).
+   - **Kesik başlıklar** (js-components `comp/data-table.js`): sütununa sığmayan bir başlığın tamamı fare üstüne
+     gelince balonda (Tooltip, minimal / minimalDark); sığan başlıkta balon yok.
+   - Testler: `core/tests/` her türde (SQLite'ta ve PostgreSQL'de gösterilen SQL çalıştırılınca Save ile aynı
+     satırlar; yapılı dışa aktarma boş bir dosyada / şemada tabloyu yeniden yapar; view reddedilir), pencere kontrolüne
+     adımlar (Show SQL, değer penceresi, JSON, menüler).
 
 ## Daha sonra
 
@@ -346,3 +369,9 @@ satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeği
    + sürüm derlemesiyle `target/` 3,2 GB'tan 1,8 GB'a, Apple M1), `.github/workflows/try-deb.yml` (bu deponunkinin
    aynısı), şifre deposunun Linux'taki dersi handbook 11'de ve AGENTS.md'de (şablonda `keyring` yok: kod değil, not).
    Handbook iki dilde, README, sitenin handbook kopyası. Yayımlanan kopya değişmedi.
+9. **Bütün veritabanını tek `.sql` dosyasına dışa aktarmak** (/kalitekontrol 3B, Buğra: "daha sonra"): ağaçta
+   veritabanının (PostgreSQL'de şemanın) menüsünde. Tablolar yabancı anahtarların sırasıyla (döngüde önce tablolar,
+   sonra `ALTER TABLE ... ADD FOREIGN KEY`), sonra view'lar ve trigger'lar; satırlar tablo tablo, her biri bugünkü
+   dışa aktarma gibi akarak. Üç sürücüde ayrı iş: MySQL `SHOW CREATE` (view, trigger, routine), PostgreSQL katalogdan
+   (sequence'lar, türler), SQLite `sqlite_master`. Benzerlerinde var: Sequel Ace, HeidiSQL, TablePlus, DBeaver,
+   DataGrip. Yedek almanın asıl yolu bu olur; bugün tablo tablo yapılıyor.

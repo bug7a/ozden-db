@@ -244,19 +244,27 @@ const EXPORT_FORMATS = [
     { key: "csv", text: "CSV…" },
     { key: "sql", text: "SQL INSERT statements…" },
 ];
+// Only a table: its CREATE TABLE first (a view or a result of a query has no table of its own to make)
+const TABLE_EXPORT_FORMATS = EXPORT_FORMATS.concat([{ key: "sqlWithStructure", text: "SQL with CREATE TABLE…" }]);
 const EXPORT_DONE_MS = 6000;
 
-// A quiet "Export" button and the menu of its formats; onFormat(format) runs the export ("csv" or "sql")
-const createExportButton = function (owner, onFormat) {
+// A quiet "Export" button and the menu of its formats (button.menu); onFormat(format) runs the export ("csv", "sql" or
+// "sqlWithStructure"); getFormats(): the formats when the menu opens (EXPORT_FORMATS by default)
+const createExportButton = function (owner, onFormat, getFormats) {
     const menu = ContextMenu({ styleName: STYLE_NAME, items: EXPORT_FORMATS, onClick: function (self, item) { onFormat(item.key); } });
     owner.own(menu);
-    const button = createQuietButton("Export", "download", function () { menu.openBelow(button); });
+    const button = createQuietButton("Export", "download", function () {
+        if (getFormats) menu.setItems(getFormats());
+        menu.openBelow(button);
+    });
+    button.menu = menu;
     return button;
 };
 
 // The save dialog of the system, then writeFile(path) (a command of Backend); the status bar says how it went
 const exportToFile = async function (fileName, format, writeFile) {
-    const path = await Backend.chooseSaveFile(fileName + "." + format, format);
+    const extension = (format == "csv") ? "csv" : "sql";
+    const path = await Backend.chooseSaveFile(fileName + "." + extension, format);
     if (!path) return;
     const shownName = path.split(/[\\/]/).pop();
     setStatus("Exporting to " + shownName + "...", "info");

@@ -650,6 +650,34 @@ QueryTab.showResultTable = function (view, result) {
     });
     QueryTab.paintCells(view, result);
     TableTab.keepPainted(view.resultTable, function () { QueryTab.paintCells(view, result); });
+    view.resultTable.listenTo(view.resultTable.elem, "dblclick", function (self, event) { QueryTab.onResultDoubleClick(view, event); });
+    view.resultTable.listenTo(view.resultTable.elem, "keydown", function (self, event) { QueryTab.onResultKey(view, event); });
+};
+
+// The whole value of a cell of the result in a window, to read (value-dialog.js)
+QueryTab.openValue = function (view, rowIndex, columnIndex) {
+    const result = view.shownResult;
+    const column = result.columns[columnIndex];
+    ValueDialog.open({ titleText: column.name, value: result.rows[rowIndex][columnIndex], isJson: (column.kind == "json") });
+};
+
+QueryTab.onResultDoubleClick = function (view, event) {
+    const found = TableTab.findCellIn(view.resultTable, view.shownResult.columns.length, event);
+    if (found) QueryTab.openValue(view, found.rowIndex, found.columnIndex);
+};
+
+// Enter (or F2, as in the rows of a table) opens the selected cell
+QueryTab.onResultKey = function (view, event) {
+    // WHY the table itself: Enter on the title of a column sorts by it
+    if (event.target != view.resultTable.elem) return;
+    if (event.key != "Enter" && event.key != "F2") return;
+    if (event.metaKey || event.ctrlKey) return; // (⌘↵ runs the query)
+    const rowIndex = view.resultTable.getSelectedId();
+    if (rowIndex === null) return;
+    event.preventDefault();
+    const selected = view.resultTable.selectedColumn;
+    const columnIndex = selected ? view.resultTable.columns.indexOf(selected) : 0;
+    QueryTab.openValue(view, rowIndex, Math.max(0, columnIndex));
 };
 
 // WHY a key of its own: two columns of a result can have the same name (SELECT 1, 1)

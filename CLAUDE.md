@@ -44,11 +44,13 @@ ui/app.js                the window: the tool bar, the tree, the tabs, the statu
 ui/table-tab.js          the rows of a table: pages, WHERE, sorting, editing a cell, new and deleted rows, Save
                          (asked first when ON DELETE CASCADE... changes other tables), Rows / Structure (its foreign
                          keys), a link to the rows of a foreign key (the menu of a cell), Import, Export, Open as
-                         SQL (the SELECT of the page, written by Rust: page_sql)
+                         SQL (the SELECT of the page, written by Rust: page_sql), Show SQL (what Save runs: save_sql)
 ui/query-tab.js          the SQL tab: CodeEditor (the names of the database, JOIN ... ON from its foreign keys), Run /
-                         Stop, the results, Export, the history of a run
+                         Stop, the results (a cell opens in the value window), Export, the history of a run
 ui/connection-dialog.js  the dialog of a connection (its SSH server too) and the question of its secrets
 ui/import-dialog.js      a CSV file into a table: the first rows, the delimiter, the column of each value
+ui/value-dialog.js       the whole value of a cell in a window: read (a view, a result) or written (a JSON value,
+                         indented letter by letter: no JSON.parse, so no number is rounded); Show SQL uses it too
 ui/about-dialog.js       About (the ⓘ of the tool bar): the version, what the app is made with, the author and
                          Claude Code; a row opens its address in the browser (Backend.openLink, opener: only the
                          allowed addresses), a long text slides under the mouse (ScrollingText)

@@ -152,7 +152,7 @@ pub(crate) fn row_filter(columns: &[String], values: &[CellValue]) -> DbResult<S
 /// A value written so that it means the same in every sql_mode: a text in quotes (a quote written twice), a text with
 /// a backslash or a control character as the hex of its UTF-8 bytes (a backslash is an escape only out of
 /// NO_BACKSLASH_ESCAPES, and the field of the condition is one line), bytes as their hex
-fn literal_of(value: &CellValue) -> DbResult<String> {
+pub(crate) fn literal_of(value: &CellValue) -> DbResult<String> {
     match value {
         CellValue::Null => Err("The value is NULL: it points at no row.".to_string()),
         CellValue::Binary { binary, hex } => {

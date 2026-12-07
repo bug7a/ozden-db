@@ -13,12 +13,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::grid::{
-    binary_cell, changed_text, check_editable, describe_row, known_total, make_order, make_where,
-    order_column, page_sql_text, read_only_reason, row_gone_text, value_filter, Running,
-    NOT_ADDED_TEXT, NOT_ALONE_TEXT,
+    binary_cell, changed_text, check_editable, describe_row, fill_marks, known_total, make_order,
+    make_where, order_column, page_sql_text, read_only_reason, row_gone_text, save_sql_text,
+    value_filter, Running, NOT_ADDED_TEXT, NOT_ALONE_TEXT,
 };
 use crate::mysql_import::import_rows;
-use crate::mysql_links::{read_database_foreign_keys, read_foreign_keys, row_filter};
+use crate::mysql_links::{literal_of, read_database_foreign_keys, read_foreign_keys, row_filter};
 use crate::mysql_schema::{definition_of, statement_of, ColumnRow, SchemaContext};
 use crate::mysql_sessions::{end_session, make_ready, QuerySessions, LOST_IN_RUN_TEXT};
 use crate::{
@@ -622,6 +622,8 @@ async fn export_result(
         columns: quoted_names(&infos),
         source: "a query".to_string(),
         dialect: SqlDialect::MySql,
+        structure: String::new(),
+        after_rows: String::new(),
     };
     let mut writer = ExportWriter::start(out, format, &infos, names)?;
     write_rows(&mut result, &mut writer).await?;
@@ -854,6 +856,26 @@ fn make_statements(info: &TableInfo, edits: &TableEdits) -> DbResult<Vec<SaveSta
         });
     }
     Ok(statements)
+}
+
+/// A value of a Save written as MySQL reads it in every sql_mode (save_sql: to be read, not run)
+fn save_literal(value: &Value) -> String {
+    match value {
+        Value::NULL => "NULL".to_string(),
+        Value::Bytes(bytes) => {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            // WHY its lines as they are: a new line or a tab in quotes is itself in every sql_mode, and a text of
+            // many lines stays readable (literal_of writes it in hex for the one line of a condition)
+            let is_plain = !text.chars().any(|letter| {
+                letter == '\\' || (letter.is_control() && !"\n\r\t".contains(letter))
+            });
+            if is_plain {
+                return format!("'{}'", text.replace('\'', "''"));
+            }
+            literal_of(&CellValue::Text(text)).unwrap_or_else(|error| error)
+        }
+        other => other.as_sql(false),
+    }
 }
 
 fn find_row_sql(info: &TableInfo) -> String {
@@ -1222,6 +1244,33 @@ impl Driver for MySqlDriver {
         Ok(edits.count() as u64)
     }
 
+    async fn save_sql(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<String> {
+        let info = self.table_info(database, table).await?;
+        if !info.can_edit {
+            return Err(info.read_only_reason);
+        }
+        let texts: Vec<String> = make_statements(&info, edits)?
+            .iter()
+            .map(|statement| {
+                let literals: Vec<String> = statement.values.iter().map(save_literal).collect();
+                fill_marks(&statement.sql, '`', &literals)
+            })
+            .collect();
+        let note = if info.is_transactional {
+            "In a strict sql_mode: a value its column can not take stops the Save.".to_string()
+        } else {
+            format!(
+                "The table is {}: it can not take changes back, so the statements before a failed one stay written.",
+                info.engine
+            )
+        };
+        Ok(save_sql_text(
+            &["START TRANSACTION".to_string()],
+            &texts,
+            &note,
+        ))
+    }
+
     async fn run_query(
         &self,
         database: &str,
@@ -1293,6 +1342,8 @@ impl Driver for MySqlDriver {
             columns: quoted_names(&info.columns),
             source: format!("{}.{}", quote(&info.database), quote(&info.table)),
             dialect: SqlDialect::MySql,
+            structure: self.export_structure(request, format).await?,
+            after_rows: String::new(),
         };
         let mut conn = get_conn(&self.pool).await?;
         let mut result = conn.query_iter(sql).await.map_err(describe)?;

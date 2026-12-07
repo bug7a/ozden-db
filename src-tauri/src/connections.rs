@@ -259,6 +259,19 @@ pub async fn save_changes(
         .await
 }
 
+/// What a Save of edits would run, as a text to read: its statements with their values written in (the page shows
+/// it before the Save). Nothing runs.
+#[tauri::command]
+pub async fn save_sql(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    database: String,
+    table: String,
+    edits: TableEdits,
+) -> Result<String, String> {
+    open.get(handle)?.save_sql(&database, &table, &edits).await
+}
+
 /// The statement a change of the structure would run: the page shows it before the person says yes
 #[tauri::command]
 pub async fn schema_sql(
@@ -331,7 +344,8 @@ pub async fn close_query_session(
 }
 
 /// Writes every row of a table that matches the condition of request, in its order, to the file at path (chosen by
-/// the person in the save dialog); format: "csv" or "sql". The answer: the count of the rows.
+/// the person in the save dialog); format: "csv", "sql" or "sqlWithStructure" (its CREATE TABLE first). The answer:
+/// the count of the rows.
 #[tauri::command]
 pub async fn export_table(
     open: State<'_, OpenConnections>,
@@ -388,6 +402,12 @@ pub async fn export_query(
     path: String,
 ) -> Result<u64, String> {
     let format = ExportFormat::parse(&format)?;
+    if format == ExportFormat::SqlWithStructure {
+        return Err(
+            "A result of a query has no table of its own: export it as INSERT statements."
+                .to_string(),
+        );
+    }
     let driver = open.get(handle)?;
     let mut file = ExportFile::create(&path)?;
     let exported = driver

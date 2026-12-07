@@ -355,6 +355,111 @@ async fn a_table_is_exported_whole_with_its_bytes() {
 }
 
 #[tokio::test]
+async fn an_export_with_its_structure_starts_with_its_create_table() {
+    let driver = open().await;
+    let mut out: Vec<u8> = Vec::new();
+    let count = driver
+        .export_table(
+            &page("orders", "id < 3", 0, 1),
+            ExportFormat::SqlWithStructure,
+            &mut out,
+        )
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    let sql = String::from_utf8(out).unwrap();
+    let create = sql
+        .find("CREATE TABLE `orders` (")
+        .expect("the CREATE TABLE");
+    assert!(sql.find("SET NAMES").unwrap() < create);
+    assert!(create < sql.find("INSERT INTO `orders`").unwrap(), "{sql}");
+    assert!(
+        sql.contains(
+            "-- Its foreign keys point at customers: make those tables first.\nCREATE TABLE"
+        ),
+        "{sql}"
+    );
+    assert!(!sql.contains("DROP TABLE"));
+    // a view has no table to make
+    let mut out: Vec<u8> = Vec::new();
+    let error = driver
+        .export_table(
+            &page("recent_orders", "", 0, 1),
+            ExportFormat::SqlWithStructure,
+            &mut out,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("A view has no rows of its own"),
+        "{error}"
+    );
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn show_sql_writes_the_values_of_a_save_in_its_statements() {
+    let driver = open().await;
+    let edits = TableEdits {
+        updates: vec![RowChange {
+            key: vec![Some("1".to_string())],
+            values: vec![
+                CellEdit {
+                    column: "title".to_string(),
+                    value: Some("it's ? a\nbook".to_string()),
+                },
+                CellEdit {
+                    column: "description".to_string(),
+                    value: Some("a \\ b".to_string()),
+                },
+            ],
+            old: vec![],
+        }],
+        deletes: vec![vec![Some("2".to_string())]],
+        inserts: vec![vec![
+            CellEdit {
+                column: "sku".to_string(),
+                value: Some("S-000001".to_string()),
+            },
+            CellEdit {
+                column: "price".to_string(),
+                value: Some("9.50".to_string()),
+            },
+        ]],
+        ..TableEdits::default()
+    };
+    let sql = driver.save_sql("shop", "products", &edits).await.unwrap();
+    assert!(sql.starts_with("-- What Save runs."), "{sql}");
+    assert!(sql.contains("\nSTART TRANSACTION;\n"), "{sql}");
+    // a quote and a new line read as they are; a backslash (an escape only out of NO_BACKSLASH_ESCAPES) in hex
+    assert!(sql.contains("UPDATE `shop`.`products` SET `title` = 'it''s ? a\nbook', `description` = _utf8mb4 X'61205C2062' WHERE `id` = '1' LIMIT 1;"), "{sql}");
+    assert!(
+        sql.contains("\nDELETE FROM `shop`.`products` WHERE `id` = '2' LIMIT 1;\n"),
+        "{sql}"
+    );
+    assert!(
+        sql.contains(
+            "\nINSERT INTO `shop`.`products` (`sku`, `price`) VALUES ('S-000001', '9.50');\n"
+        ),
+        "{sql}"
+    );
+    assert!(sql.trim_end().ends_with("COMMIT;"), "{sql}");
+    // the checks of Save come first: a NULL its column can not take is said here too
+    let not_null = TableEdits {
+        inserts: vec![vec![CellEdit {
+            column: "sku".to_string(),
+            value: None,
+        }]],
+        ..TableEdits::default()
+    };
+    assert_eq!(
+        driver.save_sql("shop", "products", &not_null).await,
+        Err("\"sku\" can not be NULL.".to_string())
+    );
+    driver.close().await;
+}
+
+#[tokio::test]
 async fn a_query_is_exported_again_and_can_not_change_data() {
     let driver = open().await;
     let (count, sql) = export_query(

@@ -1236,6 +1236,100 @@ async fn the_structure_changes_in_one_transaction() {
 }
 
 #[tokio::test]
+async fn an_export_with_its_structure_makes_the_table_again() {
+    let schema = "t_structure";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE makers (id integer PRIMARY KEY, name text NOT NULL); \
+         CREATE TABLE things (id integer PRIMARY KEY, maker_id integer REFERENCES makers, \
+         body text DEFAULT 'x', price numeric(8,2)); CREATE INDEX things_by_maker ON things (maker_id); \
+         INSERT INTO makers VALUES (1, 'a'); INSERT INTO things VALUES (1, 1, E'it''s\\nok', 1.50), (2, NULL, NULL, NULL); \
+         CREATE VIEW cheap AS SELECT * FROM things WHERE price < 2",
+    )
+    .await;
+    let mut file: Vec<u8> = Vec::new();
+    let count = driver
+        .export_table(
+            &request(schema, "things", ""),
+            ExportFormat::SqlWithStructure,
+            &mut file,
+        )
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    let sql = String::from_utf8(file).unwrap();
+    let create = sql.find("CREATE TABLE").expect("the CREATE TABLE");
+    assert!(sql.find("SET client_encoding").unwrap() < create, "{sql}");
+    assert!(create < sql.find("CREATE INDEX").unwrap(), "{sql}");
+    assert!(
+        sql.find("CREATE INDEX").unwrap() < sql.find("INSERT INTO").unwrap(),
+        "{sql}"
+    );
+    assert!(
+        sql.contains("-- Its foreign keys point at makers: make those tables first."),
+        "{sql}"
+    );
+    // a view has no table to make
+    let mut file: Vec<u8> = Vec::new();
+    let error = driver
+        .export_table(
+            &request(schema, "cheap", ""),
+            ExportFormat::SqlWithStructure,
+            &mut file,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("A view has no rows of its own"),
+        "{error}"
+    );
+    let before = rows(driver.as_ref(), schema, "things", "").await;
+    let dropped = driver
+        .run_query(schema, "DROP TABLE things CASCADE", true)
+        .await
+        .unwrap();
+    assert_eq!(dropped.error, None);
+    let back = driver.run_query(schema, &sql, false).await.unwrap();
+    assert_eq!(back.error, None, "{sql}");
+    assert_eq!(rows(driver.as_ref(), schema, "things", "").await, before);
+}
+
+#[tokio::test]
+async fn show_sql_is_what_save_runs() {
+    let schema = "t_show_sql";
+    let start = "DROP TABLE IF EXISTS things; \
+         CREATE TABLE things (id integer PRIMARY KEY, body text, price numeric(8,2)); \
+         INSERT INTO things VALUES (1, 'one', 1.50), (2, 'two', NULL)";
+    let driver = test_schema(schema, start).await;
+    let edits = TableEdits {
+        updates: vec![RowChange {
+            key: vec![Some("1".to_string())],
+            values: vec![
+                edit("body", Some("it's $1 ? a \\ b\nline")),
+                edit("price", Some("2.25")),
+            ],
+            old: vec![edit("body", Some("one"))],
+        }],
+        inserts: vec![vec![edit("id", Some("3")), edit("body", Some("three"))]],
+        deletes: vec![vec![Some("2".to_string())]],
+        ..TableEdits::default()
+    };
+    let sql = driver.save_sql(schema, "things", &edits).await.unwrap();
+    assert!(sql.starts_with("-- What Save runs."), "{sql}");
+    assert!(sql.contains("\nBEGIN;\nSET LOCAL lock_timeout = "), "{sql}");
+    assert!(sql.trim_end().ends_with("COMMIT;"), "{sql}");
+    // the text shown runs as it is, and does what Save does
+    let run = driver.run_query(schema, &sql, false).await.unwrap();
+    assert_eq!(run.error, None, "{sql}");
+    let by_text = rows(driver.as_ref(), schema, "things", "").await;
+    let again = driver.run_query(schema, start, true).await.unwrap();
+    assert_eq!(again.error, None);
+    assert_eq!(driver.save_changes(schema, "things", &edits).await, Ok(3));
+    assert_eq!(rows(driver.as_ref(), schema, "things", "").await, by_text);
+    assert_eq!(by_text.len(), 2, "{by_text:?}");
+}
+
+#[tokio::test]
 async fn an_export_writes_the_rows_as_postgresql_reads_them_back() {
     let driver = test_schema(
         "t_export",
