@@ -1,6 +1,6 @@
 [package]
 name = "ozden-db"
-version = "0.3.2"
+version = "0.4.0"
 description = "Ozden DB: a small editor of MySQL, PostgreSQL and SQLite databases (Tauri, OzdenUI)"
 authors = ["Bugra Ozden"]
 license = "Apache-2.0"

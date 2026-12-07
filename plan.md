@@ -34,6 +34,7 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-06 | Sitede ve README'de **farklar öne çıkar**: küçüklük ve veriyi koruyan varsayılanlar | Buğra'nın kararı. Ücretsiz rakipler güçlü (Sequel Ace: Mac; Beekeeper Studio: açık kaynak, üç sistem; DBeaver); farklar ilk bakışta görünmezse Ozden DB "bir editör daha" kalır. İşi: "Daha sonra" 5. |
 | 2026-12-06 | İlk yayın **v0.3.1** (v0.3.0 taslağı yeniden etiketlenmedi) | v0.3.0 derlendikten sonra 10 düzeltme geldi; aynı numaralı başka bir derleme winpc'de kurulu 0.3.0'ın `.msi`'sinin üstüne kurulmazdı (onarım ister), yeni numara güncelleme olarak kurulur; eski taslak silinmeden kalır. Buğra'nın kararı. Aynı gün v0.3.1 taslağından sonra CI bağlantı seçiminde bir yarış buldu ve hücre alanı kitin TextAreaField'ı oldu: ilk yayın **v0.3.2** (Buğra'nın kararı). |
 | 2026-12-07 | **Web sürümü şimdilik yok**; sıradaki işler ızgara, SSH agent, SQLite, PostgreSQL ("Sıradaki işler") | Buğra: "Web sürümünü yapmayacağız, belki sonra." Core'un Tauri bilmemesi kuralı kalır: ucuz, kapıyı açık tutar. |
+| 2026-12-07 | **v0.4.0** tek sürüm: ızgara, SSH agent, SQLite, PostgreSQL; sayfa 500 satır; sıralama anahtarla biter | Buğra'nın kararı (önerilen v0.4 / v0.5 / v0.6 yerine). Sayfa 100'den 500'e (başka bir oturumun önerisi: DataTable yalnız görünen satırları yapar, sayfa çevirmek 5 kat azalır). Bir sütuna göre sıralı sayfaların sonuna anahtar eklenir (`ORDER BY "title", "id"`): eşit değerli satırların kendi sırası yoktu, bir satır iki sayfada ya da hiçbirinde görünebiliyordu (MySQL testi eski kodla "id 1 on two pages" verdi). |
 
 ## v0.1 (2026-12-05): bitti
 
@@ -152,8 +153,8 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
 ## Sıradaki işler (2026-12-07, Buğra'nın seçtiği üç iş)
 
 Sıra: önce ızgara, sonra SSH agent, sonra SQLite, en son PostgreSQL. Her iş bitince commit + push; bir sürüm
-(etiket, taslak, yayın) her seferinde Buğra'ya sorulur. Önerilen sürümler: ızgara + SSH agent v0.4, SQLite v0.5,
-PostgreSQL v0.6.
+(etiket, taslak, yayın) her seferinde Buğra'ya sorulur. Önerilen sürümler v0.4 / v0.5 / v0.6 idi; Buğra
+dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
 
 1. **Izgara** (bitti, 2026-12-07; "Daha sonra" 6): ilk o, çünkü uygulamanın en çok kullanılan yeri ve veritabanının türünden bağımsız:
    SQLite ile PostgreSQL bitmiş bir ızgaraya gelir. Bugün DataTable tek satır seçiyor (oklar, Home / End, Enter);
@@ -242,7 +243,8 @@ PostgreSQL v0.6.
    yalnız MySQL'de. Testler: `core/tests/postgres.rs` (13 test; `shop` yalnız okunur, yazanlar `ozden_test`
    veritabanında kendi şemalarında), pencere kontrolüne 14 adım (Test, olmayan veritabanı, kayıt, açılış, şemalar,
    durum çubuğu, değerler, Save ve geri, her satır sorusu, oturum, yapı, SSH tüneli). CI: Linux'ta `postgres:18`
-   konteyneri, macOS'ta Homebrew `postgresql@18` + `tools/test-postgres.sh`; Windows'ta PostgreSQL testi yok.
+   konteyneri, macOS'ta Homebrew `postgresql@18` + `tools/test-postgres.sh`; Windows'ta `tools/test-postgres.ps1`
+   (sonradan, aynı gün: CI'da runner'ın PostgreSQL'i, winpc'de EnterpriseDB ZIP'i 18.7: 13 test geçti).
    Yolda bulunan (pencere kontrolü buldu): sayfa sorgusu sütunları `::text` ile okuyunca `ORDER BY "id"` sonucun
    metin sütununa gidiyordu (1, 10, 100, 1000...); her değer kendi adını alıyor (`value_0`...), sıra tablonun
    sütunuyla. Boyut (macOS, release): uygulama 9.1 MB'tan 9.6 MB'a (+0.5 MB), `gzip -9`
