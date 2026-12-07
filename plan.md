@@ -33,6 +33,7 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-05 | SSH testleri **projenin kendi test SSH sunucusuyla** (`ssh_test_server.rs`, yalnız testlerde ve pencere kontrolünde) | Bilgisayarın SSH sunucusu (Uzak Oturum Açma) açılmaz, kimsenin `authorized_keys`'ine dokunulmaz; Windows'ta da aynı test çalışır. |
 | 2026-12-06 | Sitede ve README'de **farklar öne çıkar**: küçüklük ve veriyi koruyan varsayılanlar | Buğra'nın kararı. Ücretsiz rakipler güçlü (Sequel Ace: Mac; Beekeeper Studio: açık kaynak, üç sistem; DBeaver); farklar ilk bakışta görünmezse Ozden DB "bir editör daha" kalır. İşi: "Daha sonra" 5. |
 | 2026-12-06 | İlk yayın **v0.3.1** (v0.3.0 taslağı yeniden etiketlenmedi) | v0.3.0 derlendikten sonra 10 düzeltme geldi; aynı numaralı başka bir derleme winpc'de kurulu 0.3.0'ın `.msi`'sinin üstüne kurulmazdı (onarım ister), yeni numara güncelleme olarak kurulur; eski taslak silinmeden kalır. Buğra'nın kararı. Aynı gün v0.3.1 taslağından sonra CI bağlantı seçiminde bir yarış buldu ve hücre alanı kitin TextAreaField'ı oldu: ilk yayın **v0.3.2** (Buğra'nın kararı). |
+| 2026-12-07 | **Web sürümü şimdilik yok**; sıradaki işler ızgara, SSH agent, SQLite, PostgreSQL ("Sıradaki işler") | Buğra: "Web sürümünü yapmayacağız, belki sonra." Core'un Tauri bilmemesi kuralı kalır: ucuz, kapıyı açık tutar. |
 
 ## v0.1 (2026-12-05): bitti
 
@@ -148,15 +149,49 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
 - Demo bu pencere: `ui/index.html?dark` ve `ui/sample.js`. Sitenin çağırdığı adlar: `App.tree.expand`, `databaseKey`,
   `openTableTab`, `App.open`.
 
+## Sıradaki işler (2026-12-07, Buğra'nın seçtiği üç iş)
+
+Sıra: önce ızgara, sonra SSH agent, sonra SQLite, en son PostgreSQL. Her iş bitince commit + push; bir sürüm
+(etiket, taslak, yayın) her seferinde Buğra'ya sorulur. Önerilen sürümler: ızgara + SSH agent v0.4, SQLite v0.5,
+PostgreSQL v0.6.
+
+1. **Izgara** ("Daha sonra" 6): ilk o, çünkü uygulamanın en çok kullanılan yeri ve veritabanının türünden bağımsız:
+   SQLite ile PostgreSQL bitmiş bir ızgaraya gelir. Bugün DataTable tek satır seçiyor (oklar, Home / End, Enter);
+   `ui/table-tab.js` çift tıkla hücreyi yazdırıyor, sağ tıkla tek değeri kopyalıyor. Yapılacak üç şey:
+   - sütun genişliğini başlığın kenarından sürüklemek (genişlik, tablonun sekmesiyle hatırlanır);
+   - birden çok satır seçmek (Shift / Cmd-Ctrl + tık, Shift + ok, Cmd-Ctrl + A) ve Cmd-Ctrl + C ile TSV olarak
+     kopyalamak (bir tabloya yapıştırılır; sütun adları seçenekle);
+   - hücreler arasında klavyeyle gezmek (oklar hücreden hücreye, Tab sonrakine, Enter / F2 yazar, Escape bırakır).
+
+   Önce kit: js-components `comp/data-table.js`, her biri davranış testiyle; sonra buradaki `components.min.js`
+   yenilenir. Kiti kullanan diğer uygulamalar da kazanır.
+2. **SSH agent** ("Daha sonra" 2): küçük ve kendi başına bir iş. russh 0.66'nın `AgentClient`'ı hazır: macOS ve
+   Linux'ta `SSH_AUTH_SOCK` soketi, Windows'ta OpenSSH agent'ın borusu (`\\.\pipe\openssh-ssh-agent`) ve Pageant.
+   Bağlantı formunda SSH'ın kimlik seçeneklerine üçüncüsü: "SSH agent". Windows'ta "OpenSSH Authentication Agent"
+   servisi varsayılan olarak kapalı: bulunmazsa pencere bunu söyler. Test projenin kendi test SSH sunucusuyla ve
+   testin başlattığı geçici bir agent'la (geçici bir anahtar); kişinin agent'ına ve anahtarlarına dokunulmaz.
+   PostgreSQL'den önce, çünkü onun bağlantıları da aynı tünelden geçer.
+3. **SQLite** ("Daha sonra" 3; uygulamayı yaklaşık 1 MB büyütür): `Driver` trait'inin sunucusuz ilk denemesi.
+   Bağlantı bir dosya (şifre, SSH, port yok); ağaçta tek veritabanı (dosya), altında tablolar ve view'lar. Test için
+   sunucu gerekmez: geçici bir dosya, üç sistemde CI. Karar gerekecek: birincil anahtarı olmayan tablo MySQL'deki
+   gibi salt okunur mu, yoksa `rowid` ile mi düzenlenir (`WITHOUT ROWID` tablolar hariç). SQLite'ta
+   `sql_safe_updates` yok: SQL sekmesinde her satırı değiştirebilecek ifadeyi kendimiz bulup sorarız.
+4. **PostgreSQL** ("Daha sonra" 3; yaklaşık 0.3 MB): ağaca bir kat eklenir (veritabanı, şema, tablo); başka bir
+   veritabanı başka bir bağlantı demek; Stop sunucunun iptal anahtarıyla; değerler yine metin. SQLite'ta yazılan
+   "her satır" denetimi burada da kullanılır. Testler projenin kendi PostgreSQL'inde (MySQL'deki gibi kendi portu,
+   ör. 5433); bilgisayardaki bir PostgreSQL'e (5432) hiçbir test dokunmaz.
+
 ## Daha sonra
 
 1. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization (Apple Developer, yıllık ücret), Windows'ta
    kod imzalama sertifikası. İmzasız sürümde kullanıcı bir kez "yine de aç" der (README'de yazıyor).
-2. **SSH agent**: anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux soketi, Windows'ta OpenSSH agent).
-3. **Başka veritabanları**: PostgreSQL ve SQLite ilk adaylar (`docs/api.md` "Another kind of database"); ölçüldü:
-   uygulamayı SQLite yaklaşık 1 MB, PostgreSQL yaklaşık 0.3 MB büyütür.
-4. **Web sürümü**: aynı core üstünde bir web sunucusu (axum); şifreler, oturum ve erişim kararları o sürümün işi
-   (`docs/api.md` "A web version").
+2. **SSH agent** (sırada: "Sıradaki işler" 2): anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux
+   soketi, Windows'ta OpenSSH agent).
+3. **Başka veritabanları** (sırada: "Sıradaki işler" 3 ve 4, önce SQLite): PostgreSQL ve SQLite ilk adaylar
+   (`docs/api.md` "Another kind of database"); ölçüldü: uygulamayı SQLite yaklaşık 1 MB, PostgreSQL yaklaşık 0.3 MB
+   büyütür.
+4. **Web sürümü** (şimdilik yok: Buğra, 2026-12-07, "belki sonra"): aynı core üstünde bir web sunucusu (axum);
+   şifreler, oturum ve erişim kararları o sürümün işi (`docs/api.md` "A web version").
 
 5 - 8, OzdenUI ve Tauri şablonu üzerine değerlendirmeden (2026-12-06; v0.1 - v0.3: 41 commit, ~13 saat; Rust 8.700
 satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeğin çoğu Rust'a ve veri güvenliğine gitti):
@@ -179,8 +214,8 @@ satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeği
    hepsi ya hiçbiri, üzerine yazılmaz, önce sorulur), sitede hero'nun düğmeleri ile demo arasında aynı dört madde (EN,
    TR; 390 px'te kesik yok). Sitenin meta satırından boyut çıktı (ilk cümlede), JSON-LD açıklaması ve `<noscript>` aynı
    cümleyle, bağlantı önizlemesi (`og-image.jpg`) yeniden. Site yayında (`gh-pages` `5cbe1eb`).
-6. **Izgara** (öneri): bir veritabanı editörünün en çok kullanılan yeri, günlük kullanımda eksiği ilk hissedilecek
-   yer. Önce `ui/table-tab.js` ve DataTable'da olanı ve olmayanı listelemek. İlk bakışta eksik görünenler (liste
+6. **Izgara** (sırada: "Sıradaki işler" 1): bir veritabanı editörünün en çok kullanılan yeri, günlük kullanımda
+   eksiği ilk hissedilecek yer. Önce `ui/table-tab.js` ve DataTable'da olanı ve olmayanı listelemek. İlk bakışta eksik görünenler (liste
    doğrular): sütun genişliğini sürükleyerek değiştirmek, birden çok satır seçip kopyalamak (TSV: bir tabloya
    yapıştırılır; DataTable bugün tek satır seçiyor), hücreler arasında klavyeyle gezmek. Eksikler kite eklenir
    (js-components `comp/data-table.js`, davranış testleriyle), sonra `components.min.js` yenilenir: kiti kullanan diğer
