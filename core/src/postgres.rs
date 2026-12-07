@@ -1,0 +1,1382 @@
+// Bismillah
+//
+// postgres.rs - Ozden DB v0.4
+// THE DRIVER OF POSTGRESQL, through tokio-postgres (pure Rust; TLS with rustls). A connection opens one database
+// (another database is another connection); the tree shows its schemas where MySQL shows its databases, so the
+// "database" of a page, a Save or a run is a schema here. The tree, the pages and the Saves take a connection of a
+// small pool; each run of the SQL tab without a session, each export and each import opens its own; each session of
+// an SQL tab keeps its own.
+// A value reaches the page as the text the server writes: a page casts its columns to text (through the extended
+// protocol, so the condition of the rows can never start a second statement), and the SQL tab runs its statements
+// one by one with the simple query, which answers in text. A value goes to the server as a text too (the text format
+// of a parameter): the server reads it as it reads a literal of the type of its column.
+// PostgreSQL has no safe updates: before an UPDATE or a DELETE runs, EXPLAIN says how it finds its rows (with the
+// scans of a whole table turned off, so an index is used whenever one can be); a scan of the whole table is asked.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::grid::{binary_cell, make_order, make_where, read_only_reason, NOT_ALONE_TEXT};
+use crate::mysql_sessions::{LOST_IN_RUN_TEXT, LOST_TEXT};
+use crate::pg_save::{import_rows, make_statements, write_statements};
+use crate::pg_schema::{read_foreign_keys, read_structure, row_filter, run_change, statements_of};
+use crate::pg_sql::{check_condition, one_statement, split_statements};
+use crate::sql::first_word;
+use crate::tunnel::Tunnel;
+use crate::{
+    CellValue, ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat,
+    ExportWriter, PageRequest, QueryResult, QueryRun, SchemaChange, SqlDialect, SqlNames,
+    TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode, COLUMN_NAMES_MAX,
+    PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+};
+use async_trait::async_trait;
+use futures::StreamExt;
+use serde_json::Value as Json;
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, Write};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_postgres::config::SslMode;
+use tokio_postgres::error::SqlState;
+use tokio_postgres::tls::MakeTlsConnect;
+use tokio_postgres::types::Type;
+use tokio_postgres::{
+    AsyncMessage, CancelToken, Client, Config, Connection, NoTls, SimpleQueryMessage, Socket,
+};
+use tokio_postgres_rustls::MakeRustlsConnect;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+// The connections of the pool kept open between their uses
+const MAX_IDLE: usize = 4;
+// The notices a connection keeps until a run reads them (a connection of the pool never reads them)
+const MAX_NOTICES: usize = 100;
+const TUNNEL_HOST: &str = "127.0.0.1";
+// The database and the user of a connection that names none (as psql would choose for "postgres")
+const DEFAULT_DATABASE: &str = "postgres";
+const DEFAULT_USER: &str = "postgres";
+const APP_NAME: &str = "Ozden DB";
+const PUBLIC: &str = "public";
+// WHY UPDATE, DELETE and WITH: the statements that change the rows of a table they find (WITH ... DELETE)
+const FINDING_WORDS: &[&str] = &["UPDATE", "DELETE", "WITH"];
+// The statements whose columns are read before they run (their types: a number, a date, bytes)
+const ROW_WORDS: &[&str] = &["SELECT", "WITH", "TABLE", "VALUES", "("];
+// The nodes of a plan between a change and the scan of its own table (the parts of a partitioned table)
+const PASSING_NODES: &[&str] = &["Append", "Merge Append", "Result", "Materialize"];
+const SUB_PLANS: &[&str] = &["InitPlan", "SubPlan"];
+const EXPORT_CURSOR: &str = "ozden_db_export";
+// The start of the names of the values of a page (value_0, value_1...)
+const VALUE_NAME: &str = "value_";
+const EVERY_ROW_TEXT: &str =
+    "This UPDATE or DELETE reads its whole table (no WHERE on a column with an index): \
+     it may change every row of its table.";
+const LEFT_OPEN_TEXT: &str =
+    "The run left a transaction open (BEGIN without COMMIT): Ozden DB took it back, so \
+     its changes are not saved. Write COMMIT in the same run to keep them.";
+
+type Notices = Arc<Mutex<Vec<String>>>;
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A connection, and the notices of the server on it (the warnings of a statement)
+pub(crate) struct Conn {
+    pub(crate) client: Client,
+    notices: Notices,
+}
+
+impl Conn {
+    fn take_notices(&self) -> Vec<String> {
+        std::mem::take(&mut *lock(&self.notices))
+    }
+}
+
+/// The TLS of a connection: the certificate of the server must name the host of the settings, also through an SSH
+/// tunnel (where the connection goes to 127.0.0.1)
+#[derive(Clone)]
+struct NamedTls {
+    inner: MakeRustlsConnect,
+    name: Option<String>,
+}
+
+impl<S> MakeTlsConnect<S> for NamedTls
+where
+    MakeRustlsConnect: MakeTlsConnect<S>,
+{
+    type Stream = <MakeRustlsConnect as MakeTlsConnect<S>>::Stream;
+    type TlsConnect = <MakeRustlsConnect as MakeTlsConnect<S>>::TlsConnect;
+    type Error = <MakeRustlsConnect as MakeTlsConnect<S>>::Error;
+
+    fn make_tls_connect(&mut self, domain: &str) -> Result<Self::TlsConnect, Self::Error> {
+        let name = self.name.clone().unwrap_or_else(|| domain.to_string());
+        self.inner.make_tls_connect(&name)
+    }
+}
+
+/// Where and how a new connection of this driver connects
+#[derive(Clone)]
+struct Target {
+    config: Config,
+    tls: Option<NamedTls>,
+}
+
+/// The connections of the tree, the pages and the Saves: one is taken for a work and given back after it
+struct Pool {
+    target: Target,
+    idle: Mutex<Vec<Conn>>,
+}
+
+impl Pool {
+    async fn get(&self) -> DbResult<Conn> {
+        loop {
+            let conn = lock(&self.idle).pop();
+            match conn {
+                Some(conn) if !conn.client.is_closed() => return Ok(conn),
+                Some(_) => continue,
+                None => return open_conn(&self.target).await,
+            }
+        }
+    }
+
+    // WHY after an error too: a work of the pool leaves no transaction open (a Save that failed is taken back)
+    fn put(&self, conn: Conn) {
+        if conn.client.is_closed() {
+            return;
+        }
+        conn.take_notices();
+        let mut idle = lock(&self.idle);
+        if idle.len() < MAX_IDLE {
+            idle.push(conn);
+        }
+    }
+}
+
+/// A session of an SQL tab: its connection (None until its first run, or after it was lost)
+#[derive(Default)]
+struct Session {
+    conn: Option<Conn>,
+    in_transaction: bool,
+}
+
+type Slot = Arc<tokio::sync::Mutex<Session>>;
+
+pub struct PostgresDriver {
+    pool: Pool,
+    version: String,
+    sessions: Mutex<HashMap<String, Slot>>,
+    // The cancel key of the query that runs now in each session ("": a run_query)
+    running: Mutex<HashMap<String, CancelToken>>,
+    // WHY kept: the connections reach the server through it while the driver lives
+    _tunnel: Option<Tunnel>,
+}
+
+impl PostgresDriver {
+    pub async fn connect(
+        settings: &ConnectionSettings,
+        password: Option<String>,
+        tunnel: Option<Tunnel>,
+    ) -> DbResult<Self> {
+        let target = make_target(settings, password, tunnel.as_ref().map(Tunnel::local_port))?;
+        let conn = open_conn(&target).await?;
+        let version = read_version(&conn.client).await?;
+        Ok(Self {
+            pool: Pool {
+                target,
+                idle: Mutex::new(vec![conn]),
+            },
+            version,
+            sessions: Mutex::default(),
+            running: Mutex::default(),
+            _tunnel: tunnel,
+        })
+    }
+
+    fn slot(&self, session: &str) -> Slot {
+        lock(&self.sessions)
+            .entry(session.to_string())
+            .or_default()
+            .clone()
+    }
+
+    fn set_running(&self, session: &str, token: Option<CancelToken>) {
+        let mut running = lock(&self.running);
+        match token {
+            Some(token) => running.insert(session.to_string(), token),
+            None => running.remove(session),
+        };
+    }
+
+    /// The statements of sql on conn, one by one, as run_query and run_in_session run them; an error of the server
+    /// is in the run
+    async fn run_on(
+        &self,
+        conn: &Conn,
+        session: &str,
+        schema: &str,
+        sql: &str,
+        allow_every_row: bool,
+    ) -> QueryRun {
+        let mut run = QueryRun::default();
+        set_search_path(conn, schema).await;
+        let statements = split_statements(sql);
+        let is_alone = statements.len() == 1;
+        let started = Instant::now();
+        for statement in statements {
+            if !allow_every_row && may_change_every_row(conn, statement).await {
+                run.every_row = is_alone;
+                run.error = Some(if is_alone {
+                    EVERY_ROW_TEXT.to_string()
+                } else {
+                    format!("{EVERY_ROW_TEXT}{NOT_ALONE_TEXT}")
+                });
+                break;
+            }
+            conn.take_notices();
+            self.set_running(session, Some(conn.client.cancel_token()));
+            let result = run_statement(conn, statement).await;
+            self.set_running(session, None);
+            run.warnings = conn.take_notices();
+            match result {
+                Ok(mut result) => {
+                    result.warnings = run.warnings.len().min(u16::MAX as usize) as u16;
+                    run.results.push(result);
+                }
+                Err(error) => {
+                    run.error = Some(error);
+                    break;
+                }
+            }
+        }
+        run.millis = started.elapsed().as_millis() as u64;
+        run
+    }
+
+    fn cancel_tls(&self) -> Option<NamedTls> {
+        self.pool.target.tls.clone()
+    }
+}
+
+/// tunnel_port: the port of 127.0.0.1 of an SSH tunnel (None: straight to the host and port of the settings)
+fn make_target(
+    settings: &ConnectionSettings,
+    password: Option<String>,
+    tunnel_port: Option<u16>,
+) -> DbResult<Target> {
+    if settings.host.trim().is_empty() {
+        return Err("Write the host of the server.".to_string());
+    }
+    let (host, port) = match tunnel_port {
+        Some(port) => (TUNNEL_HOST.to_string(), port),
+        None => (settings.host.trim().to_string(), settings.port),
+    };
+    let user = non_empty(&settings.user, DEFAULT_USER);
+    let database = non_empty(&settings.database, DEFAULT_DATABASE);
+    let mut config = Config::new();
+    config
+        .host(&host)
+        .port(port)
+        .user(user)
+        .dbname(database)
+        .application_name(APP_NAME)
+        .connect_timeout(CONNECT_TIMEOUT);
+    if let Some(password) = password.filter(|password| !password.is_empty()) {
+        config.password(password);
+    }
+    let tls = if settings.use_tls {
+        config.ssl_mode(SslMode::Require);
+        // WHY the name: through a tunnel the server is reached at 127.0.0.1, but its certificate names its host
+        let name = tunnel_port.map(|_| settings.host.trim().to_string());
+        Some(NamedTls {
+            inner: MakeRustlsConnect::new(tls_config()?),
+            name,
+        })
+    } else {
+        config.ssl_mode(SslMode::Disable);
+        None
+    };
+    Ok(Target { config, tls })
+}
+
+fn non_empty<'a>(text: &'a str, default: &'a str) -> &'a str {
+    if text.trim().is_empty() {
+        default
+    } else {
+        text.trim()
+    }
+}
+
+// WHY the roots of webpki-roots: the same certificates as the TLS of MySQL (mysql_async), on every system
+fn tls_config() -> DbResult<rustls::ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // WHY ring (rustls marks it old: it has no post-quantum key exchange): the TLS of MySQL uses it too, and
+    // aws-lc-rs needs CMake to build
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|error| error.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth())
+}
+
+async fn open_conn(target: &Target) -> DbResult<Conn> {
+    let notices = Notices::default();
+    let connecting = async {
+        match &target.tls {
+            None => {
+                let (client, connection) = target.config.connect(NoTls).await.map_err(describe)?;
+                spawn_connection(connection, notices.clone());
+                Ok::<Client, String>(client)
+            }
+            Some(tls) => {
+                let (client, connection) =
+                    target.config.connect(tls.clone()).await.map_err(describe)?;
+                spawn_connection(connection, notices.clone());
+                Ok(client)
+            }
+        }
+    };
+    match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
+        Ok(client) => Ok(Conn {
+            client: client?,
+            notices,
+        }),
+        Err(_) => Err(format!(
+            "The server did not answer in {} s.",
+            CONNECT_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// The connection works on a task of its own; its notices are kept for the run that reads them
+fn spawn_connection<T>(mut connection: Connection<Socket, T>, notices: Notices)
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        loop {
+            match std::future::poll_fn(|context| connection.poll_message(context)).await {
+                Some(Ok(AsyncMessage::Notice(notice))) => {
+                    let mut kept = lock(&notices);
+                    if kept.len() < MAX_NOTICES {
+                        kept.push(format!("{}: {}", notice.severity(), notice.message()));
+                    }
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => break,
+            }
+        }
+    });
+}
+
+/// The error of the server as the person reads it: "ERROR 42703: column "emial" does not exist", with its detail
+/// and its hint
+pub(crate) fn describe(error: tokio_postgres::Error) -> String {
+    let Some(server) = error.as_db_error() else {
+        return match std::error::Error::source(&error) {
+            Some(source) if !error.to_string().contains(&source.to_string()) => {
+                format!("{error}: {source}")
+            }
+            _ => error.to_string(),
+        };
+    };
+    let mut text = format!(
+        "{} {}: {}",
+        server.severity(),
+        server.code().code(),
+        server.message()
+    );
+    if let Some(detail) = server.detail() {
+        text.push_str(&format!("\nDetail: {detail}"));
+    }
+    if let Some(hint) = server.hint() {
+        text.push_str(&format!("\nHint: {hint}"));
+    }
+    text
+}
+
+async fn read_version(client: &Client) -> DbResult<String> {
+    let messages = client
+        .simple_query("SHOW server_version")
+        .await
+        .map_err(describe)?;
+    let version = messages.iter().find_map(|message| match message {
+        SimpleQueryMessage::Row(row) => row.get(0).map(str::to_string),
+        _ => None,
+    });
+    // WHY the first word: "18.7 (Homebrew)", "16.4 (Debian 16.4-1.pgdg120+1)"
+    Ok(version
+        .unwrap_or_default()
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// "name" with its double quotes written twice
+pub(crate) fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// "schema"."table"
+pub(crate) fn table_name(info: &TableInfo) -> String {
+    format!("{}.{}", quote(&info.database), quote(&info.table))
+}
+
+/// A table or a view of a schema
+pub(crate) struct Relation {
+    pub(crate) oid: u32,
+    /// "table" or "view"
+    pub(crate) kind: String,
+    /// The relkind of PostgreSQL: r a table, p a partitioned table, f a foreign table, v a view, m a materialized view
+    pub(crate) relkind: String,
+}
+
+pub(crate) async fn find_relation(
+    client: &Client,
+    schema: &str,
+    table: &str,
+) -> DbResult<Relation> {
+    let row = client
+        .query_opt(
+            "SELECT c.oid, c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r', 'p', 'f', 'v', 'm')",
+            &[&schema, &table],
+        )
+        .await
+        .map_err(describe)?;
+    let Some(row) = row else {
+        return Err(format!("There is no table {schema}.{table}."));
+    };
+    let relkind: String = row.get(1);
+    let kind = if relkind == "v" || relkind == "m" {
+        "view"
+    } else {
+        "table"
+    };
+    Ok(Relation {
+        oid: row.get(0),
+        kind: kind.to_string(),
+        relkind,
+    })
+}
+
+/// A column as the catalog of PostgreSQL has it
+pub(crate) struct PgColumn {
+    pub(crate) name: String,
+    /// As format_type writes it: "character varying(80)", "numeric(12,2)", "integer[]"
+    pub(crate) type_name: String,
+    pub(crate) is_nullable: bool,
+    /// The expression of its default (None: no default)
+    pub(crate) default_expr: Option<String>,
+    /// "a" always, "d" by default, "": not an identity
+    pub(crate) identity: String,
+    /// "s" stored, "v" virtual, "": not generated
+    pub(crate) generated: String,
+    pub(crate) comment: String,
+    /// A collation that is not the one of its type ("" when it is)
+    pub(crate) collation: String,
+    pub(crate) kind: String,
+}
+
+impl PgColumn {
+    pub(crate) fn is_serial(&self) -> bool {
+        self.default_expr
+            .as_deref()
+            .is_some_and(|expression| expression.starts_with("nextval("))
+    }
+
+    pub(crate) fn is_auto(&self) -> bool {
+        !self.identity.is_empty() || !self.generated.is_empty() || self.is_serial()
+    }
+}
+
+pub(crate) async fn read_columns(client: &Client, oid: u32) -> DbResult<Vec<PgColumn>> {
+    let rows = client
+        .query(
+            "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull, \
+                    pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, a.attgenerated::text, \
+                    COALESCE(b.typname, t.typname)::text, COALESCE(b.typcategory, t.typcategory)::text, \
+                    COALESCE(col_description(a.attrelid, a.attnum), ''), \
+                    CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation \
+                         THEN (SELECT quote_ident(cn.nspname) || '.' || quote_ident(co.collname) FROM pg_collation co \
+                               JOIN pg_namespace cn ON cn.oid = co.collnamespace WHERE co.oid = a.attcollation) \
+                         ELSE '' END \
+             FROM pg_attribute a \
+             JOIN pg_type t ON t.oid = a.atttypid \
+             LEFT JOIN pg_type b ON t.typtype = 'd' AND b.oid = t.typbasetype \
+             LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+             WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped \
+             ORDER BY a.attnum",
+            &[&oid],
+        )
+        .await
+        .map_err(describe)?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let base_type: String = row.get(6);
+            let category: String = row.get(7);
+            PgColumn {
+                name: row.get(0),
+                type_name: row.get(1),
+                is_nullable: row.get(2),
+                default_expr: row.get(3),
+                identity: row.get(4),
+                generated: row.get(5),
+                comment: row.get(8),
+                collation: row.get(9),
+                kind: kind_of_type(&base_type, &category).to_string(),
+            }
+        })
+        .collect())
+}
+
+/// How the page shows a value of a type (its name, or the category of PostgreSQL: N a number, D a date, T a time span)
+fn kind_of_type(type_name: &str, category: &str) -> &'static str {
+    match type_name {
+        "bytea" => "binary",
+        "json" | "jsonb" => "json",
+        _ => match category {
+            "N" => "number",
+            "D" | "T" => "date",
+            _ => "text",
+        },
+    }
+}
+
+pub(crate) async fn read_primary_key(client: &Client, oid: u32) -> DbResult<Vec<String>> {
+    let rows = client
+        .query(
+            "SELECT a.attname::text FROM pg_index i \
+             CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, place) \
+             JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
+             WHERE i.indrelid = $1 AND i.indisprimary ORDER BY k.place",
+            &[&oid],
+        )
+        .await
+        .map_err(describe)?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+pub(crate) async fn read_table_info(
+    client: &Client,
+    schema: &str,
+    table: &str,
+) -> DbResult<TableInfo> {
+    let relation = find_relation(client, schema, table).await?;
+    let pg_columns = read_columns(client, relation.oid).await?;
+    let key = read_primary_key(client, relation.oid).await?;
+    let (foreign_keys, referenced_by) = read_foreign_keys(client, relation.oid).await?;
+    let columns: Vec<ColumnInfo> = pg_columns
+        .iter()
+        .map(|column| ColumnInfo {
+            name: column.name.clone(),
+            kind: column.kind.clone(),
+            type_name: column.type_name.clone(),
+            is_key: key.contains(&column.name),
+            is_nullable: column.is_nullable,
+            // WHY not of a generated column: its expression is kept where a default is
+            default_value: column
+                .default_expr
+                .clone()
+                .filter(|_| column.generated.is_empty()),
+            is_auto: column.is_auto(),
+        })
+        .collect();
+    let reason = read_only_reason(&relation.kind, &key, &columns);
+    Ok(TableInfo {
+        database: schema.to_string(),
+        table: table.to_string(),
+        kind: relation.kind,
+        columns,
+        key,
+        can_edit: reason.is_empty(),
+        read_only_reason: reason,
+        engine: String::new(),
+        is_transactional: true,
+        foreign_keys,
+        referenced_by,
+    })
+}
+
+fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
+    columns.iter().map(|column| quote(&column.name)).collect()
+}
+
+/// "SELECT "a"::text AS "value_0", ... FROM "schema"."table" WHERE (...) ORDER BY ...": every value as its text.
+// WHY a name of its own for each value: a value keeps the name of its column ("id"::text is named id), and ORDER BY
+// "id" would then sort the texts of the result (1, 10, 100, 1000, 2...), not the column of the table
+fn make_select_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
+    let names: HashSet<&str> = info
+        .columns
+        .iter()
+        .map(|column| column.name.as_str())
+        .collect();
+    let columns: Vec<String> = info
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(place, column)| {
+            let mut value_name = format!("{VALUE_NAME}{place}");
+            while names.contains(value_name.as_str()) {
+                value_name.push('_');
+            }
+            format!("{}::text AS {}", quote(&column.name), quote(&value_name))
+        })
+        .collect();
+    Ok(format!(
+        "SELECT {} FROM {}{}{}",
+        columns.join(", "),
+        table_name(info),
+        make_where(&request.filter),
+        make_order(request, info, quote)?
+    ))
+}
+
+/// A cell of a value the server wrote as text; bytea is written as \x and its hex
+fn to_cell(text: Option<&str>, kind: &str) -> CellValue {
+    match text {
+        None => CellValue::Null,
+        Some(text) if kind == "binary" => match bytea_bytes(text) {
+            Some(bytes) => binary_cell(&bytes),
+            None => CellValue::Text(text.to_string()),
+        },
+        Some(text) => CellValue::Text(text.to_string()),
+    }
+}
+
+/// The bytes of "\x0a1b..." (the hex output of bytea); None for another text
+pub(crate) fn bytea_bytes(text: &str) -> Option<Vec<u8>> {
+    let hex = text.strip_prefix("\\x")?;
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
+        .collect()
+}
+
+async fn read_page(client: &Client, request: &PageRequest) -> DbResult<TablePage> {
+    let started = Instant::now();
+    let info = read_table_info(client, &request.database, &request.table).await?;
+    let limit = request.limit.min(PAGE_LIMIT_MAX);
+    let sql = format!(
+        "{} LIMIT {limit} OFFSET {}",
+        make_select_sql(request, &info)?,
+        request.offset
+    );
+    // WHY query, not simple_query: the extended protocol runs one statement, whatever the condition holds
+    let rows = client.query(&sql, &[]).await.map_err(describe)?;
+    let cells = rows
+        .iter()
+        .map(|row| {
+            info.columns
+                .iter()
+                .enumerate()
+                .map(|(place, column)| to_cell(row.get::<_, Option<&str>>(place), &column.kind))
+                .collect()
+        })
+        .collect();
+    let count_sql = format!(
+        "SELECT count(*) FROM {}{}",
+        table_name(&info),
+        make_where(&request.filter)
+    );
+    let total: i64 = client
+        .query_one(&count_sql, &[])
+        .await
+        .map_err(describe)?
+        .get(0);
+    Ok(TablePage {
+        info,
+        rows: cells,
+        total: total.max(0) as u64,
+        offset: request.offset,
+        millis: started.elapsed().as_millis() as u64,
+    })
+}
+
+async fn read_database_columns(client: &Client, schema: &str) -> DbResult<Vec<TableColumn>> {
+    let rows = client
+        .query(
+            "SELECT c.relname::text, a.attname::text, format_type(a.atttypid, a.atttypmod) \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_attribute a ON a.attrelid = c.oid \
+             WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') AND NOT c.relispartition \
+               AND a.attnum > 0 AND NOT a.attisdropped \
+             ORDER BY c.relname, a.attnum LIMIT $2",
+            &[&schema, &(COLUMN_NAMES_MAX as i64)],
+        )
+        .await
+        .map_err(describe)?;
+    Ok(rows
+        .iter()
+        .map(|row| TableColumn {
+            table: row.get(0),
+            name: row.get(1),
+            type_name: row.get(2),
+        })
+        .collect())
+}
+
+/// The schema of the names a run does not qualify, then public (its functions and types); "": as the session has it.
+/// WHY its error is not read: SET fails only in a transaction that failed, and the run must still reach its ROLLBACK.
+async fn set_search_path(conn: &Conn, schema: &str) {
+    if schema.is_empty() {
+        return;
+    }
+    let path = if schema == PUBLIC {
+        quote(PUBLIC)
+    } else {
+        format!("{}, {}", quote(schema), quote(PUBLIC))
+    };
+    let _ = conn
+        .client
+        .batch_execute(&format!("SET search_path TO {path}"))
+        .await;
+}
+
+/// true: a transaction is open on the connection (also one that failed). WHY a savepoint: PostgreSQL makes one only
+/// in a transaction, and says so; None: the connection did not answer.
+pub(crate) async fn is_in_transaction(client: &Client) -> Option<bool> {
+    match client.batch_execute("SAVEPOINT ozden_db_probe").await {
+        Ok(()) => {
+            let _ = client
+                .batch_execute("RELEASE SAVEPOINT ozden_db_probe")
+                .await;
+            Some(true)
+        }
+        Err(error) => match error.code() {
+            Some(code) if *code == SqlState::NO_ACTIVE_SQL_TRANSACTION => Some(false),
+            Some(code) if *code == SqlState::IN_FAILED_SQL_TRANSACTION => Some(true),
+            _ => None,
+        },
+    }
+}
+
+/// true: an UPDATE or a DELETE (or a WITH that holds one) reads its whole table to find its rows. Its plan is asked
+/// with the scans of a whole table turned off, in a transaction (or a savepoint) that is taken back at once.
+async fn may_change_every_row(conn: &Conn, statement: &str) -> bool {
+    let word = first_word(statement).to_uppercase();
+    if !FINDING_WORDS.contains(&word.as_str()) {
+        return false;
+    }
+    let client = &conn.client;
+    let in_transaction = is_in_transaction(client).await == Some(true);
+    let (open, close) = if in_transaction {
+        (
+            "SAVEPOINT ozden_db_plan",
+            "ROLLBACK TO SAVEPOINT ozden_db_plan; RELEASE SAVEPOINT ozden_db_plan",
+        )
+    } else {
+        ("BEGIN", "ROLLBACK")
+    };
+    let opened = client
+        .batch_execute(&format!("{open}; SET LOCAL enable_seqscan = off"))
+        .await;
+    let plan = match opened {
+        Ok(()) => client
+            .simple_query(&format!("EXPLAIN (FORMAT JSON) {statement}"))
+            .await
+            .ok(),
+        Err(_) => None,
+    };
+    let _ = client.batch_execute(close).await;
+    conn.take_notices();
+    // WHY false on an error: the statement runs, and its own error says what is wrong
+    let Some(text) = plan.and_then(|messages| first_value(&messages)) else {
+        return false;
+    };
+    serde_json::from_str::<Json>(&text).is_ok_and(|json| plan_scans_whole_table(&json))
+}
+
+fn first_value(messages: &[SimpleQueryMessage]) -> Option<String> {
+    messages.iter().find_map(|message| match message {
+        SimpleQueryMessage::Row(row) => row.get(0).map(str::to_string),
+        _ => None,
+    })
+}
+
+fn node_type(node: &Json) -> &str {
+    node["Node Type"].as_str().unwrap_or_default()
+}
+
+fn child_plans(node: &Json) -> impl Iterator<Item = &Json> {
+    node["Plans"].as_array().into_iter().flatten()
+}
+
+/// The plan of EXPLAIN (FORMAT JSON) has a change (ModifyTable) whose own table is read by a Seq Scan
+pub(crate) fn plan_scans_whole_table(plan: &Json) -> bool {
+    let roots: Vec<&Json> = match plan.as_array() {
+        Some(items) => items.iter().map(|item| &item["Plan"]).collect(),
+        None => vec![&plan["Plan"]],
+    };
+    roots.into_iter().any(has_whole_scan)
+}
+
+fn has_whole_scan(node: &Json) -> bool {
+    if node_type(node) == "ModifyTable" {
+        let target = node["Relation Name"].as_str().unwrap_or_default();
+        if child_plans(node).any(|child| scans_target(child, target, true)) {
+            return true;
+        }
+    }
+    child_plans(node).any(has_whole_scan)
+}
+
+/// direct: only the nodes of PASSING_NODES are between the change and this node (a Seq Scan there reads a part of
+/// the table being changed, whatever its name)
+fn scans_target(node: &Json, target: &str, direct: bool) -> bool {
+    let relationship = node["Parent Relationship"].as_str().unwrap_or_default();
+    if SUB_PLANS.contains(&relationship) {
+        return false;
+    }
+    let kind = node_type(node);
+    if kind == "Seq Scan" {
+        return direct || node["Relation Name"].as_str() == Some(target);
+    }
+    let passes = direct && PASSING_NODES.contains(&kind);
+    child_plans(node).any(|child| scans_target(child, target, passes))
+}
+
+/// The types of the columns of a statement that gives rows, read before it runs (None: it gives none, or they can
+/// not be read). Err: the error of the statement (it would fail the same way when it runs).
+async fn result_types(conn: &Conn, statement: &str) -> DbResult<Option<Vec<Type>>> {
+    let word = first_word(statement).to_uppercase();
+    if !ROW_WORDS.contains(&word.as_str()) {
+        return Ok(None);
+    }
+    let prepared = conn.client.prepare(statement).await.map_err(describe)?;
+    Ok(Some(
+        prepared
+            .columns()
+            .iter()
+            .map(|column| column.type_().clone())
+            .collect(),
+    ))
+}
+
+fn column_of_result(name: &str, type_of: Option<&Type>) -> ColumnInfo {
+    let type_name = type_of
+        .map(|item| item.name().to_string())
+        .unwrap_or_default();
+    let kind = match type_name.as_str() {
+        "bytea" => "binary",
+        "json" | "jsonb" => "json",
+        "int2" | "int4" | "int8" | "numeric" | "float4" | "float8" | "money" | "oid" => "number",
+        "date" | "time" | "timetz" | "timestamp" | "timestamptz" | "interval" => "date",
+        _ => "text",
+    };
+    ColumnInfo {
+        name: name.to_string(),
+        kind: kind.to_string(),
+        type_name,
+        is_key: false,
+        is_nullable: true,
+        default_value: None,
+        is_auto: false,
+    }
+}
+
+/// One statement with the simple query (every value as its text): its rows (the first QUERY_ROW_LIMIT kept, all of
+/// them counted) or the count of the rows it changed
+async fn run_statement(conn: &Conn, statement: &str) -> DbResult<QueryResult> {
+    let types = result_types(conn, statement).await?.unwrap_or_default();
+    let stream = conn
+        .client
+        .simple_query_raw(statement)
+        .await
+        .map_err(describe)?;
+    futures::pin_mut!(stream);
+    let mut result = QueryResult {
+        has_rows: false,
+        columns: Vec::new(),
+        rows: Vec::new(),
+        row_count: 0,
+        affected_rows: 0,
+        last_insert_id: None,
+        warnings: 0,
+    };
+    while let Some(message) = stream.next().await {
+        match message.map_err(describe)? {
+            SimpleQueryMessage::RowDescription(columns) => {
+                result.has_rows = true;
+                result.columns = columns
+                    .iter()
+                    .enumerate()
+                    .map(|(place, column)| column_of_result(column.name(), types.get(place)))
+                    .collect();
+            }
+            SimpleQueryMessage::Row(row) => {
+                result.row_count += 1;
+                if result.rows.len() < QUERY_ROW_LIMIT {
+                    let cells = result
+                        .columns
+                        .iter()
+                        .enumerate()
+                        .map(|(place, column)| to_cell(row.get(place), &column.kind))
+                        .collect();
+                    result.rows.push(cells);
+                }
+            }
+            SimpleQueryMessage::CommandComplete(count) if !result.has_rows => {
+                result.affected_rows = count;
+            }
+            _ => {}
+        }
+    }
+    Ok(result)
+}
+
+/// A transaction a run without a session left open is taken back (as MySQL does when its connection goes back to
+/// the pool); the text says so
+async fn take_back_open_transaction(conn: &Conn) -> Option<String> {
+    if is_in_transaction(&conn.client).await != Some(true) {
+        return None;
+    }
+    let _ = conn.client.batch_execute("ROLLBACK").await;
+    Some(LEFT_OPEN_TEXT.to_string())
+}
+
+/// The rows of the cursor EXPORT_CURSOR into the file, one by one as the server sends them
+async fn write_cursor(
+    conn: &Conn,
+    columns: &[ColumnInfo],
+    names: SqlNames,
+    format: ExportFormat,
+    out: &mut (dyn Write + Send),
+) -> DbResult<u64> {
+    let mut writer = ExportWriter::start(out, format, columns, names)?;
+    let stream = conn
+        .client
+        .simple_query_raw(&format!("FETCH ALL FROM {EXPORT_CURSOR}"))
+        .await
+        .map_err(describe)?;
+    futures::pin_mut!(stream);
+    while let Some(message) = stream.next().await {
+        let SimpleQueryMessage::Row(row) = message.map_err(describe)? else {
+            continue;
+        };
+        let values: Vec<Option<Vec<u8>>> = columns
+            .iter()
+            .enumerate()
+            .map(|(place, column)| {
+                row.get(place).map(|text| match column.kind.as_str() {
+                    "binary" => bytea_bytes(text).unwrap_or_else(|| text.as_bytes().to_vec()),
+                    _ => text.as_bytes().to_vec(),
+                })
+            })
+            .collect();
+        let refs: Vec<Option<&[u8]>> = values.iter().map(|value| value.as_deref()).collect();
+        writer.write_row(&refs)?;
+    }
+    writer.finish()
+}
+
+/// Runs select in a read-only transaction through a cursor (declared with the extended protocol: one statement) and
+/// writes its rows
+async fn export_select(
+    conn: &Conn,
+    select: &str,
+    columns: &[ColumnInfo],
+    names: SqlNames,
+    format: ExportFormat,
+    out: &mut (dyn Write + Send),
+) -> DbResult<u64> {
+    conn.client
+        .batch_execute("BEGIN READ ONLY")
+        .await
+        .map_err(describe)?;
+    let declared = conn
+        .client
+        .execute(
+            &format!("DECLARE {EXPORT_CURSOR} NO SCROLL CURSOR FOR {select}"),
+            &[],
+        )
+        .await
+        .map_err(describe);
+    let written = match declared {
+        Ok(_) => write_cursor(conn, columns, names, format, out).await,
+        Err(error) => Err(error),
+    };
+    let _ = conn.client.batch_execute("ROLLBACK").await;
+    written
+}
+
+/// The table of the columns of a result ("result" when they come from more than one, or from none)
+async fn table_of_result(client: &Client, columns: &[tokio_postgres::Column]) -> String {
+    let first = columns.first().and_then(tokio_postgres::Column::table_oid);
+    let is_one_table = columns.iter().all(|column| column.table_oid() == first);
+    let (Some(oid), true) = (first, is_one_table) else {
+        return quote("result");
+    };
+    let row = client
+        .query_opt(
+            "SELECT n.nspname::text, c.relname::text FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = $1",
+            &[&oid],
+        )
+        .await;
+    match row {
+        Ok(Some(row)) => format!(
+            "{}.{}",
+            quote(&row.get::<_, String>(0)),
+            quote(&row.get::<_, String>(1))
+        ),
+        _ => quote("result"),
+    }
+}
+
+#[async_trait]
+impl Driver for PostgresDriver {
+    fn server_version(&self) -> String {
+        self.version.clone()
+    }
+
+    async fn children(&self, path: &[String]) -> DbResult<Vec<TreeNode>> {
+        let conn = self.pool.get().await?;
+        let nodes = match path {
+            [] => conn
+                .client
+                .query(
+                    "SELECT nspname::text FROM pg_namespace \
+                     WHERE nspname NOT LIKE 'pg\\_%' AND nspname <> 'information_schema' ORDER BY nspname",
+                    &[],
+                )
+                .await
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| TreeNode {
+                            name: row.get(0),
+                            kind: "database".to_string(),
+                            has_children: true,
+                        })
+                        .collect()
+                }),
+            [schema] => conn
+                .client
+                .query(
+                    "SELECT c.relname::text, c.relkind::text FROM pg_class c \
+                     JOIN pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') AND NOT c.relispartition \
+                     ORDER BY c.relname",
+                    &[schema],
+                )
+                .await
+                .map(|rows| {
+                    rows.iter()
+                        .map(|row| {
+                            let relkind: String = row.get(1);
+                            let kind = if relkind == "v" || relkind == "m" {
+                                "view"
+                            } else {
+                                "table"
+                            };
+                            TreeNode {
+                                name: row.get(0),
+                                kind: kind.to_string(),
+                                has_children: false,
+                            }
+                        })
+                        .collect()
+                }),
+            _ => Ok(Vec::new()),
+        };
+        self.pool.put(conn);
+        nodes.map_err(describe)
+    }
+
+    async fn table_info(&self, database: &str, table: &str) -> DbResult<TableInfo> {
+        let conn = self.pool.get().await?;
+        let info = read_table_info(&conn.client, database, table).await;
+        self.pool.put(conn);
+        info
+    }
+
+    fn row_filter(&self, columns: &[String], values: &[CellValue]) -> DbResult<String> {
+        row_filter(columns, values)
+    }
+
+    async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>> {
+        let conn = self.pool.get().await?;
+        let columns = read_database_columns(&conn.client, database).await;
+        self.pool.put(conn);
+        columns
+    }
+
+    async fn table_structure(&self, database: &str, table: &str) -> DbResult<TableStructure> {
+        let conn = self.pool.get().await?;
+        let structure = read_structure(&conn.client, database, table).await;
+        self.pool.put(conn);
+        structure
+    }
+
+    async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage> {
+        check_condition(&request.filter)?;
+        let conn = self.pool.get().await?;
+        let page = read_page(&conn.client, request).await;
+        self.pool.put(conn);
+        page
+    }
+
+    async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64> {
+        let mut conn = self.pool.get().await?;
+        let saved = async {
+            let info = read_table_info(&conn.client, database, table).await?;
+            if !info.can_edit {
+                return Err(info.read_only_reason);
+            }
+            let statements = make_statements(&info, edits)?;
+            write_statements(&mut conn.client, &statements).await?;
+            Ok(edits.count() as u64)
+        }
+        .await;
+        self.pool.put(conn);
+        saved
+    }
+
+    async fn run_query(
+        &self,
+        database: &str,
+        sql: &str,
+        allow_every_row: bool,
+    ) -> DbResult<QueryRun> {
+        // WHY a connection of its own: a SET or a temporary table of the run must not reach the pool
+        let conn = open_conn(&self.pool.target).await?;
+        let mut run = self.run_on(&conn, "", database, sql, allow_every_row).await;
+        run.notice = take_back_open_transaction(&conn).await;
+        Ok(run)
+    }
+
+    async fn run_in_session(
+        &self,
+        session: &str,
+        database: &str,
+        sql: &str,
+        allow_every_row: bool,
+    ) -> DbResult<QueryRun> {
+        let slot = self.slot(session);
+        let mut held = slot.lock().await;
+        let is_lost = held
+            .conn
+            .as_ref()
+            .is_some_and(|conn| conn.client.is_closed());
+        if is_lost {
+            held.conn = None;
+            if std::mem::take(&mut held.in_transaction) {
+                return Ok(QueryRun {
+                    error: Some(LOST_TEXT.to_string()),
+                    ..QueryRun::default()
+                });
+            }
+        }
+        if held.conn.is_none() {
+            match open_conn(&self.pool.target).await {
+                Ok(conn) => held.conn = Some(conn),
+                Err(error) => {
+                    return Ok(QueryRun {
+                        error: Some(error),
+                        ..QueryRun::default()
+                    })
+                }
+            }
+        }
+        let Some(conn) = held.conn.as_ref() else {
+            return Err("The session of this tab could not be opened.".to_string());
+        };
+        let mut run = self
+            .run_on(conn, session, database, sql, allow_every_row)
+            .await;
+        if conn.client.is_closed() {
+            run.notice = Some(LOST_IN_RUN_TEXT.to_string());
+            held.conn = None;
+            held.in_transaction = false;
+            return Ok(run);
+        }
+        held.in_transaction = is_in_transaction(&conn.client).await == Some(true);
+        run.in_transaction = held.in_transaction;
+        Ok(run)
+    }
+
+    async fn close_session(&self, session: &str) {
+        let Some(slot) = lock(&self.sessions).remove(session) else {
+            return;
+        };
+        // WHY stopped first: its run holds the session until it ends
+        let _ = self.cancel_query(session).await;
+        let mut held = slot.lock().await;
+        // WHY a closed connection is enough: the server takes back a transaction still open in it
+        held.conn = None;
+        held.in_transaction = false;
+    }
+
+    async fn schema_sql(
+        &self,
+        database: &str,
+        table: &str,
+        change: &SchemaChange,
+    ) -> DbResult<String> {
+        let conn = self.pool.get().await?;
+        let statements = statements_of(&conn.client, database, table, change).await;
+        self.pool.put(conn);
+        Ok(statements?
+            .iter()
+            .map(|statement| format!("{statement};"))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    async fn change_schema(
+        &self,
+        database: &str,
+        table: &str,
+        change: &SchemaChange,
+    ) -> DbResult<()> {
+        let mut conn = self.pool.get().await?;
+        let changed = run_change(&mut conn.client, database, table, change).await;
+        self.pool.put(conn);
+        changed
+    }
+
+    async fn export_table(
+        &self,
+        request: &PageRequest,
+        format: ExportFormat,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<u64> {
+        check_condition(&request.filter)?;
+        let conn = open_conn(&self.pool.target).await?;
+        let info = read_table_info(&conn.client, &request.database, &request.table).await?;
+        let select = make_select_sql(request, &info)?;
+        let names = SqlNames {
+            table: table_name(&info),
+            columns: quoted_names(&info.columns),
+            source: table_name(&info),
+            dialect: SqlDialect::Postgres,
+        };
+        export_select(&conn, &select, &info.columns, names, format, out).await
+    }
+
+    async fn import_csv(
+        &self,
+        import: &CsvImport,
+        input: &mut (dyn BufRead + Send),
+    ) -> DbResult<u64> {
+        let mut conn = open_conn(&self.pool.target).await?;
+        let info = read_table_info(&conn.client, &import.database, &import.table).await?;
+        import_rows(&mut conn.client, &info, import, input).await
+    }
+
+    async fn export_query(
+        &self,
+        database: &str,
+        sql: &str,
+        format: ExportFormat,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<u64> {
+        let statement = one_statement(sql)?;
+        let conn = open_conn(&self.pool.target).await?;
+        set_search_path(&conn, database).await;
+        let prepared = conn.client.prepare(statement).await.map_err(describe)?;
+        let columns: Vec<ColumnInfo> = prepared
+            .columns()
+            .iter()
+            .map(|column| column_of_result(column.name(), Some(column.type_())))
+            .collect();
+        let names = SqlNames {
+            table: table_of_result(&conn.client, prepared.columns()).await,
+            columns: quoted_names(&columns),
+            source: "a query".to_string(),
+            dialect: SqlDialect::Postgres,
+        };
+        export_select(&conn, statement, &columns, names, format, out).await
+    }
+
+    async fn cancel_query(&self, session: &str) -> DbResult<bool> {
+        let token = lock(&self.running).get(session).cloned();
+        let Some(token) = token else {
+            return Ok(false);
+        };
+        let cancelled = match self.cancel_tls() {
+            Some(tls) => token.cancel_query(tls).await,
+            None => token.cancel_query(NoTls).await,
+        };
+        cancelled.map_err(describe)?;
+        Ok(true)
+    }
+
+    async fn close(&self) {
+        let tokens: Vec<CancelToken> = lock(&self.running).values().cloned().collect();
+        for token in tokens {
+            let _ = match self.cancel_tls() {
+                Some(tls) => token.cancel_query(tls).await,
+                None => token.cancel_query(NoTls).await,
+            };
+        }
+        let slots: Vec<Slot> = lock(&self.sessions).drain().map(|(_, slot)| slot).collect();
+        for slot in slots {
+            slot.lock().await.conn = None;
+        }
+        lock(&self.pool.idle).clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bytea_bytes, kind_of_type, plan_scans_whole_table};
+    use serde_json::json;
+
+    #[test]
+    fn a_plan_that_reads_the_whole_table_is_asked() {
+        let seq = json!([{ "Plan": { "Node Type": "ModifyTable", "Relation Name": "customers",
+            "Plans": [{ "Node Type": "Seq Scan", "Relation Name": "customers" }] } }]);
+        assert!(plan_scans_whole_table(&seq));
+        let index = json!([{ "Plan": { "Node Type": "ModifyTable", "Relation Name": "customers",
+            "Plans": [{ "Node Type": "Index Scan", "Relation Name": "customers" }] } }]);
+        assert!(!plan_scans_whole_table(&index));
+        // WHY not asked: the other table of the FROM is read whole, the changed one by its index
+        let join = json!([{ "Plan": { "Node Type": "ModifyTable", "Relation Name": "orders",
+            "Plans": [{ "Node Type": "Nested Loop", "Plans": [
+                { "Node Type": "Seq Scan", "Relation Name": "cities" },
+                { "Node Type": "Index Scan", "Relation Name": "orders" }] }] } }]);
+        assert!(!plan_scans_whole_table(&join));
+        let parts = json!([{ "Plan": { "Node Type": "ModifyTable", "Relation Name": "logs",
+            "Plans": [{ "Node Type": "Append", "Plans": [
+                { "Node Type": "Seq Scan", "Relation Name": "logs_2026" }] }] } }]);
+        assert!(plan_scans_whole_table(&parts));
+        let in_with = json!([{ "Plan": { "Node Type": "CTE Scan", "Plans": [
+            { "Node Type": "ModifyTable", "Relation Name": "t", "Parent Relationship": "InitPlan",
+              "Plans": [{ "Node Type": "Seq Scan", "Relation Name": "t" }] }] } }]);
+        assert!(plan_scans_whole_table(&in_with));
+        let select = json!([{ "Plan": { "Node Type": "Seq Scan", "Relation Name": "t" } }]);
+        assert!(!plan_scans_whole_table(&select));
+    }
+
+    #[test]
+    fn the_values_and_their_kinds() {
+        assert_eq!(
+            bytea_bytes("\\x89504e47"),
+            Some(vec![0x89, 0x50, 0x4e, 0x47])
+        );
+        assert_eq!(bytea_bytes("\\x"), Some(Vec::new()));
+        assert_eq!(bytea_bytes("plain"), None);
+        assert_eq!(bytea_bytes("\\x8"), None);
+        assert_eq!(kind_of_type("int4", "N"), "number");
+        assert_eq!(kind_of_type("timestamptz", "D"), "date");
+        assert_eq!(kind_of_type("interval", "T"), "date");
+        assert_eq!(kind_of_type("jsonb", "U"), "json");
+        assert_eq!(kind_of_type("bytea", "U"), "binary");
+        assert_eq!(kind_of_type("bool", "B"), "text");
+        assert_eq!(kind_of_type("_int4", "A"), "text");
+    }
+}

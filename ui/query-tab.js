@@ -2,7 +2,7 @@
 
 /*
 
-query-tab.js - Ozden DB v0.3
+query-tab.js - Ozden DB v0.4
 
 A TAB OF A QUERY: SQL in a CodeEditor over its result. Run (⌘↵, Ctrl+Enter) sends the selected text, or all of it
 when nothing is selected; Stop asks the server to end it. A query of more statements gives a result for each: the
@@ -39,6 +39,15 @@ const SQL_FUNCTIONS = {
         "TIME", "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "DATE_FORMAT", "DATE_ADD", "DATE_SUB", "DATEDIFF",
         "TIMESTAMPDIFF", "UNIX_TIMESTAMP", "FROM_UNIXTIME", "JSON_EXTRACT", "JSON_OBJECT", "JSON_ARRAY", "UUID",
         "ROW_NUMBER", "RANK", "LAG", "LEAD",
+    ],
+    postgres: [
+        "COUNT", "SUM", "AVG", "MIN", "MAX", "STRING_AGG", "ARRAY_AGG", "JSON_AGG", "JSONB_AGG", "BOOL_AND", "BOOL_OR",
+        "COALESCE", "NULLIF", "GREATEST", "LEAST", "CAST", "CONCAT", "CONCAT_WS", "LENGTH", "LOWER", "UPPER", "INITCAP",
+        "TRIM", "SUBSTRING", "REPLACE", "LEFT", "RIGHT", "POSITION", "SPLIT_PART", "REGEXP_REPLACE", "LPAD", "RPAD",
+        "FORMAT", "TO_CHAR", "TO_DATE", "TO_TIMESTAMP", "TO_NUMBER", "ROUND", "FLOOR", "CEIL", "ABS", "MOD", "RANDOM",
+        "NOW", "CURRENT_DATE", "CURRENT_TIMESTAMP", "DATE_TRUNC", "DATE_PART", "EXTRACT", "AGE", "MAKE_DATE",
+        "GENERATE_SERIES", "UNNEST", "ARRAY_LENGTH", "JSONB_BUILD_OBJECT", "JSONB_EXTRACT_PATH_TEXT", "JSONB_SET",
+        "GEN_RANDOM_UUID", "ROW_NUMBER", "RANK", "DENSE_RANK", "LAG", "LEAD",
     ],
     sqlite: [
         "COUNT", "SUM", "TOTAL", "AVG", "MIN", "MAX", "GROUP_CONCAT", "COALESCE", "IFNULL", "NULLIF", "IIF", "CAST",
@@ -252,7 +261,7 @@ QueryTab.askEveryRow = async function (view, sql) {
     const isSure = await Dialog.confirm({
         styleName: STYLE_NAME,
         titleText: "Change every row?",
-        messageText: "This UPDATE or DELETE has no WHERE on a key column and no LIMIT, so it may change every row of its table at once. It can not be taken back.",
+        messageText: "This UPDATE or DELETE has no WHERE on a key or an indexed column, so it may change every row of its table at once. It can not be taken back.",
         confirmText: "Run it",
         danger: 1,
     });

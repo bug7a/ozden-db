@@ -2,9 +2,9 @@
 
 /*
 
-app.js - Ozden DB v0.3
+app.js - Ozden DB v0.4
 
-THE WINDOW OF THE APP: a small editor of MySQL and SQLite databases, in the minimal theme of OzdenUI (light or dark, as the
+THE WINDOW OF THE APP: a small editor of MySQL, PostgreSQL and SQLite databases, in the minimal theme of OzdenUI (light or dark, as the
 system is when the app starts). The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
 - The tool bar: the connection (a list of the saved ones), a new one, its settings, refresh, a new query; Run.
 - The side: a filter and the tree of the databases and their tables (the tables are asked when a database opens).
@@ -499,10 +499,13 @@ const getChosenDatabase = function () {
     return getDefaultDatabase();
 };
 
-// The database of the connection, else its only one ("main" of a SQLite file); "": none chosen
+// The database of the connection, else its only one ("main" of a SQLite file); "": none chosen. PostgreSQL: the
+// database of the connection is not in the tree (its schemas are), so its schema public
 const getDefaultDatabase = function () {
     if (!App.open) return "";
-    if (App.open.connection.database) return App.open.connection.database;
+    const isPostgres = (App.open.connection.kind == "postgres");
+    if (isPostgres && App.databases.includes(POSTGRES_SCHEMA)) return POSTGRES_SCHEMA;
+    if (App.open.connection.database && !isPostgres) return App.open.connection.database;
     return (App.databases.length == 1) ? App.databases[0] : "";
 };
 
@@ -961,7 +964,10 @@ const openConnection = async function (connection, givenSecrets = null) {
 
 };
 
+const POSTGRES_SCHEMA = "public";
 const MYSQL_ACCESS_DENIED = "Error 1045 ";
+// The errors of PostgreSQL for a wrong password, and for a password the server asks and none was given
+const POSTGRES_PASSWORD_ERRORS = ["FATAL 28P01:", "password missing"];
 const SSH_SECRET_ERRORS = ["with the password.", "has a passphrase"]; // the errors of tunnel.rs
 
 // The secret the server refused, of a connection that keeps its secrets: "password", "ssh", or "" (another error).
@@ -971,6 +977,7 @@ const findRefusedSecret = function (connection, error) {
     if (!connection.keepPassword) return "";
     const text = String(error);
     if (text.startsWith(MYSQL_ACCESS_DENIED)) return "password";
+    if (POSTGRES_PASSWORD_ERRORS.some(function (part) { return text.includes(part); })) return "password";
     const isSshSecret = SSH_SECRET_ERRORS.some(function (part) { return text.includes(part); });
     if (ConnectionDialog.needsSshSecret(connection.ssh) && isSshSecret) return "ssh";
     return "";

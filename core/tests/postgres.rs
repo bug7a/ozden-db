@@ -1,0 +1,1250 @@
+// Bismillah
+//
+// postgres.rs - Ozden DB v0.4
+// THE DRIVER OF POSTGRESQL against the test server of the project (./tools/test-postgres.sh start, 127.0.0.1:5433;
+// OZDEN_DB_TEST_POSTGRES=host:port chooses another one with the same sample data): the tree of the schemas, the values
+// as the page gets them, a Save that finds a change of another session, the question before an UPDATE or a DELETE of
+// every row, the sessions of the SQL tabs and their Stop, the structure and its changes, an export and an import. The
+// tests that write make a schema of their own in the database ozden_test; shop is only read.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use ozden_db_core::{
+    connect, CellEdit, CellValue, ColumnDefault, ColumnDefinition, ConnectionSettings, CsvImport,
+    CsvOptions, Driver, ExportFormat, PageRequest, QueryRun, RowChange, SchemaChange, Secrets,
+    SshTrust, TableEdits,
+};
+use std::sync::Arc;
+use std::time::Duration;
+
+const DEFAULT_SERVER: &str = "127.0.0.1:5433";
+const TEST_DATABASE: &str = "ozden_test";
+
+fn settings(database: &str) -> ConnectionSettings {
+    let server =
+        std::env::var("OZDEN_DB_TEST_POSTGRES").unwrap_or_else(|_| DEFAULT_SERVER.to_string());
+    let (host, port) = server
+        .split_once(':')
+        .expect("OZDEN_DB_TEST_POSTGRES is host:port");
+    ConnectionSettings {
+        kind: "postgres".to_string(),
+        host: host.to_string(),
+        port: port.parse().expect("a port number"),
+        user: "postgres".to_string(),
+        file: String::new(),
+        database: database.to_string(),
+        use_tls: false,
+        ssh: None,
+    }
+}
+
+async fn open(database: &str) -> Box<dyn Driver> {
+    match connect(
+        &settings(database),
+        &Secrets::default(),
+        &SshTrust::default(),
+    )
+    .await
+    {
+        Ok(driver) => driver,
+        Err(error) => panic!(
+            "The test server does not answer ({error}). Start it: ./tools/test-postgres.sh start"
+        ),
+    }
+}
+
+/// A schema of its own for a test, in the database ozden_test (made when it is missing), with the statements of sql
+/// run in it
+async fn test_schema(schema: &str, sql: &str) -> Box<dyn Driver> {
+    let server = open("postgres").await;
+    let made = server
+        .run_query("", &format!("CREATE DATABASE {TEST_DATABASE}"), false)
+        .await
+        .unwrap();
+    server.close().await;
+    // WHY "duplicate key" too: two tests that make it at the same time
+    if let Some(error) = &made.error {
+        let is_there = error.contains("already exists") || error.contains("duplicate key");
+        assert!(is_there, "{error}");
+    }
+    let driver = open(TEST_DATABASE).await;
+    let sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}; {sql}");
+    let run = driver.run_query(schema, &sql, true).await.unwrap();
+    assert_eq!(run.error, None, "the schema {schema}");
+    driver
+}
+
+fn request(schema: &str, table: &str, filter: &str) -> PageRequest {
+    PageRequest {
+        database: schema.to_string(),
+        table: table.to_string(),
+        filter: filter.to_string(),
+        order_by: String::new(),
+        descending: false,
+        offset: 0,
+        limit: 100,
+    }
+}
+
+fn text(value: &str) -> CellValue {
+    CellValue::Text(value.to_string())
+}
+
+fn edit(column: &str, value: Option<&str>) -> CellEdit {
+    CellEdit {
+        column: column.to_string(),
+        value: value.map(str::to_string),
+    }
+}
+
+fn change(key: &[&str], values: Vec<CellEdit>, old: Vec<CellEdit>) -> TableEdits {
+    TableEdits {
+        updates: vec![RowChange {
+            key: key.iter().map(|value| Some(value.to_string())).collect(),
+            values,
+            old,
+        }],
+        ..TableEdits::default()
+    }
+}
+
+async fn rows(driver: &dyn Driver, schema: &str, table: &str, filter: &str) -> Vec<Vec<CellValue>> {
+    driver
+        .table_page(&request(schema, table, filter))
+        .await
+        .unwrap()
+        .rows
+}
+
+async fn first_value(driver: &dyn Driver, schema: &str, sql: &str) -> CellValue {
+    let run: QueryRun = driver.run_query(schema, sql, false).await.unwrap();
+    assert_eq!(run.error, None, "{sql}");
+    run.results[0].rows[0][0].clone()
+}
+
+fn names_of(nodes: &[ozden_db_core::TreeNode]) -> Vec<String> {
+    nodes.iter().map(|node| node.name.clone()).collect()
+}
+
+#[tokio::test]
+async fn the_tree_shows_the_schemas_and_their_tables() {
+    let driver = open("shop").await;
+    assert!(
+        driver.server_version().starts_with("18."),
+        "{}",
+        driver.server_version()
+    );
+    let schemas = driver.children(&[]).await.unwrap();
+    assert_eq!(names_of(&schemas), vec!["billing", "public"]);
+    assert!(schemas
+        .iter()
+        .all(|node| node.kind == "database" && node.has_children));
+    let tables = driver.children(&["public".to_string()]).await.unwrap();
+    assert_eq!(
+        names_of(&tables),
+        vec![
+            "customers",
+            "log_lines",
+            "odd \"name",
+            "order_items",
+            "orders",
+            "products",
+            "recent_orders"
+        ]
+    );
+    let view = tables
+        .iter()
+        .find(|node| node.name == "recent_orders")
+        .unwrap();
+    assert_eq!(view.kind, "view");
+    let columns = driver.database_columns("billing").await.unwrap();
+    let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+    assert_eq!(names, vec!["id", "customer_id", "issued_at", "total"]);
+
+    let missing = connect(
+        &settings("no_such_database"),
+        &Secrets::default(),
+        &SshTrust::default(),
+    )
+    .await;
+    let error = missing.err().expect("a database that is not there");
+    assert!(error.contains("no_such_database"), "{error}");
+    let mut with_tls = settings("shop");
+    with_tls.use_tls = true;
+    let error = connect(&with_tls, &Secrets::default(), &SshTrust::default())
+        .await
+        .err()
+        .expect("the test server has no TLS");
+    assert!(error.contains("TLS"), "{error}");
+}
+
+#[tokio::test]
+async fn a_value_reaches_the_page_as_the_server_writes_it() {
+    let driver = open("shop").await;
+    let page = driver
+        .table_page(&request("public", "customers", "id = 60"))
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    let kinds: Vec<&str> = page
+        .info
+        .columns
+        .iter()
+        .map(|column| column.kind.as_str())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "number", "text", "text", "text", "date", "text", "number", "number", "json", "binary",
+            "text"
+        ]
+    );
+    assert_eq!(page.info.key, vec!["id"]);
+    assert!(page.info.can_edit);
+    assert!(page.info.columns[0].is_auto);
+    let row = &page.rows[0];
+    assert_eq!(row[0], text("60"));
+    assert_eq!(row[4], text("2026-01-17 01:00:00"));
+    assert_eq!(row[5], text("true"));
+    assert_eq!(row[6], text("2227.80"));
+    // WHY the text: 9007199254741053 is over 2^53, a number of JavaScript would round it
+    assert_eq!(row[7], text("9007199254741053"));
+    assert_eq!(row[8], text("{\"lang\": \"tr\", \"mails\": true}"));
+    assert_eq!(
+        row[9],
+        CellValue::Binary {
+            binary: 8,
+            hex: "89504E470000003C".to_string()
+        }
+    );
+    assert_eq!(row[10], text("{vip,\"since 2020\"}"));
+
+    let page = driver
+        .table_page(&PageRequest {
+            order_by: "balance".to_string(),
+            descending: true,
+            offset: 10,
+            limit: 5,
+            ..request("public", "customers", "city = 'İzmir'")
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 129);
+    assert_eq!(page.rows.len(), 5);
+
+    // the order of a column of the table, not of the texts of the page (1, 10, 100, 1000...)
+    let first = rows(driver.as_ref(), "public", "customers", "").await;
+    let ids: Vec<CellValue> = first.iter().take(12).map(|row| row[0].clone()).collect();
+    let expected: Vec<CellValue> = (1..=12).map(|id| text(&id.to_string())).collect();
+    assert_eq!(ids, expected);
+    let richest = driver
+        .table_page(&PageRequest {
+            order_by: "balance".to_string(),
+            descending: true,
+            ..request("public", "customers", "")
+        })
+        .await
+        .unwrap();
+    let most = first_value(
+        driver.as_ref(),
+        "public",
+        "SELECT max(balance) FROM customers",
+    )
+    .await;
+    assert_eq!(richest.rows[0][6], most);
+    // a column named as a value of the page is still sorted as a column of the table
+    let named = test_schema(
+        "t_names",
+        "CREATE TABLE named (value_0 integer PRIMARY KEY, n integer); \
+         INSERT INTO named SELECT g, 13 - g FROM generate_series(1, 12) g",
+    )
+    .await;
+    assert_eq!(
+        rows(named.as_ref(), "t_names", "named", "").await[2][0],
+        text("3")
+    );
+
+    let odd = rows(driver.as_ref(), "public", "odd \"name", "").await;
+    assert_eq!(odd[0][2], text("<img src=x onerror=alert(1)>"));
+    assert_eq!(odd[1][1], CellValue::Null);
+    let log = driver.table_info("public", "log_lines").await.unwrap();
+    assert!(!log.can_edit);
+    let view = driver.table_info("public", "recent_orders").await.unwrap();
+    assert!(!view.can_edit);
+}
+
+#[tokio::test]
+async fn the_condition_of_the_rows_runs_no_second_statement() {
+    let driver = open("shop").await;
+    let second = driver
+        .table_page(&request(
+            "public",
+            "products",
+            "id = 1; DROP TABLE products",
+        ))
+        .await;
+    assert!(second.is_err());
+    let quoted = rows(
+        driver.as_ref(),
+        "public",
+        "products",
+        "title <> 'a;b' AND id = 2",
+    )
+    .await;
+    assert_eq!(quoted.len(), 1);
+    let dollars = rows(
+        driver.as_ref(),
+        "public",
+        "products",
+        "title <> $$x;y$$ AND id = 3",
+    )
+    .await;
+    assert_eq!(dollars.len(), 1);
+    let wrong = driver
+        .table_page(&request("public", "products", "no_such_column = 1"))
+        .await
+        .err()
+        .unwrap();
+    assert!(wrong.contains("42703"), "{wrong}");
+}
+
+#[tokio::test]
+async fn a_save_finds_a_change_of_another_session() {
+    let driver = test_schema(
+        "t_conflict",
+        "CREATE TABLE people (id integer PRIMARY KEY, name text NOT NULL, score numeric(6,2), born date, \
+         prefs jsonb, tags text[]); \
+         INSERT INTO people VALUES (1, 'Ayşe', 12.50, '2000-01-02', '{\"b\": 1, \"a\": 2}', '{x,y}'), \
+         (2, 'Can', NULL, NULL, NULL, NULL)",
+    )
+    .await;
+    let schema = "t_conflict";
+    let saved = driver
+        .save_changes(
+            schema,
+            "people",
+            &change(
+                &["1"],
+                vec![
+                    edit("score", Some("13")),
+                    edit("prefs", Some("{\"c\": 3}")),
+                    edit("tags", Some("{a,\"b c\"}")),
+                ],
+                vec![
+                    edit("score", Some("12.50")),
+                    edit("prefs", Some("{\"a\": 2, \"b\": 1}")),
+                    edit("tags", Some("{x,y}")),
+                ],
+            ),
+        )
+        .await;
+    assert_eq!(saved, Ok(1));
+    let row = &rows(driver.as_ref(), schema, "people", "id = 1").await[0];
+    assert_eq!(row[2], text("13.00"));
+    assert_eq!(row[4], text("{\"c\": 3}"));
+    assert_eq!(row[5], text("{a,\"b c\"}"));
+
+    let other = open(TEST_DATABASE).await;
+    let run = other
+        .run_query(
+            schema,
+            "UPDATE people SET name = 'Canan' WHERE id = 2",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    let lost = driver
+        .save_changes(
+            schema,
+            "people",
+            &change(
+                &["2"],
+                vec![edit("name", Some("Cem"))],
+                vec![edit("name", Some("Can"))],
+            ),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(lost.contains("Another session changed name"), "{lost}");
+    let gone = driver
+        .save_changes(
+            schema,
+            "people",
+            &change(
+                &["9"],
+                vec![edit("name", Some("Cem"))],
+                vec![edit("name", Some("Can"))],
+            ),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(gone.contains("is not in the table any more"), "{gone}");
+    assert_eq!(
+        rows(driver.as_ref(), schema, "people", "id = 2").await[0][1],
+        text("Canan")
+    );
+
+    let null_old = driver
+        .save_changes(
+            schema,
+            "people",
+            &change(
+                &["2"],
+                vec![edit("born", Some("2001-02-03"))],
+                vec![edit("born", None)],
+            ),
+        )
+        .await;
+    assert_eq!(null_old, Ok(1));
+}
+
+#[tokio::test]
+async fn a_save_is_all_or_nothing_and_waits_for_a_held_row_only_a_while() {
+    let driver = test_schema(
+        "t_all",
+        "CREATE TABLE items (id integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, n integer NOT NULL \
+         DEFAULT 1 CHECK (n > 0), note text DEFAULT 'new'); INSERT INTO items (n) VALUES (10), (20)",
+    )
+    .await;
+    let schema = "t_all";
+    let edits = TableEdits {
+        updates: vec![RowChange {
+            key: vec![Some("1".to_string())],
+            values: vec![edit("n", Some("11"))],
+            old: Vec::new(),
+        }],
+        inserts: vec![vec![edit("n", Some("-5"))]],
+        deletes: Vec::new(),
+    };
+    let failed = driver
+        .save_changes(schema, "items", &edits)
+        .await
+        .err()
+        .unwrap();
+    assert!(failed.contains("23514"), "{failed}");
+    assert_eq!(
+        rows(driver.as_ref(), schema, "items", "id = 1").await[0][1],
+        text("10")
+    );
+
+    let added = TableEdits {
+        inserts: vec![Vec::new(), vec![edit("n", Some("7")), edit("note", None)]],
+        deletes: vec![vec![Some("2".to_string())]],
+        ..TableEdits::default()
+    };
+    assert_eq!(driver.save_changes(schema, "items", &added).await, Ok(3));
+    let all = rows(driver.as_ref(), schema, "items", "").await;
+    assert_eq!(all.len(), 3);
+    // WHY 4 and 5: the Save that failed took the number 3 (a sequence does not take a number back)
+    assert_eq!(all[1], vec![text("4"), text("1"), text("new")]);
+    assert_eq!(all[2], vec![text("5"), text("7"), CellValue::Null]);
+
+    // a row held by the open transaction of a session: the Save stops after its wait, and saves nothing
+    let holder = open(TEST_DATABASE).await;
+    let held = holder
+        .run_in_session(
+            "a",
+            schema,
+            "BEGIN; UPDATE items SET n = 99 WHERE id = 1",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(held.error, None);
+    assert!(held.in_transaction);
+    let waited = driver
+        .save_changes(
+            schema,
+            "items",
+            &change(&["1"], vec![edit("n", Some("5"))], Vec::new()),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(waited.contains("waited 10 s"), "{waited}");
+    holder.close_session("a").await;
+    assert_eq!(
+        rows(driver.as_ref(), schema, "items", "id = 1").await[0][1],
+        text("10")
+    );
+}
+
+#[tokio::test]
+async fn a_change_of_every_row_is_asked_first() {
+    let driver = test_schema(
+        "t_every",
+        "CREATE TABLE big (id integer PRIMARY KEY, n integer, code text); CREATE INDEX big_code ON big (code); \
+         INSERT INTO big SELECT g, g, 'c' || g FROM generate_series(1, 2000) g",
+    )
+    .await;
+    let schema = "t_every";
+    let asked = driver
+        .run_query(schema, "UPDATE big SET n = 0", false)
+        .await
+        .unwrap();
+    assert!(asked.every_row);
+    assert!(asked.results.is_empty());
+    let asked = driver
+        .run_query(schema, "DELETE FROM big WHERE n > 5", false)
+        .await
+        .unwrap();
+    assert!(asked.every_row);
+    let with = driver
+        .run_query(
+            schema,
+            "WITH gone AS (DELETE FROM big WHERE n = 3 RETURNING id) SELECT count(*) FROM gone",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(with.every_row);
+    let by_key = driver
+        .run_query(schema, "UPDATE big SET n = 0 WHERE id = 5", false)
+        .await
+        .unwrap();
+    assert_eq!(by_key.error, None);
+    assert_eq!(by_key.results[0].affected_rows, 1);
+    let by_index = driver
+        .run_query(schema, "DELETE FROM big WHERE code = 'c7'", false)
+        .await
+        .unwrap();
+    assert_eq!(by_index.error, None);
+    assert_eq!(by_index.results[0].affected_rows, 1);
+    let in_two = driver
+        .run_query(schema, "SELECT 1; UPDATE big SET n = 1", false)
+        .await
+        .unwrap();
+    assert!(!in_two.every_row);
+    assert!(in_two.error.unwrap().contains("whole table"));
+    // in the open transaction of a session: the question leaves the transaction as it was
+    let begun = driver
+        .run_in_session(
+            "tab",
+            schema,
+            "BEGIN; INSERT INTO big VALUES (5000, 1, 'new')",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(begun.in_transaction);
+    let asked = driver
+        .run_in_session("tab", schema, "UPDATE big SET n = 2", false)
+        .await
+        .unwrap();
+    assert!(asked.every_row && asked.in_transaction);
+    let seen = driver
+        .run_in_session(
+            "tab",
+            schema,
+            "SELECT count(*) FROM big WHERE id = 5000",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(seen.error, None);
+    assert_eq!(seen.results[0].rows[0][0], text("1"));
+    let by_key = driver
+        .run_in_session("tab", schema, "UPDATE big SET n = 2 WHERE id = 5000", false)
+        .await
+        .unwrap();
+    assert_eq!(by_key.results[0].affected_rows, 1);
+    let rolled = driver
+        .run_in_session("tab", schema, "ROLLBACK", false)
+        .await
+        .unwrap();
+    assert!(!rolled.in_transaction);
+    let allowed = driver
+        .run_query(schema, "UPDATE big SET n = 1", true)
+        .await
+        .unwrap();
+    assert_eq!(allowed.error, None);
+    assert_eq!(allowed.results[0].affected_rows, 1999);
+    assert_eq!(
+        first_value(
+            driver.as_ref(),
+            schema,
+            "SELECT count(*) FROM big WHERE n = 1"
+        )
+        .await,
+        text("1999")
+    );
+}
+
+#[tokio::test]
+async fn a_run_reads_each_statement_and_takes_back_an_open_transaction() {
+    let driver = test_schema(
+        "t_run",
+        "CREATE TABLE notes (id serial PRIMARY KEY, body text)",
+    )
+    .await;
+    let schema = "t_run";
+    let run = driver
+        .run_query(
+            schema,
+            "INSERT INTO notes (body) VALUES ('a;b'), ($$it's$$); \
+             SELECT id, body, 1.50::numeric AS price, now()::date AS today, '\\x0102'::bytea AS bytes FROM notes \
+             ORDER BY id; \
+             DO $$ BEGIN RAISE NOTICE 'hello %', 7; END $$",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    assert_eq!(run.results.len(), 3);
+    assert_eq!(run.results[0].affected_rows, 2);
+    assert!(!run.results[0].has_rows);
+    let select = &run.results[1];
+    assert!(select.has_rows);
+    assert_eq!(select.row_count, 2);
+    let kinds: Vec<&str> = select
+        .columns
+        .iter()
+        .map(|column| column.kind.as_str())
+        .collect();
+    assert_eq!(kinds, vec!["number", "text", "number", "date", "binary"]);
+    assert_eq!(select.rows[1][1], text("it's"));
+    assert_eq!(
+        select.rows[0][4],
+        CellValue::Binary {
+            binary: 2,
+            hex: "0102".to_string()
+        }
+    );
+    assert_eq!(run.warnings, vec!["NOTICE: hello 7"]);
+
+    let open_one = driver
+        .run_query(
+            schema,
+            "BEGIN; INSERT INTO notes (body) VALUES ('kept?')",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(open_one.error, None);
+    assert!(open_one.notice.unwrap().contains("took it back"));
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT count(*) FROM notes").await,
+        text("2")
+    );
+
+    let failed = driver
+        .run_query(schema, "SELECT 1; SELECT 1/0; SELECT 3", false)
+        .await
+        .unwrap();
+    assert_eq!(failed.results.len(), 1);
+    assert!(failed.error.unwrap().contains("22012"));
+
+    let many = driver
+        .run_query(schema, "SELECT g FROM generate_series(1, 2500) g", false)
+        .await
+        .unwrap();
+    assert_eq!(many.results[0].rows.len(), 1000);
+    assert_eq!(many.results[0].row_count, 2500);
+}
+
+#[tokio::test]
+async fn a_session_keeps_its_transaction_until_it_ends() {
+    let driver = test_schema(
+        "t_session",
+        "CREATE TABLE notes (id integer PRIMARY KEY, body text)",
+    )
+    .await;
+    let schema = "t_session";
+    let begun = driver
+        .run_in_session(
+            "tab-1",
+            schema,
+            "BEGIN; INSERT INTO notes VALUES (1, 'one')",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(begun.in_transaction);
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT count(*) FROM notes").await,
+        text("0")
+    );
+    let failed = driver
+        .run_in_session(
+            "tab-1",
+            schema,
+            "INSERT INTO notes VALUES (1, 'again')",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(failed.error.unwrap().contains("23505"));
+    assert!(failed.in_transaction);
+    let rolled = driver
+        .run_in_session("tab-1", schema, "ROLLBACK", false)
+        .await
+        .unwrap();
+    assert!(!rolled.in_transaction);
+    let committed = driver
+        .run_in_session(
+            "tab-1",
+            schema,
+            "BEGIN; INSERT INTO notes VALUES (2, 'two'); COMMIT",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!committed.in_transaction);
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT count(*) FROM notes").await,
+        text("1")
+    );
+    let temporary = driver
+        .run_in_session(
+            "tab-2",
+            schema,
+            "CREATE TEMPORARY TABLE scratch (n int); INSERT INTO scratch VALUES (5)",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(temporary.error, None);
+    let read = driver
+        .run_in_session("tab-2", schema, "SELECT n FROM scratch", false)
+        .await
+        .unwrap();
+    assert_eq!(read.results[0].rows[0][0], text("5"));
+    let left = driver
+        .run_in_session(
+            "tab-1",
+            schema,
+            "BEGIN; INSERT INTO notes VALUES (3, 'three')",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(left.in_transaction);
+    driver.close_session("tab-1").await;
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT count(*) FROM notes").await,
+        text("1")
+    );
+}
+
+#[tokio::test]
+async fn stop_ends_a_long_query() {
+    let driver: Arc<dyn Driver> = Arc::from(open("shop").await);
+    let running = {
+        let driver = driver.clone();
+        tokio::spawn(async move {
+            driver
+                .run_in_session("slow", "public", "SELECT pg_sleep(30)", false)
+                .await
+        })
+    };
+    let mut stopped = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if driver.cancel_query("slow").await.unwrap() {
+            stopped = true;
+            break;
+        }
+    }
+    assert!(stopped);
+    let run = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(run.error.unwrap().contains("57014"));
+    assert!(!driver.cancel_query("slow").await.unwrap());
+}
+
+#[tokio::test]
+async fn the_structure_shows_the_keys_the_indexes_and_the_links() {
+    let driver = open("shop").await;
+    let structure = driver.table_structure("public", "customers").await.unwrap();
+    assert_eq!(structure.kind, "table");
+    let id = &structure.columns[0];
+    assert!(id.is_key);
+    assert!(id.extra.starts_with("identity"));
+    assert!(id.definition.as_ref().unwrap().is_auto);
+    let active = &structure.columns[5];
+    assert_eq!(active.default_value.as_deref(), Some("true"));
+    assert_eq!(
+        active.definition.as_ref().unwrap().default,
+        ColumnDefault::Text("true".to_string())
+    );
+    let index_names: Vec<&str> = structure
+        .indexes
+        .iter()
+        .map(|index| index.name.as_str())
+        .collect();
+    assert_eq!(index_names, vec!["PRIMARY", "customers_city"]);
+    assert_eq!(structure.indexes[1].index_type, "BTREE");
+    assert!(structure.create_sql.starts_with("CREATE TABLE \"public\".\"customers\" (\n    \"id\" integer GENERATED BY DEFAULT AS IDENTITY NOT NULL,"), "{}", structure.create_sql);
+    assert!(structure
+        .create_sql
+        .contains("CREATE INDEX customers_city ON public.customers USING btree (city);"));
+    assert!(structure
+        .create_sql
+        .contains("CONSTRAINT \"customers_pkey\" PRIMARY KEY (id)"));
+    let pointing: Vec<String> = structure
+        .referenced_by
+        .iter()
+        .map(|key| format!("{}.{} {}", key.database, key.table, key.on_delete))
+        .collect();
+    assert_eq!(
+        pointing,
+        vec!["billing.invoices CASCADE", "public.orders NO ACTION"]
+    );
+
+    let items = driver
+        .table_structure("public", "order_items")
+        .await
+        .unwrap();
+    assert_eq!(items.indexes[0].columns, vec!["order_id", "product_id"]);
+    let own: Vec<String> = items
+        .foreign_keys
+        .iter()
+        .map(|key| {
+            format!(
+                "{} {:?} {}.{} {:?}",
+                key.name,
+                key.columns,
+                key.referenced_database,
+                key.referenced_table,
+                key.referenced_columns
+            )
+        })
+        .collect();
+    assert_eq!(
+        own,
+        vec![
+            "items_order [\"order_id\"] public.orders [\"id\"]",
+            "items_product [\"product_id\"] public.products [\"id\"]"
+        ]
+    );
+    assert!(items.create_sql.contains("CHECK (quantity > 0)"));
+
+    let orders = driver.table_structure("public", "orders").await.unwrap();
+    let status = orders
+        .columns
+        .iter()
+        .find(|column| column.name == "status")
+        .unwrap();
+    assert_eq!(status.type_name, "order_status");
+    assert_eq!(
+        status.definition.as_ref().unwrap().default,
+        ColumnDefault::Text("new".to_string())
+    );
+
+    let invoices = driver.table_structure("billing", "invoices").await.unwrap();
+    let issued = &invoices.columns[2];
+    assert_eq!(
+        issued.definition.as_ref().unwrap().default,
+        ColumnDefault::Expression("CURRENT_TIMESTAMP".to_string())
+    );
+    assert_eq!(invoices.columns[3].comment, "With the tax");
+    assert!(invoices
+        .create_sql
+        .contains("COMMENT ON COLUMN \"billing\".\"invoices\".\"total\" IS 'With the tax';"));
+
+    let view = driver
+        .table_structure("public", "recent_orders")
+        .await
+        .unwrap();
+    assert_eq!(view.kind, "view");
+    assert!(view
+        .create_sql
+        .starts_with("CREATE VIEW \"public\".\"recent_orders\" AS\n"));
+    assert!(view
+        .columns
+        .iter()
+        .all(|column| column.definition.is_none()));
+
+    let filter = driver
+        .row_filter(&["customer_id".to_string()], &[text("12")])
+        .unwrap();
+    assert_eq!(filter, "\"customer_id\" = '12'");
+    let count = first_value(
+        driver.as_ref(),
+        "public",
+        "SELECT count(*) FROM orders WHERE customer_id = 12",
+    )
+    .await;
+    assert_eq!(
+        text(
+            &rows(driver.as_ref(), "public", "orders", &filter)
+                .await
+                .len()
+                .to_string()
+        ),
+        count
+    );
+    let back = driver
+        .row_filter(&["id".to_string()], &[text("12")])
+        .unwrap();
+    assert_eq!(
+        rows(driver.as_ref(), "public", "customers", &back)
+            .await
+            .len(),
+        1
+    );
+}
+
+fn column(name: &str, type_name: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        name: name.to_string(),
+        type_name: type_name.to_string(),
+        is_nullable: true,
+        default: ColumnDefault::None,
+        is_auto: false,
+        on_update: String::new(),
+        comment: String::new(),
+        charset: String::new(),
+        collation: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn the_structure_changes_in_one_transaction() {
+    let driver = test_schema(
+        "t_schema",
+        "CREATE TABLE items (id integer PRIMARY KEY, code integer NOT NULL, title varchar(80), price numeric(8,2), \
+         CONSTRAINT items_title UNIQUE (title)); \
+         INSERT INTO items VALUES (1, 10, 'a long title', 1.25), (2, 20, 'b', 2.00)",
+    )
+    .await;
+    let schema = "t_schema";
+    let run = |change: SchemaChange| {
+        let driver = &driver;
+        async move { driver.change_schema(schema, "items", &change).await }
+    };
+
+    let mut note = column("note", "text");
+    note.default = ColumnDefault::Text("it's \\ new".to_string());
+    note.comment = "A note".to_string();
+    let add = SchemaChange::AddColumn {
+        column: note.clone(),
+        after: None,
+    };
+    assert_eq!(
+        driver.schema_sql(schema, "items", &add).await.unwrap(),
+        "ALTER TABLE \"t_schema\".\"items\" ADD COLUMN \"note\" text DEFAULT E'it''s \\\\ new';\n\
+         COMMENT ON COLUMN \"t_schema\".\"items\".\"note\" IS 'A note';"
+    );
+    assert_eq!(run(add).await, Ok(()));
+    let first = &rows(driver.as_ref(), schema, "items", "id = 1").await[0];
+    assert_eq!(first[4], text("it's \\ new"));
+    let structure = driver.table_structure(schema, "items").await.unwrap();
+    assert_eq!(structure.columns[4].definition.as_ref().unwrap(), &note);
+
+    // a new type that would cut a value is stopped, and nothing of the change stays
+    let mut short = column("title", "varchar(5)");
+    short.is_nullable = false;
+    let cut = run(SchemaChange::ChangeColumn {
+        name: "title".to_string(),
+        column: short,
+    })
+    .await;
+    let error = cut.err().unwrap();
+    assert!(
+        error.contains("would change (1 of them, Ex: \"a long title\")"),
+        "{error}"
+    );
+    let title = &driver
+        .table_structure(schema, "items")
+        .await
+        .unwrap()
+        .columns[2];
+    assert_eq!(title.type_name, "character varying(80)");
+    assert!(title.is_nullable);
+    let rounded = run(SchemaChange::ChangeColumn {
+        name: "price".to_string(),
+        column: column("price", "integer"),
+    })
+    .await;
+    assert!(rounded.err().unwrap().contains("would change (1 of them"));
+    let not_a_number = run(SchemaChange::ChangeColumn {
+        name: "title".to_string(),
+        column: column("title", "integer"),
+    })
+    .await;
+    assert!(not_a_number
+        .err()
+        .unwrap()
+        .contains("can not become integer"));
+
+    // a type that keeps every value, a new name and NULL
+    let mut wide = column("label", "text");
+    wide.is_nullable = false;
+    wide.comment = "The label".to_string();
+    assert_eq!(
+        run(SchemaChange::ChangeColumn {
+            name: "title".to_string(),
+            column: wide.clone()
+        })
+        .await,
+        Ok(())
+    );
+    let label = &driver
+        .table_structure(schema, "items")
+        .await
+        .unwrap()
+        .columns[2];
+    assert_eq!(label.definition.as_ref().unwrap(), &wide);
+    assert_eq!(
+        run(SchemaChange::ChangeColumn {
+            name: "price".to_string(),
+            column: column("price", "numeric(10,3)")
+        })
+        .await,
+        Ok(())
+    );
+    assert_eq!(
+        rows(driver.as_ref(), schema, "items", "id = 1").await[0][3],
+        text("1.250")
+    );
+
+    // auto increment on a column with rows: the next number is after the greatest one
+    let mut auto = column("code", "integer");
+    auto.is_nullable = false;
+    auto.is_auto = true;
+    assert_eq!(
+        run(SchemaChange::ChangeColumn {
+            name: "code".to_string(),
+            column: auto
+        })
+        .await,
+        Ok(())
+    );
+    let inserted = driver
+        .save_changes(
+            schema,
+            "items",
+            &TableEdits {
+                inserts: vec![vec![edit("id", Some("3")), edit("label", Some("c"))]],
+                ..TableEdits::default()
+            },
+        )
+        .await;
+    assert_eq!(inserted, Ok(1));
+    assert_eq!(
+        rows(driver.as_ref(), schema, "items", "id = 3").await[0][1],
+        text("21")
+    );
+
+    // the indexes: a unique constraint is dropped as a constraint, the primary key is not dropped here
+    let index = SchemaChange::AddIndex {
+        name: String::new(),
+        columns: vec!["note".to_string(), "price".to_string()],
+        is_unique: false,
+    };
+    assert_eq!(run(index).await, Ok(()));
+    let names: Vec<String> = driver
+        .table_structure(schema, "items")
+        .await
+        .unwrap()
+        .indexes
+        .iter()
+        .map(|index| index.name.clone())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["PRIMARY", "items_note_price_idx", "items_title"]
+    );
+    let drop_unique = SchemaChange::DropIndex {
+        name: "items_title".to_string(),
+    };
+    assert_eq!(
+        driver
+            .schema_sql(schema, "items", &drop_unique)
+            .await
+            .unwrap(),
+        "ALTER TABLE \"t_schema\".\"items\" DROP CONSTRAINT \"items_title\";"
+    );
+    assert_eq!(run(drop_unique).await, Ok(()));
+    assert_eq!(
+        run(SchemaChange::DropIndex {
+            name: "items_note_price_idx".to_string()
+        })
+        .await,
+        Ok(())
+    );
+    assert!(run(SchemaChange::DropIndex {
+        name: "PRIMARY".to_string()
+    })
+    .await
+    .is_err());
+    assert!(run(SchemaChange::DropIndex {
+        name: "items_pkey".to_string()
+    })
+    .await
+    .is_err());
+    assert!(run(SchemaChange::AddColumn {
+        column: column("x", "text"),
+        after: Some(String::new())
+    })
+    .await
+    .is_err());
+    assert!(run(SchemaChange::AddColumn {
+        column: column("x", "text); DROP TABLE items; --"),
+        after: None
+    })
+    .await
+    .is_err());
+
+    assert_eq!(
+        run(SchemaChange::DropColumn {
+            name: "note".to_string()
+        })
+        .await,
+        Ok(())
+    );
+    assert_eq!(
+        driver
+            .change_schema(schema, "made", &SchemaChange::CreateTable)
+            .await,
+        Ok(())
+    );
+    let made = driver.table_info(schema, "made").await.unwrap();
+    assert_eq!(made.key, vec!["id"]);
+    assert!(made.columns[0].is_auto);
+    assert_eq!(
+        driver
+            .change_schema(
+                schema,
+                "made",
+                &SchemaChange::RenameTable {
+                    new_name: "kept".to_string()
+                }
+            )
+            .await,
+        Ok(())
+    );
+    assert_eq!(
+        driver
+            .change_schema(schema, "kept", &SchemaChange::DropTable)
+            .await,
+        Ok(())
+    );
+    let tables = driver.children(&[schema.to_string()]).await.unwrap();
+    assert_eq!(names_of(&tables), vec!["items"]);
+}
+
+#[tokio::test]
+async fn an_export_writes_the_rows_as_postgresql_reads_them_back() {
+    let driver = test_schema(
+        "t_export",
+        "CREATE TABLE things (id integer PRIMARY KEY, body text, price numeric(8,2), seen timestamptz, \
+         raw bytea, doc jsonb, tags text[], ok boolean); \
+         INSERT INTO things VALUES (1, E'it''s \\\\ a\\nline', 1.50, '2026-01-02 03:04:05+00', '\\x00ff', \
+         '{\"a\": [1, 2]}', '{x,\"y z\"}', true), (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL); \
+         CREATE TABLE copied (LIKE things)",
+    )
+    .await;
+    let schema = "t_export";
+    let mut file: Vec<u8> = Vec::new();
+    let count = driver
+        .export_table(&request(schema, "things", ""), ExportFormat::Sql, &mut file)
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    let sql = String::from_utf8(file).unwrap();
+    assert!(sql.contains("E'it''s \\\\ a\nline'"), "{sql}");
+    assert!(sql.contains("decode('00FF', 'hex')"), "{sql}");
+    let into_copy = sql.replace("\"t_export\".\"things\"", "\"t_export\".\"copied\"");
+    let back = driver.run_query(schema, &into_copy, false).await.unwrap();
+    assert_eq!(back.error, None, "{into_copy}");
+    let same = first_value(
+        driver.as_ref(),
+        schema,
+        "SELECT count(*) FROM (SELECT * FROM things EXCEPT SELECT * FROM copied) AS d",
+    )
+    .await;
+    assert_eq!(same, text("0"));
+
+    let mut csv: Vec<u8> = Vec::new();
+    let count = driver
+        .export_query(
+            schema,
+            "SELECT id, raw, body FROM things ORDER BY id",
+            ExportFormat::Csv,
+            &mut csv,
+        )
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    let csv = String::from_utf8(csv).unwrap();
+    assert_eq!(
+        csv,
+        "\u{feff}id,raw,body\r\n1,0x00FF,\"it's \\ a\nline\"\r\n2,,\r\n"
+    );
+    let changing = driver
+        .export_query(
+            schema,
+            "DELETE FROM things RETURNING id",
+            ExportFormat::Csv,
+            &mut Vec::new(),
+        )
+        .await;
+    assert!(changing.is_err());
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT count(*) FROM things").await,
+        text("2")
+    );
+}
+
+#[tokio::test]
+async fn an_import_writes_every_row_or_none() {
+    let driver = test_schema(
+        "t_import",
+        "CREATE TABLE people (id integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, name text NOT NULL, \
+         born date, photo bytea)",
+    )
+    .await;
+    let schema = "t_import";
+    let import = CsvImport {
+        database: schema.to_string(),
+        table: "people".to_string(),
+        options: CsvOptions {
+            delimiter: ",".to_string(),
+            has_header: true,
+        },
+        columns: vec![
+            Some("name".to_string()),
+            Some("born".to_string()),
+            Some("photo".to_string()),
+        ],
+    };
+    let wrong = "name,born,photo\nAyşe,2000-01-02,0x0aff\nCan,not a date,\n";
+    let error = driver
+        .import_csv(&import, &mut wrong.as_bytes())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.starts_with("Line 3: "), "{error}");
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT count(*) FROM people").await,
+        text("0")
+    );
+    let right = "name,born,photo\nAyşe,2000-01-02,0x0aff\n\"Can, Jr.\",,\n";
+    assert_eq!(
+        driver.import_csv(&import, &mut right.as_bytes()).await,
+        Ok(2)
+    );
+    let all = rows(driver.as_ref(), schema, "people", "").await;
+    assert_eq!(
+        all[0][3],
+        CellValue::Binary {
+            binary: 2,
+            hex: "0AFF".to_string()
+        }
+    );
+    assert_eq!(all[1][1], text("Can, Jr."));
+    assert_eq!(all[1][2], CellValue::Null);
+}

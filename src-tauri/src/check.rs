@@ -1,8 +1,8 @@
 // Bismillah
 //
-// check.rs - Ozden DB v0.2
-// THE WINDOW CHECK: cargo run --features window-check (in src-tauri/; the test server must run:
-// ./tools/test-mysql.sh start). The app opens its real window, the script checks/window-check.js plays the page in it
+// check.rs - Ozden DB v0.4
+// THE WINDOW CHECK: cargo run --features window-check (in src-tauri/; the test servers must run:
+// ./tools/test-mysql.sh start, ./tools/test-postgres.sh start). The app opens its real window, the script checks/window-check.js plays the page in it
 // (it adds a connection to the test server, opens a table, changes a cell and saves it, runs a query), every step is
 // printed as PASS or FAIL and the app closes: exit code 0 when nothing failed. The list of the connections is kept in
 // a folder of its own (OZDEN_DB_CONFIG_DIR), so the list of the person is not touched; no password is kept. An SSH
@@ -32,6 +32,7 @@ use tauri::{Emitter, Listener};
 
 const SCRIPT: &str = include_str!("../../checks/window-check.js");
 const DEFAULT_SERVER: &str = "127.0.0.1:3307";
+const DEFAULT_POSTGRES: &str = "127.0.0.1:5433";
 // The SSH server of the check, alive while the app runs
 static SSH_SERVER: OnceLock<TestSshServer> = OnceLock::new();
 // The SSH agent of the check (it holds the key of the user of SSH_SERVER), alive while the app runs
@@ -114,9 +115,17 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
             let server =
                 std::env::var("OZDEN_DB_TEST_MYSQL").unwrap_or_else(|_| DEFAULT_SERVER.to_string());
             let (host, port) = server.split_once(':').unwrap_or(("127.0.0.1", "3307"));
+            let postgres = std::env::var("OZDEN_DB_TEST_POSTGRES")
+                .unwrap_or_else(|_| DEFAULT_POSTGRES.to_string());
+            let (postgres_host, postgres_port) =
+                postgres.split_once(':').unwrap_or(("127.0.0.1", "5433"));
             let facts = serde_json::json!({
                 "host": host,
                 "port": port.parse::<u16>().unwrap_or(3307),
+                "postgres": {
+                    "host": postgres_host,
+                    "port": postgres_port.parse::<u16>().unwrap_or(5433),
+                },
                 "exportFolder": export_folder(),
                 "sqliteFile": settings_folder().join("check.sqlite"),
                 "ssh": SSH_SERVER.get().map(|server| serde_json::json!({

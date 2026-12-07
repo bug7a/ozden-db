@@ -1,6 +1,6 @@
 // Bismillah
 //
-// lib.rs - Ozden DB v0.3
+// lib.rs - Ozden DB v0.4
 // THE CORE: what the app does with a database, without a window. The app (src-tauri/) calls it through its commands;
 // a web server could call the same functions later, so nothing here knows Tauri. A kind of database is a driver: a
 // struct that implements Driver (mysql.rs, sqlite.rs). The page never sees the SQL of a kind: the quoting of the names, the pages
@@ -21,6 +21,10 @@ mod mysql_import;
 mod mysql_links;
 mod mysql_schema;
 mod mysql_sessions;
+mod pg_save;
+mod pg_schema;
+mod pg_sql;
+mod postgres;
 mod sql;
 mod sqlite;
 mod sqlite_save;
@@ -40,7 +44,7 @@ pub use sqlite::create_file as create_sqlite_file;
 pub use tunnel::{SshTrust, Tunnel, UNKNOWN_HOST_KEY};
 
 /// The kinds of database the app can open (ConnectionSettings::kind)
-pub const KINDS: &[&str] = &["mysql", "sqlite"];
+pub const KINDS: &[&str] = &["mysql", "postgres", "sqlite"];
 /// The kinds whose database is a file of this computer (ConnectionSettings::file), not a server
 pub const FILE_KINDS: &[&str] = &["sqlite"];
 /// The most rows of a page of a table
@@ -557,6 +561,9 @@ pub async fn connect(
     match settings.kind.as_str() {
         "mysql" => Ok(Box::new(
             mysql::MySqlDriver::connect(settings, secrets.password.clone(), tunnel).await?,
+        )),
+        "postgres" => Ok(Box::new(
+            postgres::PostgresDriver::connect(settings, secrets.password.clone(), tunnel).await?,
         )),
         other => Err(format!("Ozden DB can not open a \"{other}\" database yet.")),
     }

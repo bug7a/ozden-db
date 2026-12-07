@@ -7,8 +7,9 @@ connection-dialog.js - Ozden DB v0.4
 THE DIALOGS OF A CONNECTION:
 - ConnectionDialog.open(connection): a new connection (null) or the settings of a saved one. Test opens it and
   closes it (the version of the server, or the error); Save writes it into the list of the app; the trash deletes it.
-- Its kind: a MySQL server, or a SQLite database (a file of this computer: its file is chosen or made, and it has no
-  host, password or SSH server).
+- Its kind: a MySQL server, a PostgreSQL server (one database of it: the tree shows its schemas), or a SQLite
+  database (a file of this computer: its file is chosen or made, and it has no host, password or SSH server). A new
+  kind of server takes its own port and user when the fields hold the ones of the other kind.
 - The password: kept in the store of the system (the Keychain of macOS...) when its box is checked, never in the
   file of the list. An empty field of a saved connection keeps the kept password as it is; one that kept none
   takes the password given in this run, or asks it before Save (an empty password is never kept without a word).
@@ -42,8 +43,14 @@ ConnectionDialog.KIND_WIDTH = 120;
 // The kinds of database (KINDS of Rust)
 ConnectionDialog.KINDS = [
     { value: "mysql", label: "MySQL" },
+    { value: "postgres", label: "PostgreSQL" },
     { value: "sqlite", label: "SQLite" },
 ];
+// The port, the user and the database field of each kind of server
+ConnectionDialog.SERVER_KINDS = {
+    mysql: { port: 3306, user: "root", databaseHint: "All databases" },
+    postgres: { port: 5432, user: "postgres", databaseHint: "postgres (one database: its schemas are shown)" },
+};
 // The kinds whose database is a file of this computer (FILE_KINDS of Rust)
 ConnectionDialog.FILE_KINDS = ["sqlite"];
 // The end of the name of a database file, taken off when the file names a new connection
@@ -117,7 +124,10 @@ ConnectionDialog.createFields = function (fields, data) {
         fields.kind = SchemaDialog.createSelect("Kind", ConnectionDialog.KIND_WIDTH, {
             options: ConnectionDialog.KINDS,
             value: data.kind,
-            onChange: function () { ConnectionDialog.showKindFields(fields); },
+            onChange: function () {
+                ConnectionDialog.showKindFields(fields);
+                ConnectionDialog.fillServerDefaults(fields);
+            },
         });
     endGroup();
 
@@ -149,7 +159,7 @@ ConnectionDialog.createFields = function (fields, data) {
         warningText: "",
     });
 
-    fields.database = ConnectionDialog.createField("Database", data.database, { placeholder: "All databases", maxLength: 64 });
+    fields.database = ConnectionDialog.createField("Database", data.database, { placeholder: ConnectionDialog.serverKind(data.kind).databaseHint, maxLength: 64 });
 
     fields.keepPassword = CheckBox({ styleName: STYLE_NAME, labelText: "Keep the passwords in " + getPasswordStoreName(), checked: data.keepPassword ? 1 : 0 });
     fields.useTls = CheckBox({ styleName: STYLE_NAME, labelText: "Use TLS (an encrypted connection)", checked: data.useTls ? 1 : 0 });
@@ -198,6 +208,22 @@ ConnectionDialog.showKindFields = function (fields) {
     const usesFile = ConnectionDialog.usesFile({ kind: fields.kind.getValue() });
     fields.fileGroup.visible = usesFile ? 1 : 0;
     fields.serverGroup.visible = usesFile ? 0 : 1;
+};
+
+// The settings of a kind of server (a file kind: the ones of MySQL, never seen)
+ConnectionDialog.serverKind = function (kind) {
+    return ConnectionDialog.SERVER_KINDS[kind] || ConnectionDialog.SERVER_KINDS.mysql;
+};
+
+// WHY only a port and a user of another kind: a port or a user the person wrote stays
+ConnectionDialog.fillServerDefaults = function (fields) {
+    const kind = ConnectionDialog.serverKind(fields.kind.getValue());
+    const others = Object.values(ConnectionDialog.SERVER_KINDS);
+    const isOtherPort = others.some(function (other) { return String(other.port) == fields.port.getValue().trim(); });
+    const isOtherUser = others.some(function (other) { return other.user == fields.user.getValue().trim(); });
+    if (isOtherPort) fields.port.setValue(String(kind.port));
+    if (isOtherUser) fields.user.setValue(kind.user);
+    fields.database.setPlaceholder(kind.databaseHint);
 };
 
 // A file chosen names a new connection that has no name yet (Ex: "shop" for shop.sqlite)

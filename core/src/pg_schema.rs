@@ -1,0 +1,1247 @@
+// Bismillah
+//
+// pg_schema.rs - Ozden DB v0.4
+// THE STRUCTURE OF A TABLE OF POSTGRESQL, read from its catalog (the columns, the indexes, the foreign keys, the
+// statement that makes it), and the changes of the structure: Rust writes every statement, and runs them in one
+// transaction (PostgreSQL takes a change of the structure back too). A new type of a column is checked first: a
+// value it would change (a text cut, a number rounded) stops the change.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::pg_save::finish;
+use crate::postgres::{
+    describe, find_relation, quote, read_columns, read_primary_key, PgColumn, Relation,
+};
+use crate::{
+    CellValue, ColumnDefault, ColumnDefinition, ColumnDetail, DbResult, ForeignKey, IndexInfo,
+    SchemaChange, TableStructure,
+};
+use tokio_postgres::error::SqlState;
+use tokio_postgres::{Client, Transaction};
+
+// The name the structure shows for the index of the primary key (as MySQL names it)
+const PRIMARY: &str = "PRIMARY";
+// WHY 63: PostgreSQL cuts a longer name without an error, so two long names could become the same one
+const NAME_MAX_BYTES: usize = 63;
+// The defaults that are the time of now (pg_get_expr writes CURRENT_TIMESTAMP as now() before PostgreSQL 16)
+const NOW_WORDS: &[&str] = &[
+    "CURRENT_TIMESTAMP",
+    "CURRENT_DATE",
+    "CURRENT_TIME",
+    "LOCALTIMESTAMP",
+    "LOCALTIME",
+];
+const NOW_CALL: &str = "now()";
+// The letters of the name of a type after "::" in a default (Ex: 'new'::character varying, '{}'::text[])
+const TYPE_LETTERS: &str = " _(),[].\"";
+// How long a change of the structure waits for a table another session uses
+const LOCK_WAIT: &str = "5s";
+const NEW_TABLE_KEY: &str = "id";
+
+const VIEW_TEXT: &str = "A view is changed in the SQL tab.";
+const GENERATED_TEXT: &str = "A generated column is changed in the SQL tab.";
+const EXPRESSION_TEXT: &str =
+    "The default can be a value, NULL or CURRENT_TIMESTAMP: another expression is written in the SQL tab.";
+const AUTO_NULL_TEXT: &str = "An auto increment column is never NULL: clear \"Can be NULL\".";
+const AUTO_DEFAULT_TEXT: &str =
+    "An auto increment column takes the next number: it has no other default.";
+const PRIMARY_TEXT: &str = "The primary key is changed in the SQL tab (the rows are found by it).";
+const LOCKED_TEXT: &str =
+    "Another session uses the table (a transaction it has not ended): Ozden DB waited 5 s, \
+     and nothing is changed. End that transaction, then try again.";
+
+pub(crate) async fn read_structure(
+    client: &Client,
+    schema: &str,
+    table: &str,
+) -> DbResult<TableStructure> {
+    let relation = find_relation(client, schema, table).await?;
+    let columns = read_columns(client, relation.oid).await?;
+    let key = read_primary_key(client, relation.oid).await?;
+    let (foreign_keys, referenced_by) = read_foreign_keys(client, relation.oid).await?;
+    let indexes = read_indexes(client, relation.oid).await?;
+    let create_sql = read_create_sql(client, &relation, schema, table, &columns).await?;
+    let is_table = relation.kind == "table";
+    Ok(TableStructure {
+        database: schema.to_string(),
+        table: table.to_string(),
+        kind: relation.kind,
+        columns: columns
+            .iter()
+            .map(|column| detail_of(column, key.contains(&column.name), is_table))
+            .collect(),
+        indexes,
+        foreign_keys,
+        referenced_by,
+        create_sql,
+        engine: String::new(),
+    })
+}
+
+fn detail_of(column: &PgColumn, is_key: bool, is_table: bool) -> ColumnDetail {
+    let definition = if is_table {
+        definition_of(column)
+    } else {
+        Err(VIEW_TEXT.to_string())
+    };
+    let (definition, locked_reason) = match definition {
+        Ok(definition) => (Some(definition), String::new()),
+        Err(reason) => (None, reason),
+    };
+    ColumnDetail {
+        name: column.name.clone(),
+        type_name: column.type_name.clone(),
+        is_nullable: column.is_nullable,
+        is_key,
+        default_value: shown_default(column),
+        extra: extra_of(column).to_string(),
+        comment: column.comment.clone(),
+        definition,
+        locked_reason,
+    }
+}
+
+/// The default as the structure shows it: a value as its text, an expression as PostgreSQL writes it
+fn shown_default(column: &PgColumn) -> Option<String> {
+    if !column.generated.is_empty() {
+        return None;
+    }
+    let expression = column.default_expr.as_deref()?;
+    match default_of(Some(expression)) {
+        Ok(ColumnDefault::Text(text)) => Some(text),
+        Ok(ColumnDefault::Null) => Some("NULL".to_string()),
+        _ => Some(expression.to_string()),
+    }
+}
+
+fn extra_of(column: &PgColumn) -> &'static str {
+    match (column.identity.as_str(), column.generated.as_str()) {
+        ("a", _) => "identity (always): a new row gets the next number",
+        ("d", _) => "identity: a new row gets the next number",
+        (_, "s") => "generated (stored)",
+        (_, "v") => "generated (virtual)",
+        _ if column.is_serial() => "serial: a new row gets the next number",
+        _ => "",
+    }
+}
+
+/// The column as the dialog edits it (an error: why it is changed only in the SQL tab)
+fn definition_of(column: &PgColumn) -> DbResult<ColumnDefinition> {
+    if !column.generated.is_empty() {
+        return Err(GENERATED_TEXT.to_string());
+    }
+    // WHY no default for an auto column: its default is the next number (the nextval of a serial)
+    let default = if column.is_auto() {
+        ColumnDefault::None
+    } else {
+        default_of(column.default_expr.as_deref())?
+    };
+    Ok(ColumnDefinition {
+        name: column.name.clone(),
+        type_name: column.type_name.clone(),
+        is_nullable: column.is_nullable,
+        default,
+        is_auto: column.is_auto(),
+        on_update: String::new(),
+        comment: column.comment.clone(),
+        charset: String::new(),
+        collation: column.collation.clone(),
+    })
+}
+
+/// The default of a column from the expression pg_get_expr writes (None: no DEFAULT)
+fn default_of(expression: Option<&str>) -> DbResult<ColumnDefault> {
+    let Some(expression) = expression.map(str::trim) else {
+        return Ok(ColumnDefault::None);
+    };
+    if expression == "NULL" || expression.starts_with("NULL::") {
+        return Ok(ColumnDefault::Null);
+    }
+    if let Some(text) = literal_text(expression) {
+        return Ok(ColumnDefault::Text(text));
+    }
+    let bare = strip_parentheses(expression);
+    if is_number(bare) || bare == "true" || bare == "false" {
+        return Ok(ColumnDefault::Text(bare.to_string()));
+    }
+    if is_now(expression) {
+        return Ok(ColumnDefault::Expression(expression.to_string()));
+    }
+    Err(EXPRESSION_TEXT.to_string())
+}
+
+/// The text of 'it''s'::text (or E'a\\b'::text); None when the expression is more than a literal and its type
+fn literal_text(expression: &str) -> Option<String> {
+    let (is_escaped, rest) = match expression.strip_prefix("E'") {
+        Some(rest) => (true, rest),
+        None => (false, expression.strip_prefix('\'')?),
+    };
+    let mut text = String::new();
+    let mut letters = rest.char_indices();
+    let end = loop {
+        let (at, letter) = letters.next()?;
+        match letter {
+            '\'' if rest[at + 1..].starts_with('\'') => {
+                text.push('\'');
+                letters.next();
+            }
+            '\'' => break at + 1,
+            '\\' if is_escaped => {
+                let (_, next) = letters.next()?;
+                text.push(match next {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    '\\' | '\'' => next,
+                    _ => return None,
+                });
+            }
+            _ => text.push(letter),
+        }
+    };
+    let after = &rest[end..];
+    if after.is_empty() {
+        return Some(text);
+    }
+    let type_name = after.strip_prefix("::")?;
+    let is_type = type_name
+        .chars()
+        .all(|letter| letter.is_ascii_alphanumeric() || TYPE_LETTERS.contains(letter));
+    is_type.then_some(text)
+}
+
+/// "-1" of "(-1)"
+fn strip_parentheses(expression: &str) -> &str {
+    expression
+        .strip_prefix('(')
+        .and_then(|inner| inner.strip_suffix(')'))
+        .unwrap_or(expression)
+}
+
+fn is_number(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let (mantissa, exponent) = match digits.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (digits, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, "0"));
+    let is_digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let exponent_is_right = exponent
+        .is_none_or(|exponent| is_digits(exponent.strip_prefix(['-', '+']).unwrap_or(exponent)));
+    is_digits(whole) && is_digits(fraction) && exponent_is_right
+}
+
+/// CURRENT_TIMESTAMP, CURRENT_TIMESTAMP(3), LOCALTIMESTAMP, now()...
+fn is_now(expression: &str) -> bool {
+    if expression.eq_ignore_ascii_case(NOW_CALL) {
+        return true;
+    }
+    let (word, places) = match expression.split_once('(') {
+        Some((word, rest)) => (word, rest.strip_suffix(')')),
+        None => (expression, Some("6")),
+    };
+    let is_place_count = places.is_some_and(|places| {
+        places.len() == 1 && places.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    is_place_count && NOW_WORDS.iter().any(|now| word.eq_ignore_ascii_case(now))
+}
+
+/// A text as a literal of PostgreSQL: 'it''s', or E'...' when it has a backslash or a control character (so it reads
+/// the same whatever standard_conforming_strings is, and the field of a condition stays one line)
+pub(crate) fn literal_of(text: &str) -> String {
+    let is_plain = !text
+        .chars()
+        .any(|letter| letter == '\\' || letter.is_control());
+    if is_plain {
+        return format!("'{}'", text.replace('\'', "''"));
+    }
+    let mut out = String::from("E'");
+    for letter in text.chars() {
+        match letter {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("''"),
+            _ if letter.is_control() && (letter as u32) < 0x80 => {
+                out.push_str(&format!("\\x{:02x}", letter as u32))
+            }
+            _ if letter.is_control() => out.push_str(&format!("\\u{:04x}", letter as u32)),
+            _ => out.push(letter),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// The indexes of a table, the primary key first (named PRIMARY); a column of an expression is "(expression)"
+async fn read_indexes(client: &Client, oid: u32) -> DbResult<Vec<IndexInfo>> {
+    let rows = client
+        .query(
+            "SELECT ic.relname::text, i.indisprimary, i.indisunique, upper(am.amname::text), \
+                    ARRAY(SELECT CASE WHEN k.attnum = 0 \
+                                      THEN '(' || pg_get_indexdef(i.indexrelid, k.place::int, true) || ')' \
+                                      ELSE a.attname::text END \
+                          FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, place) \
+                          LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
+                          WHERE k.place <= i.indnkeyatts ORDER BY k.place) \
+             FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_am am ON am.oid = ic.relam \
+             WHERE i.indrelid = $1 ORDER BY NOT i.indisprimary, ic.relname",
+            &[&oid],
+        )
+        .await
+        .map_err(describe)?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let is_primary: bool = row.get(1);
+            IndexInfo {
+                name: if is_primary {
+                    PRIMARY.to_string()
+                } else {
+                    row.get(0)
+                },
+                columns: row.get(4),
+                is_unique: row.get(2),
+                index_type: row.get(3),
+            }
+        })
+        .collect())
+}
+
+/// The word of a relation in CREATE, ALTER and DROP
+fn relation_word(relation: &Relation) -> &'static str {
+    match relation.relkind.as_str() {
+        "v" => "VIEW",
+        "m" => "MATERIALIZED VIEW",
+        "f" => "FOREIGN TABLE",
+        _ => "TABLE",
+    }
+}
+
+/// A column as CREATE TABLE writes it
+fn column_line(column: &PgColumn) -> String {
+    let mut line = format!("{} {}", quote(&column.name), column.type_name);
+    if !column.collation.is_empty() {
+        line.push_str(&format!(" COLLATE {}", column.collation));
+    }
+    let expression = column.default_expr.as_deref().unwrap_or_default();
+    match (column.identity.as_str(), column.generated.as_str()) {
+        ("a", _) => line.push_str(" GENERATED ALWAYS AS IDENTITY"),
+        ("d", _) => line.push_str(" GENERATED BY DEFAULT AS IDENTITY"),
+        (_, "s") => line.push_str(&format!(" GENERATED ALWAYS AS ({expression}) STORED")),
+        (_, "v") => line.push_str(&format!(" GENERATED ALWAYS AS ({expression}) VIRTUAL")),
+        _ => {}
+    }
+    if !column.is_nullable {
+        line.push_str(" NOT NULL");
+    }
+    if column.generated.is_empty() && !expression.is_empty() {
+        line.push_str(&format!(" DEFAULT {expression}"));
+    }
+    line
+}
+
+/// The statements that make the table (its columns and constraints, its other indexes, its comments) or the view
+async fn read_create_sql(
+    client: &Client,
+    relation: &Relation,
+    schema: &str,
+    table: &str,
+    columns: &[PgColumn],
+) -> DbResult<String> {
+    let target = format!("{}.{}", quote(schema), quote(table));
+    let word = relation_word(relation);
+    if relation.kind == "view" {
+        let definition: String = client
+            .query_one("SELECT pg_get_viewdef($1::oid, true)", &[&relation.oid])
+            .await
+            .map_err(describe)?
+            .get(0);
+        let definition = definition.trim_end().trim_end_matches(';');
+        return Ok(format!("CREATE {word} {target} AS\n{definition};"));
+    }
+    let mut lines: Vec<String> = columns.iter().map(column_line).collect();
+    // WHY not contype 'n': PostgreSQL 18 keeps NOT NULL as a constraint too, and the column already says it
+    let constraints = client
+        .query(
+            "SELECT conname::text, pg_get_constraintdef(oid, true) FROM pg_constraint \
+             WHERE conrelid = $1 AND contype IN ('p', 'u', 'f', 'c', 'x') \
+             ORDER BY contype <> 'p', contype, conname",
+            &[&relation.oid],
+        )
+        .await
+        .map_err(describe)?;
+    for row in &constraints {
+        let name: String = row.get(0);
+        let definition: String = row.get(1);
+        lines.push(format!("CONSTRAINT {} {definition}", quote(&name)));
+    }
+    let mut create = format!("CREATE {word} {target} (\n    {}\n)", lines.join(",\n    "));
+    if relation.relkind == "p" {
+        let key: String = client
+            .query_one("SELECT pg_get_partkeydef($1::oid)", &[&relation.oid])
+            .await
+            .map_err(describe)?
+            .get(0);
+        create.push_str(&format!(" PARTITION BY {key}"));
+    }
+    create.push(';');
+    let mut parts = vec![create];
+    // WHY without the indexes of the constraints: the constraints above make them
+    let indexes = client
+        .query(
+            "SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid \
+             WHERE i.indrelid = $1 AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid \
+                   AND c.conrelid = i.indrelid AND c.contype IN ('p', 'u', 'x')) \
+             ORDER BY ic.relname",
+            &[&relation.oid],
+        )
+        .await
+        .map_err(describe)?;
+    let index_lines: Vec<String> = indexes
+        .iter()
+        .map(|row| format!("{};", row.get::<_, String>(0)))
+        .collect();
+    if !index_lines.is_empty() {
+        parts.push(index_lines.join("\n"));
+    }
+    let table_comment: Option<String> = client
+        .query_one(
+            "SELECT obj_description($1::oid, 'pg_class')",
+            &[&relation.oid],
+        )
+        .await
+        .map_err(describe)?
+        .get(0);
+    let mut comments = Vec::new();
+    if let Some(comment) = table_comment {
+        comments.push(format!(
+            "COMMENT ON {word} {target} IS {};",
+            literal_of(&comment)
+        ));
+    }
+    for column in columns.iter().filter(|column| !column.comment.is_empty()) {
+        comments.push(format!(
+            "COMMENT ON COLUMN {target}.{} IS {};",
+            quote(&column.name),
+            literal_of(&column.comment)
+        ));
+    }
+    if !comments.is_empty() {
+        parts.push(comments.join("\n"));
+    }
+    Ok(parts.join("\n\n"))
+}
+
+/// What a delete or a change of a referenced row does (confdeltype, confupdtype)
+fn action_of(code: &str) -> &'static str {
+    match code {
+        "r" => "RESTRICT",
+        "c" => "CASCADE",
+        "n" => "SET NULL",
+        "d" => "SET DEFAULT",
+        _ => "NO ACTION",
+    }
+}
+
+/// The foreign keys of a table (its columns that point at other rows) and the ones that point at its rows. WHY
+/// conparentid = 0: a key of a partitioned table is copied onto each of its parts, and only the key itself is shown.
+pub(crate) async fn read_foreign_keys(
+    client: &Client,
+    oid: u32,
+) -> DbResult<(Vec<ForeignKey>, Vec<ForeignKey>)> {
+    let rows = client
+        .query(
+            "SELECT c.conname::text, sn.nspname::text, s.relname::text, \
+                    ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, place) \
+                          JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum ORDER BY k.place), \
+                    tn.nspname::text, t.relname::text, \
+                    ARRAY(SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, place) \
+                          JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.attnum ORDER BY k.place), \
+                    c.confdeltype::text, c.confupdtype::text, c.conrelid = $1, c.confrelid = $1 \
+             FROM pg_constraint c \
+             JOIN pg_class s ON s.oid = c.conrelid JOIN pg_namespace sn ON sn.oid = s.relnamespace \
+             JOIN pg_class t ON t.oid = c.confrelid JOIN pg_namespace tn ON tn.oid = t.relnamespace \
+             WHERE c.contype = 'f' AND c.conparentid = 0 AND (c.conrelid = $1 OR c.confrelid = $1) \
+             ORDER BY sn.nspname, s.relname, c.conname",
+            &[&oid],
+        )
+        .await
+        .map_err(describe)?;
+    let mut own = Vec::new();
+    let mut referencing = Vec::new();
+    for row in &rows {
+        let on_delete: String = row.get(7);
+        let on_update: String = row.get(8);
+        let key = ForeignKey {
+            name: row.get(0),
+            database: row.get(1),
+            table: row.get(2),
+            columns: row.get(3),
+            referenced_database: row.get(4),
+            referenced_table: row.get(5),
+            referenced_columns: row.get(6),
+            on_delete: action_of(&on_delete).to_string(),
+            on_update: action_of(&on_update).to_string(),
+        };
+        if row.get::<_, bool>(10) {
+            referencing.push(key.clone());
+        }
+        if row.get::<_, bool>(9) {
+            own.push(key);
+        }
+    }
+    Ok((own, referencing))
+}
+
+/// The condition of the rows whose columns have these values (Ex: "id" = '5' AND "code" = 'a''b'). WHY a value as
+/// a text literal: PostgreSQL reads it as a value of the type of its column, as it reads the values of a Save.
+pub(crate) fn row_filter(columns: &[String], values: &[CellValue]) -> DbResult<String> {
+    if columns.is_empty() || columns.len() != values.len() {
+        return Err("A link needs a value for each of its columns.".to_string());
+    }
+    let mut parts = Vec::new();
+    for (column, value) in columns.iter().zip(values) {
+        parts.push(format!("{} = {}", quote(column), value_literal(value)?));
+    }
+    Ok(parts.join(" AND "))
+}
+
+fn value_literal(value: &CellValue) -> DbResult<String> {
+    match value {
+        CellValue::Null => Err("The value is NULL: it points at no row.".to_string()),
+        CellValue::Binary { binary, hex } => {
+            // WHY checked: the hex comes from the page and goes into the condition as it is
+            let is_hex = hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit());
+            if !is_hex {
+                return Err("The bytes of the value are not hex.".to_string());
+            }
+            if hex.len() != binary * 2 {
+                return Err(
+                    "The value is longer than the bytes the table shows: its rows can not be found from it."
+                        .to_string(),
+                );
+            }
+            Ok(format!("decode('{hex}', 'hex')"))
+        }
+        CellValue::Text(text) => Ok(literal_of(text)),
+    }
+}
+
+// WHY a check of the letters: the type is written into the statement as it is (Ex: "character varying(80)",
+// "numeric(12,2)", "timestamp with time zone", "text[]"), so a quote, a ";" or a comment must never reach the server;
+// a name in double quotes (a type of its own) is closed
+fn check_type_name(type_name: &str) -> DbResult<()> {
+    let is_plain = type_name
+        .chars()
+        .all(|letter| letter.is_ascii_alphanumeric() || TYPE_LETTERS.contains(letter));
+    let is_closed = type_name.matches('"').count().is_multiple_of(2);
+    if !is_plain || !is_closed || type_name.trim().is_empty() {
+        return Err(format!(
+            "\"{type_name}\" is not a type of PostgreSQL (Ex: integer, bigint, text, varchar(80), numeric(12,2), \
+             boolean, date, timestamptz, jsonb)."
+        ));
+    }
+    Ok(())
+}
+
+fn check_name(name: &str, what: &str) -> DbResult<()> {
+    if name.trim().is_empty() {
+        return Err(format!("A {what} needs a name."));
+    }
+    if name.len() > NAME_MAX_BYTES {
+        return Err(format!(
+            "The name of a {what} is {NAME_MAX_BYTES} bytes at most in PostgreSQL."
+        ));
+    }
+    Ok(())
+}
+
+/// A collation as a name in quotes (Ex: pg_catalog."C" → "pg_catalog"."C"): it goes into the statement
+fn collation_sql(collation: &str) -> DbResult<String> {
+    let wrong = || format!("\"{collation}\" is not the name of a collation.");
+    let mut parts = Vec::new();
+    let mut rest = collation;
+    loop {
+        let (part, after) = if let Some(quoted) = rest.strip_prefix('"') {
+            let mut name = String::new();
+            let mut letters = quoted.char_indices();
+            let end = loop {
+                let (at, letter) = letters.next().ok_or_else(wrong)?;
+                if letter != '"' {
+                    name.push(letter);
+                } else if quoted[at + 1..].starts_with('"') {
+                    name.push('"');
+                    letters.next();
+                } else {
+                    break at + 1;
+                }
+            };
+            (name, &quoted[end..])
+        } else {
+            let end = rest
+                .find(|letter: char| !(letter.is_ascii_alphanumeric() || letter == '_'))
+                .unwrap_or(rest.len());
+            (rest[..end].to_string(), &rest[end..])
+        };
+        if part.is_empty() {
+            return Err(wrong());
+        }
+        parts.push(quote(&part));
+        if after.is_empty() {
+            return Ok(parts.join("."));
+        }
+        rest = after.strip_prefix('.').ok_or_else(wrong)?;
+    }
+}
+
+/// The value of a DEFAULT
+fn default_sql(default: &ColumnDefault) -> DbResult<Option<String>> {
+    match default {
+        ColumnDefault::None => Ok(None),
+        ColumnDefault::Null => Ok(Some("NULL".to_string())),
+        ColumnDefault::Text(text) => Ok(Some(literal_of(text))),
+        ColumnDefault::Expression(expression) if is_now(expression) => {
+            Ok(Some(expression.to_string()))
+        }
+        ColumnDefault::Expression(_) => Err(EXPRESSION_TEXT.to_string()),
+    }
+}
+
+/// What PostgreSQL can not keep of a column the dialog writes
+fn check_column(column: &ColumnDefinition) -> DbResult<()> {
+    check_name(&column.name, "column")?;
+    check_type_name(column.type_name.trim())?;
+    if !column.on_update.is_empty() {
+        return Err(
+            "PostgreSQL has no ON UPDATE of a column: a trigger does it (in the SQL tab)."
+                .to_string(),
+        );
+    }
+    if !column.charset.is_empty() {
+        return Err(
+            "PostgreSQL keeps one character set for a database: a column has none of its own."
+                .to_string(),
+        );
+    }
+    if column.is_auto && column.is_nullable {
+        return Err(AUTO_NULL_TEXT.to_string());
+    }
+    if column.is_auto && column.default != ColumnDefault::None {
+        return Err(AUTO_DEFAULT_TEXT.to_string());
+    }
+    Ok(())
+}
+
+/// A type written to be compared: "Character Varying (80)" and "character varying(80)" are the same
+fn type_key(type_name: &str) -> String {
+    let lower = type_name.trim().to_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    words
+        .join(" ")
+        .replace(" (", "(")
+        .replace("( ", "(")
+        .replace(" )", ")")
+        .replace(", ", ",")
+        .replace(" ,", ",")
+}
+
+/// A change of the type of a column: the query that counts the values the new type would change
+pub(crate) struct TypeGuard {
+    sql: String,
+    column: String,
+    type_name: String,
+}
+
+/// The statements of a change, and the check of a new type that runs before them
+pub(crate) struct ChangePlan {
+    statements: Vec<String>,
+    guard: Option<TypeGuard>,
+}
+
+impl ChangePlan {
+    fn of(statements: Vec<String>) -> Self {
+        ChangePlan {
+            statements,
+            guard: None,
+        }
+    }
+}
+
+/// The statements of a new form of a column, in the order they can run: a lost auto increment, the type, NULL, the
+/// default, a new auto increment, the name, the comment
+fn change_column_plan(
+    target: &str,
+    old: &PgColumn,
+    column: &ColumnDefinition,
+) -> DbResult<ChangePlan> {
+    let was = definition_of(old)?;
+    check_column(column)?;
+    if was == *column {
+        return Err("The column is as it was: nothing to change.".to_string());
+    }
+    let name = quote(&old.name);
+    let alter = format!("ALTER TABLE {target} ALTER COLUMN {name}");
+    let mut statements = Vec::new();
+    let mut guard = None;
+    let loses_auto = was.is_auto && !column.is_auto;
+    if loses_auto && !old.identity.is_empty() {
+        statements.push(format!("{alter} DROP IDENTITY"));
+    }
+    let type_name = column.type_name.trim();
+    let is_new_type = type_key(type_name) != type_key(&was.type_name);
+    if is_new_type || column.collation != was.collation {
+        let collate = if column.collation.is_empty() {
+            String::new()
+        } else {
+            format!(" COLLATE {}", collation_sql(&column.collation)?)
+        };
+        statements.push(format!(
+            "{alter} TYPE {type_name}{collate} USING {name}::{type_name}"
+        ));
+        if is_new_type {
+            guard = Some(TypeGuard {
+                sql: format!(
+                    "SELECT count(*), min({name}::text) FROM {target} WHERE {name} IS NOT NULL \
+                     AND (({name}::{type_name})::{})::text IS DISTINCT FROM {name}::text",
+                    was.type_name
+                ),
+                column: old.name.clone(),
+                type_name: type_name.to_string(),
+            });
+        }
+    }
+    if column.is_nullable != was.is_nullable {
+        let word = if column.is_nullable { "DROP" } else { "SET" };
+        statements.push(format!("{alter} {word} NOT NULL"));
+    }
+    // WHY a serial that is no more auto: its default (the nextval) goes, or becomes the new one
+    let loses_serial = loses_auto && old.is_serial();
+    if loses_serial || column.default != was.default {
+        match default_sql(&column.default)? {
+            Some(value) => statements.push(format!("{alter} SET DEFAULT {value}")),
+            None => statements.push(format!("{alter} DROP DEFAULT")),
+        }
+    }
+    if column.is_auto && !was.is_auto {
+        statements.push(format!("{alter} ADD GENERATED BY DEFAULT AS IDENTITY"));
+        statements.push(next_number_sql(target, &old.name));
+    }
+    let new_name = quote(&column.name);
+    if column.name != old.name {
+        statements.push(format!(
+            "ALTER TABLE {target} RENAME COLUMN {name} TO {new_name}"
+        ));
+    }
+    if column.comment != was.comment {
+        statements.push(comment_sql(target, &column.name, &column.comment));
+    }
+    Ok(ChangePlan { statements, guard })
+}
+
+/// The statement that makes the next number of a new auto increment one more than the greatest value of the column
+/// (its rows keep their values)
+fn next_number_sql(target: &str, column: &str) -> String {
+    let name = quote(column);
+    format!(
+        "SELECT setval(pg_get_serial_sequence({}, {}), GREATEST(COALESCE(max({name}), 0), 0) + 1, false) \
+         FROM {target}",
+        literal_of(target),
+        literal_of(column)
+    )
+}
+
+fn comment_sql(target: &str, column: &str, comment: &str) -> String {
+    let value = if comment.is_empty() {
+        "NULL".to_string()
+    } else {
+        literal_of(comment)
+    };
+    format!("COMMENT ON COLUMN {target}.{} IS {value}", quote(column))
+}
+
+fn add_column_plan(
+    target: &str,
+    column: &ColumnDefinition,
+    after: &Option<String>,
+) -> DbResult<ChangePlan> {
+    check_column(column)?;
+    if after.is_some() {
+        return Err("PostgreSQL adds a column at the end of the table.".to_string());
+    }
+    let mut sql = format!(
+        "ALTER TABLE {target} ADD COLUMN {} {}",
+        quote(&column.name),
+        column.type_name.trim()
+    );
+    if !column.collation.is_empty() {
+        sql.push_str(&format!(" COLLATE {}", collation_sql(&column.collation)?));
+    }
+    if column.is_auto {
+        sql.push_str(" GENERATED BY DEFAULT AS IDENTITY");
+    }
+    if !column.is_nullable {
+        sql.push_str(" NOT NULL");
+    }
+    if let Some(value) = default_sql(&column.default)? {
+        sql.push_str(&format!(" DEFAULT {value}"));
+    }
+    let mut statements = vec![sql];
+    if !column.comment.is_empty() {
+        statements.push(comment_sql(target, &column.name, &column.comment));
+    }
+    Ok(ChangePlan::of(statements))
+}
+
+fn add_index_sql(
+    target: &str,
+    name: &str,
+    columns: &[String],
+    is_unique: bool,
+) -> DbResult<String> {
+    if columns.is_empty() {
+        return Err("Choose the columns of the index.".to_string());
+    }
+    if columns.iter().any(|column| column.contains('(')) {
+        return Err(
+            "PostgreSQL has no index of the first characters of a column: index the whole column."
+                .to_string(),
+        );
+    }
+    let name = name.trim();
+    // WHY no name: PostgreSQL names it (Ex: customers_city_idx)
+    let named = if name.is_empty() {
+        String::new()
+    } else {
+        check_name(name, "index")?;
+        format!("{} ", quote(name))
+    };
+    let names: Vec<String> = columns.iter().map(|column| quote(column)).collect();
+    let unique = if is_unique { "UNIQUE " } else { "" };
+    Ok(format!(
+        "CREATE {unique}INDEX {named}ON {target} ({})",
+        names.join(", ")
+    ))
+}
+
+/// DROP INDEX, or the DROP CONSTRAINT of a unique key whose index it is (PostgreSQL drops the index with it)
+async fn drop_index_sql(
+    client: &Client,
+    relation: &Relation,
+    schema: &str,
+    target: &str,
+    name: &str,
+) -> DbResult<String> {
+    if name == PRIMARY {
+        return Err(PRIMARY_TEXT.to_string());
+    }
+    let constraint = client
+        .query_opt(
+            "SELECT c.conname::text, c.contype::text FROM pg_constraint c JOIN pg_class i ON i.oid = c.conindid \
+             WHERE c.conrelid = $1 AND i.relname = $2 AND c.contype IN ('p', 'u', 'x')",
+            &[&relation.oid, &name],
+        )
+        .await
+        .map_err(describe)?;
+    let Some(constraint) = constraint else {
+        return Ok(format!("DROP INDEX {}.{}", quote(schema), quote(name)));
+    };
+    let kind: String = constraint.get(1);
+    if kind == "p" {
+        return Err(PRIMARY_TEXT.to_string());
+    }
+    let constraint_name: String = constraint.get(0);
+    Ok(format!(
+        "ALTER TABLE {target} DROP CONSTRAINT {}",
+        quote(&constraint_name)
+    ))
+}
+
+/// The statements of a change of the structure of a table (createTable: the new table)
+async fn plan_of(
+    client: &Client,
+    schema: &str,
+    table: &str,
+    change: &SchemaChange,
+) -> DbResult<ChangePlan> {
+    let target = format!("{}.{}", quote(schema), quote(table));
+    if let SchemaChange::CreateTable = change {
+        check_name(table, "table")?;
+        return Ok(ChangePlan::of(vec![format!(
+            "CREATE TABLE {target} ({} integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY)",
+            quote(NEW_TABLE_KEY)
+        )]));
+    }
+    let relation = find_relation(client, schema, table).await?;
+    let word = relation_word(&relation);
+    match change {
+        SchemaChange::RenameTable { new_name } => {
+            check_name(new_name.trim(), "table")?;
+            return Ok(ChangePlan::of(vec![format!(
+                "ALTER {word} {target} RENAME TO {}",
+                quote(new_name.trim())
+            )]));
+        }
+        SchemaChange::DropTable => {
+            return Ok(ChangePlan::of(vec![format!("DROP {word} {target}")]))
+        }
+        _ => {}
+    }
+    if relation.kind != "table" {
+        return Err(VIEW_TEXT.to_string());
+    }
+    match change {
+        SchemaChange::AddColumn { column, after } => add_column_plan(&target, column, after),
+        SchemaChange::ChangeColumn { name, column } => {
+            let columns = read_columns(client, relation.oid).await?;
+            let Some(old) = columns.iter().find(|item| &item.name == name) else {
+                return Err(format!("The table has no column \"{name}\"."));
+            };
+            change_column_plan(&target, old, column)
+        }
+        SchemaChange::DropColumn { name } => Ok(ChangePlan::of(vec![format!(
+            "ALTER TABLE {target} DROP COLUMN {}",
+            quote(name)
+        )])),
+        SchemaChange::AddIndex {
+            name,
+            columns,
+            is_unique,
+        } => Ok(ChangePlan::of(vec![add_index_sql(
+            &target, name, columns, *is_unique,
+        )?])),
+        SchemaChange::DropIndex { name } => Ok(ChangePlan::of(vec![
+            drop_index_sql(client, &relation, schema, &target, name).await?,
+        ])),
+        SchemaChange::RenameTable { .. } | SchemaChange::DropTable | SchemaChange::CreateTable => {
+            Err("The change is not known.".to_string())
+        }
+    }
+}
+
+/// The statements a change runs, as the dialog shows them before it runs
+pub(crate) async fn statements_of(
+    client: &Client,
+    schema: &str,
+    table: &str,
+    change: &SchemaChange,
+) -> DbResult<Vec<String>> {
+    Ok(plan_of(client, schema, table, change).await?.statements)
+}
+
+/// Runs a change of the structure in one transaction: all its statements, or none of them
+pub(crate) async fn run_change(
+    client: &mut Client,
+    schema: &str,
+    table: &str,
+    change: &SchemaChange,
+) -> DbResult<()> {
+    let plan = plan_of(client, schema, table, change).await?;
+    let target = format!("{}.{}", quote(schema), quote(table));
+    let transaction = client.transaction().await.map_err(describe)?;
+    let done = run_plan(&transaction, &target, &plan).await;
+    finish(transaction, done).await
+}
+
+async fn run_plan(transaction: &Transaction<'_>, target: &str, plan: &ChangePlan) -> DbResult<()> {
+    // WHY a limit: a change waits for a table another session uses, and every reader of the table would wait behind
+    // it (other people of a server too)
+    run(
+        transaction,
+        &format!("SET LOCAL lock_timeout = '{LOCK_WAIT}'"),
+    )
+    .await?;
+    if let Some(guard) = &plan.guard {
+        // WHY the lock first: no row may change between the check and the new type
+        run(
+            transaction,
+            &format!("LOCK TABLE {target} IN ACCESS EXCLUSIVE MODE"),
+        )
+        .await?;
+        check_guard(transaction, guard).await?;
+    }
+    for statement in &plan.statements {
+        run(transaction, statement).await?;
+    }
+    Ok(())
+}
+
+async fn run(transaction: &Transaction<'_>, statement: &str) -> DbResult<()> {
+    transaction
+        .execute(statement, &[])
+        .await
+        .map(|_| ())
+        .map_err(describe_change)
+}
+
+fn describe_change(error: tokio_postgres::Error) -> String {
+    if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) {
+        return LOCKED_TEXT.to_string();
+    }
+    describe(error)
+}
+
+/// Stops a new type that would change a value of the column (a text cut, a number rounded, a time lost)
+async fn check_guard(transaction: &Transaction<'_>, guard: &TypeGuard) -> DbResult<()> {
+    let row = transaction
+        .query_one(guard.sql.as_str(), &[])
+        .await
+        .map_err(|error| {
+            format!(
+                "\"{}\" can not become {}: {}",
+                guard.column,
+                guard.type_name,
+                describe_change(error)
+            )
+        })?;
+    let count: i64 = row.get(0);
+    if count == 0 {
+        return Ok(());
+    }
+    let example: Option<String> = row.get(1);
+    let example: String = example.unwrap_or_default().chars().take(40).collect();
+    Err(format!(
+        "As {} the values of \"{}\" would change ({count} of them, Ex: \"{example}\"). Nothing is changed: choose a \
+         type that keeps them.",
+        guard.type_name, guard.column
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pg_column(name: &str, type_name: &str) -> PgColumn {
+        PgColumn {
+            name: name.to_string(),
+            type_name: type_name.to_string(),
+            is_nullable: true,
+            default_expr: None,
+            identity: String::new(),
+            generated: String::new(),
+            comment: String::new(),
+            collation: String::new(),
+            kind: "text".to_string(),
+        }
+    }
+
+    const TARGET: &str = "\"shop\".\"items\"";
+
+    #[test]
+    fn a_default_of_the_server_is_read_back_or_locked() {
+        let read = |text: &str| default_of(Some(text));
+        assert_eq!(
+            read("'new'::character varying"),
+            Ok(ColumnDefault::Text("new".to_string()))
+        );
+        assert_eq!(
+            read("'it''s'::text"),
+            Ok(ColumnDefault::Text("it's".to_string()))
+        );
+        assert_eq!(
+            read("E'a\\\\b\\n'::text"),
+            Ok(ColumnDefault::Text("a\\b\n".to_string()))
+        );
+        assert_eq!(
+            read("'{}'::text[]"),
+            Ok(ColumnDefault::Text("{}".to_string()))
+        );
+        assert_eq!(
+            read("'-1'::integer"),
+            Ok(ColumnDefault::Text("-1".to_string()))
+        );
+        assert_eq!(read("(-1.5)"), Ok(ColumnDefault::Text("-1.5".to_string())));
+        assert_eq!(read("0"), Ok(ColumnDefault::Text("0".to_string())));
+        assert_eq!(read("1e10"), Ok(ColumnDefault::Text("1e10".to_string())));
+        assert_eq!(read("true"), Ok(ColumnDefault::Text("true".to_string())));
+        assert_eq!(read("NULL::text"), Ok(ColumnDefault::Null));
+        assert_eq!(
+            read("CURRENT_TIMESTAMP"),
+            Ok(ColumnDefault::Expression("CURRENT_TIMESTAMP".to_string()))
+        );
+        assert_eq!(
+            read("CURRENT_TIMESTAMP(3)"),
+            Ok(ColumnDefault::Expression(
+                "CURRENT_TIMESTAMP(3)".to_string()
+            ))
+        );
+        assert_eq!(
+            read("now()"),
+            Ok(ColumnDefault::Expression("now()".to_string()))
+        );
+        assert!(read("('a'::text || 'b'::text)").is_err());
+        assert!(read("'a'::text || 'b'").is_err());
+        assert!(read("gen_random_uuid()").is_err());
+        assert!(read("1.").is_err());
+        assert_eq!(default_of(None), Ok(ColumnDefault::None));
+    }
+
+    #[test]
+    fn a_text_is_written_as_a_literal_that_reads_the_same_everywhere() {
+        assert_eq!(literal_of("it's"), "'it''s'");
+        assert_eq!(literal_of("a\\b'c"), "E'a\\\\b''c'");
+        assert_eq!(literal_of("two\nlines"), "E'two\\x0alines'");
+        assert_eq!(
+            row_filter(
+                &["id".to_string(), "photo".to_string()],
+                &[
+                    CellValue::Text("5".to_string()),
+                    CellValue::Binary {
+                        binary: 2,
+                        hex: "0aff".to_string()
+                    }
+                ]
+            ),
+            Ok("\"id\" = '5' AND \"photo\" = decode('0aff', 'hex')".to_string())
+        );
+        let cut = CellValue::Binary {
+            binary: 9,
+            hex: "0aff".to_string(),
+        };
+        assert!(row_filter(&["photo".to_string()], &[cut]).is_err());
+        let wrong = CellValue::Binary {
+            binary: 1,
+            hex: "z'".to_string(),
+        };
+        assert!(row_filter(&["photo".to_string()], &[wrong]).is_err());
+        assert!(row_filter(&["id".to_string()], &[CellValue::Null]).is_err());
+    }
+
+    #[test]
+    fn a_type_and_a_collation_are_checked_before_they_reach_the_statement() {
+        assert!(check_type_name("character varying(80)").is_ok());
+        assert!(check_type_name("timestamp(3) with time zone").is_ok());
+        assert!(check_type_name("\"My Type\"[]").is_ok());
+        assert!(check_type_name("int; DROP TABLE x").is_err());
+        assert!(check_type_name("text -- x").is_err());
+        assert!(check_type_name("text DEFAULT 'a'").is_err());
+        assert!(check_type_name("\"open").is_err());
+        assert_eq!(
+            collation_sql("pg_catalog.\"C\""),
+            Ok("\"pg_catalog\".\"C\"".to_string())
+        );
+        assert_eq!(
+            collation_sql("public.\"a\"\"b\""),
+            Ok("\"public\".\"a\"\"b\"".to_string())
+        );
+        assert!(collation_sql("x\"; DROP").is_err());
+        assert!(collation_sql("a..b").is_err());
+        assert_eq!(
+            type_key("Character  Varying (80)"),
+            type_key("character varying(80)")
+        );
+        assert_eq!(type_key("numeric(12, 2)"), "numeric(12,2)");
+    }
+
+    fn definition(old: &PgColumn) -> ColumnDefinition {
+        definition_of(old).unwrap()
+    }
+
+    #[test]
+    fn a_new_form_of_a_column_writes_only_what_changed() {
+        let old = pg_column("note", "character varying(80)");
+        let same = definition(&old);
+        assert!(change_column_plan(TARGET, &old, &same).is_err());
+
+        let mut renamed = definition(&old);
+        renamed.name = "memo".to_string();
+        renamed.comment = "it's a memo".to_string();
+        let plan = change_column_plan(TARGET, &old, &renamed).unwrap();
+        assert!(plan.guard.is_none());
+        assert_eq!(
+            plan.statements,
+            vec![
+                "ALTER TABLE \"shop\".\"items\" RENAME COLUMN \"note\" TO \"memo\"",
+                "COMMENT ON COLUMN \"shop\".\"items\".\"memo\" IS 'it''s a memo'",
+            ]
+        );
+
+        let mut typed = definition(&old);
+        typed.type_name = "varchar(10)".to_string();
+        typed.is_nullable = false;
+        typed.default = ColumnDefault::Text("none".to_string());
+        let plan = change_column_plan(TARGET, &old, &typed).unwrap();
+        assert_eq!(
+            plan.statements,
+            vec![
+                "ALTER TABLE \"shop\".\"items\" ALTER COLUMN \"note\" TYPE varchar(10) USING \"note\"::varchar(10)",
+                "ALTER TABLE \"shop\".\"items\" ALTER COLUMN \"note\" SET NOT NULL",
+                "ALTER TABLE \"shop\".\"items\" ALTER COLUMN \"note\" SET DEFAULT 'none'",
+            ]
+        );
+        assert_eq!(
+            plan.guard.unwrap().sql,
+            "SELECT count(*), min(\"note\"::text) FROM \"shop\".\"items\" WHERE \"note\" IS NOT NULL \
+             AND ((\"note\"::varchar(10))::character varying(80))::text IS DISTINCT FROM \"note\"::text"
+        );
+    }
+
+    #[test]
+    fn auto_increment_comes_and_goes_with_its_number() {
+        let mut number = pg_column("code", "integer");
+        number.is_nullable = false;
+        let mut auto = definition(&number);
+        auto.is_auto = true;
+        let plan = change_column_plan(TARGET, &number, &auto).unwrap();
+        assert_eq!(
+            plan.statements,
+            vec![
+                "ALTER TABLE \"shop\".\"items\" ALTER COLUMN \"code\" ADD GENERATED BY DEFAULT AS IDENTITY",
+                "SELECT setval(pg_get_serial_sequence('\"shop\".\"items\"', 'code'), \
+                 GREATEST(COALESCE(max(\"code\"), 0), 0) + 1, false) FROM \"shop\".\"items\"",
+            ]
+        );
+        auto.is_nullable = true;
+        assert_eq!(
+            change_column_plan(TARGET, &number, &auto).err().unwrap(),
+            AUTO_NULL_TEXT
+        );
+
+        let mut identity = number;
+        identity.identity = "d".to_string();
+        let mut plain = definition(&identity);
+        plain.is_auto = false;
+        let plan = change_column_plan(TARGET, &identity, &plain).unwrap();
+        assert_eq!(
+            plan.statements,
+            vec!["ALTER TABLE \"shop\".\"items\" ALTER COLUMN \"code\" DROP IDENTITY"]
+        );
+
+        let mut serial = pg_column("id", "integer");
+        serial.is_nullable = false;
+        serial.default_expr = Some("nextval('items_id_seq'::regclass)".to_string());
+        let as_it_is = definition(&serial);
+        assert!(as_it_is.is_auto);
+        assert_eq!(as_it_is.default, ColumnDefault::None);
+        let mut plain = as_it_is;
+        plain.is_auto = false;
+        let plan = change_column_plan(TARGET, &serial, &plain).unwrap();
+        assert_eq!(
+            plan.statements,
+            vec!["ALTER TABLE \"shop\".\"items\" ALTER COLUMN \"id\" DROP DEFAULT"]
+        );
+    }
+
+    #[test]
+    fn a_new_column_and_an_index() {
+        let mut column = definition(&pg_column("price", "numeric(12,2)"));
+        column.is_nullable = false;
+        column.default = ColumnDefault::Text("0".to_string());
+        assert_eq!(
+            add_column_plan(TARGET, &column, &None).unwrap().statements,
+            vec!["ALTER TABLE \"shop\".\"items\" ADD COLUMN \"price\" numeric(12,2) NOT NULL DEFAULT '0'"]
+        );
+        assert!(add_column_plan(TARGET, &column, &Some(String::new())).is_err());
+        column.on_update = "CURRENT_TIMESTAMP".to_string();
+        assert!(add_column_plan(TARGET, &column, &None).is_err());
+        assert_eq!(
+            add_index_sql(TARGET, "", &["a".to_string(), "b".to_string()], true),
+            Ok("CREATE UNIQUE INDEX ON \"shop\".\"items\" (\"a\", \"b\")".to_string())
+        );
+        assert!(add_index_sql(TARGET, "", &["name(10)".to_string()], false).is_err());
+        assert!(add_index_sql(TARGET, &"x".repeat(64), &["a".to_string()], false).is_err());
+    }
+}

@@ -15,24 +15,33 @@ mysql_async = { version = "0.37", default-features = false, features = ["default
 # The SSH tunnel (tunnel.rs): pure Rust, on tokio; ring as mysql_async. key-encryption reads a key file with a
 # passphrase, hash-sha1 the hashed lines of known_hosts.
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+# PostgreSQL: pure Rust, on tokio. Its values are read as their text (the casts of a page to text, the simple query
+# of the SQL tab) and sent as their text, so a numeric or a date reaches the server as the person wrote it. TLS with
+# rustls and ring, as mysql_async; the certificates of webpki-roots.
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
+tokio-postgres-rustls = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+# The buffer a value of PostgreSQL is written into (the text of a parameter); the rows of the simple query of the SQL
+# tab and of an export as a stream. Both are in the build already, through tokio-postgres.
+bytes = "1"
+futures = { version = "0.3", default-features = false, features = ["std"] }
 # SQLite, built into the app (bundled: no SQLite of the system is needed); the declared types and the tables of the
 # columns of a result
 rusqlite = { version = "0.37", features = ["bundled", "column_decltype", "column_metadata"] }
 serde = { version = "1", features = ["derive"] }
+# The plan of an UPDATE or a DELETE of PostgreSQL (EXPLAIN in JSON): the every-row ask
+serde_json = "1"
 # The time limit of a connection; the tunnel listens on a port of 127.0.0.1 and copies its connections; the lock of
 # the session of an SQL tab while it runs; the threads SQLite works on (spawn_blocking, block_in_place)
 tokio = { version = "1", features = ["time", "net", "io-util", "rt", "rt-multi-thread", "sync"] }
-# The keys of the test SSH server, and the socket of its test SSH agent as a stream (only with the feature
-# test-ssh-server; futures is in the build already, through russh)
+# The keys of the test SSH server (only with the feature test-ssh-server)
 rand = { version = "0.10", optional = true }
-futures = { version = "0.3", default-features = false, features = ["std"], optional = true }
 
 [features]
 # ssh_test_server.rs: an SSH server for the window check of the app (never in the app the person uses)
-test-ssh-server = ["dep:rand", "dep:futures"]
+test-ssh-server = ["dep:rand"]
 
 [dev-dependencies]
 rand = "0.10"
-futures = { version = "0.3", default-features = false, features = ["std"] }
-serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

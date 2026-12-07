@@ -26,7 +26,8 @@ every command of the app is called by the page. `ui/sample.js` answers the same 
 
 ```text
 Connection      { id, name, kind, host, port, user, file, database, useTls, keepPassword, ssh }
-                  id: "" for a new one; kind: "mysql" | "sqlite"; database: "" = all the databases of the server
+                  id: "" for a new one; kind: "mysql" | "postgres" | "sqlite"; database: "" = all the databases
+                  of a MySQL server; the one database of a PostgreSQL connection ("" = postgres)
                   file: the database file of "sqlite" ("~/" = the home folder), "" for a server; a file has no
                   host, port, user, password or SSH (Save keeps keepPassword false and ssh null)
                   ssh: null, or the SSH server it goes through (host and port are then the database server as
@@ -218,7 +219,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   page says so before). Not `LOAD DATA LOCAL`: it is off in MySQL 8 and it can not refuse a value.
   `core/tests/import.rs` exports tables and imports them again: their checksums are the same.
 - `cancel_query` sends `KILL QUERY` on a second connection, for the query of that session (the open transaction of
-  the session stays open); SQLite interrupts the statement of that session (`sqlite3_interrupt`). **Its `false` is normal**: a Stop pressed right after Run
+  the session stays open); SQLite interrupts the statement of that session (`sqlite3_interrupt`); PostgreSQL sends the
+  cancel key of the connection of that session. **Its `false` is normal**: a Stop pressed right after Run
   can come before the query reached the server. The page asks again every 100 ms while it waits for the answer, at
   most 20 times (`QueryTab.stop` in `ui/query-tab.js`). The stopped query answers with its error ("Query execution was
   interrupted").
@@ -249,6 +251,46 @@ The same commands and shapes; what is not the same as MySQL:
   table and its indexes and triggers, as SQLite keeps them. `engine` is `""` and `isTransactional` true.
 - **An export as SQL** writes the texts as SQLite reads them (no `SET NAMES`, `''` for a quote, a text with a NUL as
   `CAST(X'..' AS TEXT)`).
+
+### PostgreSQL (`core/src/postgres.rs`, `pg_save.rs`, `pg_schema.rs`, `pg_sql.rs`)
+
+The same commands and shapes; what is not the same as MySQL:
+
+- **One database a connection** (`database` of the connection, `postgres` when it is empty; another database is
+  another connection). **The tree shows its schemas where MySQL shows databases**, without `pg_*` and
+  `information_schema`, so the `database` of every command is a schema here; the page opens `public`. A table is a
+  table, a partitioned or a foreign table (the parts of a partitioned table are not listed); a view is a view or a
+  materialized view. TLS: `useTls` asks for it (`sslmode=require`, the certificates of webpki-roots, the name of the
+  host also through an SSH tunnel); without it the connection is plain. The driver is tokio-postgres (pure Rust).
+- **The values**: a page casts every column to `text` and the SQL tab uses the simple query, so every value is the
+  text the server writes (`12.50`, `{a,"b c"}`, `{"a": 1}`, `t`); a `bytea` comes as bytes. A value the page sends
+  goes as a text parameter too: the server reads it as a literal of the type of its column.
+- **The condition** of a page runs through the extended protocol (one statement only), and `;` outside a text, a name,
+  a `$$` text or a comment is refused before it is sent.
+- **A table with no primary key** is only read (a row has no stable address: `ctid` changes when it is updated).
+- **A Save** is one transaction that waits 10 s at most for a row another session holds (`lock_timeout`: then
+  nothing is saved, and the error says why); each statement must change exactly one row. The `old` check compares the
+  text of the cell (`"c"::text IS NOT DISTINCT FROM $n`), so a change of a number, a json or an array is seen.
+- **`run_query`** has no `sql_safe_updates`: before an `UPDATE`, a `DELETE` or a `WITH` runs, Rust asks the plan of the
+  server (`EXPLAIN (FORMAT JSON)` with `enable_seqscan` off, in a transaction or a savepoint taken back: it runs
+  nothing); a scan of the whole table it changes stops it with `everyRow`. A session is a connection of its own; a
+  transaction left open by a run without a session is taken back, as in MySQL. The `NOTICE`s and `WARNING`s of a
+  statement are its `warnings`. Each run starts with `SET search_path TO "schema", public`.
+- **The structure**: the columns, the indexes (`PRIMARY` for the primary key, `index_type` the access method, `BTREE`,
+  `GIN`...), the foreign keys of both sides (also of other schemas), and `createSql` written from the catalog (the
+  columns, the constraints, the other indexes, the comments; a view as `pg_get_viewdef`). `engine` is `""` and
+  `isTransactional` true.
+- **The changes of the structure** run in one transaction, all their statements or none, waiting 5 s at most for a
+  table another session uses. `addColumn` only at the end; `changeColumn` writes only what changed (the type with
+  `USING "c"::type`, NULL, the default, the identity, the name, the comment); **a new type is checked first**: the
+  values that would not come back the same through it (a text cut, a number rounded) stop the change, with their
+  count and one of them. An auto increment is an identity column (`GENERATED BY DEFAULT AS IDENTITY`; a serial is
+  read as one too); a new one starts after the greatest value. `dropIndex` of a unique constraint drops the
+  constraint; `createTable` makes `"id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`. A default that is not
+  a value, NULL or the time of now (`gen_random_uuid()`) locks the column for the dialog. A name is 63 bytes at most.
+- **An export as SQL** writes `SET client_encoding = 'UTF8'`, a quote twice, `E'...'` for a text with a backslash
+  (the same with any `standard_conforming_strings`), bytes as `decode('..', 'hex')`. An export runs in a
+  `READ ONLY` transaction through a cursor, so a long result is never held in memory.
 
 ### The query history
 
@@ -290,8 +332,9 @@ save dialog of a new one, then `new_sqlite_file`). They are not commands of the 
 
 ## Another kind of database
 
-A kind is a struct that implements `Driver` (`core/src/lib.rs`), like `MySqlDriver` in `core/src/mysql.rs` and
-`SqliteDriver` in `core/src/sqlite.rs` (the parts of the grid both use are in `core/src/grid.rs`):
+A kind is a struct that implements `Driver` (`core/src/lib.rs`), like `MySqlDriver` in `core/src/mysql.rs`,
+`PostgresDriver` in `core/src/postgres.rs` and `SqliteDriver` in `core/src/sqlite.rs` (the parts of the grid they
+share are in `core/src/grid.rs`):
 
 1. Write the driver: the quoting of the names, the pages of rows, the names of the types and the stop of a query are
    its own. The page never sees the SQL of a kind.

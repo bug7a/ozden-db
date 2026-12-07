@@ -5,14 +5,15 @@
 window-check.js - Ozden DB v0.4
 
 THE WINDOW CHECK: this script plays the page in the real window of the app, on the test server, and tells Rust
-what it saw. Run it in src-tauri/ (the test server must run: ./tools/test-mysql.sh start):
+what it saw. Run it in src-tauri/ (the test servers must run: ./tools/test-mysql.sh start, ./tools/test-postgres.sh
+start):
     cargo run --features window-check
 Rust (src-tauri/src/check.rs) gives the list of the connections a folder of its own (the list of the person is not
 touched), runs this script when the page is loaded (window.CHECK: { host, port } of the test server), prints its
 lines and closes the app. The exit code is 0 when no line failed. No password is kept: the Keychain is not touched.
 The errors of the page are kept by check.rs from its first line (window.CHECK_PAGE_ERRORS), also the ones of its load.
 
-What it changes on the test server: the name of the customer 3 (put back at the end) and nothing else. A SQLite file
+What it changes on the test servers: the name of the customer 3 (put back at the end) and nothing else. A SQLite file
 is made in the folder of the check (CHECK.sqliteFile), deleted with it.
 
 A CHECK OF YOUR OWN: add a step to WindowCheck.run() below. A step waits for what the page shows
@@ -879,6 +880,51 @@ WindowCheck.run = async function () {
     const savedNote = await WindowCheck.firstValueIn("main", "SELECT group_concat(body, ' | ') FROM notes;");
     WindowCheck.expect(savedNote == "first | second (check)", "SQLite: Save changes only that row: " + savedNote);
     closeAllTabs();
+
+    // POSTGRESQL: a connection to the database shop of the test server saved and opened; the tree shows its schemas
+    // and opens public; the values as the server wrote them; a cell saved and put back; the every-row ask; a session;
+    // the structure; the same server through the SSH server of the check
+    const pgSettings = { kind: "postgres", host: CHECK.postgres.host, port: CHECK.postgres.port, user: "postgres", database: "shop", useTls: false, ssh: null };
+    const pgVersion = await Backend.testConnection(pgSettings, "", null, "").catch(function (error) { return "ERROR " + error; });
+    WindowCheck.expect(/^\d+\.\d+/.test(pgVersion), "PostgreSQL: Test answers with the version of the server: " + pgVersion);
+    const pgMissing = await WindowCheck.errorOf(Backend.testConnection(Object.assign({}, pgSettings, { database: "no_such_database" }), "", null, ""));
+    WindowCheck.expect(pgMissing.includes("no_such_database"), "PostgreSQL: a database that is not there is an error: " + pgMissing.slice(0, 80));
+    const pgSaved = await Backend.saveConnection(Object.assign({ id: "", name: "check postgres", keepPassword: false }, pgSettings), null, null);
+    App.passwords.set(pgSaved.id, "");
+    await onConnectionSaved(pgSaved);
+    App.selConnection.setValue(pgSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == pgSaved.id); }, "the PostgreSQL connection opens");
+    await WindowCheck.until(function () { return App.tablesOf.has("public"); }, "the tables of public (the tree opens it)");
+    WindowCheck.expect(App.databases.join(", ") == "billing, public" && getDefaultDatabase() == "public", "PostgreSQL: the tree shows the schemas of shop, public is the default: " + App.databases.join(", "));
+    WindowCheck.expect(App.statusBar.elem.textContent.includes("PostgreSQL " + pgVersion), "PostgreSQL: the status bar names it: " + App.statusBar.elem.textContent);
+    const pgTables = (App.tablesOf.get("public") || []).map(function (item) { return item.name + ":" + item.kind; }).join(", ");
+    WindowCheck.expect(pgTables.includes("customers:table") && pgTables.includes("recent_orders:view") && pgTables.includes("odd \"name:table"), "PostgreSQL: the tables and the view of public: " + pgTables);
+    const pgTab = openTableTab("public", "customers");
+    await WindowCheck.until(function () { return Boolean(pgTab.view.info) || pgTab.view.lblError.visible == 1; }, "the rows of public.customers");
+    const pgView = pgTab.view;
+    WindowCheck.expect(pgView.total == WindowCheck.CUSTOMER_COUNT && pgView.info.canEdit && pgView.info.key.join() == "id", "PostgreSQL: customers shows " + pgView.total + " rows, changed by its key id");
+    WindowCheck.expect(WindowCheck.cellText(pgView, 4, "external_id") == "9007199254740998" && WindowCheck.cellText(pgView, 4, "balance") == "185.65", "PostgreSQL: a bigint over 2^53 and a numeric as the server wrote them: " + WindowCheck.cellText(pgView, 4, "external_id") + ", " + WindowCheck.cellText(pgView, 4, "balance"));
+    const pgAvatar = WindowCheck.cellText(pgView, 5, "avatar");
+    WindowCheck.expect(pgAvatar && pgAvatar.binary == 8, "PostgreSQL: a bytea comes as its size and its first bytes: " + JSON.stringify(pgAvatar));
+    const pgOriginal = WindowCheck.cellText(pgView, 2, "name");
+    TableTab.setCell(pgView, 2, 1, pgOriginal + " (check)");
+    await WindowCheck.reload(pgView, function () { return pgView.save(); });
+    const pgSavedName = await WindowCheck.firstValueIn("public", "SELECT name FROM customers WHERE id = 3");
+    WindowCheck.expect(pgSavedName == pgOriginal + " (check)", "PostgreSQL: Save writes the cell: " + pgSavedName);
+    TableTab.setCell(pgView, 2, 1, pgOriginal);
+    await WindowCheck.reload(pgView, function () { return pgView.save(); });
+    WindowCheck.expect(WindowCheck.cellText(pgView, 2, "name") == pgOriginal, "PostgreSQL: the name is put back: " + pgOriginal);
+    const pgEveryRow = await Backend.runQuery(App.open.handle, "public", "UPDATE customers SET name = name");
+    WindowCheck.expect(pgEveryRow.everyRow === true && pgEveryRow.results.length == 0, "PostgreSQL: an UPDATE of every row is asked before it runs");
+    const pgSession = await Backend.runQuery(App.open.handle, "public", "BEGIN; UPDATE customers SET city = city WHERE id = 3", false, "check-pg");
+    WindowCheck.expect(pgSession.inTransaction === true && !pgSession.error, "PostgreSQL: a session keeps its transaction open" + (pgSession.error ? ": " + pgSession.error : ""));
+    await Backend.closeQuerySession(App.open.handle, "check-pg");
+    const pgStructure = await Backend.tableStructure(App.open.handle, "public", "customers");
+    WindowCheck.expect(pgStructure.createSql.startsWith("CREATE TABLE \"public\".\"customers\"") && pgStructure.indexes[0].name == "PRIMARY", "PostgreSQL: the structure shows its CREATE statement and its primary key");
+    closeAllTabs();
+    const pgViaSsh = Object.assign({}, pgSettings, { host: "127.0.0.1", ssh: { host: "127.0.0.1", port: CHECK.ssh.port, user: CHECK.ssh.user, keyFile: "" } });
+    const pgOverSsh = await Backend.testConnection(pgViaSsh, "", CHECK.ssh.password, "", null).catch(String);
+    WindowCheck.expect(pgOverSsh == pgVersion, "PostgreSQL through the SSH tunnel: " + pgOverSsh);
 
     // ABOUT: the version of the app, what it is made with, the author; a link opens only an address the app allows
     await AboutDialog.open();

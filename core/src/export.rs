@@ -1,6 +1,6 @@
 // Bismillah
 //
-// export.rs - Ozden DB v0.2
+// export.rs - Ozden DB v0.4
 // Writes rows to a file as CSV or as SQL INSERT statements, one row at a time (a table of millions of rows is never
 // held in memory). A driver reads the rows and gives their bytes; this file decides how each value is written.
 //
@@ -44,9 +44,12 @@ pub enum SqlDialect {
     MySql,
     /// A quote written twice; a backslash and a new line are themselves
     Sqlite,
+    /// A quote written twice; E'...' for a text with a backslash (it reads the same whatever
+    /// standard_conforming_strings is); bytes through decode()
+    Postgres,
 }
 
-/// The names an export writes into an SQL file, quoted by the driver (`name` in MySQL, "name" in SQLite)
+/// The names an export writes into an SQL file, quoted by the driver (`name` in MySQL, "name" in SQLite and PostgreSQL)
 pub struct SqlNames {
     /// The table of the INSERT statements
     pub table: String,
@@ -90,8 +93,10 @@ impl<'a> ExportWriter<'a> {
             }
             ExportFormat::Sql => {
                 let mut top = format!("-- Exported by Ozden DB from {}\n", writer.names.source);
-                if writer.names.dialect == SqlDialect::MySql {
-                    top.push_str("\nSET NAMES utf8mb4;\n");
+                match writer.names.dialect {
+                    SqlDialect::MySql => top.push_str("\nSET NAMES utf8mb4;\n"),
+                    SqlDialect::Postgres => top.push_str("\nSET client_encoding = 'UTF8';\n"),
+                    SqlDialect::Sqlite => {}
                 }
                 writer.write_text(&top)?;
             }
@@ -190,7 +195,9 @@ fn sql_value(value: Option<&[u8]>, kind: &str, dialect: SqlDialect) -> String {
             format!("CAST(X'{}' AS TEXT)", hex(bytes))
         }
         Some(text) if dialect == SqlDialect::Sqlite => format!("'{}'", text.replace('\'', "''")),
+        Some(text) if dialect == SqlDialect::Postgres => postgres_text(text),
         Some(text) => format!("'{}'", sql_text(text)),
+        None if dialect == SqlDialect::Postgres => format!("decode('{}', 'hex')", hex(bytes)),
         None => format!("X'{}'", hex(bytes)),
     }
 }
@@ -219,6 +226,14 @@ fn sql_text(text: &str) -> String {
         }
     }
     escaped
+}
+
+fn postgres_text(text: &str) -> String {
+    let quoted = text.replace('\'', "''");
+    if !text.contains('\\') {
+        return format!("'{quoted}'");
+    }
+    format!("E'{}'", quoted.replace('\\', "\\\\"))
 }
 
 /// The text of a value; None: bytes (a binary column, or bytes that are not UTF-8)
@@ -323,6 +338,21 @@ mod tests {
         );
         assert_eq!(sql_value(Some(b"42"), "number", sqlite), "42");
         assert_eq!(sql_value(Some(&[0x00, 0xFF]), "binary", sqlite), "X'00FF'");
+    }
+
+    #[test]
+    fn an_sql_file_of_postgresql_reads_the_same_with_any_setting() {
+        let postgres = SqlDialect::Postgres;
+        assert_eq!(
+            sql_value(Some(b"it's\nok"), "text", postgres),
+            "'it''s\nok'"
+        );
+        assert_eq!(sql_value(Some(b"a\\b'"), "text", postgres), "E'a\\\\b'''");
+        assert_eq!(sql_value(Some(b"12.50"), "number", postgres), "12.50");
+        assert_eq!(
+            sql_value(Some(&[0x00, 0xFF]), "binary", postgres),
+            "decode('00FF', 'hex')"
+        );
     }
 
     #[test]

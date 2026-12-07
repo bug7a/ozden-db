@@ -2,7 +2,7 @@
 
 /*
 
-schema-dialog.js - Ozden DB v0.3
+schema-dialog.js - Ozden DB v0.4
 
 THE CHANGES OF THE STRUCTURE: the dialogs of a column, an index, a new table and a new name of a table, and the
 questions before a column, an index or a table is dropped. Every dialog shows the statement its change runs, as Rust
@@ -193,13 +193,26 @@ SchemaDialog.isSqlite = function () {
     return Boolean(App.open) && App.open.connection.kind == "sqlite";
 };
 
+// The open connection is a PostgreSQL server: a column is added at the end, and has no ON UPDATE
+SchemaDialog.isPostgres = function () {
+    return Boolean(App.open) && App.open.connection.kind == "postgres";
+};
+
+// The examples of the field of a type, for the kind of the open connection
+SchemaDialog.typeExamples = function () {
+    if (SchemaDialog.isSqlite()) return "Ex: INTEGER, TEXT, REAL, NUMERIC, BLOB";
+    if (SchemaDialog.isPostgres()) return "Ex: integer, text, varchar(80), numeric(12,2), timestamptz";
+    return "Ex: varchar(80), int unsigned, decimal(12,2), datetime";
+};
+
 // after: undefined for a column that is changed (it stays in its place)
 SchemaDialog.createColumnFields = function (fields, onEdit, structure, definition, after) {
 
     const isSqlite = SchemaDialog.isSqlite();
+    const isPostgres = SchemaDialog.isPostgres();
     fields.name = SchemaDialog.createField("Name", definition.name, { maxLength: 64, onChange: onEdit });
     fields.type = SchemaDialog.createField("Type", definition.typeName, {
-        placeholder: isSqlite ? "Ex: INTEGER, TEXT, REAL, NUMERIC, BLOB" : "Ex: varchar(80), int unsigned, decimal(12,2), datetime",
+        placeholder: SchemaDialog.typeExamples(),
         onChange: onEdit,
     });
 
@@ -227,13 +240,16 @@ SchemaDialog.createColumnFields = function (fields, onEdit, structure, definitio
     fields.onUpdate = CheckBox({ styleName: STYLE_NAME, labelText: "On a change of its row: the time of now", checked: definition.onUpdate ? 1 : 0, onChange: onEdit });
     fields.comment = SchemaDialog.createField("Comment", definition.comment, { maxLength: 1024, onChange: onEdit });
 
-    if (after !== undefined && !isSqlite) fields.position = SchemaDialog.createPositionBox(structure, after, onEdit);
+    // WHY not for SQLite and PostgreSQL: they add a column at the end of the table
+    if (after !== undefined && !isSqlite && !isPostgres) fields.position = SchemaDialog.createPositionBox(structure, after, onEdit);
 
     if (definition.collation) {
-        Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText }).plainText = "Character set " + definition.charset + ", collation " + definition.collation + ": kept as they are.";
+        const keptText = definition.charset ? "Character set " + definition.charset + ", collation " + definition.collation + ": kept as they are." : "Collation " + definition.collation + ": kept as it is.";
+        Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText }).plainText = keptText;
     }
 
     if (isSqlite) SchemaDialog.showSqliteFields(fields, after === undefined);
+    if (isPostgres) fields.onUpdate.visible = 0;
 
 };
 
@@ -306,7 +322,7 @@ SchemaDialog.nowFor = function (typeName) {
 };
 
 SchemaDialog.isTextType = function (typeName) {
-    return /^\s*(char|varchar|tinytext|text|mediumtext|longtext)\b/i.test(typeName);
+    return /^\s*(char|varchar|tinytext|text|mediumtext|longtext|character|bpchar|citext)\b/i.test(typeName);
 };
 
 SchemaDialog.readPosition = function (value) {
@@ -339,9 +355,11 @@ SchemaDialog.addIndex = async function (structure) {
         titleText: "Add an index to " + structure.table,
         confirmText: "Add",
         createFields: function (fields, onEdit) {
+            // WHY: only MySQL indexes the first characters of a column
+            const hasPrefix = !SchemaDialog.isSqlite() && !SchemaDialog.isPostgres();
             fields.columns = SchemaDialog.createField("Columns", "", {
-                placeholder: "Ex: city, name(10)",
-                descriptionText: "In their order, with commas. name(10): the first 10 characters of a long text.",
+                placeholder: hasPrefix ? "Ex: city, name(10)" : "Ex: city, name",
+                descriptionText: hasPrefix ? "In their order, with commas. name(10): the first 10 characters of a long text." : "In their order, with commas.",
                 onChange: onEdit,
             });
             fields.name = SchemaDialog.createField("Name", "", { placeholder: "Empty: the server names it", maxLength: 64, onChange: onEdit });

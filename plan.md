@@ -219,10 +219,34 @@ PostgreSQL v0.6.
    onları bir daha istemiyordu; `loadDatabases` açık ve tablosuz veritabanının tablolarını yükler.
    Boyut (macOS, release): uygulama 7.4 MB'tan 9.1 MB'a, sıkıştırılmış 3.6 MB'tan 4.6 MB'a (6 Aralık yapısına göre;
    ızgara ve SSH agent da içinde): SQLite yaklaşık 1 MB indirme; README'deki "3 to 5 MB" geçerli, kurulu 9 MB.
-4. **PostgreSQL** ("Daha sonra" 3; yaklaşık 0.3 MB): ağaca bir kat eklenir (veritabanı, şema, tablo); başka bir
+4. **PostgreSQL** (bitti, 2026-12-07; "Daha sonra" 3): ağaca bir kat eklenir (veritabanı, şema, tablo); başka bir
    veritabanı başka bir bağlantı demek; Stop sunucunun iptal anahtarıyla; değerler yine metin. SQLite'ta yazılan
    "her satır" denetimi burada da kullanılır. Testler projenin kendi PostgreSQL'inde (MySQL'deki gibi kendi portu,
    ör. 5433); bilgisayardaki bir PostgreSQL'e (5432) hiçbir test dokunmaz.
+   Yapıldı (2026-12-07; Buğra "Go to PostgreSQL"; sürüm yine sorulur): tokio-postgres 0.7 (saf Rust; TLS rustls +
+   ring + webpki-roots, SSH tünelinde sertifika sunucunun adıyla). Kararlar: bir bağlantı tek veritabanı açar (boşsa
+   `postgres`); ağaçta MySQL'in veritabanlarının yerinde şemalar (`pg_*` ve `information_schema` yok), sayfa
+   `public`'i açar; birincil anahtarı olmayan tablo salt okunur (`ctid` güncellemede değişir). Rust:
+   `core/src/postgres.rs` (bağlantı havuzu, sayfalar: her sütun `::text`, extended protocol, koşulda ikinci ifade
+   olamaz; SQL sekmesi simple query, `NOTICE`'lar uyarı; oturumlar, Stop iptal anahtarıyla; dışa aktarma `READ ONLY`
+   bir cursor'la), `pg_save.rs` (Save tek transaction, `lock_timeout` 10 s: başka oturumun tuttuğu satırda sonsuza
+   dek beklemez; her ifade tam bir satır; eski değer metniyle karşılaştırılır; değerler metin parametresi; import),
+   `pg_schema.rs` (yapı katalogdan, `createSql` katalogdan yazılır; yapı değişikliği tek transaction, `lock_timeout`
+   5 s; sütun tipi değişmeden önce değerler denenir: kesilecek ya da yuvarlanacak bir değer varsa sayısı ve bir
+   örneğiyle durur; auto increment = identity, eklenince sıradaki sayı en büyük değerden sonra), `pg_sql.rs`
+   (ifadeleri PostgreSQL gibi böler: `$$` metinler, `E''`, iç içe yorumlar). "Her satır" denetimi: `UPDATE` /
+   `DELETE` / `WITH` için `EXPLAIN (FORMAT JSON)` (`enable_seqscan` kapalı, geri alınan bir transaction ya da
+   savepoint içinde: hiçbir şey çalışmaz), değiştirilen tablo baştan sona taranıyorsa sorulur. Pencere: Kind'da
+   PostgreSQL (port 5432, kullanıcı `postgres`; tür değişince öbür türün portu ve kullanıcısı kendiliğinden
+   değişir), SQL tamamlamada PostgreSQL fonksiyonları, yapı penceresinde yer ve ON UPDATE gizli, `name(10)` örneği
+   yalnız MySQL'de. Testler: `core/tests/postgres.rs` (13 test; `shop` yalnız okunur, yazanlar `ozden_test`
+   veritabanında kendi şemalarında), pencere kontrolüne 14 adım (Test, olmayan veritabanı, kayıt, açılış, şemalar,
+   durum çubuğu, değerler, Save ve geri, her satır sorusu, oturum, yapı, SSH tüneli). CI: Linux'ta `postgres:18`
+   konteyneri, macOS'ta Homebrew `postgresql@18` + `tools/test-postgres.sh`; Windows'ta PostgreSQL testi yok.
+   Yolda bulunan (pencere kontrolü buldu): sayfa sorgusu sütunları `::text` ile okuyunca `ORDER BY "id"` sonucun
+   metin sütununa gidiyordu (1, 10, 100, 1000...); her değer kendi adını alıyor (`value_0`...), sıra tablonun
+   sütunuyla. Boyut (macOS, release): uygulama 9.1 MB'tan 9.6 MB'a (+0.5 MB), `gzip -9`
+   ile 4.9 MB: README'deki "3 to 5 MB" indirme geçerli, kurulu uygulama 10 MB.
 
 ## Daha sonra
 
@@ -230,7 +254,7 @@ PostgreSQL v0.6.
    kod imzalama sertifikası. İmzasız sürümde kullanıcı bir kez "yine de aç" der (README'de yazıyor).
 2. **SSH agent** (bitti: "Sıradaki işler" 2): anahtar dosyasının ve şifrenin yanına üçüncü yol, ssh-agent'ın
    anahtarları (macOS / Linux soketi, Windows'ta OpenSSH agent ya da Pageant).
-3. **Başka veritabanları** (SQLite bitti, 2026-12-07; sırada PostgreSQL: "Sıradaki işler" 4): PostgreSQL ve SQLite ilk adaylar
+3. **Başka veritabanları** (SQLite ve PostgreSQL bitti, 2026-12-07: "Sıradaki işler" 3, 4): PostgreSQL ve SQLite ilk adaylar
    (`docs/api.md` "Another kind of database"); ölçüldü: uygulamayı SQLite yaklaşık 1 MB, PostgreSQL yaklaşık 0.3 MB
    büyütür.
 4. **Web sürümü** (şimdilik yok: Buğra, 2026-12-07, "belki sonra"): aynı core üstünde bir web sunucusu (axum);

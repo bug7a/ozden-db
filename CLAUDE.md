@@ -1,6 +1,6 @@
 # Ozden DB: rules for an AI assistant
 
-A small editor of MySQL and SQLite databases: a **Tauri 2** desktop app whose window is a page written with **basic.js** and the
+A small editor of MySQL, PostgreSQL and SQLite databases: a **Tauri 2** desktop app whose window is a page written with **basic.js** and the
 **OzdenUI** components in their minimal look (plain JavaScript, no npm, no build step), and whose work is done in
 **Rust**. Do not guess from React, Vue, Vite or a web framework: there is no `package.json`, no bundler, no HTML
 markup to write, no CSS file. The page reaches Tauri through `window.__TAURI__` (`withGlobalTauri: true`), and only
@@ -14,6 +14,10 @@ What is done and what comes next: `plan.md` (Turkish). The commands between the 
   person's own data. Every test, check and try uses **the test server of the project**, `./tools/test-mysql.sh`
   (port 3307, its data in `.test-mysql/`, user root without a password, only 127.0.0.1); on Windows its twin
   `tools\test-mysql.ps1` (the ZIP of MySQL 8.4, `MYSQL_BIN`). Nothing that changes data runs anywhere else.
+- **Never connect to a PostgreSQL server of the computer** (port 5432, its data folder, its databases): the same rule.
+  The test server of the project is `./tools/test-postgres.sh` (port 5433, its data in `.test-postgres/`, user
+  postgres without a password, only 127.0.0.1; PostgreSQL 18 of Homebrew or `PG_BIN`). Its tests read the database
+  `shop` and write only in schemas of their own in the database `ozden_test`.
 - **Never a password in a file**, a log or a test: it goes to the store of the system (`keyring` in `settings.rs`),
   the SSH secret too (`<id>:ssh`). The window check keeps none (it gives the page the secrets of its test servers in
   memory). The query history and the open tabs never write a text that may hold a password (`history.rs`,
@@ -65,6 +69,14 @@ core/src/sqlite.rs       the SQLite driver (rusqlite, SQLite bundled in the app)
                          runs (the every-row ask from EXPLAIN QUERY PLAN), the sessions, Stop (interrupt), export
 core/src/sqlite_save.rs  a Save (BEGIN IMMEDIATE, each statement exactly one row, the old-value check) and an import
 core/src/sqlite_schema.rs  the structure, the indexes, the foreign keys, row_filter and the changes of the structure
+core/src/postgres.rs     the PostgreSQL driver (tokio-postgres, TLS with rustls): one database a connection, its
+                         schemas in the tree, the pages (every value cast to text), the runs (the simple query; the
+                         every-row ask from EXPLAIN), the sessions, Stop (the cancel key), export (a cursor)
+core/src/pg_save.rs      a Save (one transaction, a wait of 10 s at most for a held row, exactly one row a
+                         statement, the old text compared) and an import; a value sent as a text parameter
+core/src/pg_schema.rs    the structure from the catalog, the foreign keys, row_filter and the changes of the structure
+                         (one transaction; a new type checked against the values first)
+core/src/pg_sql.rs       the SQL text as PostgreSQL reads it: statements split, the condition kept to one
 core/src/grid.rs         what the drivers share for the grid: the WHERE and ORDER BY of a page, the texts of a Save
 core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the login (a password, a key file or the
                          SSH agent), a port of 127.0.0.1
@@ -86,16 +98,20 @@ core/tests/sessions.rs   the session of an SQL tab: a transaction over two runs,
                          lost session, a Stop
 core/tests/sqlite.rs     the SQLite driver on a file of its own (no server): values, Save, rowid, conflicts, every
                          row, sessions, Stop, structure, export and import
+core/tests/postgres.rs   the PostgreSQL driver on its test server: the tree of schemas, values and their order,
+                         Save and conflicts, every row, sessions, Stop, structure and its changes, export, import
 core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is not written over, and a cell saved with
                          the value read never meets a conflict (a float, a collation, a zero date...)
 checks/window-check.js   the page played in its real window
 tools/test-mysql.sh      the test server (test-mysql.ps1 on Windows); tools/sample-shop.sql its data
+tools/test-postgres.sh   the test server of PostgreSQL; tools/sample-shop-postgres.sql its data
 ```
 
 ## Running and checking
 
 ```sh
 ./tools/test-mysql.sh start                       # once: the test server (MySQL 8.4 of Homebrew), port 3307
+./tools/test-postgres.sh start                    # once: the test server of PostgreSQL 18, port 5433
 cargo fmt --all --check                           # the code is formatted (cargo fmt --all writes it)
 cargo clippy --workspace --all-targets --features ozden-db/window-check -- -D warnings
 cargo test --workspace                            # the core, the driver on the test server, the project tests
@@ -124,8 +140,9 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   ZIP), `cargo test --workspace`, and the window check built with `cargo build --features window-check` in
   `src-tauri`. Over SSH a program has no desktop: the window check runs in the session of the user through
   `_ai-tools/winpc-window.sh` of js-components (`--exe ...\target\debug\ozden-db.exe --exit-wait 120`).
-- `OZDEN_DB_TEST_MYSQL=host:port` points the tests and the window check at another server with the same sample data
-  (the Linux job of `tests.yml`).
+- `OZDEN_DB_TEST_MYSQL=host:port` and `OZDEN_DB_TEST_POSTGRES=host:port` point the tests and the window check at
+  another server with the same sample data (the Linux job of `tests.yml`). PostgreSQL has no test server script on
+  Windows yet: there the tests of `core/tests/postgres.rs` can not run (CI runs the others there).
 
 ## The rules of the code
 
@@ -147,7 +164,10 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   takes it back, never commits it, and a lost one is said (`mysql_sessions.rs`); a table that can
   not take changes back (MyISAM) is asked about. SQLite keeps the same rules its own way (`sqlite_save.rs`: `BEGIN
   IMMEDIATE`, exactly one row a statement, the old value compared as a value and as a text; the every-row ask from
-  `EXPLAIN QUERY PLAN`; a table with no primary key by its `rowid`; a missing file is an error, never made). Nothing may loosen these, and a new way of writing (an import, a
+  `EXPLAIN QUERY PLAN`; a table with no primary key by its `rowid`; a missing file is an error, never made), and
+  PostgreSQL its own (`pg_save.rs`: one transaction with a `lock_timeout`, exactly one row a statement, the old value
+  compared as a text; the every-row ask from the plan of `EXPLAIN`; a table with no primary key is only read; a new
+  type of a column checked against its values first, `pg_schema.rs`). Nothing may loosen these, and a new way of writing (an import, a
   change of the structure) gets the same care and its test in `core/tests/` (`strict.rs` for a server that is not
   strict). A change of the structure (`mysql_schema.rs`) writes what Rust read, never the text of the person as it
   is, and a column it can not write again exactly is locked, not guessed.

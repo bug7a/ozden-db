@@ -2,7 +2,7 @@
 
 /*
 
-sample.js - Ozden DB v0.3
+sample.js - Ozden DB v0.4
 
 THE SAMPLE ANSWERS: the commands of backend.js answered in a browser (no Rust, no server), so the page can be drawn,
 tried and photographed. The data is a small copy of tools/sample-shop.sql: the database "shop" with its customers
@@ -28,6 +28,13 @@ Sample.WAIT = 60; // ms: an answer comes a little later, as from a server
 Sample.QUERY_WAIT = 400; // ms: a query runs long enough to see its Stop button
 Sample.VERSION = "8.4.3";
 Sample.SQLITE_VERSION = "3.50.2";
+Sample.POSTGRES_VERSION = "18.1";
+// The version of the server of a kind (the sample data is the one of MySQL for every server)
+Sample.versionOf = function (kind) {
+    if (kind == "sqlite") return Sample.SQLITE_VERSION;
+    if (kind == "postgres") return Sample.POSTGRES_VERSION;
+    return Sample.VERSION;
+};
 Sample.CUSTOMER_COUNT = 1284;
 Sample.FIRST_NAMES = ["Ayşe", "John", "Elif", "Marco", "Zeynep", "Lena", "Mehmet", "Sofia", "Can", "Emma", "Deniz"];
 Sample.LAST_NAMES = ["Yılmaz", "Smith", "Kaya", "Rossi", "Demir", "Fischer", "Öz", "García", "Arslan", "Brown", "Şahin"];
@@ -377,7 +384,7 @@ Sample.commands = {
         const sshServer = ssh ? ssh.host + ":" + ssh.port : "";
         if (ssh && args.acceptedHostKey == Sample.HOST_KEY) Sample.knownHosts.add(sshServer);
         if (ssh && !Sample.knownHosts.has(sshServer)) return Sample.fail("SSH_UNKNOWN_HOST_KEY " + Sample.HOST_KEY + " ssh-ed25519", 300);
-        return Sample.later(args.settings.kind == "sqlite" ? Sample.SQLITE_VERSION : Sample.VERSION, 300);
+        return Sample.later(Sample.versionOf(args.settings.kind), 300);
     },
 
     new_sqlite_file: function () {
@@ -386,8 +393,7 @@ Sample.commands = {
 
     open_connection: function (args) {
         const connection = Sample.connections.find(function (item) { return item.id == args.id; });
-        const isSqlite = Boolean(connection && connection.kind == "sqlite");
-        return Sample.later({ handle: 1, serverVersion: isSqlite ? Sample.SQLITE_VERSION : Sample.VERSION });
+        return Sample.later({ handle: 1, serverVersion: Sample.versionOf(connection ? connection.kind : "") });
     },
 
     close_connection: function () {

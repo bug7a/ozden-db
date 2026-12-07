@@ -1,11 +1,12 @@
 # Bismillah
 #
-# tests.yml - Ozden DB v0.1
+# tests.yml - Ozden DB v0.4
 # At every push and pull request: the code is formatted (cargo fmt), clippy finds no mistake, the tests pass
 # (cargo test) and the page works in its real window (cargo run --features window-check).
-# The tests of the database need the test server (tools/test-mysql.sh, port 3307, the data of tools/sample-shop.sql):
-# - Linux: MySQL 8.4 in a container of GitHub, filled with the sample data; everything runs.
-# - macOS: MySQL 8.4 of Homebrew, started by tools/test-mysql.sh; everything runs.
+# The tests of the database need the test servers (tools/test-mysql.sh, port 3307, the data of tools/sample-shop.sql;
+# tools/test-postgres.sh, port 5433, the data of tools/sample-shop-postgres.sql):
+# - Linux: MySQL 8.4 and PostgreSQL 18 in containers of GitHub, filled with the sample data; everything runs.
+# - macOS: MySQL 8.4 and PostgreSQL 18 of Homebrew, started by the two scripts; everything runs.
 # - Windows: no server (GitHub gives no container there): the tests that need none (cargo test of the code, of SQLite
 #   (a file) and of the project); the window of Windows is tried by hand.
 #
@@ -36,6 +37,7 @@ permissions:
 
 env:
   OZDEN_DB_TEST_MYSQL: 127.0.0.1:3307
+  OZDEN_DB_TEST_POSTGRES: 127.0.0.1:5433
 
 jobs:
 
@@ -50,6 +52,13 @@ jobs:
           MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
         ports: ["3307:3306"]
         options: --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 5s --health-timeout 5s --health-retries 30
+      postgres:
+        image: postgres:18
+        env:
+          # WHY trust: a server of tests, only for this run (as the one of tools/test-postgres.sh)
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5433:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 30
     steps:
 
       - uses: actions/checkout@v7
@@ -63,6 +72,12 @@ jobs:
 
       - name: The sample data
         run: mysql -h 127.0.0.1 -P 3307 -u root --default-character-set=utf8mb4 < tools/sample-shop.sql
+
+      # WHY the psql of the container: the client of the runner is older than the server
+      - name: The sample data of PostgreSQL
+        run: >
+          docker exec -i -e PGOPTIONS="-c client_min_messages=warning" ${{ job.services.postgres.id }}
+          psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres < tools/sample-shop-postgres.sql
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -103,6 +118,12 @@ jobs:
         run: |
           brew install mysql@8.4
           ./tools/test-mysql.sh start
+
+      # WHY no seed here: the first start of the script makes its data folder and loads the sample data
+      - name: The test server of PostgreSQL
+        run: |
+          brew install postgresql@18
+          ./tools/test-postgres.sh start
 
       - uses: dtolnay/rust-toolchain@stable
 
