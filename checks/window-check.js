@@ -313,7 +313,9 @@ WindowCheck.run = async function () {
     await TableTab.showSaveSql(view);
     const saveSqlText = ValueDialog.current ? ValueDialog.current.field.getText() : "";
     const updateOfSave = "UPDATE `shop`.`customers` SET `name` = 'It''s ? new' WHERE `id` = '" + rowId + "'";
-    WindowCheck.expect(saveSqlText.includes("\nSTART TRANSACTION;\n" + updateOfSave) && saveSqlText.includes(" LIMIT 1;\nCOMMIT;"), "Show SQL: the UPDATE of Save with its value written in: " + saveSqlText.split("\n").slice(4, 5).join(""));
+    WindowCheck.expect(saveSqlText.includes("\nSTART TRANSACTION;\n" + updateOfSave) && saveSqlText.includes(" LIMIT 1;\nCOMMIT;"), "Show SQL: the UPDATE of Save with its value written in: " + (saveSqlText.split("\n").find(function (line) { return line.startsWith("UPDATE"); }) || ""));
+    const saveSqlEditor = ValueDialog.current ? ValueDialog.current.field.editor : null;
+    WindowCheck.expect(saveSqlEditor && saveSqlEditor.language == "sql" && saveSqlEditor.readOnly == 1, "Show SQL: the statements in the colors of SQL, only to read");
     WindowCheck.pressDialogButton("Close");
     WindowCheck.expect(ValueDialog.current == null && view.getChangeCount() == 1 && (await nameOfRow()) == original, "closed, the change still waits for Save");
     await TableTab.showSaveSql(view);

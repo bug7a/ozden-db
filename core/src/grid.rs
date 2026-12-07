@@ -302,8 +302,30 @@ pub(crate) fn read_only_reason(kind: &str, key: &[String], columns: &[ColumnInfo
 }
 
 // The top of what a Save runs, as the page shows it before it is saved
-const SAVE_SQL_NOTE: &str = "-- What Save runs. Each statement must change exactly one row, or nothing is written.\n\
-     -- The values go to the server apart from the statements (as parameters): here they are written in, to be read.";
+const SAVE_SQL_NOTE: &str = "What Save runs. Each statement must change exactly one row, or nothing is written. \
+     The values go to the server apart from the statements (as parameters): here they are written in, to be read.";
+/// The longest line of a comment of that text. WHY: the window of Show SQL does not wrap its lines (code), so a
+/// longer one would be read only with a scroll to the side
+const COMMENT_WIDTH: usize = 72;
+
+/// text as lines of an SQL comment ("-- ..."), each at most COMMENT_WIDTH letters (a longer word stays whole)
+fn comment_lines(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::from("--");
+    for word in text.split_whitespace() {
+        let is_full =
+            line.len() > 2 && line.chars().count() + 1 + word.chars().count() > COMMENT_WIDTH;
+        if is_full {
+            lines.push(std::mem::replace(&mut line, String::from("--")));
+        }
+        line.push(' ');
+        line.push_str(word);
+    }
+    if line.len() > 2 {
+        lines.push(line);
+    }
+    lines
+}
 
 /// A statement of a Save with its values written in place of its marks, to be read (Save sends the values apart).
 /// The marks: "?" one after the other (MySQL, SQLite) or "$1", "$2"... (PostgreSQL). A name in name_quote and a text
@@ -357,10 +379,8 @@ pub(crate) fn fill_marks(sql: &str, name_quote: char, literals: &[String]) -> St
 /// What a Save runs, as a text for the person: begin (the statements that open its transaction), its statements
 /// with their values written in (fill_marks), then COMMIT. note: a line about this table ("": none).
 pub(crate) fn save_sql_text(begin: &[String], statements: &[String], note: &str) -> String {
-    let mut lines = vec![SAVE_SQL_NOTE.to_string()];
-    if !note.is_empty() {
-        lines.push(format!("-- {note}"));
-    }
+    let mut lines = comment_lines(SAVE_SQL_NOTE);
+    lines.extend(comment_lines(note));
     lines.push(String::new());
     lines.extend(begin.iter().map(|statement| format!("{statement};")));
     lines.extend(statements.iter().map(|statement| format!("{statement};")));
@@ -405,8 +425,26 @@ mod save_sql_tests {
             &["DELETE FROM t WHERE id = 1".to_string()],
             "",
         );
-        assert!(text.starts_with(SAVE_SQL_NOTE));
+        assert!(text
+            .starts_with("-- What Save runs. Each statement must change exactly one row, or\n-- "));
         assert!(text.ends_with("\n\nBEGIN;\nDELETE FROM t WHERE id = 1;\nCOMMIT;"));
+        let longest = text
+            .lines()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(0);
+        assert!(longest <= COMMENT_WIDTH, "{text}");
+    }
+
+    #[test]
+    fn a_comment_is_cut_between_its_words() {
+        assert_eq!(comment_lines(""), Vec::<String>::new());
+        assert_eq!(comment_lines("one  two"), vec!["-- one two"]);
+        let word = "x".repeat(COMMENT_WIDTH + 5);
+        assert_eq!(
+            comment_lines(&format!("a {word} b")),
+            vec!["-- a".to_string(), format!("-- {word}"), "-- b".to_string()]
+        );
     }
 }
 

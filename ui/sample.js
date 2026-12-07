@@ -720,7 +720,7 @@ Sample.commands = {
             lines.push("INSERT INTO " + target + " (" + names + ") VALUES (" + texts + ");");
         });
         const begin = { mysql: "START TRANSACTION;", postgres: "BEGIN;", sqlite: "BEGIN IMMEDIATE;" }[Sample.kind] || "BEGIN;";
-        const top = ["-- What Save runs. Each statement must change exactly one row, or nothing is written.", "-- The values go to the server apart from the statements (as parameters): here they are written in, to be read.", ""];
+        const top = ["-- What Save runs. Each statement must change exactly one row, or", "-- nothing is written. The values go to the server apart from the", "-- statements (as parameters): here they are written in, to be read.", ""];
         return Sample.later(top.concat([begin], lines, ["COMMIT;"]).join("\n"));
     },
 

@@ -1318,7 +1318,7 @@ TableTab.showSaveSql = async function (view) {
     ValueDialog.open({
         titleText: "What Save runs on " + view.table,
         value: sql,
-        isCode: 1,
+        language: "sql",
         actionText: "Save",
         onAction: function () { TableTab.saveChanges(view); },
     });

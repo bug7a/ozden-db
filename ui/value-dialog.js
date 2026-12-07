@@ -5,9 +5,10 @@
 value-dialog.js - Ozden DB v0.4
 
 THE WHOLE VALUE OF A CELL in a window: read (a view, a result of a query, a cell that can not be changed here, with
-why) or written (a JSON value, a long text; Apply makes it a change of the cell, Save writes it). A JSON text is shown
-with its levels on lines of their own: only the spaces between its parts change, so its numbers (also the ones a
-number of JavaScript would round), its texts and the order of its keys stay as the server wrote them.
+why) or written (a JSON value, a long text; Apply makes it a change of the cell, Save writes it); also the statements of
+a Save (Show SQL), in the colors of SQL. A JSON text is shown with its levels on lines of their own: only the spaces
+between its parts change, so its numbers (also the ones a number of JavaScript would round), its texts and the order of
+its keys stay as the server wrote them.
 
 Started Date: December 2026
 Webpage: https://bug7a.github.io/
@@ -19,14 +20,15 @@ SPDX-License-Identifier: Apache-2.0
 
 "use strict";
 
-const VALUE_WINDOW = { width: 680, editorHeight: 320 };
+// WHY wider for code: its lines do not wrap (an UPDATE of many columns is one line)
+const VALUE_WINDOW = { width: 680, codeWidth: 860, editorHeight: 320 };
 const JSON_INDENT = "  ";
 
 const ValueDialog = {};
 ValueDialog.current = null; // the open window: { dialog, field, shownText }
 
-// params: { titleText, value (a text, null: NULL, or { binary, hex }), isJson, isCode (a statement: the letters of
-// code), note (why it is only read; ""), placeholder (what an empty value is: "NULL" by default), onApply(text): the
+// params: { titleText, value (a text, null: NULL, or { binary, hex }), isJson, language ("sql": statements, in the
+// colors of the SQL tab), note (why it is only read; ""), placeholder (what an empty value is: "NULL" by default), onApply(text): the
 // new text when it was changed (none: the value is only read), actionText + onAction(): a button that closes the
 // window and does what the text was shown for (Save) }
 ValueDialog.open = function (params) {
@@ -45,16 +47,15 @@ ValueDialog.open = function (params) {
     }
     state.dialog = Dialog({
         styleName: STYLE_NAME,
-        width: VALUE_WINDOW.width,
+        width: params.language ? VALUE_WINDOW.codeWidth : VALUE_WINDOW.width,
         titleText: params.titleText,
         messageText: [params.note || "", ValueDialog.describeBytes(params.value)].join(" ").trim(),
         content: function () {
             const placeholder = (params.value === null) ? (params.placeholder || "NULL") : "";
-            const create = params.isJson ? ValueDialog.createJsonField : ValueDialog.createTextField;
-            const fieldName = params.isCode ? params.titleText : "The value of " + params.titleText;
-            state.field = create(shownText, placeholder, isWritable, fieldName);
-            // WHY the property of the element: TextAreaField has no param for its font
-            if (params.isCode) state.field.editor.textareaElem.style.fontFamily = CODE_FONT;
+            const language = params.isJson ? "json" : (params.language || "");
+            const fieldName = params.language ? params.titleText : "The value of " + params.titleText;
+            if (language) state.field = ValueDialog.createCodeField(shownText, placeholder, isWritable, fieldName, language);
+            else state.field = ValueDialog.createTextField(shownText, placeholder, isWritable, fieldName);
         },
         buttons: buttons,
         onClose: function () {
@@ -66,13 +67,14 @@ ValueDialog.open = function (params) {
     return state;
 };
 
-// A JSON value: the colors of JSON, a line for each part (a long line does not wrap). { getText, focus, editor }
-ValueDialog.createJsonField = function (text, placeholder, isWritable, fieldName) {
+// A JSON value or statements: the colors of their language, with the numbers of the lines (a long line does not wrap).
+// { getText, focus, editor }
+ValueDialog.createCodeField = function (text, placeholder, isWritable, fieldName, language) {
     const editor = CodeEditor({
         width: "100%",
         height: VALUE_WINDOW.editorHeight,
         value: text,
-        language: "json",
+        language: language,
         readOnly: isWritable ? 0 : 1,
         placeholder: placeholder,
         styleName: STYLE_NAME,
