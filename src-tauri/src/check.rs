@@ -23,9 +23,9 @@ use ozden_db_core::ssh_test_server::{TestSshServer, PASSWORD, USER};
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::menu::{MenuEvent, MenuId, MenuItemKind};
 use tauri::webview::PageLoadEvent;
 use tauri::{Emitter, Listener};
@@ -45,6 +45,13 @@ const TIME_LIMIT: Duration = Duration::from_secs(120);
 const WAIT_ANSWER: Duration = Duration::from_secs(5);
 // The lines the page sent so far ("check-line"): printed at the time limit, when its report never comes
 static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+// WHY these times: a hang on a runner of macOS left no line for its last 40 s and no answer to "check-time-limit". They
+// tell a main thread that hangs (the page reaches Rust only through it) from a page that hangs: the milliseconds after
+// STARTED when the main thread last ran a beat, and when a line came
+static STARTED: OnceLock<Instant> = OnceLock::new();
+static MAIN_THREAD_SEEN: AtomicU64 = AtomicU64::new(0);
+static LINE_SEEN: AtomicU64 = AtomicU64::new(0);
+const BEAT: Duration = Duration::from_millis(500);
 // The errors of the page, kept from its first line (window-check.js reads them).
 // WHY before the scripts of the page: an error while the page loads (a file that is not there or that the security
 // policy stops, a mistake in a script) comes before window-check.js runs.
@@ -99,6 +106,8 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
             app.listen("check-line", |event| keep_line(event.payload()));
             let limit_handle = app.clone();
             std::thread::spawn(move || stop_at_the_time_limit(&limit_handle));
+            let beat_handle = app.clone();
+            std::thread::spawn(move || beat_on_the_main_thread(&beat_handle));
             let server = tauri::async_runtime::block_on(TestSshServer::start())?;
             server.write_client_key(&ssh_key_file(), None)?;
             #[cfg(unix)]
@@ -153,6 +162,21 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
         .build();
 
     builder.plugin(check)
+}
+
+fn millis_since_start() -> u64 {
+    STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+// A beat on the main thread every BEAT: when it stops, the main thread hangs (see STARTED)
+fn beat_on_the_main_thread(app: &tauri::AppHandle) {
+    millis_since_start();
+    loop {
+        let _ = app.run_on_main_thread(|| {
+            MAIN_THREAD_SEEN.store(millis_since_start(), Ordering::Relaxed);
+        });
+        std::thread::sleep(BEAT);
+    }
 }
 
 fn settings_folder() -> PathBuf {
@@ -234,6 +258,7 @@ fn has_own_quit(app: &tauri::AppHandle) -> bool {
 
 // A line of the page (a JSON text): kept for the time limit
 fn keep_line(payload: &str) {
+    LINE_SEEN.store(millis_since_start(), Ordering::Relaxed);
     let line = serde_json::from_str::<String>(payload).unwrap_or_else(|_| payload.to_string());
     LINES
         .lock()
@@ -247,6 +272,13 @@ fn stop_at_the_time_limit(app: &tauri::AppHandle) {
     std::thread::sleep(TIME_LIMIT);
     let _ = app.emit("check-time-limit", ());
     std::thread::sleep(WAIT_ANSWER);
+    let now = millis_since_start();
+    println!(
+        "TIMES at {:.1} s: the main thread ran its last beat at {:.1} s, the page sent its last line at {:.1} s",
+        now as f64 / 1000.0,
+        MAIN_THREAD_SEEN.load(Ordering::Relaxed) as f64 / 1000.0,
+        LINE_SEEN.load(Ordering::Relaxed) as f64 / 1000.0
+    );
     let _ = fs::remove_dir_all(settings_folder());
     let lines = LINES
         .lock()

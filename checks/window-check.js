@@ -44,6 +44,7 @@ WindowCheck.lines = [];
 WindowCheck.failed = 0;
 WindowCheck.waitingFor = ""; // the text of the until() that waits now
 WindowCheck.pendingCalls = new Map(); // a number -> { command, startedAt }: the commands of Rust not answered yet
+WindowCheck.startedAt = Date.now();
 // WHY from check.rs: it keeps the errors of the page from its first line, also the ones while the page loaded
 WindowCheck.pageErrors = window.CHECK_PAGE_ERRORS || [];
 
@@ -52,8 +53,10 @@ WindowCheck.expect = function (isTrue, text) {
     const line = (isTrue ? "PASS " : "FAIL ") + text;
     WindowCheck.lines.push(line);
     if (!isTrue) WindowCheck.failed++;
-    // WHY each line at once: a page that hangs never sends its report, and check.rs prints these at its time limit
-    window.__TAURI__.event.emit("check-line", line);
+    // WHY each line at once: a page that hangs never sends its report, and check.rs prints these at its time limit.
+    // WHY its time: the gaps between the lines tell a slow page (a hidden one runs its timers late) from a hang
+    const seconds = ((Date.now() - WindowCheck.startedAt) / 1000).toFixed(1);
+    window.__TAURI__.event.emit("check-line", "[" + seconds + " s] " + line);
 };
 
 // The commands of Rust the page waits for: check.rs asks for them at its time limit ("check-time-limit")
@@ -80,7 +83,7 @@ WindowCheck.describeWait = function () {
         return call.command + " (" + ((now - call.startedAt) / 1000).toFixed(1) + " s)";
     });
     const until = WindowCheck.waitingFor ? "until: " + WindowCheck.waitingFor : "no until";
-    return until + "; commands not answered: " + (calls.length ? calls.join(", ") : "none");
+    return until + "; commands not answered: " + (calls.length ? calls.join(", ") : "none") + "; the page is " + document.visibilityState;
 };
 
 // Waits until isReady() is true. A step that never comes is a FAIL line, and the check goes on.
@@ -94,8 +97,10 @@ WindowCheck.until = function (isReady, text) {
                 return resolve(true);
             }
             if (Date.now() - started > WindowCheck.WAIT_LIMIT) {
+                // WHY what waits too: a step that hangs on a runner of CI can be looked at only through this line
+                const waiting = WindowCheck.describeWait();
                 WindowCheck.waitingFor = "";
-                WindowCheck.expect(false, "waited " + (WindowCheck.WAIT_LIMIT / 1000) + " s for: " + text);
+                WindowCheck.expect(false, "waited " + (WindowCheck.WAIT_LIMIT / 1000) + " s for: " + text + " (" + waiting + ")");
                 return resolve(false);
             }
             setTimeout(look, WindowCheck.WAIT_STEP);
