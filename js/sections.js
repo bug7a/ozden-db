@@ -36,6 +36,7 @@ const DEMO = {
     firstSteps: "App.tree.expand(databaseKey('shop')); openTableTab('shop', 'customers');",
 };
 
+const WHY = { minWidth: 220, gap: [32, 24], iconSize: 20 }; // four in a line on a wide window
 const FEATURE = { minWidth: 280, gap: [32, 40], iconSize: 20, titleSize: 15, textSize: 14 };
 const SAFETY = { minWidth: 400, gap: [40, 28], iconSize: 20 };
 const MADE = { nameWidth: 190, rowPadding: [12, 10], round: 6, arrowSize: 14 };
@@ -70,6 +71,7 @@ Site.createHero = function () {
 
         endGroup();
 
+        Site.createWhy();
         Site.createDemo();
 
     Site.endSection();
@@ -90,6 +92,31 @@ Site.createHeroDownload = function () {
         iconFile: siteIcon("download"),
         onClick: function () { Site.showDownloads(system || Site.downloadTabs.value); },
     });
+};
+
+// *** WHY OZDEN DB: its two differences at the first look, the size and the care for the data
+
+Site.createWhy = function () {
+    const why = Site.startGrid(WHY.minWidth, WHY.gap);
+    why.role = "list";
+    why.aria = { label: TX.why.label };
+        TX.why.items.forEach(Site.createWhyItem);
+    endGroup();
+    return why;
+};
+
+// GROUP: an icon at the left of a name and its sentence
+Site.createWhyItem = function (item) {
+    const row = HGroup({ width: "auto", height: "auto", align: "left top", gap: 12, clipContent: 0 });
+    row.role = "listitem";
+        const icon = Icon({ width: WHY.iconSize, height: WHY.iconSize, alt: "", shrink: 0 });
+        icon.load(siteIcon(item.icon, SITE_COLORS.icon, 1.8));
+        VGroup({ width: 1, height: "auto", grow: 1, align: "left top", gap: 4, clipContent: 0 });
+            Label({ width: "100%", text: item.title, fontSize: FEATURE.titleSize, bold: 1, textColor: SITE_COLORS.text });
+            Label({ width: "100%", text: item.text, fontSize: FEATURE.textSize, textColor: SITE_COLORS.softText, lineHeight: SITE_TYPE.lineHeight });
+        endGroup();
+    endGroup();
+    return row;
 };
 
 // *** THE DEMO: the window of the app in the page

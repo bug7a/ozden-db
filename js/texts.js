@@ -29,11 +29,21 @@ const SITE_TEXTS = {
 
         hero: {
             title: "MySQL, in a quiet window",
-            text: "A small, free editor of MySQL databases for macOS, Windows and Linux. Open a connection, look through the tables, change a cell, run a query: nothing more.",
+            text: "A small, free MySQL editor for macOS, Windows and Linux: a download of 3 to 5 MB, with defaults that keep your data safe.",
             downloadFor: "Download for {system}",
             download: "Download",
             source: "Source code",
-            meta: "Version {version} · Free and open source (Apache 2.0) · A download of 3 to 5 MB",
+            meta: "Version {version} · Free and open source (Apache 2.0)",
+        },
+
+        why: {
+            label: "Why Ozden DB",
+            items: [
+                { icon: "download", title: "3 to 5 MB", text: "The whole download: the window is the web view of your system, the work is done in Rust." },
+                { icon: "done", title: "All or nothing", text: "Save writes every change in one transaction, in a strict sql_mode. When one fails, none is written." },
+                { icon: "lock", title: "Never written over", text: "A cell another session changed after you read it stops the Save: that work is not lost." },
+                { icon: "alert", title: "Asked first", text: "An UPDATE of every row, a transaction left open, an unknown SSH server: each waits for your yes." },
+            ],
         },
 
         demo: {
@@ -127,11 +137,21 @@ const SITE_TEXTS = {
 
         hero: {
             title: "MySQL, sakin bir pencerede",
-            text: "macOS, Windows ve Linux için küçük, ücretsiz bir MySQL veritabanı editörü. Bir bağlantı açın, tablolara göz atın, bir hücreyi değiştirin, bir sorgu çalıştırın: fazlası yok.",
+            text: "macOS, Windows ve Linux için küçük, ücretsiz bir MySQL editörü: 3-5 MB'lık bir indirme, verinizi koruyan varsayılanlarla.",
             downloadFor: "{system} için indir",
             download: "İndir",
             source: "Kaynak kod",
-            meta: "Sürüm {version} · Ücretsiz ve açık kaynak (Apache 2.0) · 3-5 MB'lık bir indirme",
+            meta: "Sürüm {version} · Ücretsiz ve açık kaynak (Apache 2.0)",
+        },
+
+        why: {
+            label: "Neden Ozden DB",
+            items: [
+                { icon: "download", title: "3-5 MB", text: "İndirmenin tamamı: pencere sisteminizin web görünümü, iş Rust'ta yapılır." },
+                { icon: "done", title: "Ya hepsi ya hiçbiri", text: "Save her değişikliği tek transaction'da, katı bir sql_mode'da yazar. Biri başarısız olursa hiçbiri yazılmaz." },
+                { icon: "lock", title: "Üzerine yazılmaz", text: "Siz okuduktan sonra başka bir oturumun değiştirdiği hücre Save'i durdurur: o iş kaybolmaz." },
+                { icon: "alert", title: "Önce sorulur", text: "Her satırı değiştiren bir UPDATE, açık kalan bir transaction, tanınmayan bir SSH sunucusu: hepsi onayınızı bekler." },
+            ],
         },
 
         demo: {
