@@ -15,8 +15,8 @@
 use crate::settings;
 use ozden_db_core::{
     csv_preview, CellValue, ConnectionSettings, CsvImport, CsvPreview, DbResult, Driver,
-    ExportFormat, PageRequest, QueryRun, SchemaChange, Secrets, SshSettings, SshTrust, TableColumn,
-    TableEdits, TablePage, TableStructure, TreeNode,
+    ExportFormat, ForeignKey, PageRequest, QueryRun, SchemaChange, Secrets, SshSettings, SshTrust,
+    TableColumn, TableEdits, TablePage, TableStructure, TreeNode,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -201,6 +201,26 @@ pub async fn database_columns(
     database: String,
 ) -> Result<Vec<TableColumn>, String> {
     open.get(handle)?.database_columns(&database).await
+}
+
+/// The foreign keys of every table of a database (the JOIN ... ON the SQL editor offers)
+#[tauri::command]
+pub async fn database_foreign_keys(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    database: String,
+) -> Result<Vec<ForeignKey>, String> {
+    open.get(handle)?.database_foreign_keys(&database).await
+}
+
+/// The SELECT of the rows a table page shows (its condition, its order, its page): "Open as SQL"
+#[tauri::command]
+pub async fn page_sql(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    request: PageRequest,
+) -> Result<String, String> {
+    open.get(handle)?.page_sql(&request).await
 }
 
 /// The condition of the rows a foreign key links to: the columns of the other table and the values of this row

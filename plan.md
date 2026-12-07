@@ -266,6 +266,13 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
    - Stop'un boşluğu kapandı (aynı gün, Buğra'nın seçtiği): MySQL ve PostgreSQL'de satırlar ile COUNT arasına düşen bir
      Stop sunucuda hiçbir şey bulmuyordu, COUNT sonuna kadar koşuyordu. Artık Stop sayfanın kaydını işaretler
      (`grid::Running`), sayfa her ifadesinden önce bakar.
+6. **SQL'e iki kolaylık** (2026-12-07, Buğra'nın seçtiği 1A ve 1B; sürükle-bırak bir sorgu kurucusu yerine):
+   - **JOIN ... ON önerisi**: SQL sekmesi veritabanının yabancı anahtarlarını da yükler (`database_foreign_keys`, en
+     çok 5 000); `JOIN customers c ON` yazılıp boşluk basılınca liste kendiliğinden açılır, ilk satır anahtarın koşulu
+     (`c.id = o.customer_id`, iki yönde de; çok sütunlu anahtar `AND` ile). Tırnak gerektiren bir ad önerilmez (sayfa
+     SQL yazmaz; PostgreSQL'de büyük harfli ad da).
+   - **Open as SQL**: tablo görünümünde `WHERE`'in yanında; görünen satırların `SELECT`'ini (koşul, sıra, anahtar,
+     `LIMIT` / `OFFSET`) Rust yazar (`page_sql`, `grid::page_sql_text`), yeni bir SQL sekmesinde açılır.
 
 ## Daha sonra
 

@@ -51,6 +51,8 @@ pub const FILE_KINDS: &[&str] = &["sqlite"];
 pub const PAGE_LIMIT_MAX: u64 = 1000;
 /// The most columns database_columns gives (a database of very many tables offers the first ones)
 pub const COLUMN_NAMES_MAX: u64 = 20000;
+/// The most foreign keys database_foreign_keys gives
+pub const FOREIGN_KEYS_MAX: usize = 5000;
 /// The most rows a result of a query keeps (the others are only counted)
 pub const QUERY_ROW_LIMIT: usize = 1000;
 
@@ -487,6 +489,12 @@ pub trait Driver: Send + Sync {
     fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String>;
     /// The columns of every table and view of a database, table by table in their order (at most COLUMN_NAMES_MAX)
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>>;
+    /// The foreign keys of every table of a database (at most FOREIGN_KEYS_MAX): the SQL tab offers the conditions of
+    /// a JOIN from them
+    async fn database_foreign_keys(&self, database: &str) -> DbResult<Vec<ForeignKey>>;
+    /// The SELECT of a page as the SQL tab shows it (Open as SQL): every column, the condition as it was written, the
+    /// order of the page and its place
+    async fn page_sql(&self, request: &PageRequest) -> DbResult<String>;
     async fn table_structure(&self, database: &str, table: &str) -> DbResult<TableStructure>;
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage>;
     /// Writes all the edits or none of them; returns the count of the changed, new and deleted rows

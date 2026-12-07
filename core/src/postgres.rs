@@ -21,12 +21,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::grid::{
-    binary_cell, known_total, make_order, make_where, order_column, read_only_reason, value_filter,
-    Running, NOT_ALONE_TEXT,
+    binary_cell, known_total, make_order, make_where, order_column, page_sql_text,
+    read_only_reason, value_filter, Running, NOT_ALONE_TEXT,
 };
 use crate::mysql_sessions::{LOST_IN_RUN_TEXT, LOST_TEXT};
 use crate::pg_save::{import_rows, make_statements, write_statements};
-use crate::pg_schema::{read_foreign_keys, read_structure, row_filter, run_change, statements_of};
+use crate::pg_schema::{
+    read_database_foreign_keys, read_foreign_keys, read_structure, row_filter, run_change,
+    statements_of,
+};
 use crate::pg_sql::{check_condition, one_statement, split_statements};
 use crate::sql::first_word;
 use crate::tunnel::Tunnel;
@@ -1134,6 +1137,24 @@ impl Driver for PostgresDriver {
 
     fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String> {
         value_filter(filter, column, value, quote, row_filter)
+    }
+
+    async fn database_foreign_keys(&self, database: &str) -> DbResult<Vec<crate::ForeignKey>> {
+        let conn = self.pool.get().await?;
+        let keys = read_database_foreign_keys(&conn.client, database).await;
+        self.pool.put(conn);
+        keys
+    }
+
+    async fn page_sql(&self, request: &PageRequest) -> DbResult<String> {
+        check_condition(&request.filter)?;
+        let info = self.table_info(&request.database, &request.table).await?;
+        Ok(page_sql_text(
+            request,
+            &info,
+            &table_name(&info),
+            order_term,
+        ))
     }
 
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>> {

@@ -14,11 +14,11 @@
 
 use crate::grid::{
     binary_cell, changed_text, check_editable, describe_row, known_total, make_order, make_where,
-    order_column, read_only_reason, row_gone_text, value_filter, Running, NOT_ADDED_TEXT,
-    NOT_ALONE_TEXT,
+    order_column, page_sql_text, read_only_reason, row_gone_text, value_filter, Running,
+    NOT_ADDED_TEXT, NOT_ALONE_TEXT,
 };
 use crate::mysql_import::import_rows;
-use crate::mysql_links::{read_foreign_keys, row_filter};
+use crate::mysql_links::{read_database_foreign_keys, read_foreign_keys, row_filter};
 use crate::mysql_schema::{definition_of, statement_of, ColumnRow, SchemaContext};
 use crate::mysql_sessions::{end_session, make_ready, QuerySessions, LOST_IN_RUN_TEXT};
 use crate::{
@@ -993,6 +993,20 @@ impl Driver for MySqlDriver {
 
     fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String> {
         value_filter(filter, column, value, quote, row_filter)
+    }
+
+    async fn database_foreign_keys(&self, database: &str) -> DbResult<Vec<crate::ForeignKey>> {
+        let mut conn = get_conn(&self.pool).await?;
+        read_database_foreign_keys(&mut conn, database).await
+    }
+
+    async fn page_sql(&self, request: &PageRequest) -> DbResult<String> {
+        check_condition(&request.filter)?;
+        let info = self.table_info(&request.database, &request.table).await?;
+        let target = format!("{}.{}", quote(&info.database), quote(&info.table));
+        Ok(page_sql_text(request, &info, &target, |column| {
+            quote(&column.name)
+        }))
     }
 
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>> {

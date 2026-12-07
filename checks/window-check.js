@@ -496,6 +496,19 @@ WindowCheck.run = async function () {
     const noFolder = await WindowCheck.errorOf(Backend.exportTable(App.open.handle, request, "csv", WindowCheck.exportPath("no-folder/a.csv")));
     WindowCheck.expect(noFolder.startsWith("The file could not be made"), "Export into a folder that is not there is an error: " + noFolder);
     WindowCheck.expect(typeof window.__TAURI__.dialog.save == "function", "the save dialog of the system is there (tauri-plugin-dialog)");
+
+    // OPEN AS SQL: the SELECT of the rows shown (Rust writes it) in a new SQL tab; it runs and gives the rows of the page
+    await TableTab.openAsSql(view);
+    const sqlTab = App.activeTab;
+    const sqlText = (sqlTab && sqlTab.kind == "query") ? sqlTab.view.editor.getValue() : "";
+    WindowCheck.expect(sqlText == "SELECT *\nFROM `shop`.`customers`\nWHERE city = 'İzmir'\nORDER BY `id` ASC\nLIMIT 500;", "Open as SQL: the SELECT of the rows shown in a new SQL tab: " + sqlText.split("\n").join(" "));
+    if (sqlTab && sqlTab.kind == "query") {
+        await sqlTab.view.run();
+        const sqlRows = sqlTab.view.resultTable ? sqlTab.view.resultTable.rows.length : 0;
+        WindowCheck.expect(sqlRows == Math.min(WindowCheck.IZMIR_COUNT, TABLE_PAGE_SIZE), "Open as SQL: it runs and gives the rows of the page: " + sqlRows);
+        closeTab(sqlTab);
+    }
+    showTab(findTableTab("shop", "customers").key);
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "1 = 1; DROP TABLE customers"); });
     WindowCheck.expect(view.lblError.visible == 1 && view.lblError.elem.textContent.includes(";"), "a second statement in WHERE is refused: " + view.lblError.elem.textContent);
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, ""); });
@@ -532,6 +545,27 @@ WindowCheck.run = async function () {
     WindowCheck.expect(tablesShown.includes("orders") && tablesShown.includes("order_items"), "completion: the tables of shop are offered (ord: orders, order_items)");
     const columnsShown = completionText("SELECT customers.");
     WindowCheck.expect(columnsShown.includes("city") && columnsShown.includes("varchar(60)") && !columnsShown.includes("ordered_on"), "completion: after customers. its columns with their types, not the ones of another table");
+    // JOIN ... ON: a space typed right after "JOIN customers c ON" opens the list by itself, the condition of the
+    // foreign key first (both ways: from orders to customers and from order_items to orders); Enter writes it
+    const typeJoinOn = function (text) {
+        query.editor.setValue(text);
+        const area = query.editor.textareaElem;
+        area.focus();
+        area.selectionStart = area.value.length;
+        area.selectionEnd = area.value.length;
+        document.execCommand("insertText", false, " ");
+        return query.editor.isCompletionOpen() ? query.editor.completionRows.elem.textContent : "";
+    };
+    const joinShown = typeJoinOn("SELECT * FROM orders o JOIN customers c ON");
+    WindowCheck.expect(joinShown.startsWith("c.id = o.customer_idorders → customers"), "completion: after JOIN customers c ON, the condition of its foreign key first, by itself: " + joinShown.slice(0, 40));
+    query.editor.textareaElem.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    WindowCheck.expect(query.editor.getValue() == "SELECT * FROM orders o JOIN customers c ON c.id = o.customer_id", "Enter writes it: " + query.editor.getValue());
+    const otherWayShown = typeJoinOn("SELECT * FROM orders JOIN order_items AS i ON");
+    query.editor.closeCompletion();
+    WindowCheck.expect(otherWayShown.startsWith("i.order_id = orders.idorder_items → orders"), "completion: the key of the joined table to a table before it, by its name when it has no alias: " + otherWayShown.slice(0, 40));
+    const noKeyShown = typeJoinOn("SELECT * FROM products p JOIN customers c ON");
+    query.editor.closeCompletion();
+    WindowCheck.expect(noKeyShown == "", "completion: no list by itself after ON when no foreign key links the tables");
     query.editor.setValue("SELECT city, COUNT(*) AS n FROM customers GROUP BY city ORDER BY city;\nUPDATE customers SET is_active = is_active WHERE id = 1;\nSELECT emial FROM customers;");
     WindowCheck.expect(App.btnRun.visible == 1, "Run is in the tool bar on a query");
     await query.run();
@@ -560,10 +594,11 @@ WindowCheck.run = async function () {
     const millis = Date.now() - started;
     WindowCheck.expect(millis < WindowCheck.STOP_LIMIT && Boolean(query.lastRun.error), "Stop ends the query in " + millis + " ms: " + query.lastRun.error);
 
-    // THE HISTORY: every run, the newest first (history.json of the folder of the check)
-    const history = await WindowCheck.historyWith(3);
+    // THE HISTORY: every run, the newest first (history.json of the folder of the check; the oldest: Open as SQL)
+    const history = await WindowCheck.historyWith(4);
     const firstWords = history.map(function (item) { return item.sql.replace(/\s+/g, " ").slice(0, 16); }).join(" | ");
-    WindowCheck.expect(history.length == 3 && history[0].sql.startsWith("SELECT SLEEP(5)") && history[1].sql.startsWith("-- the cities"), "History: the 3 runs, the newest first: " + firstWords);
+    const isInOrder = history[0].sql.startsWith("SELECT SLEEP(5)") && history[1].sql.startsWith("-- the cities") && history[3].sql.startsWith("SELECT *\nFROM `shop`.`customers`");
+    WindowCheck.expect(history.length == 4 && isInOrder, "History: the 4 runs, the newest first: " + firstWords);
     const isSecretKept = await Backend.addHistory(App.open.connection.id, "shop", "CREATE USER 'a'@'%' IDENTIFIED BY 'secret'");
     WindowCheck.expect(isSecretKept === false, "a query with a password is not kept in the history");
     WindowCheck.expect(makeHistoryMenuItems(history).length == history.length + 2, "the menu of the history: the queries, then Clear");

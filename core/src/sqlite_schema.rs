@@ -245,6 +245,25 @@ fn primary_key_of(conn: &Connection, database: &str, table: &str) -> Vec<String>
     places.into_iter().map(|(_, name)| name).collect()
 }
 
+/// The foreign keys of every table of a database
+pub(crate) fn read_database_foreign_keys(
+    conn: &Connection,
+    database: &str,
+) -> DbResult<Vec<ForeignKey>> {
+    let mut keys = Vec::new();
+    for (name, kind) in read_table_names(conn, database)? {
+        if kind != "table" {
+            continue;
+        }
+        keys.extend(read_foreign_keys(conn, database, &name)?.0);
+        if keys.len() >= crate::FOREIGN_KEYS_MAX {
+            break;
+        }
+    }
+    keys.truncate(crate::FOREIGN_KEYS_MAX);
+    Ok(keys)
+}
+
 /// The foreign keys of a table (its columns that point at other rows) and the ones that point at its rows. SQLite
 /// names no foreign key: each is named as PostgreSQL would (Ex: "orders_customer_id_fkey").
 pub(crate) fn read_foreign_keys(

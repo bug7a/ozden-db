@@ -59,6 +59,15 @@ const SQL_FUNCTIONS = {
 };
 // A column name offered alone (not after "table.") names at most these tables in its description
 const COLUMN_TABLES_SHOWN = 3;
+// "JOIN customers c ON " (a partial word after ON): the table joined and its alias. A name of the person written
+// with quotes or with letters out of ASCII is not matched (the suggestion would have to quote it)
+const JOIN_ON_END = /\bJOIN\s+([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)(?:\s+(?:AS\s+)?(?!ON\b)([A-Za-z_][\w$]*))?\s+ON\s+[\w$]*$/i;
+// A table of the FROM or of a JOIN before it, with its alias
+const TABLE_REFERENCE = /\b(?:FROM|JOIN)\s+([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)(?:\s+(?:AS\s+)?([A-Za-z_][\w$]*))?/gi;
+const RIGHT_AFTER_ON = /\bON\s$/i;
+// A column name that goes into a suggestion as it is: no quotes are needed for it
+const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const JOIN_ITEMS_MAX = 20;
 const TRANSACTION_DONE_MS = 5000;
 
 const QueryTab = function (database) {
@@ -74,6 +83,10 @@ const QueryTab = function (database) {
         lastRun: null,
         lastSql: "", // the text of the last run (an export runs it again)
         completionDatabase: "", // the database whose names the editor offers
+        completionBase: [], // its tables, columns and functions
+        foreignKeys: [], // its foreign keys: the JOIN ... ON offered
+        joinKey: "", // the JOIN ... ON items in the editor now ("": none)
+        editorLength: 0, // the length of the text at the last change (a longer one: the person typed)
         shownResult: null, // the result in the table
         resultTable: null,
         resultButtonList: [],
@@ -94,7 +107,11 @@ const QueryTab = function (database) {
             style: { box: { border: 0, round: 0 } },
             placeholder: "SELECT * FROM a_table LIMIT 100;   (" + MOD_KEY_NAME + "↵ runs it)",
             ariaLabel: "SQL",
-            onChange: function () { rememberTabs(); },
+            onChange: function () {
+                rememberTabs();
+                QueryTab.offerJoins(view, 1);
+            },
+            onCursorChange: function () { QueryTab.offerJoins(view, 0); },
         });
     });
     createIn(view.split.second, function () { QueryTab.createResultArea(view); });
@@ -138,21 +155,132 @@ const QueryTab = function (database) {
 
 };
 
-// *** THE NAMES THE EDITOR OFFERS: the tables and the columns of the database of the tab, then the functions
+// *** THE NAMES THE EDITOR OFFERS: the tables and the columns of the database of the tab, then the functions; right
+// after "JOIN table alias ON ", the conditions of its foreign keys first
 
 QueryTab.loadCompletion = async function (view) {
     const handle = App.open.handle;
     const database = view.database || getDefaultDatabase();
     let columns = [];
-    try {
-        if (database) columns = await Backend.databaseColumns(handle, database);
-    } catch (error) {
-        // WHY quiet: the editor works without the names, and a run shows the error of the server
-        columns = [];
+    let foreignKeys = [];
+    if (database) {
+        [columns, foreignKeys] = await Promise.all([
+            QueryTab.listOrEmpty(Backend.databaseColumns(handle, database)),
+            QueryTab.listOrEmpty(Backend.databaseForeignKeys(handle, database)),
+        ]);
     }
     if (view.isClosed || !isOpenHandle(handle)) return;
     view.completionDatabase = database;
-    view.editor.setCompletionItems(QueryTab.makeCompletionItems(columns));
+    view.completionBase = QueryTab.makeCompletionItems(columns);
+    view.foreignKeys = foreignKeys;
+    view.joinKey = "";
+    view.editor.setCompletionItems(view.completionBase);
+    QueryTab.offerJoins(view, 0);
+};
+
+// WHY quiet: the editor works without the names, and a run shows the error of the server
+QueryTab.listOrEmpty = async function (answer) {
+    try {
+        return await answer;
+    } catch (error) {
+        return [];
+    }
+};
+
+// The items of the editor follow the caret: the JOIN ... ON items while it is right after "JOIN table alias ON".
+// canOpen: a change of the text; a space typed right after ON opens the list by itself.
+QueryTab.offerJoins = function (view, canOpen) {
+    const value = view.editor.getValue();
+    const isTyping = (value.length > view.editorLength);
+    if (canOpen) view.editorLength = value.length;
+    const before = QueryTab.statementBeforeCaret(view.editor, value);
+    const joinItems = QueryTab.makeJoinItems(view, before);
+    const joinKey = joinItems.map(function (item) { return item.text; }).join("\n");
+    if (joinKey != view.joinKey) {
+        view.joinKey = joinKey;
+        view.editor.setCompletionItems(joinItems.concat(view.completionBase));
+    }
+    const shouldOpen = canOpen && isTyping && joinItems.length > 0 && RIGHT_AFTER_ON.test(before);
+    if (shouldOpen && !view.editor.isCompletionOpen()) view.editor.openCompletion();
+};
+
+// The text of the statement of the caret, up to the caret (from the ";" before it)
+QueryTab.statementBeforeCaret = function (editor, value) {
+    let lineStart = 0;
+    for (let line = 1; line < editor.cursorLine && lineStart >= 0; line++) {
+        lineStart = value.indexOf("\n", lineStart) + 1;
+    }
+    const before = value.slice(0, lineStart + editor.cursorColumn - 1);
+    return before.slice(before.lastIndexOf(";") + 1);
+};
+
+// { table, database, qualifier } of "name alias": qualifier is the alias, or the name as it is written
+QueryTab.tableReferenceOf = function (name, alias) {
+    const parts = name.split(".");
+    const table = parts[parts.length - 1];
+    const database = (parts.length > 1) ? parts[0] : "";
+    return { table: table, database: database, qualifier: alias || name };
+};
+
+// The tables of the FROM and the JOINs of a text (a keyword after a table is not its alias)
+QueryTab.tableReferencesOf = function (text) {
+    const keywords = new Set(CodeEditor.languages.sql.keywords.concat(["cross", "full", "natural", "using", "straight_join", "window"]));
+    const references = [];
+    for (const match of text.matchAll(TABLE_REFERENCE)) {
+        const alias = (match[2] && !keywords.has(match[2].toLowerCase())) ? match[2] : "";
+        references.push(QueryTab.tableReferenceOf(match[1], alias));
+    }
+    return references;
+};
+
+// Whether a table of a foreign key (its database, its name) is the table of a reference
+QueryTab.isTableOf = function (reference, database, table) {
+    if (reference.table.toLowerCase() != table.toLowerCase()) return false;
+    return reference.database == "" || reference.database.toLowerCase() == database.toLowerCase();
+};
+
+// A column name the suggestion can write without quotes (PostgreSQL reads a name without quotes in small letters)
+QueryTab.isPlainColumn = function (name) {
+    if (!PLAIN_NAME.test(name)) return false;
+    if (CodeEditor.languages.sql.keywords.includes(name.toLowerCase())) return false;
+    const isPostgres = (App.open && App.open.connection.kind == "postgres");
+    return !isPostgres || name == name.toLowerCase();
+};
+
+// "c.id = o.customer_id": the columns of the joined table first; null when a name would need quotes
+QueryTab.joinConditionOf = function (joined, joinedColumns, other, otherColumns) {
+    const names = joinedColumns.concat(otherColumns);
+    if (names.length == 0 || !names.every(QueryTab.isPlainColumn)) return null;
+    return joinedColumns.map(function (column, place) {
+        return joined.qualifier + "." + column + " = " + other.qualifier + "." + otherColumns[place];
+    }).join(" AND ");
+};
+
+// The JOIN ... ON items of the statement before the caret: each foreign key between the joined table and a table
+// before it (both ways), [] when the caret is not right after "JOIN table alias ON"
+QueryTab.makeJoinItems = function (view, before) {
+    const match = JOIN_ON_END.exec(before);
+    if (!match || view.foreignKeys.length == 0) return [];
+    const joined = QueryTab.tableReferenceOf(match[1], match[2] || "");
+    const others = QueryTab.tableReferencesOf(before.slice(0, match.index)).filter(function (other) {
+        return other.qualifier.toLowerCase() != joined.qualifier.toLowerCase();
+    });
+    const items = [];
+    const add = function (condition, key) {
+        if (!condition || items.some(function (item) { return item.text == condition; })) return;
+        items.push({ text: condition, kind: "join", description: key.table + " → " + key.referencedTable });
+    };
+    view.foreignKeys.forEach(function (key) {
+        others.forEach(function (other) {
+            if (QueryTab.isTableOf(joined, key.database, key.table) && QueryTab.isTableOf(other, key.referencedDatabase, key.referencedTable)) {
+                add(QueryTab.joinConditionOf(joined, key.columns, other, key.referencedColumns), key);
+            }
+            if (QueryTab.isTableOf(other, key.database, key.table) && QueryTab.isTableOf(joined, key.referencedDatabase, key.referencedTable)) {
+                add(QueryTab.joinConditionOf(joined, key.referencedColumns, other, key.columns), key);
+            }
+        });
+    });
+    return items.slice(0, JOIN_ITEMS_MAX);
 };
 
 // columns: [{ table, name, typeName }]. A column comes twice: after "table." with its type, and alone (in a WHERE)

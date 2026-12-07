@@ -437,6 +437,48 @@ async fn read_create_sql(
     Ok(parts.join("\n\n"))
 }
 
+// The columns of a foreign key (pg_constraint) in the order of key_of_row, and where they come from
+const KEYS_SELECT: &str = "SELECT c.conname::text, sn.nspname::text, s.relname::text, \
+    ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, place) \
+          JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum ORDER BY k.place), \
+    tn.nspname::text, t.relname::text, \
+    ARRAY(SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, place) \
+          JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.attnum ORDER BY k.place), \
+    c.confdeltype::text, c.confupdtype::text";
+const KEYS_FROM: &str = "FROM pg_constraint c \
+    JOIN pg_class s ON s.oid = c.conrelid JOIN pg_namespace sn ON sn.oid = s.relnamespace \
+    JOIN pg_class t ON t.oid = c.confrelid JOIN pg_namespace tn ON tn.oid = t.relnamespace \
+    WHERE c.contype = 'f' AND c.conparentid = 0";
+
+fn key_of_row(row: &tokio_postgres::Row) -> ForeignKey {
+    let on_delete: String = row.get(7);
+    let on_update: String = row.get(8);
+    ForeignKey {
+        name: row.get(0),
+        database: row.get(1),
+        table: row.get(2),
+        columns: row.get(3),
+        referenced_database: row.get(4),
+        referenced_table: row.get(5),
+        referenced_columns: row.get(6),
+        on_delete: action_of(&on_delete).to_string(),
+        on_update: action_of(&on_update).to_string(),
+    }
+}
+
+/// The foreign keys of every table of a schema
+pub(crate) async fn read_database_foreign_keys(
+    client: &Client,
+    schema: &str,
+) -> DbResult<Vec<ForeignKey>> {
+    let sql = format!(
+        "{KEYS_SELECT} {KEYS_FROM} AND sn.nspname = $1 ORDER BY s.relname, c.conname LIMIT {}",
+        crate::FOREIGN_KEYS_MAX
+    );
+    let rows = client.query(&sql, &[&schema]).await.map_err(describe)?;
+    Ok(rows.iter().map(key_of_row).collect())
+}
+
 /// What a delete or a change of a referenced row does (confdeltype, confupdtype)
 fn action_of(code: &str) -> &'static str {
     match code {
@@ -454,40 +496,15 @@ pub(crate) async fn read_foreign_keys(
     client: &Client,
     oid: u32,
 ) -> DbResult<(Vec<ForeignKey>, Vec<ForeignKey>)> {
-    let rows = client
-        .query(
-            "SELECT c.conname::text, sn.nspname::text, s.relname::text, \
-                    ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, place) \
-                          JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum ORDER BY k.place), \
-                    tn.nspname::text, t.relname::text, \
-                    ARRAY(SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, place) \
-                          JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.attnum ORDER BY k.place), \
-                    c.confdeltype::text, c.confupdtype::text, c.conrelid = $1, c.confrelid = $1 \
-             FROM pg_constraint c \
-             JOIN pg_class s ON s.oid = c.conrelid JOIN pg_namespace sn ON sn.oid = s.relnamespace \
-             JOIN pg_class t ON t.oid = c.confrelid JOIN pg_namespace tn ON tn.oid = t.relnamespace \
-             WHERE c.contype = 'f' AND c.conparentid = 0 AND (c.conrelid = $1 OR c.confrelid = $1) \
-             ORDER BY sn.nspname, s.relname, c.conname",
-            &[&oid],
-        )
-        .await
-        .map_err(describe)?;
+    let sql = format!(
+        "{KEYS_SELECT}, c.conrelid = $1, c.confrelid = $1 {KEYS_FROM} \
+         AND (c.conrelid = $1 OR c.confrelid = $1) ORDER BY sn.nspname, s.relname, c.conname"
+    );
+    let rows = client.query(&sql, &[&oid]).await.map_err(describe)?;
     let mut own = Vec::new();
     let mut referencing = Vec::new();
     for row in &rows {
-        let on_delete: String = row.get(7);
-        let on_update: String = row.get(8);
-        let key = ForeignKey {
-            name: row.get(0),
-            database: row.get(1),
-            table: row.get(2),
-            columns: row.get(3),
-            referenced_database: row.get(4),
-            referenced_table: row.get(5),
-            referenced_columns: row.get(6),
-            on_delete: action_of(&on_delete).to_string(),
-            on_update: action_of(&on_update).to_string(),
-        };
+        let key = key_of_row(row);
         if row.get::<_, bool>(10) {
             referencing.push(key.clone());
         }

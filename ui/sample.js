@@ -416,14 +416,32 @@ Sample.FOREIGN_KEYS = [
     Sample.makeForeignKey("items_order", "order_items", ["order_id"], "orders", ["id"]),
 ];
 
+// A foreign key in the database of the open kind
+Sample.keyInHome = function (key) {
+    const home = Sample.kindInfo().home;
+    return Object.assign({}, key, { database: home, referencedDatabase: home });
+};
+
 // { foreignKeys, referencedBy } of a table
 Sample.linksOf = function (name) {
-    const home = Sample.kindInfo().home;
-    const inHome = function (key) { return Object.assign({}, key, { database: home, referencedDatabase: home }); };
     return {
-        foreignKeys: Sample.FOREIGN_KEYS.filter(function (key) { return key.table == name; }).map(inHome),
-        referencedBy: Sample.FOREIGN_KEYS.filter(function (key) { return key.referencedTable == name; }).map(inHome),
+        foreignKeys: Sample.FOREIGN_KEYS.filter(function (key) { return key.table == name; }).map(Sample.keyInHome),
+        referencedBy: Sample.FOREIGN_KEYS.filter(function (key) { return key.referencedTable == name; }).map(Sample.keyInHome),
     };
+};
+
+// The SELECT of a page, as grid::page_sql_text writes it: the condition, the chosen column then the key, the page
+Sample.pageSqlOf = function (table, request) {
+    const lines = ["SELECT *", "FROM " + Sample.quote(request.database) + "." + Sample.quote(request.table)];
+    const filter = (request.filter || "").trim();
+    if (filter) lines.push("WHERE " + filter);
+    const hasColumn = table.columns.some(function (column) { return column.name == request.orderBy; });
+    const names = hasColumn ? [request.orderBy] : [];
+    table.key.forEach(function (name) { if (!names.includes(name)) names.push(name); });
+    const direction = (hasColumn && request.descending) ? " DESC" : " ASC";
+    if (names.length > 0) lines.push("ORDER BY " + names.map(function (name) { return Sample.quote(name) + direction; }).join(", "));
+    lines.push("LIMIT " + request.limit + (request.offset ? " OFFSET " + request.offset : ""));
+    return lines.join("\n") + ";";
 };
 
 // The text of a query after the comments at its start (the sample knows a statement by its first word)
@@ -653,6 +671,18 @@ Sample.commands = {
             });
         });
         return Sample.later(columns);
+    },
+
+    database_foreign_keys: function (args) {
+        if (args.database != Sample.kindInfo().home) return Sample.later([]);
+        return Sample.later(Sample.FOREIGN_KEYS.map(Sample.keyInHome));
+    },
+
+    page_sql: function (args) {
+        const request = args.request;
+        const table = Sample.findTable(request.database, request.table);
+        if (!table) return Sample.fail("Error 1146 (42S02): Table '" + request.database + "." + request.table + "' doesn't exist");
+        return Sample.later(Sample.pageSqlOf(table, request));
     },
 
     schema_sql: function (args) {

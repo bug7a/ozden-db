@@ -805,6 +805,44 @@ async fn stop_ends_a_long_page() {
 }
 
 #[tokio::test]
+async fn the_keys_of_a_schema_and_the_select_of_a_page() {
+    let driver = open("shop").await;
+    let names = |keys: Vec<ozden_db_core::ForeignKey>| -> Vec<String> {
+        keys.iter()
+            .map(|key| format!("{}.{} {}", key.database, key.table, key.name))
+            .collect()
+    };
+    assert_eq!(
+        names(driver.database_foreign_keys("public").await.unwrap()),
+        vec![
+            "public.order_items items_order",
+            "public.order_items items_product",
+            "public.orders orders_customer"
+        ]
+    );
+    let billing = driver.database_foreign_keys("billing").await.unwrap();
+    assert_eq!(billing.len(), 1);
+    assert_eq!(
+        (
+            billing[0].referenced_database.as_str(),
+            billing[0].referenced_table.as_str()
+        ),
+        ("public", "customers")
+    );
+
+    let mut page = request("public", "customers", "city = 'İzmir'");
+    page.order_by = "name".to_string();
+    page.descending = true;
+    page.offset = 100;
+    assert_eq!(
+        driver.page_sql(&page).await.unwrap(),
+        "SELECT *\nFROM \"public\".\"customers\"\nWHERE city = 'İzmir'\nORDER BY \"name\" DESC, \"id\" DESC\nLIMIT 100 OFFSET 100;"
+    );
+    page.filter = "true; DROP TABLE customers".to_string();
+    assert!(driver.page_sql(&page).await.is_err());
+}
+
+#[tokio::test]
 async fn the_structure_shows_the_keys_the_indexes_and_the_links() {
     let driver = open("shop").await;
     let structure = driver.table_structure("public", "customers").await.unwrap();

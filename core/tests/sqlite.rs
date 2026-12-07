@@ -157,6 +157,33 @@ async fn first_value(driver: &dyn Driver, sql: &str) -> CellValue {
 }
 
 #[tokio::test]
+async fn the_keys_of_the_file_and_the_select_of_a_page() {
+    let driver = shop().await;
+    let keys = driver.database_foreign_keys("main").await.unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(
+        (keys[0].table.as_str(), keys[0].referenced_table.as_str()),
+        ("orders", "customers")
+    );
+    assert_eq!(keys[0].columns, vec!["customer_id"]);
+    assert_eq!(keys[0].referenced_columns, vec!["id"]);
+
+    let mut page = request("orders", "total > 50");
+    page.order_by = "total".to_string();
+    page.offset = 100;
+    assert_eq!(
+        driver.page_sql(&page).await.unwrap(),
+        "SELECT *\nFROM \"main\".\"orders\"\nWHERE total > 50\nORDER BY \"total\" ASC, \"id\" ASC\nLIMIT 100 OFFSET 100;"
+    );
+    let notes = driver.page_sql(&request("notes", "")).await.unwrap();
+    // WHY rowid: a table without a primary key is read in the order of its rowid, as the grid shows it
+    assert_eq!(
+        notes,
+        "SELECT *\nFROM \"main\".\"notes\"\nORDER BY \"rowid\" ASC\nLIMIT 100;"
+    );
+}
+
+#[tokio::test]
 async fn a_file_is_opened_only_when_it_is_a_database() {
     let missing = new_file();
     let opened = connect(

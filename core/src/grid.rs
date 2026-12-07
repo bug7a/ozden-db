@@ -150,6 +150,33 @@ pub(crate) fn make_order(
     format!(" ORDER BY {}", parts.join(", "))
 }
 
+/// The SELECT of a page as a person reads it in the SQL tab (Open as SQL): every column, the condition as it was
+/// written, the order of make_order (the key after the chosen column), the place of the page. target: the table as
+/// the driver names it; term: as make_order. WHY a line each: a condition that ends with a -- comment ends its line
+pub(crate) fn page_sql_text(
+    request: &PageRequest,
+    info: &TableInfo,
+    target: &str,
+    term: impl Fn(&ColumnInfo) -> String,
+) -> String {
+    let mut lines = vec!["SELECT *".to_string(), format!("FROM {target}")];
+    let filter = request.filter.trim();
+    if !filter.is_empty() {
+        lines.push(format!("WHERE {filter}"));
+    }
+    let order = make_order(request, info, term);
+    if !order.is_empty() {
+        lines.push(order.trim_start().to_string());
+    }
+    let limit = request.limit.clamp(1, crate::PAGE_LIMIT_MAX);
+    let place = match request.offset {
+        0 => String::new(),
+        offset => format!(" OFFSET {offset}"),
+    };
+    lines.push(format!("LIMIT {limit}{place}"));
+    format!("{};", lines.join("\n"))
+}
+
 /// The count of the rows of the condition the page knows, when the rows read agree with it: no COUNT then. None: they
 /// are counted (the first page, a new condition, or a page that shows rows were added or deleted since).
 // WHY: COUNT(*) reads every row of the condition (seconds on a big table), and a page turn does not change it

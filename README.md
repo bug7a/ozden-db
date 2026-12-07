@@ -62,7 +62,9 @@ The details are in [Your data](#your-data).
   read only, and the window says why.
 - **SQL**: a tab with an editor of SQL; it runs the selected text or all of it (⌘↵ / Ctrl+Enter), shows a result
   for each statement and the error of the one that failed. While you type it offers the tables, the columns (after
-  `customers.` the columns of that table) and the functions of MySQL. **Stop** ends a long query. Each tab is a session of its own: `START TRANSACTION` in one run and `COMMIT` in
+  `customers.` the columns of that table) and the functions of its database; after `JOIN customers c ON` it offers
+  the condition of the foreign key between the tables (`c.id = o.customer_id`). **Open as SQL** beside the `WHERE` of
+  a table opens the `SELECT` of the rows shown (its condition, its order, its page) in a new tab. **Stop** ends a long query. Each tab is a session of its own: `START TRANSACTION` in one run and `COMMIT` in
   another, with **Commit** and **Roll back** on the tab while a transaction is open. **History** lists
   the queries you ran on the connection (a query that may hold a password is never written).
 - **Import**: **Import** under the rows of a table reads a CSV file (UTF-8): its first rows, whether the first row

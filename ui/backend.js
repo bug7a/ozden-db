@@ -126,6 +126,17 @@ Backend.databaseColumns = function (handle, database) {
     return Backend.call("database_columns", { handle: handle, database: database });
 };
 
+// The foreign keys of every table of database: [{ name, database, table, columns, referencedDatabase,
+// referencedTable, referencedColumns, onDelete, onUpdate }] (the JOIN ... ON the SQL editor offers)
+Backend.databaseForeignKeys = function (handle, database) {
+    return Backend.call("database_foreign_keys", { handle: handle, database: database });
+};
+
+// The SELECT of the rows of a page (request as tablePage: its filter, its order, its offset): "Open as SQL"
+Backend.pageSql = function (handle, request) {
+    return Backend.call("page_sql", { handle: handle, request: request });
+};
+
 // The condition of the rows a foreign key links to: the columns of the other table, the values of this row (a text,
 // or { binary, hex }); Rust writes it, so it means the same in every sql_mode of the server
 Backend.rowFilter = function (handle, columns, values) {

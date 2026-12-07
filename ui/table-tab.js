@@ -235,6 +235,9 @@ TableTab.createWhereBar = function (view) {
             }
         });
 
+        // BUTTON: The SELECT of the rows shown, in a new SQL tab (WHY here: the field of the condition gives it its room)
+        view.btnOpenSql = createQuietButton("Open as SQL", "query", function () { TableTab.openAsSql(view); });
+
         // LABEL: What the structure shows (in the place of the condition)
         view.lblStructure = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText, grow: 1, visible: 0 });
 
@@ -383,6 +386,7 @@ TableTab.showMode = function (view, mode) {
     const isStructure = (mode == "structure");
     view.lblWhere.visible = isStructure ? 0 : 1;
     view.txtWhere.visible = isStructure ? 0 : 1;
+    view.btnOpenSql.visible = isStructure ? 0 : 1;
     view.lblStructure.visible = isStructure ? 1 : 0;
     view.btnChange.visible = (isStructure && view.info && view.info.kind == "table") ? 1 : 0;
     view.tableHolder.visible = isStructure ? 0 : 1;
@@ -1322,6 +1326,24 @@ TableTab.exportRows = function (view, format) {
     exportToFile(view.table, format, function (path) {
         return Backend.exportTable(handle, request, format, path);
     });
+};
+
+// Open as SQL: the SELECT of the rows shown (the condition applied, the order, the page), written by Rust, in a new
+// SQL tab, to be changed there (a JOIN, other columns)
+TableTab.openAsSql = async function (view) {
+    const handle = App.open.handle;
+    let sql = "";
+    try {
+        sql = await Backend.pageSql(handle, TableTab.makeRequest(view));
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    if (!isOpenHandle(handle)) return;
+    const tab = openQueryTab(view.database);
+    if (!tab) return;
+    tab.view.editor.setValue(sql);
+    tab.view.editor.focusEditor();
 };
 
 // *** THE MENU OF A CELL (the right click)

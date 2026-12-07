@@ -17,12 +17,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::grid::{
-    binary_cell, known_total, make_order, make_where, order_column, read_only_reason, value_filter,
-    NOT_ALONE_TEXT, STOPPED_TEXT,
+    binary_cell, known_total, make_order, make_where, order_column, page_sql_text,
+    read_only_reason, value_filter, NOT_ALONE_TEXT, STOPPED_TEXT,
 };
 use crate::sql::first_word;
 use crate::sqlite_save::{import_rows, make_statements, write_statements};
-use crate::sqlite_schema::{read_foreign_keys, read_structure, row_filter, statement_of};
+use crate::sqlite_schema::{
+    read_database_foreign_keys, read_foreign_keys, read_structure, row_filter, statement_of,
+};
 use crate::tunnel::expand_home;
 use crate::{
     check_condition, one_statement, CellValue, ColumnInfo, ConnectionSettings, CsvImport, DbResult,
@@ -926,6 +928,23 @@ impl Driver for SqliteDriver {
 
     fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String> {
         value_filter(filter, column, value, quote, row_filter)
+    }
+
+    async fn database_foreign_keys(&self, database: &str) -> DbResult<Vec<crate::ForeignKey>> {
+        let database = schema_of(database).to_string();
+        self.with_main(move |conn| read_database_foreign_keys(conn, &database))
+            .await
+    }
+
+    async fn page_sql(&self, request: &PageRequest) -> DbResult<String> {
+        check_condition(&request.filter)?;
+        let info = self.table_info(&request.database, &request.table).await?;
+        Ok(page_sql_text(
+            request,
+            &info,
+            &table_name(&info),
+            |column| quote(&column.name),
+        ))
     }
 
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>> {

@@ -29,6 +29,17 @@ const FOREIGN_KEYS_SQL: &str = "SELECT k.CONSTRAINT_NAME, k.TABLE_SCHEMA, k.TABL
      AND ((r.CONSTRAINT_SCHEMA = ? AND r.TABLE_NAME = ?) OR (r.UNIQUE_CONSTRAINT_SCHEMA = ? AND r.REFERENCED_TABLE_NAME = ?)) \
      ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION";
 
+// WHY 1 and 0: the rows of read_foreign_keys, every key one of the database (LIMIT: the rows of at most that many
+// keys of one column)
+const DATABASE_KEYS_SQL: &str = "SELECT k.CONSTRAINT_NAME, k.TABLE_SCHEMA, k.TABLE_NAME, k.COLUMN_NAME, \
+     k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.DELETE_RULE, r.UPDATE_RULE, \
+     1 AS is_own, 0 AS is_referenced \
+     FROM information_schema.REFERENTIAL_CONSTRAINTS r \
+     JOIN information_schema.KEY_COLUMN_USAGE k ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA \
+     AND k.TABLE_NAME = r.TABLE_NAME AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME \
+     WHERE k.REFERENCED_TABLE_NAME IS NOT NULL AND r.CONSTRAINT_SCHEMA = ? \
+     ORDER BY k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION LIMIT ?";
+
 type KeyRow = (
     String,
     String,
@@ -58,6 +69,25 @@ pub(crate) async fn read_foreign_keys(
         )
         .await
         .map_err(describe)?;
+    Ok(group_keys(rows))
+}
+
+/// The foreign keys of every table of a database
+pub(crate) async fn read_database_foreign_keys(
+    conn: &mut Conn,
+    database: &str,
+) -> DbResult<Vec<ForeignKey>> {
+    let rows: Vec<KeyRow> = conn
+        .exec(DATABASE_KEYS_SQL, (database, crate::FOREIGN_KEYS_MAX))
+        .await
+        .map_err(describe)?;
+    let (mut keys, _) = group_keys(rows);
+    keys.truncate(crate::FOREIGN_KEYS_MAX);
+    Ok(keys)
+}
+
+/// The rows of KEY_COLUMN_USAGE (a row a column) made keys: the ones of the table, the ones that point at it
+fn group_keys(rows: Vec<KeyRow>) -> (Vec<ForeignKey>, Vec<ForeignKey>) {
     let mut own: Vec<ForeignKey> = Vec::new();
     let mut referencing: Vec<ForeignKey> = Vec::new();
     let mut last: Option<(ForeignKey, bool, bool)> = None;
@@ -90,7 +120,7 @@ pub(crate) async fn read_foreign_keys(
     if let Some(done) = last.take() {
         sort_key(done, &mut own, &mut referencing);
     }
-    Ok((own, referencing))
+    (own, referencing)
 }
 
 /// A key of the table itself that points at its own rows is in both lists

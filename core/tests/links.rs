@@ -62,6 +62,60 @@ async fn the_links_of_the_sample_tables() {
     driver.close().await;
 }
 
+#[tokio::test]
+async fn the_keys_of_a_database_and_the_select_of_a_page() {
+    let driver = open().await;
+    let keys = driver.database_foreign_keys("shop").await.unwrap();
+    assert_eq!(
+        names_of(&keys),
+        vec!["items_order", "items_product", "orders_customer"]
+    );
+    let key = keys
+        .iter()
+        .find(|key| key.name == "orders_customer")
+        .unwrap();
+    assert_eq!(
+        (key.table.as_str(), key.referenced_table.as_str()),
+        ("orders", "customers")
+    );
+    assert_eq!(
+        (key.columns.clone(), key.referenced_columns.clone()),
+        (vec!["customer_id".to_string()], vec!["id".to_string()])
+    );
+    assert!(driver
+        .database_foreign_keys("no_such_database")
+        .await
+        .unwrap()
+        .is_empty());
+
+    let mut request = PageRequest {
+        database: "shop".to_string(),
+        table: "customers".to_string(),
+        filter: "city = 'İzmir' -- the city".to_string(),
+        order_by: "name".to_string(),
+        descending: true,
+        offset: 500,
+        limit: 500,
+        known_total: Some(1284),
+        cancel_key: String::new(),
+    };
+    assert_eq!(
+        driver.page_sql(&request).await.unwrap(),
+        "SELECT *\nFROM `shop`.`customers`\nWHERE city = 'İzmir' -- the city\nORDER BY `name` DESC, `id` DESC\nLIMIT 500 OFFSET 500;"
+    );
+    request.filter = String::new();
+    request.order_by = String::new();
+    request.descending = false;
+    request.offset = 0;
+    assert_eq!(
+        driver.page_sql(&request).await.unwrap(),
+        "SELECT *\nFROM `shop`.`customers`\nORDER BY `id` ASC\nLIMIT 500;"
+    );
+    request.filter = "1; DROP TABLE customers".to_string();
+    assert!(driver.page_sql(&request).await.is_err());
+    driver.close().await;
+}
+
 /// The count of the rows of a table of the safety tests the condition finds
 async fn count_of(driver: &dyn Driver, table: &str, filter: &str) -> u64 {
     let request = PageRequest {

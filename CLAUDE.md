@@ -43,8 +43,10 @@ ui/sample.js             the sample answers (a copy of tools/sample-shop.sql in 
 ui/app.js                the window: the tool bar, the tree, the tabs, the status bar, the shortcut keys (start())
 ui/table-tab.js          the rows of a table: pages, WHERE, sorting, editing a cell, new and deleted rows, Save
                          (asked first when ON DELETE CASCADE... changes other tables), Rows / Structure (its foreign
-                         keys), a link to the rows of a foreign key (the menu of a cell), Import, Export
-ui/query-tab.js          the SQL tab: CodeEditor, Run / Stop, the results, Export, the history of a run
+                         keys), a link to the rows of a foreign key (the menu of a cell), Import, Export, Open as
+                         SQL (the SELECT of the page, written by Rust: page_sql)
+ui/query-tab.js          the SQL tab: CodeEditor (the names of the database, JOIN ... ON from its foreign keys), Run /
+                         Stop, the results, Export, the history of a run
 ui/connection-dialog.js  the dialog of a connection (its SSH server too) and the question of its secrets
 ui/import-dialog.js      a CSV file into a table: the first rows, the delimiter, the column of each value
 ui/about-dialog.js       About (the ⓘ of the tool bar): the version, what the app is made with, the author and

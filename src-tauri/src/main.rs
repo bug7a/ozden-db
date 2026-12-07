@@ -51,6 +51,8 @@ fn main() {
             connections::table_page,
             connections::table_structure,
             connections::database_columns,
+            connections::database_foreign_keys,
+            connections::page_sql,
             connections::row_filter,
             connections::value_filter,
             connections::save_changes,
