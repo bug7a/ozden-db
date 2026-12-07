@@ -34,7 +34,7 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-06 | Sitede ve README'de **farklar öne çıkar**: küçüklük ve veriyi koruyan varsayılanlar | Buğra'nın kararı. Ücretsiz rakipler güçlü (Sequel Ace: Mac; Beekeeper Studio: açık kaynak, üç sistem; DBeaver); farklar ilk bakışta görünmezse Ozden DB "bir editör daha" kalır. İşi: "Daha sonra" 5. |
 | 2026-12-06 | İlk yayın **v0.3.1** (v0.3.0 taslağı yeniden etiketlenmedi) | v0.3.0 derlendikten sonra 10 düzeltme geldi; aynı numaralı başka bir derleme winpc'de kurulu 0.3.0'ın `.msi`'sinin üstüne kurulmazdı (onarım ister), yeni numara güncelleme olarak kurulur; eski taslak silinmeden kalır. Buğra'nın kararı. Aynı gün v0.3.1 taslağından sonra CI bağlantı seçiminde bir yarış buldu ve hücre alanı kitin TextAreaField'ı oldu: ilk yayın **v0.3.2** (Buğra'nın kararı). |
 | 2026-12-07 | **Web sürümü şimdilik yok**; sıradaki işler ızgara, SSH agent, SQLite, PostgreSQL ("Sıradaki işler") | Buğra: "Web sürümünü yapmayacağız, belki sonra." Core'un Tauri bilmemesi kuralı kalır: ucuz, kapıyı açık tutar. |
-| 2026-12-07 | JSON hücresi **JsonEditor ile değil**, değer penceresinde girintili metin olarak düzenlenir | JsonEditor değeri `JSON.parse` ile nesneye çevirir: 2^53'ten büyük bir sayıyı yuvarlar (9007199254740993 → ...992), `1.0`'ı `1` yazar, sayı gibi anahtarları başa alır, aynı adlı iki anahtardan birini atar; Kaydet'te bu kayıp sunucuya giderdi. Pencere metni harf harf girintiler (yalnız boşluklar değişir), Apply'da JSON mu diye bakar. Buğra'nın sorusu ("önerirsen yap") üzerine. |
+| 2026-12-07 | JSON hücresi **JsonEditor ile değil**, değer penceresinde girintili metin olarak düzenlenir | JsonEditor değeri `JSON.parse` ile nesneye çevirir: 2^53'ten büyük bir sayıyı yuvarlar (9007199254740993 → ...992), `1.0`'ı `1` yazar, sayı gibi anahtarları başa alır, aynı adlı iki anahtardan birini atar; Kaydet'te bu kayıp sunucuya giderdi. Pencere metni harf harf girintiler (yalnız boşluklar değişir), Apply'da JSON mu diye bakar. Buğra'nın sorusu ("önerirsen yap") üzerine. Aynı gün, Buğra'nın sorusuyla ("kusurları düzeltilirse kullanır mısın?"): JsonEditor'ün kendisi düzeltilmez (kendi ayrıştırıcısı ve anahtar çiftleri modeli gerekirdi; `getValue` JavaScript değeri verir, Python / Go / Ruby sarmalayıcıları da ona bağlı); pencerede **Text \| Table** olur, Table yalnız JavaScript'in harf harf geri yazdığı değerde açılır, 2^53'ten uzun bir sayı tabloda yazılınca reddedilir. |
 | 2026-12-07 | **v0.4.0** tek sürüm: ızgara, SSH agent, SQLite, PostgreSQL; sayfa 500 satır; sıralama anahtarla biter | Buğra'nın kararı (önerilen v0.4 / v0.5 / v0.6 yerine). Sayfa 100'den 500'e (başka bir oturumun önerisi: DataTable yalnız görünen satırları yapar, sayfa çevirmek 5 kat azalır). Bir sütuna göre sıralı sayfaların sonuna anahtar eklenir (`ORDER BY "title", "id"`): eşit değerli satırların kendi sırası yoktu, bir satır iki sayfada ya da hiçbirinde görünebiliyordu (MySQL testi eski kodla "id 1 on two pages" verdi). |
 
 ## v0.1 (2026-12-05): bitti
@@ -305,6 +305,18 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
    - Testler: `core/tests/` her türde (SQLite'ta ve PostgreSQL'de gösterilen SQL çalıştırılınca Save ile aynı
      satırlar; yapılı dışa aktarma boş bir dosyada / şemada tabloyu yeniden yapar; view reddedilir), pencere kontrolüne
      adımlar (Show SQL, değer penceresi, JSON, menüler).
+9. **SQL renkleri, DataTable'a taşınanlar, JSON tablosu** (2026-12-07 akşam, Buğra'nın üç sorusu):
+   - **Show SQL** CodeEditor'de, SQL renkleriyle, yalnız okunur (pencere 860 px; Rust notları 72 harfte satır yapar).
+     Kitte `START TRANSACTION` / `BEGIN` / `COMMIT` / `ROLLBACK` artık anahtar kelime (SQL sekmeleri de boyar).
+   - **DataTable** (kit, hepsi varsayılan kapalı): `getCellOfEvent`, `onRowDoubleClick`, `onContextMenu` (sağ tık,
+     menü tuşu / Shift+F10), `paintCell` + `paintCells()`, `sortRows: 0` (sıralamayı sunucu yapar). Ozden DB'nin
+     kendi yazdıkları (findCell, keepPainted, sağ tık, menü tuşu) silindi.
+   - **JSON tablosu**: değer penceresinde Text | Table (JsonEditor, `showViewSwitch: 0`: kitte yeni, kendi
+     Table | JSON düğmesini gizler). Table, metin JavaScript'te harf harf geri yazılamıyorsa açılmaz ve nedenini
+     durum satırında söyler (2^53'ten uzun sayı, `1.0`, sırası değişen ya da iki kez yazılan anahtar); tabloda
+     9007199254740991'den uzun bir tam sayı reddedilir. Tablonun yazdığı Text'e döner, Apply ve Save onu yazar.
+   - macOS CI'daki seyrek takılma için tanı satırları (`TIMES`: ana iş parçacığının ve sayfanın son sinyali; bekleyen
+     komutlar, sayfanın görünürlüğü).
 
 ## Daha sonra
 

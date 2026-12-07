@@ -8,7 +8,8 @@ THE WHOLE VALUE OF A CELL in a window: read (a view, a result of a query, a cell
 why) or written (a JSON value, a long text; Apply makes it a change of the cell, Save writes it); also the statements of
 a Save (Show SQL), in the colors of SQL. A JSON text is shown with its levels on lines of their own: only the spaces
 between its parts change, so its numbers (also the ones a number of JavaScript would round), its texts and the order of
-its keys stay as the server wrote them.
+its keys stay as the server wrote them. A list or an object is also written as a table (JsonEditor), only when
+JavaScript reads it and writes it back letter for letter: the table never changes a value by itself.
 
 Started Date: December 2026
 Webpage: https://bug7a.github.io/
@@ -23,6 +24,9 @@ SPDX-License-Identifier: Apache-2.0
 // WHY wider for code: its lines do not wrap (an UPDATE of many columns is one line)
 const VALUE_WINDOW = { width: 680, codeWidth: 860, editorHeight: 320 };
 const JSON_INDENT = "  ";
+// WHY: a number of JavaScript is exact up to it; a longer one typed in the table would be saved rounded
+const SAFE_NUMBER_LIMIT = Number.MAX_SAFE_INTEGER;
+const TABLE_NEEDS_TEXT = "A table holds a list or an object of JSON: write one in Text.";
 
 const ValueDialog = {};
 ValueDialog.current = null; // the open window: { dialog, field, shownText }
@@ -34,7 +38,9 @@ ValueDialog.current = null; // the open window: { dialog, field, shownText }
 ValueDialog.open = function (params) {
     const isWritable = (typeof params.onApply == "function");
     const shownText = ValueDialog.makeShownText(params.value, params.isJson);
-    const state = { dialog: null, field: null, shownText: shownText };
+    // view: "text" or "table"; table: the JsonEditor (made at the first look), tableText: the text it was made from
+    const state = { dialog: null, field: null, shownText: shownText, view: "text", table: null, tableText: "" };
+    const hasTableView = Boolean(params.isJson) && isWritable && typeof JsonEditor == "function";
     const buttons = [{ key: "copy", text: "Copy", type: "secondary", align: "left", onClick: function (dialog) { return ValueDialog.copy(dialog, state); } }];
     if (isWritable) {
         buttons.push({ key: "cancel", text: "Cancel", type: "secondary" });
@@ -54,8 +60,10 @@ ValueDialog.open = function (params) {
             const placeholder = (params.value === null) ? (params.placeholder || "NULL") : "";
             const language = params.isJson ? "json" : (params.language || "");
             const fieldName = params.language ? params.titleText : "The value of " + params.titleText;
+            if (hasTableView) ValueDialog.createViewTabs(state);
             if (language) state.field = ValueDialog.createCodeField(shownText, placeholder, isWritable, fieldName, language);
             else state.field = ValueDialog.createTextField(shownText, placeholder, isWritable, fieldName);
+            if (hasTableView) state.tableHolder = Box({ width: "100%", height: VALUE_WINDOW.editorHeight, color: "transparent", visible: 0 });
         },
         buttons: buttons,
         onClose: function () {
@@ -80,7 +88,132 @@ ValueDialog.createCodeField = function (text, placeholder, isWritable, fieldName
         styleName: STYLE_NAME,
         ariaLabel: fieldName,
     });
-    return { editor: editor, getText: function () { return editor.getValue(); }, focus: function () { editor.focusEditor(); } };
+    return {
+        editor: editor,
+        getText: function () { return editor.getValue(); },
+        setText: function (value) { editor.setValue(value, 1); },
+        focus: function () { editor.focusEditor(); },
+    };
+};
+
+// Text | Table over a JSON value. WHY always on: the text changes while it is written (a NULL becomes a list); a
+// press on Table says in the status why the text can not be a table now
+ValueDialog.createViewTabs = function (state) {
+    // WHY the group: the tabs keep their own width (the window stretches what it holds)
+    HGroup({ width: "100%", height: "auto", align: "left center", clipContent: 0 });
+        state.viewTabs = Tabs({
+            tabs: [{ key: "text", text: "Text" }, { key: "table", text: "Table" }],
+            value: "text",
+            variant: "pill",
+            styleName: STYLE_NAME,
+            shrink: 0,
+            ariaLabel: "The value as a text or as a table",
+            onChange: function (self) { ValueDialog.showView(state, self.value); },
+        });
+    endGroup();
+};
+
+// "": JavaScript reads the text and writes it back letter for letter (only its spaces aside), so the table can hold it
+ValueDialog.whyNoTable = function (text) {
+    let value;
+    try {
+        value = JSON.parse(text);
+    } catch (error) {
+        return TABLE_NEEDS_TEXT;
+    }
+    if (value === null || typeof value != "object") return TABLE_NEEDS_TEXT;
+    if (JSON.stringify(value) === ValueDialog.layOutJson(text, "")) return "";
+    const number = ValueDialog.findChangedNumber(text);
+    if (number) return "Only in Text: the table would write " + number + " as " + String(Number(number)) + ".";
+    return "Only in Text: the table would change its keys (their order, a name written twice) or a letter written as \\u.";
+};
+
+// The first number of a JSON text that a number of JavaScript writes another way (9007199254740993, 1.0); "": none
+ValueDialog.findChangedNumber = function (text) {
+    const parts = ValueDialog.layOutJson(text, "").split(/("(?:[^"\\]|\\.)*")/);
+    for (let index = 0; index < parts.length; index += 2) {
+        const numbers = parts[index].match(/-?[0-9][0-9.eE+-]*/g) || [];
+        const changed = numbers.find(function (number) { return String(Number(number)) !== number; });
+        if (changed) return changed;
+    }
+    return "";
+};
+
+// view: "text" or "table". The table is made from the text, and the text from the table when the table was changed
+ValueDialog.showView = function (state, view) {
+    if (view == state.view) return;
+    if (view == "table" && !ValueDialog.fillTable(state)) {
+        state.viewTabs.setValue("text", 1);
+        return;
+    }
+    if (view == "text") {
+        const text = ValueDialog.readTable(state);
+        if (text === null) {
+            state.viewTabs.setValue("table", 1);
+            return;
+        }
+        if (text !== state.field.getText()) state.field.setText(text);
+    }
+    state.view = view;
+    state.field.editor.visible = (view == "text") ? 1 : 0;
+    state.tableHolder.visible = (view == "table") ? 1 : 0;
+    state.dialog.setStatus("", "info");
+};
+
+// false: the text can not be a table now (the status says why)
+ValueDialog.fillTable = function (state) {
+    const text = state.field.getText();
+    const reason = ValueDialog.whyNoTable(text);
+    if (reason) {
+        state.dialog.setStatus(reason, "error");
+        return false;
+    }
+    if (!state.table) {
+        state.table = createIn(state.tableHolder, function () {
+            return JsonEditor({ left: 0, top: 0, width: "100%", height: "100%", styleName: STYLE_NAME, showHint: 0, showViewSwitch: 0, value: [] });
+        });
+    }
+    state.table.setValue(JSON.parse(text));
+    state.tableText = text;
+    return true;
+};
+
+// The text of the table: the one it was made from when nothing was changed in it. null: it can not be written (the
+// status says why)
+ValueDialog.readTable = function (state) {
+    const table = state.table;
+    // WHY getValue first: it writes a cell still being written (and the JSON view) into the table
+    const value = table.getValue();
+    if (value === null) {
+        state.dialog.setStatus(table.errorText, "error");
+        return null;
+    }
+    if (!table.isChanged) return state.tableText;
+    const unsafe = ValueDialog.findUnsafeNumber(value);
+    if (unsafe !== null) {
+        // WHY not the number: the table holds it rounded already, not as it was written
+        state.dialog.setStatus("The table keeps whole numbers up to " + String(SAFE_NUMBER_LIMIT) + " exactly: write a longer one in Text.", "error");
+        return null;
+    }
+    return ValueDialog.indentJson(JSON.stringify(value));
+};
+
+// A number of the value that JavaScript does not keep exactly (null: none)
+ValueDialog.findUnsafeNumber = function (value) {
+    if (typeof value == "number") return (Math.abs(value) > SAFE_NUMBER_LIMIT) ? value : null;
+    if (value === null || typeof value != "object") return null;
+    const parts = Array.isArray(value) ? value : Object.values(value);
+    for (const part of parts) {
+        const unsafe = ValueDialog.findUnsafeNumber(part);
+        if (unsafe !== null) return unsafe;
+    }
+    return null;
+};
+
+// The text of the window in the view shown (null: the table can not be written now)
+ValueDialog.getText = function (state) {
+    if (state.view == "table") return ValueDialog.readTable(state);
+    return state.field.getText();
 };
 
 // A text (or the hex of bytes): its long lines wrap, so all of it is read. { getText, focus, editor }
@@ -128,7 +261,9 @@ ValueDialog.describeBytes = function (value) {
 };
 
 ValueDialog.copy = function (dialog, state) {
-    navigator.clipboard.writeText(state.field.getText()).then(function () {
+    const text = ValueDialog.getText(state);
+    if (text === null) return false;
+    navigator.clipboard.writeText(text).then(function () {
         dialog.setStatus("Copied", "success");
     }, function (error) {
         dialog.setStatus(String(error), "error");
@@ -137,7 +272,8 @@ ValueDialog.copy = function (dialog, state) {
 };
 
 ValueDialog.apply = function (dialog, state, params) {
-    const text = state.field.getText();
+    const text = ValueDialog.getText(state);
+    if (text === null) return false;
     // WHY: opened and closed is no change (a NULL stays NULL, a JSON keeps the spaces it had)
     if (text === state.shownText) return true;
     const fault = params.isJson ? ValueDialog.findJsonFault(text) : "";
@@ -163,11 +299,17 @@ ValueDialog.findJsonFault = function (text) {
 // number longer than JavaScript keeps (9007199254740993), write 1.0 as 1, keep one of two keys of the same name and
 // put the keys that look like numbers first. A text that is not JSON comes back as it is.
 ValueDialog.indentJson = function (text) {
+    return ValueDialog.layOutJson(text, JSON_INDENT);
+};
+
+// The parts of a JSON text with indent before each level ("": all on one line with no space, as JSON.stringify)
+ValueDialog.layOutJson = function (text, indent) {
     if (ValueDialog.findJsonFault(text)) return text;
+    const isCompact = (indent === "");
     let out = "";
     let depth = 0;
     let isInText = false;
-    const newLine = function () { return "\n" + JSON_INDENT.repeat(depth); };
+    const newLine = function () { return isCompact ? "" : "\n" + indent.repeat(depth); };
     for (let index = 0; index < text.length; index++) {
         const letter = text[index];
         if (isInText) {
@@ -210,7 +352,7 @@ ValueDialog.indentJson = function (text) {
             continue;
         }
         if (letter == ":") {
-            out += ": ";
+            out += isCompact ? ":" : ": ";
             continue;
         }
         out += letter;

@@ -63,7 +63,8 @@ The details are in [Your data](#your-data).
   Save will run, their values written in, to read or copy first. A view or a table with no primary key is
   read only, and the window says why.
 - **The whole value**: a JSON cell opens in a window, its levels on lines of their own and its numbers exactly as the
-  server wrote them; **Apply** checks that it is still JSON. A cell that can not be changed here (a view, a result of
+  server wrote them, or as a **table** (when the table can keep every letter of it); **Apply** checks that it is still
+  JSON. A cell that can not be changed here (a view, a result of
   a query) opens in the same window, to read and copy.
 - **SQL**: a tab with an editor of SQL; it runs the selected text or all of it (⌘↵ / Ctrl+Enter), shows a result
   for each statement and the error of the one that failed. While you type it offers the tables, the columns (after

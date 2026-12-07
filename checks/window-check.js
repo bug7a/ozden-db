@@ -396,6 +396,8 @@ WindowCheck.run = async function () {
     const jsonWindow = ValueDialog.current;
     const jsonText = jsonWindow ? jsonWindow.field.getText() : "";
     WindowCheck.expect(view.editor == null && jsonText == '{\n  "big": 9007199254740993,\n  "list": [\n    1.5,\n    {}\n  ]\n}', "a JSON cell opens in the value window, its levels on lines, its big number kept: " + jsonText.split("\n").join(" "));
+    if (jsonWindow) jsonWindow.viewTabs.setValue("table");
+    WindowCheck.expect(jsonWindow && jsonWindow.view == "text" && jsonWindow.viewTabs.value == "text" && WindowCheck.dialogText().includes("would write 9007199254740993 as 9007199254740992"), "Table: a number the table would round keeps the value in Text, and the window says why");
     if (jsonWindow) jsonWindow.field.editor.setValue('{"big": 9007199254740993, "list": [');
     WindowCheck.pressDialogButton("Apply");
     WindowCheck.expect(ValueDialog.current == jsonWindow && WindowCheck.dialogText().includes("This is not JSON") && view.getChangeCount() == 0, "a text that is not JSON is not applied: the window says why");
@@ -405,6 +407,33 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return view.save(); });
     const savedJson = await preferencesOfRow();
     WindowCheck.expect(savedJson == '{"big": 9007199254740993, "list": [2]}', "Save writes it, its big number whole: " + savedJson);
+
+    // A JSON THAT JAVASCRIPT KEEPS LETTER FOR LETTER opens as a table too; a number longer than it keeps is refused
+    // there; what the table wrote comes back to Text, and Apply and Save write it
+    await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET preferences = '{\"lang\": \"tr\", \"mails\": true}' WHERE id = " + rowId + ";");
+    await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
+    TableTab.startEdit(view, 2, preferencesIndex);
+    const tableWindow = ValueDialog.current;
+    if (tableWindow) tableWindow.viewTabs.setValue("table");
+    const jsonTable = tableWindow ? tableWindow.table : null;
+    const tableValue = jsonTable ? jsonTable.getValue() : null;
+    WindowCheck.expect(Boolean(jsonTable) && tableWindow.view == "table" && JSON.stringify(tableValue) == '{"lang":"tr","mails":true}', "Table: a JSON object that JavaScript keeps letter for letter opens as a table: " + JSON.stringify(tableValue));
+    const writeInJsonOfTable = function (text) {
+        jsonTable.setView("json");
+        jsonTable.elem.querySelectorAll("textarea")[1].value = text;
+    };
+    if (jsonTable) writeInJsonOfTable('{"lang": "en", "mails": true, "id": 9007199254740993}');
+    if (tableWindow) tableWindow.viewTabs.setValue("text");
+    WindowCheck.expect(Boolean(jsonTable) && tableWindow.view == "table" && WindowCheck.dialogText().includes("up to 9007199254740991"), "Table: a number longer than JavaScript keeps is refused, the table stays and the window says why");
+    if (jsonTable) writeInJsonOfTable('{"lang": "en", "mails": true}');
+    if (tableWindow) tableWindow.viewTabs.setValue("text");
+    const textOfTable = tableWindow ? tableWindow.field.getText() : "";
+    WindowCheck.expect(Boolean(jsonTable) && tableWindow.view == "text" && textOfTable == '{\n  "lang": "en",\n  "mails": true\n}', "Table: what the table wrote comes back to Text: " + textOfTable.split("\n").join(" "));
+    WindowCheck.pressDialogButton("Apply");
+    WindowCheck.expect(ValueDialog.current == null && view.getChangeCount() == 1, "Apply makes the text of the table a change of the cell");
+    await WindowCheck.reload(view, function () { return view.save(); });
+    const savedOfTable = await preferencesOfRow();
+    WindowCheck.expect(savedOfTable == '{"lang": "en", "mails": true}', "Save writes it: " + savedOfTable);
     // put back as tools/sample-shop.sql made it (the id is the n of its rows)
     await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET preferences = IF(id % 4 = 0, JSON_OBJECT('lang', ELT(1 + id % 3, 'tr', 'en', 'de'), 'mails', id % 2 = 0), NULL) WHERE id = " + rowId + ";");
     await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });

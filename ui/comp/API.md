@@ -622,3 +622,38 @@ Functions: `open()`, `close()`, `setTitleText(text)`, `setMessageText(text)`, `s
 
 Style packages: `light`, `ozden`, `ozdenDark`, `dark`, `minimal`, `minimalDark`
 
+## JsonEditor
+
+`comp/json-editor.js` v26.12
+
+Params:
+
+- `key: "0"`: Your name for this object: read it in a callback (self.key)
+- `left: 0`
+- `top: 0`
+- `width: "100%"`
+- `height: 400`
+- `value: []`: A list or an object (or its JSON text). The editor reads it into its rows: the value of the page does not change.
+- `titleText: ""`: The name of the value at the start of the path. "": texts.list or texts.object
+- `noteText: ""`: A soft line under the title (Ex: what a row holds)
+- `columns: []`: [A COLUMN] (See A COLUMN above): the columns of an empty list; the kind and the choices of a column
+- `showTitleBar: "auto"`: "auto": when there is a title, a note or a table opened in a cell. 1: always
+- `showHint: 1`: The keys of the cells at the bottom
+- `showViewSwitch: 1`: Table | JSON and the copy of the JSON at the top right. 0: the page shows the text itself (a Text view of its own)
+- `pictureBase: ""`: The address the relative pictures of the cells are read from. "": the page
+- `ariaLabel: ""`: "": the titleText
+- `texts: { list, object, name, value, addRow, addColumn, a… }`
+- `onChange: function (self, value)`: The value changed in the table: a list or an object. (Not at create time, not with setValue())
+- `onPickColor: null`: function (self, cell) { }: your own color picker for a color cell (See A CELL above). null: the one of the browser
+- `onPickPicture: null`: function (self, cell) { }: a list of pictures for a picture cell (a click on its picture). null: the address is written
+- `colorOf: null`: function (value, self) { return a color }: the color a swatch paints, when only the page can read it (Ex: a token of another document). null: the value
+- `optionsOf: null`: function (key, value, self) { return [choices] or null }: the choices of a text of this name (a column, a row of an object), besides columns
+- `styleName: "light"`: "light", "dark", "minimal", "minimalDark" or a name added to JsonEditor.styles
+- `style: { box, colors, fontSize, headFontSize, titleFontSize, codeFontFamily, rowHeight, headHeight, popupShadow, searchStyleName, search, menuStyleName, window }`: Light style package (default)
+
+Functions: `getValue()`, `setValue(value)`, `setJsonText(text)`, `getJsonText()`, `setView(view)`, `getView()`, `undo()`, `redo()`, `hasChanges()`, `setTitleText(titleText, noteText = box.noteText)`, `focus()`
+
+Style packages: `light`, `dark`, `minimal`, `minimalDark`
+
+Of the component: `JsonEditor.open(options = {})`
+
