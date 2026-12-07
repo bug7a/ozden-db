@@ -323,6 +323,11 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      sonsuz dönen saatiydi (a2d2403): örtü cevap gelince kapanır, cevap gelmez. Şimdi örtüde dönen saat yok, saniye
      sayar ("Reading the rows… 3 s"); durum çubuğunun dönen halkası (`setBusy`) kullanılmıyor; pencere kontrolü bir
      sayfa okunurken sonsuz animasyon olmadığını sınar. Kural CLAUDE.md'de ("No animation without end").
+   - **SQLite deneme dosyası** (2026-12-08, Buğra'nın seçtiği 1A): `./tools/test-sqlite.sh make` (Windows'ta
+     `tools\test-sqlite.ps1 make`) `.test-sqlite/shop.sqlite`'ı yeniden yapar: test sunucularının dükkânı, aynı satırlar
+     (`tools/sample-shop-sqlite.sql`, SQLite'ın türleriyle: NUMERIC, JSON, BLOB, DATETIME, izin verilen kelimeler için
+     CHECK). Dosyayı uygulamanın SQLite'ı yapar (`core/examples/sample_sqlite.rs`): sqlite3 programı gerekmez; yalnız
+     kendi sabit yolundaki dosyayı siler. Test: örnek uygulamanın SQLite'ında çalışır, satırları ve bağları tam.
 
 ## Daha sonra
 

@@ -207,6 +207,8 @@ powershell -ExecutionPolicy Bypass -File tools\test-postgres.ps1 start
 ```
 
 The tests of SQLite (`core/tests/sqlite.rs`) need no server: a file of their own in the folder for temporary files.
+To try the app with SQLite, `./tools/test-sqlite.sh make` (`tools\test-sqlite.ps1 make` on Windows) makes
+`.test-sqlite/shop.sqlite`: the same shop (`tools/sample-shop-sqlite.sql`), made anew each time.
 
 The SSH tunnel is tested without an SSH server of the computer: the tests and the window check start a small SSH
 server of their own (`core/src/ssh_test_server.rs`, on a free port of 127.0.0.1, only while they run), and on macOS

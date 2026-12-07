@@ -1189,3 +1189,22 @@ async fn an_import_writes_every_row_or_none() {
         .await
         .is_empty());
 }
+
+/// tools/sample-shop-sqlite.sql (the file of tools/test-sqlite.sh) runs on the SQLite of the app and makes the shop of
+/// the test servers: its rows, their links, a number over 2^53 kept whole
+#[test]
+fn the_sample_file_of_tools_makes_the_shop() {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/sample-shop-sqlite.sql");
+    let sql = std::fs::read_to_string(sample).unwrap();
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(&sql).unwrap();
+    let number = |query: &str| -> i64 { db.query_row(query, [], |row| row.get(0)).unwrap() };
+    let counts = ["customers", "products", "orders", "order_items"]
+        .map(|table| number(&format!("SELECT count(*) FROM {table}")));
+    assert_eq!(counts, [1284, 40, 3000, 6000]);
+    assert_eq!(number("SELECT count(*) FROM pragma_foreign_key_check"), 0);
+    assert_eq!(
+        number("SELECT external_id FROM customers WHERE id = 5"),
+        9_007_199_254_740_998
+    );
+}

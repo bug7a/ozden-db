@@ -111,6 +111,8 @@ core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is no
 checks/window-check.js   the page played in its real window
 tools/test-mysql.sh      the test server (test-mysql.ps1 on Windows); tools/sample-shop.sql its data
 tools/test-postgres.sh   the test server of PostgreSQL (test-postgres.ps1 on Windows); tools/sample-shop-postgres.sql its data
+tools/test-sqlite.sh     a SQLite file to try the app by hand (.test-sqlite/shop.sqlite; test-sqlite.ps1 on Windows), the
+                         shop of tools/sample-shop-sqlite.sql made by core/examples/sample_sqlite.rs (the SQLite of the app)
 ```
 
 ## Running and checking
@@ -118,6 +120,7 @@ tools/test-postgres.sh   the test server of PostgreSQL (test-postgres.ps1 on Win
 ```sh
 ./tools/test-mysql.sh start                       # once: the test server (MySQL 8.4 of Homebrew), port 3307
 ./tools/test-postgres.sh start                    # once: the test server of PostgreSQL 18, port 5433
+./tools/test-sqlite.sh make                       # a SQLite file to try the app: .test-sqlite/shop.sqlite, made anew
 cargo fmt --all --check                           # the code is formatted (cargo fmt --all writes it)
 cargo clippy --workspace --all-targets --features ozden-db/window-check -- -D warnings
 cargo test --workspace                            # the core, the driver on the test server, the project tests
@@ -141,7 +144,9 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   **never the agent of the person** (its keys are theirs). On Windows the agent is checked by hand.
 - SQLite needs no server: `core/tests/sqlite.rs` makes its files in the folder of the system for temporary files
   (`ozden-db-test-...`, the ones of an earlier run deleted), the window check one in its own folder
-  (`CHECK.sqliteFile`). **Never a SQLite file of the person** (an app's database, a file in their folders).
+  (`CHECK.sqliteFile`). **Never a SQLite file of the person** (an app's database, a file in their folders). To try
+  the app by hand: `./tools/test-sqlite.sh make` (the shop of the test servers in a file of the project; it deletes
+  only that file).
 - **On Windows** (winpc of the author: `%USERPROFILE%\claude\ozden-db`, MySQL in `%USERPROFILE%\claude\mysql-8.4.11`,
   PostgreSQL in `%USERPROFILE%\claude\postgresql-18.7\pgsql`):
   `powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start` (`MYSQL_BIN` = the bin folder of the MySQL
