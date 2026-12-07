@@ -765,6 +765,26 @@ WindowCheck.run = async function () {
     const overKey = await Backend.testConnection(withKeyFile, "", "", "", null).catch(String);
     WindowCheck.expect(/^\d+\.\d+/.test(overKey), "SSH: a key file logs in too: " + overKey);
 
+    // THE SSH AGENT (macOS, Linux): the agent of the check (check.rs) holds the key of the user, and SSH_AUTH_SOCK of the
+    // app points to it. No SSH secret is sent, asked or kept.
+    if (CHECK.ssh.hasAgent) {
+        const withAgent = Object.assign({}, settings, { ssh: Object.assign({}, sshServer, { useAgent: true }) });
+        const overAgent = await Backend.testConnection(withAgent, "", "", "", null).catch(String);
+        WindowCheck.expect(/^\d+\.\d+/.test(overAgent), "SSH agent: its key logs in: " + overAgent);
+        const agentSaved = await Backend.saveConnection(Object.assign({ id: "", name: "over the agent", keepPassword: false }, withAgent), null, null);
+        WindowCheck.expect(agentSaved.ssh.useAgent === true && agentSaved.ssh.keyFile === "", "SSH agent: the connection is saved with it");
+        // WHY a stand-in: the question is a dialog that waits for a person; it must not come for the SSH secret
+        const realAskSecrets = ConnectionDialog.askSecrets;
+        let askedSecrets = 0;
+        ConnectionDialog.askSecrets = function () { askedSecrets++; return Promise.resolve(null); };
+        App.passwords.set(agentSaved.id, "");
+        await onConnectionSaved(agentSaved);
+        await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == agentSaved.id) || askedSecrets > 0; }, "the connection over the SSH agent opens");
+        ConnectionDialog.askSecrets = realAskSecrets;
+        const agentView = await WindowCheck.openTable("customers");
+        WindowCheck.expect(askedSecrets == 0 && agentView.total == WindowCheck.CUSTOMER_COUNT, "SSH agent: the connection opens without a question of an SSH secret, its rows come: " + agentView.total);
+    }
+
     const sshSaved = await Backend.saveConnection(Object.assign({ id: "", name: "over ssh", keepPassword: false }, viaSsh), null, null);
     WindowCheck.expect(Boolean(sshSaved.ssh) && sshSaved.ssh.port == CHECK.ssh.port, "SSH: a connection is saved with its SSH server");
     // WHY in memory: the question of the secrets is a dialog that waits for a person

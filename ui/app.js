@@ -960,7 +960,7 @@ const findRefusedSecret = function (connection, error) {
     const text = String(error);
     if (text.startsWith(MYSQL_ACCESS_DENIED)) return "password";
     const isSshSecret = SSH_SECRET_ERRORS.some(function (part) { return text.includes(part); });
-    if (connection.ssh && isSshSecret) return "ssh";
+    if (ConnectionDialog.needsSshSecret(connection.ssh) && isSshSecret) return "ssh";
     return "";
 };
 
@@ -991,12 +991,13 @@ const countChanges = function (tabs) {
 // ones asked. null: the person closed the question.
 const getSecrets = async function (connection) {
     if (connection.keepPassword) return { password: null, sshSecret: null };
-    const isGiven = App.passwords.has(connection.id) && (!connection.ssh || App.sshSecrets.has(connection.id));
+    const needsSshSecret = ConnectionDialog.needsSshSecret(connection.ssh);
+    const isGiven = App.passwords.has(connection.id) && (!needsSshSecret || App.sshSecrets.has(connection.id));
     if (isGiven) return { password: App.passwords.get(connection.id), sshSecret: App.sshSecrets.get(connection.id) || null };
     const secrets = await ConnectionDialog.askSecrets(connection);
     if (!secrets) return null;
     App.passwords.set(connection.id, secrets.password);
-    if (connection.ssh) App.sshSecrets.set(connection.id, secrets.sshSecret);
+    if (needsSshSecret) App.sshSecrets.set(connection.id, secrets.sshSecret);
     return secrets;
 };
 

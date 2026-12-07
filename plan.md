@@ -177,12 +177,22 @@ PostgreSQL v0.6.
    kontrolüne 6 adım. Odak halkası (tablo klavyeyle odaklanınca) satırların altında kalıyor, yarı saydam seçili
    satırların solunda ince bir çizgi olarak görünüyordu: aynı gün düzeldi, halka artık satırların üstünde bir kutu,
    tablonun çevresinde her yerde aynı (DataTable, js-components'te kendi commit'i).
-2. **SSH agent** ("Daha sonra" 2): küçük ve kendi başına bir iş. russh 0.66'nın `AgentClient`'ı hazır: macOS ve
+2. **SSH agent** (bitti, 2026-12-07; "Daha sonra" 2): küçük ve kendi başına bir iş. russh 0.66'nın `AgentClient`'ı hazır: macOS ve
    Linux'ta `SSH_AUTH_SOCK` soketi, Windows'ta OpenSSH agent'ın borusu (`\\.\pipe\openssh-ssh-agent`) ve Pageant.
    Bağlantı formunda SSH'ın kimlik seçeneklerine üçüncüsü: "SSH agent". Windows'ta "OpenSSH Authentication Agent"
    servisi varsayılan olarak kapalı: bulunmazsa pencere bunu söyler. Test projenin kendi test SSH sunucusuyla ve
    testin başlattığı geçici bir agent'la (geçici bir anahtar); kişinin agent'ına ve anahtarlarına dokunulmaz.
    PostgreSQL'den önce, çünkü onun bağlantıları da aynı tünelden geçer.
+   Yapıldı (2026-12-07): dosyanın yerine değil, yanına (Buğra'nın sorusu: dosyayı seçen hep olur, AWS'nin `.pem`
+   dosyası, agent'ı olmayan bir bilgisayar, agent'ta çok anahtar). `SshSettings.useAgent` (v0.3'ün dosyasında yok:
+   false). Formda SSH kullanıcısının yanında "Log in with": Password / Key file / SSH agent; agent'ta dosya ve şifre
+   alanları gizli, yerine bir cümle; SSH sırrı ne sorulur ne saklanır (önceden saklanan Save'de silinir). Rust:
+   `connect_agent` (macOS / Linux `SSH_AUTH_SOCK`; Windows'ta `SSH_AUTH_SOCK`'un ya da OpenSSH'ın borusu, sonra
+   Pageant), agent'ın anahtarları sırayla sunulur (sertifikalar da), agent imzalar; agent yoksa, boşsa, sunucu hiçbir
+   anahtarı kabul etmezse ya da birkaç anahtardan sonra keserse (MaxAuthTries) ne yapılacağını söyleyen bir hata.
+   Testler `TestSshAgent` ile (Unix: testin klasöründe bir soket): iki anahtardan ikincisi girer, tanınmayan anahtar
+   ve boş agent; pencere kontrolü `SSH_AUTH_SOCK`'u kendi agent'ına çevirir: test bağlantısı, kayıt (`useAgent`), şifre
+   sorulmadan açılış ve satırlar. Windows'ta agent elle denenmedi (winpc'de OpenSSH agent servisi açılınca).
 3. **SQLite** ("Daha sonra" 3; uygulamayı yaklaşık 1 MB büyütür): `Driver` trait'inin sunucusuz ilk denemesi.
    Bağlantı bir dosya (şifre, SSH, port yok); ağaçta tek veritabanı (dosya), altında tablolar ve view'lar. Test için
    sunucu gerekmez: geçici bir dosya, üç sistemde CI. Karar gerekecek: birincil anahtarı olmayan tablo MySQL'deki
@@ -197,8 +207,8 @@ PostgreSQL v0.6.
 
 1. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization (Apple Developer, yıllık ücret), Windows'ta
    kod imzalama sertifikası. İmzasız sürümde kullanıcı bir kez "yine de aç" der (README'de yazıyor).
-2. **SSH agent** (sırada: "Sıradaki işler" 2): anahtarı dosyadan okumak yerine ssh-agent'tan (macOS / Linux
-   soketi, Windows'ta OpenSSH agent).
+2. **SSH agent** (bitti: "Sıradaki işler" 2): anahtar dosyasının ve şifrenin yanına üçüncü yol, ssh-agent'ın
+   anahtarları (macOS / Linux soketi, Windows'ta OpenSSH agent ya da Pageant).
 3. **Başka veritabanları** (sırada: "Sıradaki işler" 3 ve 4, önce SQLite): PostgreSQL ve SQLite ilk adaylar
    (`docs/api.md` "Another kind of database"); ölçüldü: uygulamayı SQLite yaklaşık 1 MB, PostgreSQL yaklaşık 0.3 MB
    büyütür.

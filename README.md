@@ -28,9 +28,11 @@ The details are in [Your data](#your-data).
   store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux), or asked
   each time: it is never written to a file.
 - **The tree**: the databases of the server, their tables and views, with a filter.
-- **An SSH tunnel**: a connection can go through an SSH server, with a key file (and its passphrase) or a password.
-  The key of the SSH server is checked against `~/.ssh/known_hosts` and the keys you accepted in the app; a server met
-  for the first time shows its fingerprint and waits for your yes, a changed key is refused.
+- **An SSH tunnel**: a connection can go through an SSH server. The user logs in with a password, a key file (and
+  its passphrase), or the keys of your SSH agent (`ssh-add`; on Windows the OpenSSH agent or Pageant): the agent signs,
+  so Ozden DB never sees the key. The key of the SSH server is checked against `~/.ssh/known_hosts` and the keys you
+  accepted in the app; a server met for the first time shows its fingerprint and waits for your yes, a changed key is
+  refused.
 - **The rows of a table**: 100 rows a page, a `WHERE` condition, sorting by a column. Big numbers, decimals and dates
   are shown exactly as the server wrote them; `NULL` and binary values are marked. **Structure** shows the columns
   (type, null, key, default, extra, comment), the foreign keys and the `CREATE` statement with its indexes.
@@ -64,8 +66,7 @@ The details are in [Your data](#your-data).
 
 ![The SQL tab](docs/images/query-light.png)
 
-Not in v0.3: an SSH agent (a key file is read instead), other databases. The plan is in [plan.md](plan.md)
-(Turkish).
+Not yet: other databases (SQLite, then PostgreSQL). The plan is in [plan.md](plan.md) (Turkish).
 
 ## Your data
 
@@ -174,7 +175,8 @@ powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start
 ```
 
 The SSH tunnel is tested without an SSH server of the computer: the tests and the window check start a small SSH
-server of their own (`core/src/ssh_test_server.rs`, on a free port of 127.0.0.1, only while they run).
+server of their own (`core/src/ssh_test_server.rs`, on a free port of 127.0.0.1, only while they run), and on macOS
+and Linux an SSH agent of their own (a socket in their folder): your agent and your keys are never touched.
 
 `OZDEN_DB_TEST_MYSQL=host:port` points the tests at another server that holds the same sample data. The GitHub
 workflow `tests.yml` runs them on Linux and macOS (a MySQL 8.4 of its own) and the tests without a server on Windows.

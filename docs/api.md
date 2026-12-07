@@ -29,7 +29,11 @@ Connection      { id, name, kind, host, port, user, database, useTls, keepPasswo
                   id: "" for a new one; kind: "mysql"; database: "" = all the databases of the server
                   ssh: null, or the SSH server it goes through (host and port are then the database server as
                   the SSH server sees it: 127.0.0.1 is the SSH server itself)
-Ssh             { host, port, user, keyFile }          keyFile: a private key file ("~/" = the home folder); "": a password
+Ssh             { host, port, user, keyFile, useAgent }
+                  keyFile: a private key file ("~/" = the home folder); "": a password
+                  useAgent: true, the keys of the SSH agent of the computer (keyFile and sshSecret are not used;
+                  SSH_AUTH_SOCK on macOS and Linux, on Windows the OpenSSH agent, then Pageant). false when it is
+                  missing (a file of v0.3)
 Settings        { kind, host, port, user, database, useTls, ssh }     (a Connection without id, name, keepPassword)
 TreeNode        { name, kind: "database" | "table" | "view", hasChildren }
 Column          { name, kind: "number" | "text" | "date" | "json" | "binary", typeName, isKey, isNullable,
@@ -109,7 +113,7 @@ QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, not
   macOS, the Credential Manager of Windows, the Secret Service of Linux), under the name `io.github.bug7a.ozden-db`.
 - `password: null` keeps a kept password as it is (an edit that does not change it); `keepPassword: false` forgets it.
   `sshSecret` is the password of the SSH user, or the passphrase of the key file: kept with the same box, under
-  `<id>:ssh` in the store of the system.
+  `<id>:ssh` in the store of the system. With the SSH agent there is none (a kept one is forgotten at Save).
 - `test_connection` opens a connection and closes it. `password: null` with the `id` of a saved connection uses its
   kept password (`sshSecret: null` its kept SSH secret); `id: ""` is a connection not saved yet.
 - **The key of an SSH server** is checked before anything is sent: it must be in `~/.ssh/known_hosts` (only read) or

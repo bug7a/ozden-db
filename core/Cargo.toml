@@ -19,14 +19,17 @@ serde = { version = "1", features = ["derive"] }
 # The time limit of a connection; the tunnel listens on a port of 127.0.0.1 and copies its connections; the lock of
 # the session of an SQL tab while it runs
 tokio = { version = "1", features = ["time", "net", "io-util", "rt", "sync"] }
-# The keys of the test SSH server (only with the feature test-ssh-server)
+# The keys of the test SSH server, and the socket of its test SSH agent as a stream (only with the feature
+# test-ssh-server; futures is in the build already, through russh)
 rand = { version = "0.10", optional = true }
+futures = { version = "0.3", default-features = false, features = ["std"], optional = true }
 
 [features]
 # ssh_test_server.rs: an SSH server for the window check of the app (never in the app the person uses)
-test-ssh-server = ["dep:rand"]
+test-ssh-server = ["dep:rand", "dep:futures"]
 
 [dev-dependencies]
 rand = "0.10"
+futures = { version = "0.3", default-features = false, features = ["std"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

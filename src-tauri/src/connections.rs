@@ -15,8 +15,8 @@
 use crate::settings;
 use ozden_db_core::{
     csv_preview, CellValue, ConnectionSettings, CsvImport, CsvPreview, DbResult, Driver,
-    ExportFormat, PageRequest, QueryRun, SchemaChange, Secrets, SshTrust, TableColumn, TableEdits,
-    TablePage, TableStructure, TreeNode,
+    ExportFormat, PageRequest, QueryRun, SchemaChange, Secrets, SshSettings, SshTrust, TableColumn,
+    TableEdits, TablePage, TableStructure, TreeNode,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -83,7 +83,9 @@ fn secrets_of(
         given => given,
     };
     let ssh_secret = match ssh_secret {
-        None if is_saved && settings.ssh.is_some() => settings::kept_ssh_secret(id)?,
+        None if is_saved && settings.ssh.as_ref().is_some_and(SshSettings::needs_secret) => {
+            settings::kept_ssh_secret(id)?
+        }
         given => given,
     };
     Ok(Secrets {

@@ -61,8 +61,10 @@ core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one trans
                          when they are long: a statement stays under max_allowed_packet)
 core/src/mysql_links.rs  the foreign keys of a table (both sides) and the condition of a linked row (row_filter)
 core/src/mysql_sessions.rs  the session of an SQL tab: its own connection, kept from one run to the next
-core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the login, a port of 127.0.0.1
-core/src/ssh_test_server.rs  an SSH server for the tests and the window check only (feature test-ssh-server)
+core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the login (a password, a key file or the
+                         SSH agent), a port of 127.0.0.1
+core/src/ssh_test_server.rs  an SSH server and an SSH agent (Unix) for the tests and the window check only (feature
+                         test-ssh-server)
 src-tauri/src/           main.rs (the commands in generate_handler!), connections.rs (the open connections and
                          their commands, export), settings.rs (connections.json, the passwords, known_hosts),
                          history.rs (history.json), tabs.rs (tabs.json: the open tabs of each connection),
@@ -104,7 +106,9 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   live demo is this window (`ui/index.html?dark`, the sample answers), and it opens a table with `App.tree.expand`,
   `databaseKey`, `openTableTab` and `App.open`: a new name of one of them changes `DEMO.firstSteps` there too.
 - The SSH tunnel needs no SSH server of the computer: the tests of `tunnel.rs` and the window check start their own
-  (`ssh_test_server.rs`, a free port of 127.0.0.1, one user, forwarding only to 127.0.0.1).
+  (`ssh_test_server.rs`, a free port of 127.0.0.1, one user, forwarding only to 127.0.0.1). The SSH agent too
+  (`TestSshAgent`, macOS and Linux: a socket in their folder; the window check points SSH_AUTH_SOCK of the app to it):
+  **never the agent of the person** (its keys are theirs). On Windows the agent is checked by hand.
 - **On Windows** (winpc of the author: `%USERPROFILE%\claude\ozden-db`, MySQL in `%USERPROFILE%\claude\mysql-8.4.11`):
   `powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start` (`MYSQL_BIN` = the bin folder of the MySQL
   ZIP), `cargo test --workspace`, and the window check built with `cargo build --features window-check` in

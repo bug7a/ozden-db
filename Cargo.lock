@@ -3332,6 +3332,7 @@ name = "ozden-db-core"
 version = "0.3.2"
 dependencies = [
  "async-trait",
+ "futures",
  "mysql_async",
  "rand 0.10.4",
  "russh",

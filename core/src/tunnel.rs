@@ -5,7 +5,9 @@
 // 127.0.0.1, and every connection the driver opens there goes through the SSH session to the host and the port of
 // the database (a direct-tcpip channel, as "ssh -L"). The key of the SSH server is checked before anything is sent:
 // ~/.ssh/known_hosts and the keys the person accepted in the app; an unknown key is asked to the person (the error
-// UNKNOWN_HOST_KEY), a changed key is refused.
+// UNKNOWN_HOST_KEY), a changed key is refused. The user logs in with a password, a key file, or the keys of the SSH
+// agent of the computer (SSH_AUTH_SOCK; on Windows the OpenSSH agent, then Pageant): the agent signs, the app never
+// sees the key.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -16,6 +18,8 @@
 
 use crate::{DbResult, SshSettings};
 use russh::client::{self, Handle};
+use russh::keys::agent::client::{AgentClient, AgentStream};
+use russh::keys::agent::AgentIdentity;
 use russh::keys::PublicKeyOrCertificate;
 use russh::keys::{self, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey};
 use std::path::PathBuf;
@@ -32,6 +36,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 // WHY a keepalive: a router may forget a quiet connection; the open tabs of the app keep theirs for hours
 const KEEPALIVE: Duration = Duration::from_secs(30);
 const LOCAL_HOST: &str = "127.0.0.1";
+// The pipe of the OpenSSH agent of Windows (its service "OpenSSH Authentication Agent" is off by default)
+#[cfg(windows)]
+const OPENSSH_AGENT_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
+
+// WHY a box: on Windows the agent is a pipe or Pageant, two kinds of stream
+type Agent = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
 
 /// What decides that the key of an SSH server is trusted
 #[derive(Clone, Debug, Default)]
@@ -50,7 +60,7 @@ pub struct Tunnel {
 
 impl Tunnel {
     /// Connects to the SSH server, checks its key, logs in (secret: the password of the user, or the passphrase of
-    /// the key file) and checks that the server reaches target_host:target_port
+    /// the key file; none with the SSH agent) and checks that the server reaches target_host:target_port
     pub async fn open(
         ssh: &SshSettings,
         secret: Option<String>,
@@ -197,12 +207,17 @@ async fn connect_session(ssh: &SshSettings, trust: &SshTrust) -> DbResult<Handle
     }
 }
 
-/// A password when there is no key file; else the key of the file (secret: its passphrase, if it has one)
+/// The keys of the SSH agent; else a password when there is no key file; else the key of the file (secret: its
+/// passphrase, if it has one)
 async fn authenticate(
     session: &mut Handle<KeyChecker>,
     ssh: &SshSettings,
     secret: Option<String>,
 ) -> DbResult<()> {
+    if ssh.use_agent {
+        let agent = connect_agent().await?;
+        return log_in_with_agent(session, &ssh.user, agent).await;
+    }
     let key_file = ssh.key_file.trim();
     let answer = if key_file.is_empty() {
         session
@@ -210,11 +225,7 @@ async fn authenticate(
             .await
     } else {
         let key = read_key(key_file, secret.as_deref())?;
-        let hash = session
-            .best_supported_rsa_hash()
-            .await
-            .map_err(|error| format!("SSH: {error}"))?
-            .flatten();
+        let hash = rsa_hash(session).await?;
         session
             .authenticate_publickey(
                 ssh.user.as_str(),
@@ -234,6 +245,100 @@ async fn authenticate(
     Err(format!(
         "The SSH server did not accept the user \"{}\" with {what}.",
         ssh.user
+    ))
+}
+
+// The hash an RSA key signs with (None: the server did not say; the old SHA-1)
+async fn rsa_hash(session: &Handle<KeyChecker>) -> DbResult<Option<HashAlg>> {
+    let hash = session
+        .best_supported_rsa_hash()
+        .await
+        .map_err(|error| format!("SSH: {error}"))?;
+    Ok(hash.flatten())
+}
+
+/// The SSH agent of the computer: the socket SSH_AUTH_SOCK names (macOS, Linux)
+#[cfg(unix)]
+async fn connect_agent() -> DbResult<Agent> {
+    match AgentClient::connect_env().await {
+        Ok(agent) => Ok(agent.dynamic()),
+        Err(error) => Err(agent_error(error)),
+    }
+}
+
+/// The OpenSSH agent of Windows (its pipe, or the pipe SSH_AUTH_SOCK names), else Pageant
+#[cfg(windows)]
+async fn connect_agent() -> DbResult<Agent> {
+    let pipe = std::env::var("SSH_AUTH_SOCK").unwrap_or_else(|_| OPENSSH_AGENT_PIPE.to_string());
+    if let Ok(agent) = AgentClient::connect_named_pipe(&pipe).await {
+        return Ok(agent.dynamic());
+    }
+    if let Ok(agent) = AgentClient::connect_pageant().await {
+        return Ok(agent.dynamic());
+    }
+    Err("No SSH agent was found: start the service \"OpenSSH Authentication Agent\" (it is off by default on \
+         Windows) and add a key with ssh-add, or start Pageant; or choose a key file."
+        .to_string())
+}
+
+// What the person can do when the agent is not there
+#[cfg(unix)]
+fn agent_error(error: keys::Error) -> String {
+    match error {
+        keys::Error::EnvVar(_) => "No SSH agent was found: SSH_AUTH_SOCK is not set. Start ssh-agent and add a key \
+                                   with ssh-add, or choose a key file."
+            .to_string(),
+        keys::Error::BadAuthSock => {
+            "The SSH agent SSH_AUTH_SOCK names is not running: start it again, or choose a key file.".to_string()
+        }
+        other => format!("The SSH agent could not be reached: {other}"),
+    }
+}
+
+/// Offers the keys of the agent one after the other, until the server accepts one (the agent signs)
+async fn log_in_with_agent(
+    session: &mut Handle<KeyChecker>,
+    user: &str,
+    mut agent: Agent,
+) -> DbResult<()> {
+    let identities = agent
+        .request_identities()
+        .await
+        .map_err(|error| format!("The SSH agent: {error}"))?;
+    if identities.is_empty() {
+        return Err(
+            "The SSH agent holds no key: add one with ssh-add, or choose a key file.".to_string(),
+        );
+    }
+    let hash = rsa_hash(session).await?;
+    for (tried, identity) in identities.iter().enumerate() {
+        let answer = match identity {
+            AgentIdentity::PublicKey { key, .. } => {
+                session
+                    .authenticate_publickey_with(user, key.clone(), hash, &mut agent)
+                    .await
+            }
+            AgentIdentity::Certificate { certificate, .. } => {
+                session
+                    .authenticate_certificate_with(user, certificate.clone(), hash, &mut agent)
+                    .await
+            }
+        };
+        // WHY the count: a server stops after a few refused keys (MaxAuthTries of OpenSSH: 6)
+        let answer = answer.map_err(|error| match tried {
+            0 => format!("The SSH agent: {error}"),
+            _ => format!(
+                "The SSH server stopped after {tried} keys of the SSH agent ({error}): choose the key file of \
+                 this server."
+            ),
+        })?;
+        if answer.success() {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "The SSH server did not accept the user \"{user}\" with the keys of the SSH agent ({}).",
+        identities.len()
     ))
 }
 
@@ -303,6 +408,8 @@ async fn forward_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::ssh_test_server::{new_key, TestSshAgent};
     use crate::ssh_test_server::{TestSshServer, PASSWORD, USER};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -312,6 +419,7 @@ mod tests {
             port: server.port,
             user: USER.to_string(),
             key_file: key_file.to_string(),
+            use_agent: false,
         }
     }
 
@@ -473,5 +581,55 @@ mod tests {
             .unwrap()
             .contains("could not be read"));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    // The keys of an agent of the test (its own socket: SSH_AUTH_SOCK of the person is not read) offered to the server
+    #[cfg(unix)]
+    async fn log_in_with_test_agent(
+        server: &TestSshServer,
+        folder: &std::path::Path,
+        name: &str,
+        keys: &[PrivateKey],
+    ) -> DbResult<()> {
+        let socket = folder.join(format!("{name}.sock"));
+        let _agent = TestSshAgent::start(&socket, keys).await.unwrap();
+        let fingerprint = server.host_key.fingerprint(HashAlg::Sha256).to_string();
+        let trust = trust_in(folder, Some(fingerprint));
+        let mut session = connect_session(&settings(server, ""), &trust).await?;
+        let agent = AgentClient::connect_uds(&socket).await.unwrap().dynamic();
+        log_in_with_agent(&mut session, USER, agent).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_ssh_agent_offers_its_keys_until_the_server_accepts_one() {
+        let server = TestSshServer::start().await.unwrap();
+        let folder = test_folder("agent");
+        let other_key = new_key().unwrap();
+
+        let both = [other_key.clone(), server.client_key().clone()];
+        assert!(log_in_with_test_agent(&server, &folder, "both", &both)
+            .await
+            .is_ok());
+        let other = log_in_with_test_agent(&server, &folder, "other", &[other_key]).await;
+        assert_eq!(
+            other.err().unwrap(),
+            "The SSH server did not accept the user \"tester\" with the keys of the SSH agent (1)."
+        );
+        let empty = log_in_with_test_agent(&server, &folder, "empty", &[]).await;
+        assert!(empty
+            .err()
+            .unwrap()
+            .starts_with("The SSH agent holds no key"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_agent_says_what_to_do() {
+        assert!(
+            agent_error(keys::Error::EnvVar("SSH_AUTH_SOCK")).contains("SSH_AUTH_SOCK is not set")
+        );
+        assert!(agent_error(keys::Error::BadAuthSock).contains("is not running"));
     }
 }

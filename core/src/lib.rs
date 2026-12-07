@@ -75,6 +75,16 @@ pub struct SshSettings {
     /// The private key file of the user ("~/" is the home folder); "": the user logs in with a password
     #[serde(default)]
     pub key_file: String,
+    /// true: the user logs in with the keys of the SSH agent of the computer (no key file, no secret)
+    #[serde(default)]
+    pub use_agent: bool,
+}
+
+impl SshSettings {
+    /// A password or the passphrase of a key file is given with it (not with the SSH agent)
+    pub fn needs_secret(&self) -> bool {
+        !self.use_agent
+    }
 }
 
 /// The secrets of a connection, given apart from its settings (they are never saved with them)

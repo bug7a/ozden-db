@@ -38,8 +38,9 @@ Backend.call = function (command, args = {}) {
 };
 
 // *** THE SAVED CONNECTIONS (a connection: { id, name, kind, host, port, user, database, useTls, keepPassword, ssh });
-// ssh: null, or the SSH server it goes through: { host, port, user, keyFile } (keyFile "": a password).
-// The secrets: password (the database) and sshSecret (the SSH password, or the passphrase of the key file).
+// ssh: null, or the SSH server it goes through: { host, port, user, keyFile, useAgent } (keyFile "": a password;
+// useAgent: the keys of the SSH agent of the computer). The secrets: password (the database) and sshSecret (the SSH
+// password, or the passphrase of the key file; none with the agent).
 // acceptedHostKey: null, or the fingerprint the person accepted after the error "SSH_UNKNOWN_HOST_KEY <fingerprint> <algorithm>"
 
 Backend.listConnections = function () {

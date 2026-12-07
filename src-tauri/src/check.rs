@@ -6,7 +6,9 @@
 // (it adds a connection to the test server, opens a table, changes a cell and saves it, runs a query), every step is
 // printed as PASS or FAIL and the app closes: exit code 0 when nothing failed. The list of the connections is kept in
 // a folder of its own (OZDEN_DB_CONFIG_DIR), so the list of the person is not touched; no password is kept. An SSH
-// server of the check (ozden_db_core::ssh_test_server, on a free port of 127.0.0.1) lets it open a tunnel.
+// server of the check (ozden_db_core::ssh_test_server, on a free port of 127.0.0.1) lets it open a tunnel; on macOS and
+// Linux an SSH agent of the check holds its key (SSH_AUTH_SOCK of the app points to it: the agent of the person is not
+// asked).
 // WHY: the page in a browser shows sample data; only the real window tells that the page and Rust understand each
 // other, on every system. This file is not in the app that is built: the feature is off by default.
 //
@@ -32,6 +34,9 @@ const SCRIPT: &str = include_str!("../../checks/window-check.js");
 const DEFAULT_SERVER: &str = "127.0.0.1:3307";
 // The SSH server of the check, alive while the app runs
 static SSH_SERVER: OnceLock<TestSshServer> = OnceLock::new();
+// The SSH agent of the check (it holds the key of the user of SSH_SERVER), alive while the app runs
+#[cfg(unix)]
+static SSH_AGENT: OnceLock<ozden_db_core::ssh_test_server::TestSshAgent> = OnceLock::new();
 // WHY: a page that never answers (an error in its code) must not keep the window open
 const TIME_LIMIT: Duration = Duration::from_secs(60);
 // The errors of the page, kept from its first line (window-check.js reads them).
@@ -72,6 +77,9 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
     let _ = fs::create_dir_all(export_folder());
     // WHY here, before the app starts: settings.rs reads it at every command
     std::env::set_var("OZDEN_DB_CONFIG_DIR", settings_folder());
+    // WHY here too: tunnel.rs reads it when a connection logs in with the SSH agent
+    #[cfg(unix)]
+    std::env::set_var("SSH_AUTH_SOCK", ssh_agent_socket());
 
     let check = tauri::plugin::Builder::<tauri::Wry>::new("window-check")
         .js_init_script(PAGE_ERRORS_SCRIPT)
@@ -85,6 +93,13 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
             std::thread::spawn(stop_at_the_time_limit);
             let server = tauri::async_runtime::block_on(TestSshServer::start())?;
             server.write_client_key(&ssh_key_file(), None)?;
+            #[cfg(unix)]
+            {
+                let keys = [server.client_key().clone()];
+                let socket = ssh_agent_socket();
+                let agent = ozden_db_core::ssh_test_server::TestSshAgent::start(&socket, &keys);
+                let _ = SSH_AGENT.set(tauri::async_runtime::block_on(agent)?);
+            }
             let _ = SSH_SERVER.set(server);
             Ok(())
         })
@@ -108,6 +123,7 @@ pub fn add_to(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry>
                     "user": USER,
                     "password": PASSWORD,
                     "keyFile": ssh_key_file(),
+                    "hasAgent": cfg!(unix),
                 })),
             });
             let script = format!("window.CHECK = {facts};\n{SCRIPT}");
@@ -134,6 +150,12 @@ fn export_folder() -> PathBuf {
 // The key of the user of the SSH server of the check (no passphrase; in the settings folder: deleted with it)
 fn ssh_key_file() -> PathBuf {
     settings_folder().join("id_check")
+}
+
+// The socket of the SSH agent of the check (in the settings folder: deleted with it)
+#[cfg(unix)]
+fn ssh_agent_socket() -> PathBuf {
+    settings_folder().join("agent.sock")
 }
 
 fn end_check(app: &tauri::AppHandle, payload: &str) {

@@ -4,8 +4,8 @@
 // THE SAVED CONNECTIONS: a JSON file in the folder of the settings of the app (connections.json), and the passwords
 // in the store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux),
 // never in the file: the password of the database under the id of the connection, the secret of its SSH server (a
-// password or the passphrase of a key file) under "<id>:ssh". A connection without kept passwords asks them each time
-// it opens. known_hosts: the keys of the SSH servers the person accepted.
+// password or the passphrase of a key file; none with the SSH agent) under "<id>:ssh". A connection without kept
+// passwords asks them each time it opens. known_hosts: the keys of the SSH servers the person accepted.
 // OZDEN_DB_CONFIG_DIR=<folder> puts the file elsewhere (the window check uses a folder of its own).
 //
 // Started Date: December 2026
@@ -15,7 +15,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use ozden_db_core::{ConnectionSettings, KINDS};
+use ozden_db_core::{ConnectionSettings, SshSettings, KINDS};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -180,17 +180,19 @@ pub fn save_connection(
         forget_password(&saved.id)?;
         forget_password(&ssh_name)?;
     }
-    if saved.settings.ssh.is_none() {
+    // WHY: no SSH server, or the SSH agent, has no secret to keep (a key file chosen before may have kept one)
+    let has_ssh_secret = saved
+        .settings
+        .ssh
+        .as_ref()
+        .is_some_and(SshSettings::needs_secret);
+    if !has_ssh_secret {
         forget_password(&ssh_name)?;
     }
     if let (true, Some(password)) = (saved.keep_password, &password) {
         keep_password(&saved.id, password)?;
     }
-    if let (true, true, Some(secret)) = (
-        saved.keep_password,
-        saved.settings.ssh.is_some(),
-        &ssh_secret,
-    ) {
+    if let (true, true, Some(secret)) = (saved.keep_password, has_ssh_secret, &ssh_secret) {
         keep_password(&ssh_name, secret)?;
     }
     match list.iter_mut().find(|connection| connection.id == saved.id) {

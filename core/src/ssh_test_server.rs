@@ -4,6 +4,8 @@
 // A SMALL SSH SERVER FOR THE CHECKS ONLY (the tests of tunnel.rs, and the window check of the app with the feature
 // test-ssh-server): one user, a password or a key, and the direct-tcpip channels a tunnel opens, to 127.0.0.1 only.
 // It listens on a free port of 127.0.0.1 while its TestSshServer lives. Never in the app a person uses.
+// TestSshAgent (Unix): an SSH agent of the checks on a socket file of their own, holding the keys they give it; the
+// agent of the person and their keys are never touched.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -63,6 +65,11 @@ impl TestSshServer {
         })
     }
 
+    /// The key the server accepts for its user (an agent of a check holds it)
+    pub fn client_key(&self) -> &PrivateKey {
+        &self.client_key
+    }
+
     /// Writes the key of the user to a file (the format of OpenSSH), with a passphrase or without
     pub fn write_client_key(&self, path: &Path, passphrase: Option<&str>) -> std::io::Result<()> {
         let key = match passphrase {
@@ -85,8 +92,47 @@ impl Drop for TestSshServer {
     }
 }
 
-fn new_key() -> std::io::Result<PrivateKey> {
+/// A new Ed25519 key
+pub fn new_key() -> std::io::Result<PrivateKey> {
     PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).map_err(std::io::Error::other)
+}
+
+/// An SSH agent of a check, alive while it lives
+#[cfg(unix)]
+pub struct TestSshAgent {
+    task: JoinHandle<()>,
+}
+
+#[cfg(unix)]
+impl TestSshAgent {
+    /// Listens on the socket file `socket` (its folder must exist), holding these keys
+    pub async fn start(socket: &Path, keys: &[PrivateKey]) -> std::io::Result<Self> {
+        let listener = tokio::net::UnixListener::bind(socket)?;
+        // WHY a stream: serve() of russh takes the connections as a stream
+        let connections = Box::pin(futures::stream::unfold(listener, |listener| async move {
+            let next = listener.accept().await.map(|(stream, _)| stream);
+            Some((next, listener))
+        }));
+        let task = tokio::spawn(async move {
+            let _ = russh::keys::agent::server::serve(connections, ()).await;
+        });
+        let stream = tokio::net::UnixStream::connect(socket).await?;
+        let mut client = russh::keys::agent::client::AgentClient::connect(stream);
+        for key in keys {
+            client
+                .add_identity(key, &[])
+                .await
+                .map_err(std::io::Error::other)?;
+        }
+        Ok(Self { task })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TestSshAgent {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 #[derive(Clone)]
