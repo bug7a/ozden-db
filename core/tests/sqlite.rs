@@ -1132,6 +1132,18 @@ async fn show_sql_is_what_save_runs() {
     create_sqlite_file(&copy.to_string_lossy()).unwrap();
     let other = open(&copy).await;
     assert_eq!(other.run_query("", SHOP, false).await.unwrap().error, None);
+    // WHY: joined is the time each file was made (CURRENT_TIMESTAMP), a second apart on a slow machine
+    for file in [&driver, &other] {
+        let run = file
+            .run_query(
+                "",
+                "UPDATE customers SET joined = '2026-12-07 09:00:00'",
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(run.error, None);
+    }
     let run = other.run_query("", &sql, false).await.unwrap();
     assert_eq!(run.error, None, "{sql}");
     assert!(driver
