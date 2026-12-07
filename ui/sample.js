@@ -7,7 +7,8 @@ sample.js - Ozden DB v0.4
 THE SAMPLE ANSWERS: the commands of backend.js answered in a browser (no Rust, no server), so the page can be drawn,
 tried and photographed. The data is a small copy of tools/sample-shop.sql: the database "shop" with its customers
 (1 284 rows), their orders, a table of two key columns, a table with no key, a view and a table of odd names; the
-foreign keys of orders and order_items.
+foreign keys of orders and order_items. Three connections show them: MySQL (the database shop), PostgreSQL (the
+schema public) and a SQLite file (main), each with the quotes, the types and the statements of its kind.
 The page in a browser: http://127.0.0.1:5505/__projects/ozden-db/ui/index.html (?empty: no connection yet;
 ?dark / ?light: the theme of the window).
 
@@ -43,7 +44,31 @@ Sample.DATABASES = ["information_schema", "mysql", "performance_schema", "shop",
 
 Sample.connections = (location.search.includes("empty")) ? [] : [
     { id: "c1", name: "local", kind: "mysql", host: "127.0.0.1", port: 3306, user: "root", database: "", useTls: false, keepPassword: true },
+    { id: "c2", name: "shop on PostgreSQL", kind: "postgres", host: "127.0.0.1", port: 5432, user: "postgres", database: "shop", useTls: false, keepPassword: true },
+    { id: "c3", name: "shop.sqlite", kind: "sqlite", host: "", port: 0, user: "", file: "~/data/shop.sqlite", database: "", useTls: false, keepPassword: false },
 ];
+
+// The tables of shop in each kind: the databases of its tree, the one that holds them, its quote of a name
+Sample.KINDS = {
+    mysql: { databases: Sample.DATABASES, home: "shop", quoteMark: "`" },
+    postgres: { databases: ["public"], home: "public", quoteMark: "\"" },
+    sqlite: { databases: ["main"], home: "main", quoteMark: "\"" },
+};
+Sample.kind = "mysql"; // the kind of the open connection
+Sample.isFirstList = true;
+
+// WHY: the demo starts with its first example open (the app opens a connection by itself only when it is the only
+//     one: a server of the person is chosen by the person). setTimeout: after the app has filled its list
+Sample.openFirstExample = function () {
+    setTimeout(function () {
+        if (App.open || App.selConnection.value || Sample.connections.length == 0) return;
+        App.selConnection.setValue(Sample.connections[0].id);
+    }, 0);
+};
+
+Sample.kindInfo = function () {
+    return Sample.KINDS[Sample.kind] || Sample.KINDS.mysql;
+};
 
 const SAMPLE_MINUTE = 60000;
 Sample.history = [
@@ -76,7 +101,42 @@ Sample.answer = function (command, args) {
 // *** THE STRUCTURE: what the driver answers, in small (the real statements are written by core/src/mysql_schema.rs)
 
 Sample.quote = function (name) {
-    return "`" + String(name).split("`").join("``") + "`";
+    const mark = Sample.kindInfo().quoteMark;
+    return mark + String(name).split(mark).join(mark + mark) + mark;
+};
+
+// The type of a column as the kind of the open connection names it (the tables keep the types of MySQL)
+Sample.typeOfKind = function (typeName) {
+    if (Sample.kind == "postgres") return Sample.postgresType(typeName);
+    if (Sample.kind == "sqlite") return Sample.sqliteType(typeName);
+    return typeName;
+};
+
+Sample.postgresType = function (typeName) {
+    if (/^(tiny|small)int/.test(typeName)) return "smallint";
+    if (/^bigint/.test(typeName)) return "bigint";
+    if (/^int/.test(typeName)) return "integer";
+    if (typeName.startsWith("decimal")) return typeName.replace("decimal", "numeric");
+    if (typeName == "datetime") return "timestamp";
+    if (typeName == "json") return "jsonb";
+    if (typeName.startsWith("enum")) return "text";
+    if (typeName.includes("binary")) return "bytea";
+    return typeName;
+};
+
+Sample.sqliteType = function (typeName) {
+    if (/int/.test(typeName)) return "INTEGER";
+    if (/^(decimal|numeric)/.test(typeName)) return "NUMERIC";
+    if (/^(real|float|double)/.test(typeName)) return "REAL";
+    if (/binary|blob/.test(typeName)) return "BLOB";
+    return "TEXT";
+};
+
+// The columns of a table with the types of the kind
+Sample.columnsOfKind = function (table) {
+    return table.columns.map(function (column) {
+        return Object.assign({}, column, { typeName: Sample.typeOfKind(column.typeName), isKey: table.key.includes(column.name) });
+    });
 };
 
 Sample.definitionOf = function (column) {
@@ -91,6 +151,7 @@ Sample.indexesOf = function (table) {
 };
 
 Sample.columnSql = function (column) {
+    if (Sample.kind != "mysql") return Sample.columnSqlOfKind(column);
     let sql = Sample.quote(column.name) + " " + column.typeName.trim().toLowerCase() + (column.isNullable ? " NULL" : " NOT NULL");
     if (column.default.kind == "null") sql += " DEFAULT NULL";
     if (column.default.kind == "text") sql += " DEFAULT '" + column.default.value.split("'").join("''") + "'";
@@ -98,6 +159,15 @@ Sample.columnSql = function (column) {
     if (column.isAuto) sql += " AUTO_INCREMENT";
     if (column.onUpdate) sql += " ON UPDATE " + column.onUpdate;
     if (column.comment) sql += " COMMENT '" + column.comment.split("'").join("''") + "'";
+    return sql;
+};
+
+// A column of PostgreSQL or SQLite: no NULL word, no comment in it; an auto column of PostgreSQL is an identity
+Sample.columnSqlOfKind = function (column) {
+    let sql = Sample.quote(column.name) + " " + column.typeName.trim() + (column.isNullable ? "" : " NOT NULL");
+    if (column.default.kind == "text") sql += " DEFAULT '" + column.default.value.split("'").join("''") + "'";
+    if (column.default.kind == "expression") sql += " DEFAULT " + column.default.value;
+    if (column.isAuto) sql += " GENERATED BY DEFAULT AS IDENTITY";
     return sql;
 };
 
@@ -116,14 +186,17 @@ Sample.statementOf = function (database, table, change) {
         if (change.after) position = " AFTER " + Sample.quote(change.after);
         return { sql: "ALTER TABLE " + target + " ADD COLUMN " + Sample.columnSql(change.column) + position };
     }
-    if (action == "changeColumn") return { sql: "ALTER TABLE " + target + " CHANGE COLUMN " + Sample.quote(change.name) + " " + Sample.columnSql(change.column) };
+    if (action == "changeColumn") return Sample.changeColumnSql(target, change);
     if (action == "dropColumn") return { sql: "ALTER TABLE " + target + " DROP COLUMN " + Sample.quote(change.name) };
-    if (action == "addIndex") {
-        const named = change.name ? " " + Sample.quote(change.name) : "";
-        return { sql: "ALTER TABLE " + target + " ADD " + (change.isUnique ? "UNIQUE INDEX" : "INDEX") + named + " (" + change.columns.map(Sample.quote).join(", ") + ")" };
+    if (action == "addIndex") return Sample.addIndexSql(table, target, change);
+    if (action == "dropIndex") {
+        if (Sample.kind != "mysql") return { sql: "DROP INDEX " + Sample.quote(database) + "." + Sample.quote(change.name) };
+        return { sql: "ALTER TABLE " + target + " DROP INDEX " + Sample.quote(change.name) };
     }
-    if (action == "dropIndex") return { sql: "ALTER TABLE " + target + " DROP INDEX " + Sample.quote(change.name) };
-    if (action == "renameTable") return { sql: "RENAME TABLE " + target + " TO " + Sample.quote(database) + "." + Sample.quote(change.newName) };
+    if (action == "renameTable") {
+        if (Sample.kind != "mysql") return { sql: "ALTER TABLE " + target + " RENAME TO " + Sample.quote(change.newName) };
+        return { sql: "RENAME TABLE " + target + " TO " + Sample.quote(database) + "." + Sample.quote(change.newName) };
+    }
     if (action == "dropTable") return { sql: "DROP TABLE " + target };
     if (action == "createTable") return Sample.createTableSql(target, change.columns || []);
     return { error: "The sample has no change " + action + "." };
@@ -136,9 +209,34 @@ Sample.checkColumn = function (column) {
     return "";
 };
 
+// MySQL writes the whole column again; PostgreSQL and SQLite rename it (the sample changes no type there)
+Sample.changeColumnSql = function (target, change) {
+    if (Sample.kind == "mysql") return { sql: "ALTER TABLE " + target + " CHANGE COLUMN " + Sample.quote(change.name) + " " + Sample.columnSql(change.column) };
+    if (change.column.name == change.name) return { error: "Write a new name: the sample changes only the name of a column here." };
+    return { sql: "ALTER TABLE " + target + " RENAME COLUMN " + Sample.quote(change.name) + " TO " + Sample.quote(change.column.name) };
+};
+
+// An index of PostgreSQL or SQLite is a statement of its own (a name of SQLite is needed: the sample makes one)
+Sample.addIndexSql = function (table, target, change) {
+    const columns = " (" + change.columns.map(Sample.quote).join(", ") + ")";
+    if (Sample.kind == "mysql") {
+        const named = change.name ? " " + Sample.quote(change.name) : "";
+        return { sql: "ALTER TABLE " + target + " ADD " + (change.isUnique ? "UNIQUE INDEX" : "INDEX") + named + columns };
+    }
+    const name = change.name || table + "_" + change.columns.join("_") + "_idx";
+    return { sql: "CREATE " + (change.isUnique ? "UNIQUE INDEX " : "INDEX ") + Sample.quote(name) + " ON " + target + columns };
+};
+
+// The key id of a new table, as each kind writes it
+Sample.NEW_KEY = {
+    mysql: "`id` INT UNSIGNED NOT NULL AUTO_INCREMENT",
+    postgres: "\"id\" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY",
+    sqlite: "\"id\" INTEGER PRIMARY KEY",
+};
+
 // The new table with its key id, then its columns (the checks of the app: none named id, no two with one name)
 Sample.createTableSql = function (target, columns) {
-    const parts = ["`id` INT UNSIGNED NOT NULL AUTO_INCREMENT"];
+    const parts = [Sample.NEW_KEY[Sample.kind]];
     const seen = ["id"];
     for (const column of columns) {
         const error = Sample.checkColumn(column);
@@ -149,7 +247,7 @@ Sample.createTableSql = function (target, columns) {
         seen.push(name);
         parts.push(Sample.columnSql(column));
     }
-    parts.push("PRIMARY KEY (`id`)");
+    if (Sample.kind == "mysql") parts.push("PRIMARY KEY (`id`)");
     return { sql: "CREATE TABLE " + target + " (" + parts.join(", ") + ")" };
 };
 
@@ -320,9 +418,11 @@ Sample.FOREIGN_KEYS = [
 
 // { foreignKeys, referencedBy } of a table
 Sample.linksOf = function (name) {
+    const home = Sample.kindInfo().home;
+    const inHome = function (key) { return Object.assign({}, key, { database: home, referencedDatabase: home }); };
     return {
-        foreignKeys: Sample.FOREIGN_KEYS.filter(function (key) { return key.table == name; }),
-        referencedBy: Sample.FOREIGN_KEYS.filter(function (key) { return key.referencedTable == name; }),
+        foreignKeys: Sample.FOREIGN_KEYS.filter(function (key) { return key.table == name; }).map(inHome),
+        referencedBy: Sample.FOREIGN_KEYS.filter(function (key) { return key.referencedTable == name; }).map(inHome),
     };
 };
 
@@ -352,14 +452,47 @@ Sample.makeNewRow = function (table, values) {
 
 Sample.findTable = function (database, name) {
     const table = Sample.tables[name];
-    if (database != "shop" || !table) return null;
+    if (database != Sample.kindInfo().home || !table) return null;
     return table;
+};
+
+// SHOW CREATE TABLE of MySQL
+Sample.mysqlCreateSql = function (table, columns, indexes) {
+    const lines = columns.map(function (column) {
+        const isAuto = (column.extra == "auto_increment");
+        const defaultPart = (column.defaultValue !== null) ? " DEFAULT '" + column.defaultValue + "'" : "";
+        return "  " + Sample.quote(column.name) + " " + column.typeName + (column.isNullable ? " DEFAULT NULL" : " NOT NULL") + defaultPart + (isAuto ? " AUTO_INCREMENT" : "");
+    });
+    indexes.forEach(function (index) {
+        const names = index.columns.map(Sample.quote).join(",");
+        if (index.name == "PRIMARY") lines.push("  PRIMARY KEY (" + names + ")");
+        else lines.push("  " + (index.isUnique ? "UNIQUE KEY " : "KEY ") + Sample.quote(index.name) + " (" + names + ")");
+    });
+    return "CREATE TABLE " + Sample.quote(table) + " (\n" + lines.join(",\n") + "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci";
+};
+
+// The CREATE statements of PostgreSQL or SQLite: the table, then each index of its own
+Sample.createSqlOfKind = function (database, table, columns, indexes) {
+    const target = Sample.quote(database) + "." + Sample.quote(table);
+    const lines = columns.map(function (column) {
+        const defaultPart = (column.defaultValue !== null) ? " DEFAULT '" + column.defaultValue + "'" : "";
+        const isAuto = (column.extra == "auto_increment" && Sample.kind == "postgres");
+        return "  " + Sample.quote(column.name) + " " + column.typeName + (column.isNullable ? "" : " NOT NULL") + defaultPart + (isAuto ? " GENERATED BY DEFAULT AS IDENTITY" : "");
+    });
+    const statements = [];
+    indexes.forEach(function (index) {
+        const names = index.columns.map(Sample.quote).join(", ");
+        if (index.name == "PRIMARY") lines.push("  PRIMARY KEY (" + names + ")");
+        else statements.push("CREATE " + (index.isUnique ? "UNIQUE INDEX " : "INDEX ") + Sample.quote(index.name) + " ON " + target + " (" + names + ");");
+    });
+    statements.unshift("CREATE TABLE " + target + " (\n" + lines.join(",\n") + "\n);");
+    return statements.join("\n");
 };
 
 // The sample knows one kind of condition: column = 'text' (or a number). Any other condition shows every row.
 Sample.filterRows = function (table, filter) {
     if (filter.includes(";")) throw "The condition is one expression: it can not have a \";\" in it.";
-    const match = filter.trim().match(/^`?(\w+)`?\s*=\s*'?([^']*)'?$/);
+    const match = filter.trim().match(/^[`"]?(\w+)[`"]?\s*=\s*'?([^']*)'?$/);
     if (!match) return table.rows;
     const index = table.columns.findIndex(function (column) { return column.name == match[1]; });
     if (index == -1) throw "Error 1054 (42S22): Unknown column '" + match[1] + "' in 'where clause'";
@@ -387,7 +520,12 @@ Sample.sortRows = function (table, rows, request) {
 Sample.commands = {
 
     list_connections: function () {
-        return Sample.later(Sample.connections.slice());
+        const answer = Sample.later(Sample.connections.slice());
+        if (Sample.isFirstList) {
+            Sample.isFirstList = false;
+            answer.then(Sample.openFirstExample);
+        }
+        return answer;
     },
 
     save_connection: function (args) {
@@ -419,7 +557,8 @@ Sample.commands = {
 
     open_connection: function (args) {
         const connection = Sample.connections.find(function (item) { return item.id == args.id; });
-        return Sample.later({ handle: 1, serverVersion: Sample.versionOf(connection ? connection.kind : "") });
+        Sample.kind = connection ? connection.kind : "mysql";
+        return Sample.later({ handle: 1, serverVersion: Sample.versionOf(Sample.kind) });
     },
 
     close_connection: function () {
@@ -428,9 +567,9 @@ Sample.commands = {
 
     tree_children: function (args) {
         if (args.path.length == 0) {
-            return Sample.later(Sample.DATABASES.map(function (name) { return { name: name, kind: "database", hasChildren: true }; }));
+            return Sample.later(Sample.kindInfo().databases.map(function (name) { return { name: name, kind: "database", hasChildren: true }; }));
         }
-        if (args.path[0] != "shop") return Sample.later([]);
+        if (args.path[0] != Sample.kindInfo().home) return Sample.later([]);
         const names = Object.keys(Sample.tables).sort();
         return Sample.later(names.map(function (name) { return { name: name, kind: Sample.tables[name].kind, hasChildren: false }; }));
     },
@@ -445,10 +584,10 @@ Sample.commands = {
         } catch (error) {
             return Sample.fail(String(error));
         }
-        const columns = table.columns.map(function (column) { return Object.assign({}, column, { isKey: table.key.includes(column.name) }); });
+        const columns = Sample.columnsOfKind(table);
         const reason = Sample.readOnlyReason(table);
-        const engine = (table.kind == "view") ? "" : "InnoDB";
-        const info = { database: request.database, table: request.table, kind: table.kind, columns: columns, key: table.key, canEdit: (reason == ""), readOnlyReason: reason, engine: engine, isTransactional: (engine != "") };
+        const engine = (table.kind == "view" || Sample.kind != "mysql") ? "" : "InnoDB";
+        const info = { database: request.database, table: request.table, kind: table.kind, columns: columns, key: table.key, canEdit: (reason == ""), readOnlyReason: reason, engine: engine, isTransactional: (table.kind != "view") };
         Object.assign(info, Sample.linksOf(request.table));
         const orderBy = table.columns.some(function (column) { return column.name == request.orderBy; }) ? request.orderBy : "";
         return Sample.later({ info: info, rows: rows.slice(request.offset, request.offset + request.limit), total: rows.length, offset: request.offset, orderBy: orderBy, millis: 8 });
@@ -458,7 +597,7 @@ Sample.commands = {
         const table = Sample.findTable(args.database, args.table);
         if (!table) return Sample.fail("Error 1146 (42S02): Table '" + args.database + "." + args.table + "' doesn't exist");
         const isTable = (table.kind == "table");
-        const columns = table.columns.map(function (column) {
+        const columns = Sample.columnsOfKind(table).map(function (column) {
             return {
                 name: column.name, typeName: column.typeName, isNullable: column.isNullable, isKey: table.key.includes(column.name),
                 defaultValue: column.defaultValue, extra: column.isAuto ? "auto_increment" : "", comment: column.comment || "",
@@ -467,18 +606,9 @@ Sample.commands = {
             };
         });
         const indexes = isTable ? Sample.indexesOf(table) : [];
-        const lines = columns.map(function (column) {
-            const isAuto = (column.extra == "auto_increment");
-            const defaultPart = (column.defaultValue !== null) ? " DEFAULT '" + column.defaultValue + "'" : "";
-            return "  " + Sample.quote(column.name) + " " + column.typeName + (column.isNullable ? " DEFAULT NULL" : " NOT NULL") + defaultPart + (isAuto ? " AUTO_INCREMENT" : "");
-        });
-        indexes.forEach(function (index) {
-            const names = index.columns.map(Sample.quote).join(",");
-            if (index.name == "PRIMARY") lines.push("  PRIMARY KEY (" + names + ")");
-            else lines.push("  " + (index.isUnique ? "UNIQUE KEY " : "KEY ") + Sample.quote(index.name) + " (" + names + ")");
-        });
-        const createSql = "CREATE TABLE " + Sample.quote(args.table) + " (\n" + lines.join(",\n") + "\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci";
-        const structure = { database: args.database, table: args.table, kind: table.kind, columns: columns, indexes: indexes, createSql: createSql, engine: isTable ? "InnoDB" : "" };
+        const createSql = (Sample.kind == "mysql") ? Sample.mysqlCreateSql(args.table, columns, indexes) : Sample.createSqlOfKind(args.database, args.table, columns, indexes);
+        const engine = (isTable && Sample.kind == "mysql") ? "InnoDB" : "";
+        const structure = { database: args.database, table: args.table, kind: table.kind, columns: columns, indexes: indexes, createSql: createSql, engine: engine };
         return Sample.later(Object.assign(structure, Sample.linksOf(args.table)));
     },
 
@@ -515,10 +645,10 @@ Sample.commands = {
     },
 
     database_columns: function (args) {
-        if (args.database != "shop") return Sample.later([]);
+        if (args.database != Sample.kindInfo().home) return Sample.later([]);
         const columns = [];
         Object.keys(Sample.tables).sort().forEach(function (name) {
-            Sample.tables[name].columns.forEach(function (column) {
+            Sample.columnsOfKind(Sample.tables[name]).forEach(function (column) {
                 columns.push({ table: name, name: column.name, typeName: column.typeName });
             });
         });
