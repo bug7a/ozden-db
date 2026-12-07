@@ -83,7 +83,8 @@ WindowCheck.describeWait = function () {
         return call.command + " (" + ((now - call.startedAt) / 1000).toFixed(1) + " s)";
     });
     const until = WindowCheck.waitingFor ? "until: " + WindowCheck.waitingFor : "no until";
-    return until + "; commands not answered: " + (calls.length ? calls.join(", ") : "none") + "; the page is " + document.visibilityState;
+    const ipc = window.CHECK_IPC_FALLBACK ? "; IPC by postMessage since " + window.CHECK_IPC_FALLBACK : "";
+    return until + "; commands not answered: " + (calls.length ? calls.join(", ") : "none") + "; the page is " + document.visibilityState + ipc;
 };
 
 // Waits until isReady() is true. A step that never comes is a FAIL line, and the check goes on.

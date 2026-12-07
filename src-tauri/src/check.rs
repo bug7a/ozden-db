@@ -79,6 +79,20 @@ window.addEventListener("securitypolicyviolation", function (event) {
     if (event.blockedURI == "eval") return;
     window.CHECK_PAGE_ERRORS.push("security policy: " + event.violatedDirective + " " + event.blockedURI);
 });
+// WHY: after one failed fetch of its custom protocol Tauri sends every command by postMessage, and says it only with
+// console.warn; then every answer comes through the event loop of tao (webview.eval), which a busy main thread of macOS
+// does not reach
+window.CHECK_IPC_FALLBACK = "";
+const checkRealWarn = console.warn;
+console.warn = function () {
+    const text = Array.from(arguments).map(String).join(" ");
+    if (text.indexOf("IPC custom protocol failed") == 0 && !window.CHECK_IPC_FALLBACK) {
+        window.CHECK_IPC_FALLBACK = (performance.now() / 1000).toFixed(1) + " s: " + text;
+        window.CHECK_PAGE_ERRORS.push(text);
+        if (window.__TAURI__) window.__TAURI__.event.emit("check-line", "IPC " + window.CHECK_IPC_FALLBACK);
+    }
+    return checkRealWarn.apply(console, arguments);
+};
 "#;
 
 /// What the script sends with its "check-done" event
