@@ -12,6 +12,66 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{CellEdit, CellValue, ColumnDefinition, ColumnInfo, DbResult, PageRequest, TableInfo};
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard};
+
+pub(crate) const STOPPED_TEXT: &str = "The query was stopped.";
+
+/// The queries that run now, by session or by the cancel key of a page, each with what stops it on the server (the
+/// connection id of MySQL, the cancel token of PostgreSQL) and whether Stop has come for it. WHY the mark: a cancel
+/// of the server that comes between two statements of a page (its rows, then their count) finds nothing running,
+/// and the next statement would run to its end; a page asks check() before each of its statements
+pub(crate) struct Running<T>(Mutex<HashMap<String, (T, bool)>>);
+
+impl<T: Clone> Default for Running<T> {
+    fn default() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+}
+
+impl<T: Clone> Running<T> {
+    // WHY into_inner: a panic in another thread must not stop every later Stop
+    fn map(&self) -> MutexGuard<'_, HashMap<String, (T, bool)>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn start(&self, key: &str, stopper: T) {
+        self.map().insert(key.to_string(), (stopper, false));
+    }
+
+    pub(crate) fn end(&self, key: &str) {
+        self.map().remove(key);
+    }
+
+    /// Marks the query of key stopped; what stops it on the server (None: nothing runs under key)
+    pub(crate) fn stop(&self, key: &str) -> Option<T> {
+        let mut map = self.map();
+        let (stopper, is_stopped) = map.get_mut(key)?;
+        *is_stopped = true;
+        Some(stopper.clone())
+    }
+
+    /// The error of a query whose Stop has come (Ok: none came, or nothing runs under key)
+    pub(crate) fn check(&self, key: &str) -> DbResult<()> {
+        match self.map().get(key) {
+            Some((_, true)) => Err(STOPPED_TEXT.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn keys(&self) -> Vec<String> {
+        self.map().keys().cloned().collect()
+    }
+
+    pub(crate) fn stoppers(&self) -> Vec<T> {
+        self.map()
+            .values()
+            .map(|(stopper, _)| stopper.clone())
+            .collect()
+    }
+}
 
 // The bytes of a binary value the page shows (as hex)
 const PREVIEW_BYTES: usize = 16;
@@ -212,4 +272,25 @@ pub(crate) fn read_only_reason(kind: &str, key: &[String], columns: &[ColumnInfo
         return "The primary key holds bytes: the rows are not changed here.".to_string();
     }
     String::new()
+}
+
+#[cfg(test)]
+mod running_tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_is_seen_by_the_next_statement_of_its_page() {
+        let running: Running<u32> = Running::default();
+        assert_eq!(running.stop("page-1"), None);
+        running.start("page-1", 7);
+        assert_eq!(running.check("page-1"), Ok(()));
+        assert_eq!(running.stop("page-1"), Some(7));
+        assert_eq!(running.check("page-1"), Err(STOPPED_TEXT.to_string()));
+        assert_eq!(running.check("page-2"), Ok(()));
+        running.end("page-1");
+        assert_eq!(running.check("page-1"), Ok(()));
+        running.start("page-1", 8);
+        assert_eq!(running.check("page-1"), Ok(()));
+        assert_eq!(running.stoppers(), vec![8]);
+    }
 }

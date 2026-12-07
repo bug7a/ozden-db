@@ -263,8 +263,9 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
    - Demoda MySQL'in yanında PostgreSQL ve SQLite örnek bağlantıları (aynı tablolar, her türün tırnakları, türleri ve
      ifadeleri; ilki açılışta seçilir: `c637f0e`). "Yeni sürüm var" bildirimi istenmedi.
    - Sitenin meta satırına "No account, no tracking" / "Hesap yok, izleme yok" (yayımlanmadı).
-   - Bilinen boşluk: MySQL ve PostgreSQL'de Stop tam sayfa sorgusu ile COUNT arasına düşerse COUNT sunucuda sonuna
-     kadar koşar; cevabı atılır, pencere beklemez.
+   - Stop'un boşluğu kapandı (aynı gün, Buğra'nın seçtiği): MySQL ve PostgreSQL'de satırlar ile COUNT arasına düşen bir
+     Stop sunucuda hiçbir şey bulmuyordu, COUNT sonuna kadar koşuyordu. Artık Stop sayfanın kaydını işaretler
+     (`grid::Running`), sayfa her ifadesinden önce bakar.
 
 ## Daha sonra
 

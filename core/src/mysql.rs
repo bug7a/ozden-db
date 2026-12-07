@@ -14,7 +14,8 @@
 
 use crate::grid::{
     binary_cell, changed_text, check_editable, describe_row, known_total, make_order, make_where,
-    order_column, read_only_reason, row_gone_text, value_filter, NOT_ADDED_TEXT, NOT_ALONE_TEXT,
+    order_column, read_only_reason, row_gone_text, value_filter, Running, NOT_ADDED_TEXT,
+    NOT_ALONE_TEXT,
 };
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{read_foreign_keys, row_filter};
@@ -33,9 +34,7 @@ use mysql_async::prelude::*;
 use mysql_async::{
     Column, Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, TxOpts, Value,
 };
-use std::collections::HashMap;
 use std::io::{BufRead, Write};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -105,7 +104,7 @@ pub struct MySqlDriver {
     version: String,
     // The connection id of the query that runs now in each session ("": a run_query): cancel_query() stops it with
     // KILL QUERY
-    running_queries: Mutex<HashMap<String, u32>>,
+    running_queries: Running<u32>,
     sessions: QuerySessions,
     // WHY kept: the connections of the pool reach the server through it while the driver lives
     _tunnel: Option<Tunnel>,
@@ -130,7 +129,7 @@ impl MySqlDriver {
             pool,
             opts,
             version: version.unwrap_or_default(),
-            running_queries: Mutex::new(HashMap::new()),
+            running_queries: Running::default(),
             sessions: QuerySessions::default(),
             _tunnel: tunnel,
         })
@@ -165,21 +164,6 @@ impl MySqlDriver {
         statement_of(database, table, change, &context)
     }
 
-    fn set_running_query(&self, session: &str, connection_id: Option<u32>) {
-        let Ok(mut running) = self.running_queries.lock() else {
-            return;
-        };
-        match connection_id {
-            Some(id) => running.insert(session.to_string(), id),
-            None => running.remove(session),
-        };
-    }
-
-    fn running_query(&self, session: &str) -> Option<u32> {
-        let running = self.running_queries.lock().ok()?;
-        running.get(session).copied()
-    }
-
     /// The statements of sql on conn, as run_query and run_in_session run them; an error of the server is in the run
     async fn run_on(
         &self,
@@ -195,9 +179,9 @@ impl MySqlDriver {
             return run;
         }
         let started = Instant::now();
-        self.set_running_query(session, Some(conn.id()));
+        self.running_queries.start(session, conn.id());
         let (results, error) = read_results(conn, sql).await;
-        self.set_running_query(session, None);
+        self.running_queries.end(session);
         run.millis = started.elapsed().as_millis() as u64;
         run.warnings = match (&error, results.last()) {
             (None, Some(last)) if last.warnings > 0 => read_warnings(conn).await,
@@ -547,14 +531,17 @@ fn make_page_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
     Ok(sql)
 }
 
-/// The rows of a page and the count of the rows of its condition (not counted again when the page knows it)
+/// The rows of a page and the count of the rows of its condition (not counted again when the page knows it);
+/// check_stop before each statement
 async fn read_page_rows(
     conn: &mut Conn,
     sql: &str,
     request: &PageRequest,
     info: &TableInfo,
     is_binary: &[bool],
+    check_stop: &(dyn Fn() -> DbResult<()> + Sync),
 ) -> DbResult<(Vec<Vec<CellValue>>, u64)> {
+    check_stop()?;
     let found: Vec<mysql_async::Row> = conn.query(sql).await.map_err(describe)?;
     let rows: Vec<Vec<CellValue>> = found
         .into_iter()
@@ -564,6 +551,7 @@ async fn read_page_rows(
     if let Some(total) = known_total(request, rows.len(), limit) {
         return Ok((rows, total));
     }
+    check_stop()?;
     let count_sql = format!(
         "SELECT COUNT(*) FROM {}.{}{}",
         quote(&info.database),
@@ -1178,12 +1166,17 @@ impl Driver for MySqlDriver {
         let started = Instant::now();
         let mut conn = get_conn(&self.pool).await?;
         let key = &request.cancel_key;
-        if !key.is_empty() {
-            self.set_running_query(key, Some(conn.id()));
+        let has_key = !key.is_empty();
+        if has_key {
+            self.running_queries.start(key, conn.id());
         }
-        let read = read_page_rows(&mut conn, &sql, request, &info, &is_binary).await;
-        if !key.is_empty() {
-            self.set_running_query(key, None);
+        let check_stop = || match has_key {
+            true => self.running_queries.check(key),
+            false => Ok(()),
+        };
+        let read = read_page_rows(&mut conn, &sql, request, &info, &is_binary, &check_stop).await;
+        if has_key {
+            self.running_queries.end(key);
         }
         let (rows, total) = read?;
         let order_by = order_column(request, &info).to_string();
@@ -1335,7 +1328,7 @@ impl Driver for MySqlDriver {
     }
 
     async fn cancel_query(&self, session: &str) -> DbResult<bool> {
-        let Some(connection_id) = self.running_query(session) else {
+        let Some(connection_id) = self.running_queries.stop(session) else {
             return Ok(false);
         };
         let mut conn = get_conn(&self.pool).await?;
@@ -1346,11 +1339,7 @@ impl Driver for MySqlDriver {
     }
 
     async fn close(&self) {
-        let running: Vec<String> = match self.running_queries.lock() {
-            Ok(running) => running.keys().cloned().collect(),
-            Err(_) => Vec::new(),
-        };
-        for session in running {
+        for session in self.running_queries.keys() {
             let _ = self.cancel_query(&session).await;
         }
         for slot in self.sessions.take_all() {

@@ -22,7 +22,7 @@
 
 use crate::grid::{
     binary_cell, known_total, make_order, make_where, order_column, read_only_reason, value_filter,
-    NOT_ALONE_TEXT,
+    Running, NOT_ALONE_TEXT,
 };
 use crate::mysql_sessions::{LOST_IN_RUN_TEXT, LOST_TEXT};
 use crate::pg_save::{import_rows, make_statements, write_statements};
@@ -175,7 +175,7 @@ pub struct PostgresDriver {
     version: String,
     sessions: Mutex<HashMap<String, Slot>>,
     // The cancel key of the query that runs now in each session ("": a run_query)
-    running: Mutex<HashMap<String, CancelToken>>,
+    running: Running<CancelToken>,
     // WHY kept: the connections reach the server through it while the driver lives
     _tunnel: Option<Tunnel>,
 }
@@ -196,7 +196,7 @@ impl PostgresDriver {
             },
             version,
             sessions: Mutex::default(),
-            running: Mutex::default(),
+            running: Running::default(),
             _tunnel: tunnel,
         })
     }
@@ -206,14 +206,6 @@ impl PostgresDriver {
             .entry(session.to_string())
             .or_default()
             .clone()
-    }
-
-    fn set_running(&self, session: &str, token: Option<CancelToken>) {
-        let mut running = lock(&self.running);
-        match token {
-            Some(token) => running.insert(session.to_string(), token),
-            None => running.remove(session),
-        };
     }
 
     /// The statements of sql on conn, one by one, as run_query and run_in_session run them; an error of the server
@@ -242,9 +234,9 @@ impl PostgresDriver {
                 break;
             }
             conn.take_notices();
-            self.set_running(session, Some(conn.client.cancel_token()));
+            self.running.start(session, conn.client.cancel_token());
             let result = run_statement(conn, statement).await;
-            self.set_running(session, None);
+            self.running.end(session);
             run.warnings = conn.take_notices();
             match result {
                 Ok(mut result) => {
@@ -684,7 +676,12 @@ pub(crate) fn bytea_bytes(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-async fn read_page(client: &Client, request: &PageRequest) -> DbResult<TablePage> {
+/// A page of a table; check_stop before each statement
+async fn read_page(
+    client: &Client,
+    request: &PageRequest,
+    check_stop: &(dyn Fn() -> DbResult<()> + Sync),
+) -> DbResult<TablePage> {
     let started = Instant::now();
     let info = read_table_info(client, &request.database, &request.table).await?;
     let limit = request.limit.min(PAGE_LIMIT_MAX);
@@ -694,6 +691,7 @@ async fn read_page(client: &Client, request: &PageRequest) -> DbResult<TablePage
         request.offset
     );
     // WHY query, not simple_query: the extended protocol runs one statement, whatever the condition holds
+    check_stop()?;
     let rows = client.query(&sql, &[]).await.map_err(describe)?;
     let cells: Vec<Vec<CellValue>> = rows
         .iter()
@@ -708,6 +706,7 @@ async fn read_page(client: &Client, request: &PageRequest) -> DbResult<TablePage
     let total = match known_total(request, cells.len(), limit) {
         Some(total) => total,
         None => {
+            check_stop()?;
             let count_sql = format!(
                 "SELECT count(*) FROM {}{}",
                 table_name(&info),
@@ -1155,12 +1154,17 @@ impl Driver for PostgresDriver {
         check_condition(&request.filter)?;
         let conn = self.pool.get().await?;
         let key = &request.cancel_key;
-        if !key.is_empty() {
-            self.set_running(key, Some(conn.client.cancel_token()));
+        let has_key = !key.is_empty();
+        if has_key {
+            self.running.start(key, conn.client.cancel_token());
         }
-        let page = read_page(&conn.client, request).await;
-        if !key.is_empty() {
-            self.set_running(key, None);
+        let check_stop = || match has_key {
+            true => self.running.check(key),
+            false => Ok(()),
+        };
+        let page = read_page(&conn.client, request, &check_stop).await;
+        if has_key {
+            self.running.end(key);
         }
         self.pool.put(conn);
         page
@@ -1340,8 +1344,7 @@ impl Driver for PostgresDriver {
     }
 
     async fn cancel_query(&self, session: &str) -> DbResult<bool> {
-        let token = lock(&self.running).get(session).cloned();
-        let Some(token) = token else {
+        let Some(token) = self.running.stop(session) else {
             return Ok(false);
         };
         let cancelled = match self.cancel_tls() {
@@ -1353,8 +1356,7 @@ impl Driver for PostgresDriver {
     }
 
     async fn close(&self) {
-        let tokens: Vec<CancelToken> = lock(&self.running).values().cloned().collect();
-        for token in tokens {
+        for token in self.running.stoppers() {
             let _ = match self.cancel_tls() {
                 Some(tls) => token.cancel_query(tls).await,
                 None => token.cancel_query(NoTls).await,

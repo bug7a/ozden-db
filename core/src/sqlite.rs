@@ -18,7 +18,7 @@
 
 use crate::grid::{
     binary_cell, known_total, make_order, make_where, order_column, read_only_reason, value_filter,
-    NOT_ALONE_TEXT,
+    NOT_ALONE_TEXT, STOPPED_TEXT,
 };
 use crate::sql::first_word;
 use crate::sqlite_save::{import_rows, make_statements, write_statements};
@@ -64,7 +64,6 @@ const LEFT_OPEN_TEXT: &str =
 const BUSY_TEXT: &str =
     "The database is locked: another connection is writing to it (an SQL tab with an open \
      transaction, or another program). Try again when it ends.";
-const STOPPED_TEXT: &str = "The query was stopped.";
 
 type Shared = Arc<Mutex<Connection>>;
 /// The connection of a session of an SQL tab (None until its first run)
