@@ -2,13 +2,25 @@
 
 # Ozden DB
 
-A small, free editor of MySQL databases for macOS, Windows and Linux. Open a connection, look through the tables,
-change a cell, run a query: nothing more, in a quiet window that follows the light or dark look of the system.
+A small, free MySQL editor for macOS, Windows and Linux: a download of 3 to 5 MB, with defaults that keep your data
+safe. Tables, edits, SQL and SSH tunnels, in a quiet window that follows the light or dark look of the system.
 
 **[Download](https://github.com/bug7a/ozden-db/releases/latest)** · **[Website](https://bug7a.github.io/ozden-db/)**, with
 a live demo of its real window
 
 ![Ozden DB: the rows of a table](docs/images/table-light.png)
+
+## Why Ozden DB
+
+- **Small**: the whole download is 3 to 5 MB (7 MB once installed on macOS). The window is the web view of the
+  system, and the work is done in Rust.
+- **A Save is all or nothing**: every change in one transaction, each row found by its primary key, in a strict
+  `sql_mode`. When one change fails, none is written.
+- **Never written over**: a cell another session changed after you read it stops the Save, so that work is not lost.
+- **Asked first**: an `UPDATE` or `DELETE` of every row, a transaction left open, a delete that reaches other tables,
+  an SSH server met for the first time: each waits for your yes.
+
+The details are in [Your data](#your-data).
 
 ## What it does (v0.3)
 
