@@ -315,14 +315,18 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      Table | JSON düğmesini gizler). Table, metin JavaScript'te harf harf geri yazılamıyorsa açılmaz ve nedenini
      durum satırında söyler (2^53'ten uzun sayı, `1.0`, sırası değişen ya da iki kez yazılan anahtar); tabloda
      9007199254740991'den uzun bir tam sayı reddedilir. Tablonun yazdığı Text'e döner, Apply ve Save onu yazar.
-   - **macOS CI takılması bulundu ve düzeltildi**: 261422e'den beri macOS işi iki koşudan birinde düşüyordu (öncesinde
-     25 yeşil). Tanı satırları (`TIMES`, bekleyen komutlar) ve takılma anında `/usr/bin/sample` ile alınan yığın
-     (`STACK` satırları) gösterdi: ana iş parçacığı WebKit'in ekran yenilemesinde (`displayLinkFired` →
-     `RemoteScrollingCoordinatorProxyMac::displayDidRefresh`, her karede kaydırma iş parçacığını bekler) hiç boşta
-     kalmıyor, tao'nun olayları (async komutun cevabı da) gelmiyor. Display link'i sürekli çalıştıran tablo örtüsünün
-     sonsuz dönen saatiydi (a2d2403): örtü cevap gelince kapanır, cevap gelmez. Şimdi örtüde dönen saat yok, saniye
-     sayar ("Reading the rows… 3 s"); durum çubuğunun dönen halkası (`setBusy`) kullanılmıyor; pencere kontrolü bir
-     sayfa okunurken sonsuz animasyon olmadığını sınar. Kural CLAUDE.md'de ("No animation without end").
+   - **macOS CI takılması: yeri bulundu, seyrekleşti, kesin nedeni açık** (2026-12-08'de düzeltildi: 7a2048a'da
+     "bulundu ve düzeltildi" erken yazılmıştı). 261422e'den beri macOS işi iki koşudan birinde düşüyordu (öncesinde 25
+     yeşil; runner imajı aynı). Tanı satırları (`TIMES`, bekleyen komutlar) ve takılma anında `/usr/bin/sample` ile
+     alınan yığın (`STACK` satırları) gösterdi: ana iş parçacığı WebKit'in ekran yenilemesinde (`displayLinkFired` →
+     `RemoteScrollingCoordinatorProxyMac::displayDidRefresh`, her karede kaydırma iş parçacığını bekler) boşta
+     kalmıyor, tao'nun olayları gelmiyor; o anda hiçbir iş parçacığı bizim kodumuzu çalıştırmıyor (veritabanı takılı
+     değil). Tablo örtüsünün sonsuz dönen saati (a2d2403) bunu besliyordu: şimdi örtü saniye sayar ("Reading the
+     rows… 3 s"), `setBusy` kullanılmıyor, pencere kontrolü sonsuz animasyonu sınar. Sonrasında 9 koşuda 2 düşme.
+     Şüphe (kanıtsız): Tauri'nin sayfası tek bir başarısız fetch'ten sonra özel protokolü bırakıp postMessage'a geçer;
+     o zaman her cevap `webview.eval` ile, yani meşgul ana iş parçacığındaki tao döngüsünden geçer. f7ce0f3'ten beri
+     pencere kontrolü bu geçişi FAIL satırında söyler; sonraki 5 koşu temiz geçti. Kural CLAUDE.md'de ("No animation
+     without end").
    - **SQLite deneme dosyası** (2026-12-08, Buğra'nın seçtiği 1A): `./tools/test-sqlite.sh make` (Windows'ta
      `tools\test-sqlite.ps1 make`) `.test-sqlite/shop.sqlite`'ı yeniden yapar: test sunucularının dükkânı, aynı satırlar
      (`tools/sample-shop-sqlite.sql`, SQLite'ın türleriyle: NUMERIC, JSON, BLOB, DATETIME, izin verilen kelimeler için
