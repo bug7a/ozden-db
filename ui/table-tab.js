@@ -34,6 +34,9 @@ const COLUMN_WIDTHS = { number: 110, date: 160, json: 220, binary: 180 }; // a t
 const COLUMN_MIN_WIDTH = 120;
 const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
 const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8 };
+// Under this width the footer shows Add row, Import and Export as icons (their names in a bubble): a change not
+// saved and the pages fill it (the narrowest window cut the buttons: "Ac", "In")
+const FOOTER_ICONS_WIDTH = 780;
 const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
 const CELL_AREA = { minWidth: 360, height: 120 }; // px: the field of a value of more lines (about 6 lines)
 const LINK_VALUE_LENGTH = 24; // the letters of a value in the menu item of a link
@@ -136,6 +139,7 @@ const TableTab = function (database, table, filter = "") {
             view.structureBox.css = { flexBasis: "0px", minHeight: "0px" };
 
             view.footer = TableTab.createFooter(view);
+            view.footer.onResize(function () { TableTab.fitFooter(view); });
 
         endGroup();
 
@@ -268,8 +272,10 @@ TableTab.createFooter = function (view) {
     const footer = HGroup({ width: "100%", height: TABLE_FOOTER.height, align: "left center", gap: TABLE_FOOTER.gap, padding: TABLE_FOOTER.padding, shrink: 0, clipContent: 0 });
     footer.css = { borderTop: LINE };
 
+        view.isFooterNarrow = 0;
         view.btnAddRow = createQuietButton("Add row", "plus", function () { TableTab.addRow(view); });
         view.btnAddRow.visible = 0;
+        TableTab.addIconTwin(view.btnAddRow, "plus", function () { TableTab.addRow(view); });
 
         // GROUP: The unsaved changes (seen when there are some)
         view.changeGroup = HGroup({ hug: 1, align: "left center", gap: TABLE_FOOTER.gap, visible: 0, clipContent: 0 });
@@ -295,7 +301,9 @@ TableTab.createFooter = function (view) {
 
         view.btnImport = createQuietButton("Import", "upload", function () { ImportDialog.start(view); });
         view.btnImport.visible = 0;
+        TableTab.addIconTwin(view.btnImport, "upload", function () { ImportDialog.start(view); });
         view.btnExport = createExportButton(view.box, function (format) { TableTab.exportRows(view, format); });
+        TableTab.addIconTwin(view.btnExport, "download", function () { view.btnExport.menu.openBelow(view.btnExport.iconTwin); });
 
         view.btnFirst = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsLeft"), ariaLabel: "The first page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, 0); } });
         view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
@@ -790,13 +798,39 @@ TableTab.showError = function (view, error) {
     if (error) setStatus("The rows of " + view.table + " could not be read", "error");
 };
 
+// BUTTON: The icon of a button of the footer, in its place, for a narrow footer. WHY a twin: a SmartButton is made a
+// text or an icon button, and stays so. isWanted: whether the button is shown at all (Add row only on a table that
+// can be changed...)
+TableTab.addIconTwin = function (button, iconName, onClick) {
+    const name = button.labelText;
+    button.iconTwin = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon(iconName), ariaLabel: name, visible: 0, style: { box: { borderColor: "transparent" } }, onClick: onClick });
+    button.iconTwin.tooltip = Tooltip({ target: button.iconTwin, hintText: name, hintPosition: "top", styleName: STYLE_NAME });
+    button.isWanted = button.visible;
+};
+
+TableTab.showFooterButton = function (view, button, isShown) {
+    button.isWanted = isShown ? 1 : 0;
+    const isNarrow = (view.isFooterNarrow == 1);
+    button.visible = (isShown && !isNarrow) ? 1 : 0;
+    button.iconTwin.visible = (isShown && isNarrow) ? 1 : 0;
+};
+
+TableTab.fitFooter = function (view) {
+    const width = view.footer.width;
+    if (!width) return; // WHY: a hidden footer (Structure) has no width
+    view.isFooterNarrow = (width < FOOTER_ICONS_WIDTH) ? 1 : 0;
+    [view.btnAddRow, view.btnImport, view.btnExport].forEach(function (button) {
+        TableTab.showFooterButton(view, button, button.isWanted);
+    });
+};
+
 TableTab.paintFooter = function (view) {
     const count = view.getChangeCount();
     view.changeGroup.visible = (count > 0) ? 1 : 0;
     view.lblChanges.text = (count == 1) ? "1 change" : count + " changes";
     view.readOnlyGroup.visible = view.info.canEdit ? 0 : 1;
-    view.btnAddRow.visible = view.info.canEdit ? 1 : 0;
-    view.btnImport.visible = (view.info.kind == "table") ? 1 : 0;
+    TableTab.showFooterButton(view, view.btnAddRow, view.info.canEdit);
+    TableTab.showFooterButton(view, view.btnImport, view.info.kind == "table");
     view.lblReadOnly.plainText = view.info.readOnlyReason;
     const first = (view.total == 0) ? 0 : view.offset + 1;
     const last = view.offset + view.serverRowCount;

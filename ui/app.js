@@ -105,6 +105,7 @@ const ICON_PATHS = {
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2M17 6l3 3M15 8l2 2"/>',
     lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    chevronDown: '<path d="m6 9 6 6 6-6"/>',
     chevronLeft: '<path d="m15 6-6 6 6 6"/>',
     chevronRight: '<path d="m9 6 6 6-6 6"/>',
     chevronsLeft: '<path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/>',
@@ -250,6 +251,7 @@ const createExportButton = function (owner, onFormat) {
     const menu = ContextMenu({ styleName: STYLE_NAME, items: EXPORT_FORMATS, onClick: function (self, item) { onFormat(item.key); } });
     owner.own(menu);
     const button = createQuietButton("Export", "download", function () { menu.openBelow(button); });
+    button.menu = menu;
     return button;
 };
 

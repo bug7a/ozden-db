@@ -46,8 +46,9 @@ The details are in [Your data](#your-data).
   (type, null, key, default, extra, comment), the foreign keys and the `CREATE` statement with its indexes.
 - **Changing the structure**: in Structure, **Change** adds a column or an index, drops an index, renames or drops
   the table; a column is changed with a double-click (or added after it, or dropped, with a right-click), and a new
-  table is made from the tree (a right-click), its columns written in its dialog. Each dialog shows the statement
-  before you run it.
+  table is made from the tree (a right-click), its columns written in its dialog. A type is written as you like
+  (`varchar(80)`, `enum('a','b')`), or taken from the list beside its field (the common types of the database; the
+  length comes selected, to be written over). Each dialog shows the statement before you run it.
 - **Foreign keys**: right-click a cell to open the row it points at ("Open customers where id = 8") or the rows that
   point at it, each in a tab of its own with its condition.
 - **The grid**: the arrows and Tab go from cell to cell; Shift and ⌘ (Ctrl) with a click or an arrow select more

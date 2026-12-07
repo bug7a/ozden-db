@@ -54,7 +54,8 @@ ui/about-dialog.js       About (the ⓘ of the tool bar): the version, what the 
                          allowed addresses), a long text slides under the mouse (ScrollingText)
 ui/images/logo.png       the logo (the icons of the app: src-tauri/icons/, made by cargo tauri icon)
 ui/schema-dialog.js      the changes of the structure: a column, an index, a new table, a new name, a drop; each
-                         dialog shows the statement Rust wrote (schema_sql) before it runs
+                         dialog shows the statement Rust wrote (schema_sql) before it runs; a type is a free field
+                         with the list of the common types of the kind beside it
 ui/basic/, ui/comp/      the library and the components (minified copies: never edit them)
 ui/comp/API.md           the params, functions and style packages of each component of the copy
 core/src/lib.rs          ozden-db-core: the shapes of the data and the Driver trait (no Tauri in it)

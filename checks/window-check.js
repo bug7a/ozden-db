@@ -177,6 +177,18 @@ WindowCheck.pressDialogButton = function (text) {
     return Boolean(label);
 };
 
+// The item of an open menu that shows text (null: none)
+WindowCheck.menuItem = function (text) {
+    const items = Array.from(document.querySelectorAll("[role=menuitem]"));
+    return items.find(function (item) { return item.offsetWidth > 0 && item.textContent.trim() == text; }) || null;
+};
+
+// The texts of the items of the open menus
+WindowCheck.menuTexts = function () {
+    const items = Array.from(document.querySelectorAll("[role=menuitem]"));
+    return items.filter(function (item) { return item.offsetWidth > 0; }).map(function (item) { return item.textContent.trim(); });
+};
+
 // Writes text into a text field of the dialog on top (index: its place among them), as typing does: its onChange runs
 WindowCheck.typeInDialog = function (index, text) {
     const dialog = Dialog.getTop();
@@ -487,6 +499,14 @@ WindowCheck.run = async function () {
     WindowCheck.expect(isWhereKept && view.total == WindowCheck.IZMIR_COUNT, "WHERE: after Cancel (Enter, then Escape) the field shows the condition of the rows: " + whereAfterEnter + " / " + view.txtWhere.value);
     TableTab.discardChanges(view);
 
+    // A NARROW FOOTER (the narrowest window, a change not saved): Add row, Import and Export become icons
+    view.footer.width = 600;
+    await WindowCheck.until(function () { return view.isFooterNarrow == 1; }, "the narrow footer");
+    const iconsShown = [view.btnAddRow, view.btnImport, view.btnExport].every(function (button) { return button.visible == 0 && button.iconTwin.visible == 1; });
+    WindowCheck.expect(iconsShown, "a narrow footer shows Add row, Import and Export as icons");
+    view.footer.width = "100%";
+    await WindowCheck.until(function () { return view.isFooterNarrow == 0; }, "the footer wide again");
+
     // EXPORT, into the folder of the check (WHY not through the button: the save dialog waits for a person)
     const request = TableTab.makeRequest(view);
     const exported = await Backend.exportTable(App.open.handle, request, "csv", WindowCheck.exportPath("izmir.csv")).catch(String);
@@ -705,6 +725,21 @@ WindowCheck.run = async function () {
     await WindowCheck.changeSchema(function () { SchemaDialog.openColumn(schemaView.structure, schemaView.structure.columns[1]); }, [[1, "varchar(80)"]], "CHANGE COLUMN `title` `title` varchar(80)", "Change");
     await WindowCheck.until(function () { return schemaView.structure.columns[1].typeName == "varchar(80)"; }, "the changed column");
     WindowCheck.expect(true, "Change a column: title is varchar(80)");
+
+    // THE LIST OF TYPES beside the field of a type: a chosen one has its length selected, to be written over
+    SchemaDialog.openColumn(schemaView.structure, schemaView.structure.columns[1]);
+    await WindowCheck.until(function () { return Dialog.getTop() != null; }, "the dialog of the column");
+    Dialog.getTop().elem.querySelector("[aria-label='Common types']").click();
+    const mysqlTypes = WindowCheck.menuTexts();
+    const varcharItem = WindowCheck.menuItem("varchar(255)");
+    if (varcharItem) varcharItem.click();
+    const typeInput = document.activeElement;
+    const typeSelected = typeInput.value.slice(typeInput.selectionStart, typeInput.selectionEnd);
+    document.execCommand("insertText", false, "60");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("CHANGE COLUMN `title` `title` varchar(60)"); }, "the statement of the type chosen, its length written over");
+    WindowCheck.expect(mysqlTypes.includes("decimal(12,2)") && typeSelected == "255", "the list of types: varchar(255) chosen, its 255 selected and written over (" + mysqlTypes.length + " types)");
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the dialog closes");
 
     SchemaDialog.openColumn(schemaView.structure, schemaView.structure.columns[1]);
     await WindowCheck.until(function () { return Dialog.getTop() != null; }, "the dialog of the column again");
@@ -1044,7 +1079,13 @@ WindowCheck.run = async function () {
     await WindowCheck.until(function () { return Dialog.getTop() != null; }, "the dialog of New table");
     WindowCheck.pressDialogButton("Add a column");
     await WindowCheck.until(function () { return Dialog.getTop().elem.querySelectorAll("input:not([type=checkbox])").length == 7; }, "a third row of a column");
-    [[0, "items"], [1, "name"], [2, "TEXT"], [3, "gone"], [4, "TEXT"]].forEach(function (write) { WindowCheck.typeInDialog(write[0], write[1]); });
+    [[0, "items"], [1, "name"], [3, "gone"], [4, "TEXT"]].forEach(function (write) { WindowCheck.typeInDialog(write[0], write[1]); });
+    // the type of the first row from the list beside it: the types of SQLite
+    Dialog.getTop().elem.querySelectorAll("[aria-label='Common types']")[0].click();
+    const sqliteTypes = WindowCheck.menuTexts().join(", ");
+    const textItem = WindowCheck.menuItem("TEXT");
+    if (textItem) textItem.click();
+    WindowCheck.expect(sqliteTypes == "INTEGER, REAL, NUMERIC, TEXT, BLOB", "New table: the list of types of SQLite: " + sqliteTypes);
     WindowCheck.pressDialogButton("Required");
     Dialog.getTop().elem.querySelectorAll("[aria-label='Remove the row']")[1].click();
     const itemsSql = "CREATE TABLE \"main\".\"items\" (\"id\" INTEGER PRIMARY KEY, \"name\" TEXT NOT NULL)";

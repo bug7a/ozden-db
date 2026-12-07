@@ -29,6 +29,24 @@ const DEFAULT_KINDS = [
     { value: "expression", label: "The time of now" },
 ];
 const NOW_TEXT = "CURRENT_TIMESTAMP";
+// The list beside the field of a type, for each kind ("-": a line between two groups). The field stays free: a length,
+// enum('a','b'), a type of the person. A chosen type with a length has its number selected, to be written over
+const COMMON_TYPES = {
+    mysql: [
+        "int", "bigint", "int unsigned", "decimal(12,2)", "double", "tinyint(1)", "-",
+        "varchar(255)", "char(10)", "text", "json", "-",
+        "date", "datetime", "timestamp", "time", "-",
+        "blob", "enum('a','b')",
+    ],
+    postgres: [
+        "integer", "bigint", "smallint", "numeric(12,2)", "double precision", "boolean", "-",
+        "varchar(255)", "char(10)", "text", "jsonb", "uuid", "-",
+        "date", "timestamp", "timestamptz", "time", "-",
+        "bytea", "text[]",
+    ],
+    sqlite: ["INTEGER", "REAL", "NUMERIC", "TEXT", "BLOB"],
+};
+const TYPE_LIST_GAP = 4;
 // A DATETIME(3) or a TIMESTAMP(3) takes the time of now with the same digits of a second
 const FRACTION_OF_TYPE = /^\s*(datetime|timestamp)\s*\(\s*(\d)\s*\)/i;
 
@@ -144,6 +162,52 @@ SchemaDialog.createField = function (titleText, value, params = {}) {
     }, params));
 };
 
+// A field of a type, and beside it the button of the list of the common types of the kind
+SchemaDialog.createTypeField = function (titleText, value, params, onEdit) {
+    let field = null;
+    // GROUP: The field and its button (at the bottom: the title of the field is over it)
+    const group = HGroup({ width: "100%", height: "auto", align: "left bottom", gap: TYPE_LIST_GAP, clipContent: 0 });
+        field = SchemaDialog.createField(titleText, value, Object.assign({ onChange: onEdit }, params));
+        field.css = { minWidth: "0px", flex: "1 1 0px" };
+        field.btnTypes = createIconButton("chevronDown", "Common types", function () { SchemaDialog.openTypeList(field, onEdit); });
+    endGroup();
+    field.typeGroup = group;
+    return field;
+};
+
+SchemaDialog.openTypeList = function (field, onEdit) {
+    if (!field.typeMenu) {
+        field.typeMenu = createIn(page, function () {
+            return ContextMenu({
+                styleName: STYLE_NAME,
+                items: [],
+                ariaLabel: "Common types",
+                onClick: function (self, item) { SchemaDialog.chooseType(field, item.key, onEdit); },
+            });
+        });
+        field.own(field.typeMenu); // WHY: the menu is on the page: it goes with the field (the dialog)
+    }
+    const kind = App.open ? App.open.connection.kind : "";
+    const types = COMMON_TYPES[kind] || COMMON_TYPES.mysql;
+    field.typeMenu.setItems(types.map(function (type) { return (type == "-") ? "-" : { text: type, key: type }; }));
+    field.typeMenu.openBelow(field.btnTypes);
+};
+
+// The type goes into the field; the number of its length (or the values of an enum) is selected
+SchemaDialog.chooseType = function (field, type, onEdit) {
+    field.setValue(type);
+    onEdit();
+    const input = field.input.inputElement;
+    input.focus();
+    const open = type.indexOf("(");
+    const close = type.lastIndexOf(")");
+    if (open >= 0 && close > open + 1) {
+        input.setSelectionRange(open + 1, close);
+        return;
+    }
+    input.setSelectionRange(type.length, type.length);
+};
+
 // A SelectBox with its title over it, as the title of a TextField of the minimal look
 SchemaDialog.createSelect = function (titleText, width, params) {
     let select = null;
@@ -211,10 +275,7 @@ SchemaDialog.createColumnFields = function (fields, onEdit, structure, definitio
     const isSqlite = SchemaDialog.isSqlite();
     const isPostgres = SchemaDialog.isPostgres();
     fields.name = SchemaDialog.createField("Name", definition.name, { maxLength: 64, onChange: onEdit });
-    fields.type = SchemaDialog.createField("Type", definition.typeName, {
-        placeholder: SchemaDialog.typeExamples(),
-        onChange: onEdit,
-    });
+    fields.type = SchemaDialog.createTypeField("Type", definition.typeName, { placeholder: SchemaDialog.typeExamples() }, onEdit);
 
     // GROUP: NULL and AUTO_INCREMENT
     fields.nullRow = HGroup({ width: "100%", height: "auto", align: "left center", gap: SCHEMA.rowGap * 2, clipContent: 0 });
@@ -260,7 +321,7 @@ SchemaDialog.showSqliteFields = function (fields, isChanged) {
     fields.onUpdate.visible = 0;
     fields.comment.visible = 0;
     if (!isChanged) return;
-    fields.type.visible = 0;
+    fields.type.typeGroup.visible = 0;
     fields.nullRow.visible = 0;
     fields.defaultRow.visible = 0;
     Label({
@@ -462,8 +523,8 @@ SchemaDialog.createNewColumnRow = function (fields, onEdit) {
     row.box = HGroup({ width: "100%", height: "auto", align: "left center", gap: SCHEMA.rowGap, clipContent: 0 });
         row.name = SchemaDialog.createField("", "", { width: NEW_TABLE.nameWidth, maxLength: 64, placeholder: "Name", onChange: onEdit });
         row.name.input.aria = { label: "The name of column " + number };
-        row.type = SchemaDialog.createField("", "", { placeholder: "Type", onChange: onEdit });
-        row.type.css = { minWidth: "0px", flex: "1 1 0px" };
+        row.type = SchemaDialog.createTypeField("", "", { placeholder: "Type" }, onEdit);
+        row.type.typeGroup.css = { minWidth: "0px", flex: "1 1 0px" };
         row.type.input.aria = { label: "The type of column " + number };
         row.required = CheckBox({ styleName: STYLE_NAME, labelText: "Required", onChange: onEdit });
         row.btnRemove = createIconButton("trash", "Remove the row", function () {
