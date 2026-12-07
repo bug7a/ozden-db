@@ -251,7 +251,6 @@ const createExportButton = function (owner, onFormat) {
     const menu = ContextMenu({ styleName: STYLE_NAME, items: EXPORT_FORMATS, onClick: function (self, item) { onFormat(item.key); } });
     owner.own(menu);
     const button = createQuietButton("Export", "download", function () { menu.openBelow(button); });
-    button.menu = menu;
     return button;
 };
 

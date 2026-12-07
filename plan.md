@@ -278,8 +278,8 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      türleri), yanındaki ▾ o türün sık türlerini açar (`COMMON_TYPES` in `schema-dialog.js`); seçilen türün uzunluğu
      seçili gelir, üzerine yazılır. Düz SelectBox seçilmedi: uzunluk, enum, dizi ve kullanıcı türlerini alamaz.
    - En dar pencerede (820 px) kaydedilmemiş bir değişiklik varken alt çubuk taşıyordu ("Ac", "In" kesik): alt çubuk
-     780 px'ten darsa Add row, Import ve Export simge olur (adları balonda; SmartButton sonradan simge düğmesine
-     dönemediği için her birinin bir simge ikizi var).
+     780 px'ten darsa Add row, Import ve Export simge olur (adları balonda): SmartButton'un `setLabelText("")`'i
+     onu simge düğmesine çevirir (js-components'te aynı gün eklendi; önce her birinin bir simge ikizi vardı).
 
 ## Daha sonra
 

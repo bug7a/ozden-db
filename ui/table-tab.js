@@ -275,7 +275,6 @@ TableTab.createFooter = function (view) {
         view.isFooterNarrow = 0;
         view.btnAddRow = createQuietButton("Add row", "plus", function () { TableTab.addRow(view); });
         view.btnAddRow.visible = 0;
-        TableTab.addIconTwin(view.btnAddRow, "plus", function () { TableTab.addRow(view); });
 
         // GROUP: The unsaved changes (seen when there are some)
         view.changeGroup = HGroup({ hug: 1, align: "left center", gap: TABLE_FOOTER.gap, visible: 0, clipContent: 0 });
@@ -301,9 +300,9 @@ TableTab.createFooter = function (view) {
 
         view.btnImport = createQuietButton("Import", "upload", function () { ImportDialog.start(view); });
         view.btnImport.visible = 0;
-        TableTab.addIconTwin(view.btnImport, "upload", function () { ImportDialog.start(view); });
         view.btnExport = createExportButton(view.box, function (format) { TableTab.exportRows(view, format); });
-        TableTab.addIconTwin(view.btnExport, "download", function () { view.btnExport.menu.openBelow(view.btnExport.iconTwin); });
+        view.namedButtons = [view.btnAddRow, view.btnImport, view.btnExport];
+        view.namedButtons.forEach(function (button) { button.ariaLabel = button.labelText; });
 
         view.btnFirst = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsLeft"), ariaLabel: "The first page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, 0); } });
         view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
@@ -798,29 +797,23 @@ TableTab.showError = function (view, error) {
     if (error) setStatus("The rows of " + view.table + " could not be read", "error");
 };
 
-// BUTTON: The icon of a button of the footer, in its place, for a narrow footer. WHY a twin: a SmartButton is made a
-// text or an icon button, and stays so. isWanted: whether the button is shown at all (Add row only on a table that
-// can be changed...)
-TableTab.addIconTwin = function (button, iconName, onClick) {
-    const name = button.labelText;
-    button.iconTwin = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon(iconName), ariaLabel: name, visible: 0, style: { box: { borderColor: "transparent" } }, onClick: onClick });
-    button.iconTwin.tooltip = Tooltip({ target: button.iconTwin, hintText: name, hintPosition: "top", styleName: STYLE_NAME });
-    button.isWanted = button.visible;
-};
-
-TableTab.showFooterButton = function (view, button, isShown) {
-    button.isWanted = isShown ? 1 : 0;
-    const isNarrow = (view.isFooterNarrow == 1);
-    button.visible = (isShown && !isNarrow) ? 1 : 0;
-    button.iconTwin.visible = (isShown && isNarrow) ? 1 : 0;
-};
-
+// In a narrow footer Add row, Import and Export show only their icons (setLabelText("")), their names in a bubble
 TableTab.fitFooter = function (view) {
     const width = view.footer.width;
     if (!width) return; // WHY: a hidden footer (Structure) has no width
-    view.isFooterNarrow = (width < FOOTER_ICONS_WIDTH) ? 1 : 0;
-    [view.btnAddRow, view.btnImport, view.btnExport].forEach(function (button) {
-        TableTab.showFooterButton(view, button, button.isWanted);
+    const isNarrow = (width < FOOTER_ICONS_WIDTH) ? 1 : 0;
+    if (isNarrow == view.isFooterNarrow) return;
+    view.isFooterNarrow = isNarrow;
+    view.namedButtons.forEach(function (button) {
+        button.setLabelText(isNarrow ? "" : button.ariaLabel);
+        if (isNarrow) {
+            button.tooltip = createIn(button, function () {
+                return Tooltip({ target: button, hintText: button.ariaLabel, hintPosition: "top", styleName: STYLE_NAME });
+            });
+            return;
+        }
+        if (button.tooltip) button.tooltip.remove();
+        button.tooltip = null;
     });
 };
 
@@ -829,8 +822,8 @@ TableTab.paintFooter = function (view) {
     view.changeGroup.visible = (count > 0) ? 1 : 0;
     view.lblChanges.text = (count == 1) ? "1 change" : count + " changes";
     view.readOnlyGroup.visible = view.info.canEdit ? 0 : 1;
-    TableTab.showFooterButton(view, view.btnAddRow, view.info.canEdit);
-    TableTab.showFooterButton(view, view.btnImport, view.info.kind == "table");
+    view.btnAddRow.visible = view.info.canEdit ? 1 : 0;
+    view.btnImport.visible = (view.info.kind == "table") ? 1 : 0;
     view.lblReadOnly.plainText = view.info.readOnlyReason;
     const first = (view.total == 0) ? 0 : view.offset + 1;
     const last = view.offset + view.serverRowCount;
