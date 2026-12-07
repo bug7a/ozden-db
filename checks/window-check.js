@@ -879,6 +879,36 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(notes, function () { return notes.save(); });
     const savedNote = await WindowCheck.firstValueIn("main", "SELECT group_concat(body, ' | ') FROM notes;");
     WindowCheck.expect(savedNote == "first | second (check)", "SQLite: Save changes only that row: " + savedNote);
+
+    // FROM NOTHING: the commands of New table… and of the structure dialog (a required column too: SQLite takes it
+    // while the table is empty), then a row added in the grid and saved
+    const changeItems = async function (change) {
+        const error = await WindowCheck.errorOf(Backend.changeSchema(App.open.handle, "main", "items", change));
+        if (!error) onSchemaChanged("main", "items", change);
+        return error;
+    };
+    const itemColumn = function (name, typeName, isNullable) {
+        return { name: name, typeName: typeName, isNullable: isNullable, default: { kind: "none" }, isAuto: false, onUpdate: "", comment: "", charset: "", collation: "" };
+    };
+    const itemErrors = [
+        await changeItems({ action: "createTable" }),
+        await changeItems({ action: "addColumn", column: itemColumn("name", "TEXT", false), after: null }),
+        await changeItems({ action: "addColumn", column: itemColumn("price", "REAL", true), after: null }),
+    ].filter(Boolean);
+    WindowCheck.expect(itemErrors.length == 0, "SQLite from nothing: New table and two columns, one of them required" + (itemErrors.length ? ": " + itemErrors.join(" / ") : ""));
+    await WindowCheck.until(function () { return (App.tablesOf.get("main") || []).some(function (item) { return item.name == "items"; }); }, "items in the tree");
+    const items = findTableTabs("main", "items")[0].view;
+    items.modeTabs.setValue("rows");
+    await WindowCheck.until(function () { return !items.isLoading() && Boolean(items.info) && items.info.columns.length == 3; }, "the rows of items with its three columns");
+    const itemColumnOf = function (name) { return items.info.columns.findIndex(function (column) { return column.name == name; }); };
+    const itemIndex = TableTab.addRow(items);
+    await WindowCheck.until(function () { return items.editor != null; }, "the field over the new row of items");
+    TableTab.finishEdit(items, 0);
+    TableTab.setCell(items, itemIndex, itemColumnOf("name"), "Tea");
+    TableTab.setCell(items, itemIndex, itemColumnOf("price"), "3.5");
+    await WindowCheck.reload(items, function () { return items.save(); });
+    const savedItem = await WindowCheck.firstValueIn("main", "SELECT id || ' ' || name || ' ' || price FROM items;");
+    WindowCheck.expect(savedItem == "1 Tea 3.5" && items.total == 1, "SQLite from nothing: a row added in the grid is saved: " + savedItem);
     closeAllTabs();
 
     // POSTGRESQL: a connection to the database shop of the test server saved and opened; the tree shows its schemas
