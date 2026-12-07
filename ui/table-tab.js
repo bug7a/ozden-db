@@ -25,7 +25,7 @@ SPDX-License-Identifier: Apache-2.0
 
 "use strict";
 
-const TABLE_PAGE_SIZE = 100;
+const TABLE_PAGE_SIZE = 500; // the DataTable makes only the rows near the scroll: a big page costs little, and the person turns pages 5 times less
 const TABLE_ROW_HEIGHT = 28;
 const COLUMN_WIDTHS = { number: 110, date: 160, json: 220, binary: 180 }; // a text column takes what is left
 const COLUMN_MIN_WIDTH = 120;

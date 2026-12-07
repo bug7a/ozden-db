@@ -228,7 +228,7 @@ WindowCheck.run = async function () {
     // A TABLE: the first page, the values as the server wrote them
     const view = await WindowCheck.openTable("customers");
     WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT && view.rows.length == TABLE_PAGE_SIZE, "customers: " + view.total + " rows, a page of " + view.rows.length);
-    WindowCheck.expect(view.lblPage.elem.textContent == "1–100 of 1,284", "the footer: " + view.lblPage.elem.textContent);
+    WindowCheck.expect(view.lblPage.elem.textContent == "1–" + TABLE_PAGE_SIZE + " of 1,284", "the footer: " + view.lblPage.elem.textContent);
     WindowCheck.expect(view.info.canEdit && view.info.key.join() == "id", "customers can be changed, by its key id");
     WindowCheck.expect(WindowCheck.cellText(view, 4, "external_id") == "9007199254740998", "a BIGINT over 2^53 is not rounded: " + WindowCheck.cellText(view, 4, "external_id"));
     WindowCheck.expect(view.dataTable.elem.textContent.includes("9007199254740998"), "the table shows it as it is");
