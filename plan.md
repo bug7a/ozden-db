@@ -273,13 +273,15 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      SQL yazmaz; PostgreSQL'de büyük harfli ad da).
    - **Open as SQL**: tablo görünümünde `WHERE`'in yanında; görünen satırların `SELECT`'ini (koşul, sıra, anahtar,
      `LIMIT` / `OFFSET`) Rust yazar (`page_sql`, `grid::page_sql_text`), yeni bir SQL sekmesinde açılır.
-7. **Tür alanına liste, dar alt çubuk** (2026-12-07, Buğra'nın seçtiği 1A ve 2):
+7. **Tür alanına liste, dar sekme** (2026-12-07, Buğra'nın seçtiği 1A ve 2):
    - Sütun diyaloğunda ve New table satırlarında tür alanı serbest kalır (`varchar(80)`, `enum(...)`, kullanıcı
      türleri), yanındaki ▾ o türün sık türlerini açar (`COMMON_TYPES` in `schema-dialog.js`); seçilen türün uzunluğu
      seçili gelir, üzerine yazılır. Düz SelectBox seçilmedi: uzunluk, enum, dizi ve kullanıcı türlerini alamaz.
    - En dar pencerede (820 px) kaydedilmemiş bir değişiklik varken alt çubuk taşıyordu ("Ac", "In" kesik): alt çubuk
      780 px'ten darsa Add row, Import ve Export simge olur (adları balonda): SmartButton'un `setLabelText("")`'i
-     onu simge düğmesine çevirir (js-components'te aynı gün eklendi; önce her birinin bir simge ikizi vardı).
+     onu simge düğmesine çevirir (js-components'te aynı gün eklendi; önce her birinin bir simge ikizi vardı). Aynı
+     eşikte WHERE çubuğundaki Open as SQL de simge olur (adı altta balonda): 700 px'lik pencerede koşul alanı 130 px'ten
+     224 px'e çıktı (Buğra'nın seçtiği 1A).
 
 ## Daha sonra
 

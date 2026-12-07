@@ -499,16 +499,18 @@ WindowCheck.run = async function () {
     WindowCheck.expect(isWhereKept && view.total == WindowCheck.IZMIR_COUNT, "WHERE: after Cancel (Enter, then Escape) the field shows the condition of the rows: " + whereAfterEnter + " / " + view.txtWhere.value);
     TableTab.discardChanges(view);
 
-    // A NARROW FOOTER (the narrowest window, a change not saved): Add row, Import and Export become icons
-    view.footer.width = 600;
-    await WindowCheck.until(function () { return view.isFooterNarrow == 1; }, "the narrow footer");
-    const namedButtons = [view.btnAddRow, view.btnImport, view.btnExport];
+    // A NARROW TAB (the narrowest window, a change not saved): Open as SQL, Add row, Import and Export become icons
+    const whereWidth = view.txtWhere.elem.offsetWidth;
+    view.box.width = 600;
+    await WindowCheck.until(function () { return view.isNarrow == 1; }, "the narrow tab");
+    const namedButtons = [view.btnOpenSql, view.btnAddRow, view.btnImport, view.btnExport];
     const iconsShown = namedButtons.every(function (button) { return button.labelText === "" && !button.label && button.tooltip && button.elem.offsetWidth == button.elem.offsetHeight; });
-    WindowCheck.expect(iconsShown, "a narrow footer shows Add row, Import and Export as icons (square, their names in a bubble)");
-    view.footer.width = "100%";
-    await WindowCheck.until(function () { return view.isFooterNarrow == 0; }, "the footer wide again");
+    WindowCheck.expect(iconsShown, "a narrow tab shows Open as SQL, Add row, Import and Export as icons (square, their names in a bubble)");
+    view.box.width = "100%";
+    await WindowCheck.until(function () { return view.isNarrow == 0; }, "the tab wide again");
     const namesBack = namedButtons.map(function (button) { return button.label ? button.label.elem.textContent : ""; }).join(", ");
-    WindowCheck.expect(namesBack == "Add row, Import, Export" && namedButtons.every(function (button) { return !button.tooltip; }), "a wide footer shows their names again: " + namesBack);
+    const isWhereBack = (view.txtWhere.elem.offsetWidth == whereWidth);
+    WindowCheck.expect(namesBack == "Open as SQL, Add row, Import, Export" && namedButtons.every(function (button) { return !button.tooltip; }) && isWhereBack, "a wide tab shows their names again: " + namesBack);
 
     // EXPORT, into the folder of the check (WHY not through the button: the save dialog waits for a person)
     const request = TableTab.makeRequest(view);

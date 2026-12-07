@@ -34,9 +34,10 @@ const COLUMN_WIDTHS = { number: 110, date: 160, json: 220, binary: 180 }; // a t
 const COLUMN_MIN_WIDTH = 120;
 const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
 const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8 };
-// Under this width the footer shows Add row, Import and Export as icons (their names in a bubble): a change not
-// saved and the pages fill it (the narrowest window cut the buttons: "Ac", "In")
-const FOOTER_ICONS_WIDTH = 780;
+// Under this width of the tab its named buttons (Open as SQL above, Add row, Import and Export below) show only their
+// icons, their names in a bubble: the field of the condition keeps its room, and in the footer a change not saved and
+// the pages fill it (the narrowest window cut the buttons: "Ac", "In")
+const BUTTON_ICONS_WIDTH = 780;
 const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
 const CELL_AREA = { minWidth: 360, height: 120 }; // px: the field of a value of more lines (about 6 lines)
 const LINK_VALUE_LENGTH = 24; // the letters of a value in the menu item of a link
@@ -97,6 +98,7 @@ const TableTab = function (database, table, filter = "") {
         loadKey: "", // the key Stop names the query of that page by (cancel_query)
         shown: null, // what the rows shown were read with: { filter, orderBy, descending, offset } (null: none yet)
         mode: "rows", // "rows" or "structure"
+        isNarrow: 0, // 1: the tab is narrower than BUTTON_ICONS_WIDTH (its named buttons are icons)
         structureNumber: 0,
         waitedStructure: 0, // the number of the structure that is asked and not come yet (0: none)
         structureTable: null, // the view of the structure, made the first time it is shown
@@ -139,11 +141,14 @@ const TableTab = function (database, table, filter = "") {
             view.structureBox.css = { flexBasis: "0px", minHeight: "0px" };
 
             view.footer = TableTab.createFooter(view);
-            view.footer.onResize(function () { TableTab.fitFooter(view); });
 
         endGroup();
 
     endBox();
+
+    view.namedButtons = [view.btnOpenSql, view.btnAddRow, view.btnImport, view.btnExport];
+    view.namedButtons.forEach(function (button) { button.ariaLabel = button.labelText; });
+    view.box.onResize(function () { TableTab.fitButtons(view); });
 
     view.menu = TableTab.createCellMenu(view);
     view.txtWhere.value = filter;
@@ -272,7 +277,6 @@ TableTab.createFooter = function (view) {
     const footer = HGroup({ width: "100%", height: TABLE_FOOTER.height, align: "left center", gap: TABLE_FOOTER.gap, padding: TABLE_FOOTER.padding, shrink: 0, clipContent: 0 });
     footer.css = { borderTop: LINE };
 
-        view.isFooterNarrow = 0;
         view.btnAddRow = createQuietButton("Add row", "plus", function () { TableTab.addRow(view); });
         view.btnAddRow.visible = 0;
 
@@ -301,8 +305,6 @@ TableTab.createFooter = function (view) {
         view.btnImport = createQuietButton("Import", "upload", function () { ImportDialog.start(view); });
         view.btnImport.visible = 0;
         view.btnExport = createExportButton(view.box, function (format) { TableTab.exportRows(view, format); });
-        view.namedButtons = [view.btnAddRow, view.btnImport, view.btnExport];
-        view.namedButtons.forEach(function (button) { button.ariaLabel = button.labelText; });
 
         view.btnFirst = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsLeft"), ariaLabel: "The first page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, 0); } });
         view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
@@ -797,18 +799,20 @@ TableTab.showError = function (view, error) {
     if (error) setStatus("The rows of " + view.table + " could not be read", "error");
 };
 
-// In a narrow footer Add row, Import and Export show only their icons (setLabelText("")), their names in a bubble
-TableTab.fitFooter = function (view) {
-    const width = view.footer.width;
-    if (!width) return; // WHY: a hidden footer (Structure) has no width
-    const isNarrow = (width < FOOTER_ICONS_WIDTH) ? 1 : 0;
-    if (isNarrow == view.isFooterNarrow) return;
-    view.isFooterNarrow = isNarrow;
+// In a narrow tab Open as SQL, Add row, Import and Export show only their icons (setLabelText("")), their names in a bubble
+TableTab.fitButtons = function (view) {
+    const width = view.box.width;
+    if (!width) return; // WHY: a tab that is not shown has no width
+    const isNarrow = (width < BUTTON_ICONS_WIDTH) ? 1 : 0;
+    if (isNarrow == view.isNarrow) return;
+    view.isNarrow = isNarrow;
     view.namedButtons.forEach(function (button) {
         button.setLabelText(isNarrow ? "" : button.ariaLabel);
         if (isNarrow) {
+            // WHY below: the WHERE bar is at the top of the tab, a bubble above it would cover the names of the tabs
+            const hintPosition = (button == view.btnOpenSql) ? "bottom" : "top";
             button.tooltip = createIn(button, function () {
-                return Tooltip({ target: button, hintText: button.ariaLabel, hintPosition: "top", styleName: STYLE_NAME });
+                return Tooltip({ target: button, hintText: button.ariaLabel, hintPosition: hintPosition, styleName: STYLE_NAME });
             });
             return;
         }
