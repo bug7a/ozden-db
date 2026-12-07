@@ -47,7 +47,7 @@ ValueDialog.open = function (params) {
         styleName: STYLE_NAME,
         width: VALUE_WINDOW.width,
         titleText: params.titleText,
-        messageText: params.note || "",
+        messageText: [params.note || "", ValueDialog.describeBytes(params.value)].join(" ").trim(),
         content: function () {
             const placeholder = (params.value === null) ? (params.placeholder || "NULL") : "";
             const create = params.isJson ? ValueDialog.createJsonField : ValueDialog.createTextField;
@@ -108,10 +108,21 @@ ValueDialog.createTextField = function (text, placeholder, isWritable, fieldName
 // The text the window shows: bytes as their hex, a JSON text with its levels on lines
 ValueDialog.makeShownText = function (value, isJson) {
     if (value === null || value === undefined) return "";
-    if (typeof value == "object") return "0x" + value.hex;
+    if (typeof value == "object") return "0x" + value.hex + (ValueDialog.isCutBytes(value) ? "…" : "");
     if (isJson) return ValueDialog.indentJson(value);
     // WHY "\n": the fields give their lines with it (the page puts a "\r\n" of the value back)
     return value.split("\r\n").join("\n");
+};
+
+// WHY: the page reads only the first bytes of a binary value: the window must not show them as the whole of it
+ValueDialog.isCutBytes = function (value) {
+    return Boolean(value) && typeof value == "object" && value.hex.length / 2 < value.binary;
+};
+
+// "The first 16 of 2,048 bytes..." for a binary value the page has only the start of; else ""
+ValueDialog.describeBytes = function (value) {
+    if (!ValueDialog.isCutBytes(value)) return "";
+    return "The first " + formatCount(value.hex.length / 2) + " of " + formatCount(value.binary) + " bytes: the window reads no more of a binary value (an export writes all of it).";
 };
 
 ValueDialog.copy = function (dialog, state) {
