@@ -49,6 +49,7 @@ ui/images/logo.png       the logo (the icons of the app: src-tauri/icons/, made 
 ui/schema-dialog.js      the changes of the structure: a column, an index, a new table, a new name, a drop; each
                          dialog shows the statement Rust wrote (schema_sql) before it runs
 ui/basic/, ui/comp/      the library and the components (minified copies: never edit them)
+ui/comp/API.md           the params, functions and style packages of each component of the copy
 core/src/lib.rs          ozden-db-core: the shapes of the data and the Driver trait (no Tauri in it)
 core/src/mysql.rs        the MySQL driver (mysql_async, text protocol: every value is the text the server wrote)
 core/src/mysql_schema.rs the statements of a change of the structure (a type read word by word) and the definition
@@ -140,11 +141,13 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   tab, another connection): `confirmDiscard()`.
 - The page follows the rules of js-components (`CLAUDE.md` and `context/basic-js-code-rules.md` there): named
   constants at the top, short functions, `// WHY:` comments only, the house header (`Bismillah` on the first line, the
-  license block at the end). Read the header of a component before its first use; never invent a param.
+  license block at the end). Read its part of `ui/comp/API.md` before the first use of a component (the examples
+  and the details: the header of its source in js-components); never invent a param.
 
 ## The components
 
-`ui/comp/components.min.js` holds the components listed in `ui/comp/_sources.txt`, made from `comp/` of js-components.
+`ui/comp/components.min.js` holds the components listed in `ui/comp/_sources.txt`, made from `comp/` of js-components;
+`ui/comp/API.md`, made with it, lists their params, functions and style packages.
 To add one or to take a newer copy, change that list and run, from the root of js-components:
 
 ```sh
