@@ -166,6 +166,7 @@ const start = function () {
         createIn(App.split.first, createSide);
         createIn(App.split.second, createMain);
 
+        // WHY never setBusy(): its ring turns without end (TABLE_LOAD_COUNT_STEP says why that stops Tauri on a slow Mac)
         App.statusBar = StatusBar({ height: STATUS_HEIGHT, shrink: 0, styleName: STYLE_NAME, messageText: "Not connected", items: [{ key: "numbers", text: "" }] });
 
     endGroup();
@@ -939,7 +940,6 @@ const openConnection = async function (connection, givenSecrets = null) {
     await closeConnection();
     if (openNumber != App.openNumber) return false;
     setStatus("Connecting to " + describeConnection(connection) + "...", "info");
-    App.statusBar.setBusy(1);
 
     let answer;
     try {
@@ -950,7 +950,6 @@ const openConnection = async function (connection, givenSecrets = null) {
         App.passwords.delete(connection.id);
         App.sshSecrets.delete(connection.id);
         if (openNumber != App.openNumber) return false;
-        App.statusBar.setBusy(0);
         paintConnectionState();
         const refused = findRefusedSecret(connection, error);
         if (refused) return openWithNewSecret(connection, refused, error);
@@ -964,7 +963,6 @@ const openConnection = async function (connection, givenSecrets = null) {
         return false;
     }
 
-    App.statusBar.setBusy(0);
     App.open = { connection: connection, handle: answer.handle, serverVersion: answer.serverVersion };
     paintConnectionState();
     fillConnectionList();

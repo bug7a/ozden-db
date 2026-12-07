@@ -1172,6 +1172,13 @@ WindowCheck.run = async function () {
     many.txtWhere.value = slowFilter;
     const filtering = TableTab.applyFilter(many, slowFilter);
     await WindowCheck.until(function () { return many.loadingCover.opened == 1 && many.btnStopLoad.visible == 1; }, "Reading the rows… of a slow condition");
+    // WHY no animation without end: it keeps the display link of WebKit running, and on a slow Mac the events of Tauri
+    // (the answer of the page too) then stop coming (TABLE_LOAD_COUNT_STEP)
+    await WindowCheck.until(function () { return / s$/.test(many.loadingCover.messageText); }, "the seconds of Reading the rows…");
+    const endlessAnimations = document.getAnimations().filter(function (animation) {
+        return animation.playState == "running" && animation.effect && animation.effect.getComputedTiming().iterations == Infinity;
+    });
+    WindowCheck.expect(endlessAnimations.length == 0, "a page read long counts its seconds (" + many.loadingCover.messageText + "), no animation without end: " + endlessAnimations.length);
     TableTab.stopLoad(many);
     await filtering;
     WindowCheck.expect(!many.isLoading() && many.filter == "" && many.txtWhere.value == slowFilter && pageOfMany() == "1–400 of 400" && many.loadingCover.opened == 0 && many.btnStopLoad.visible == 0, "Stop: the rows of before stay, the field keeps the condition: " + pageOfMany());

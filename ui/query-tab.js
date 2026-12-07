@@ -360,7 +360,6 @@ QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
     view.isRunning = true;
     paintRunButton();
     QueryTab.showSummary(view, "", "Running...", "");
-    App.statusBar.setBusy(1);
 
     let run;
     try {
@@ -369,7 +368,6 @@ QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
         run = { results: [], error: String(error), millis: 0, everyRow: false, warnings: [], notice: null, inTransaction: view.inTransaction };
     }
 
-    App.statusBar.setBusy(0);
     if (view.isClosed || runNumber != view.runNumber || !isOpenHandle(handle)) return;
     QueryTab.setTransaction(view, run.inTransaction);
     view.isRunning = false;

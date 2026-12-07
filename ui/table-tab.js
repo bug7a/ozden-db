@@ -29,6 +29,11 @@ const TABLE_PAGE_SIZE = 500; // the DataTable makes only the rows near the scrol
 const TABLE_ROW_HEIGHT = 28;
 const TABLE_LOAD_SHOWN_WAIT = 400; // ms: a page that takes longer shows that it is read, and Stop
 const TABLE_LOAD_COVER = { minDuration: 300, fadeDuration: 0.2 }; // ms, s: short, the rows come at once after it
+const TABLE_LOAD_TEXT = "Reading the rows…";
+// WHY seconds and no spinner: an animation without end keeps the display link of WebKit running, and on a slow Mac (a
+// VM, a runner of CI) the main thread then never rests: the events of Tauri (the answer of the page too) stop coming,
+// so the cover waited for ever (macOS CI, 2026-12-07: the stacks of the window check). A text once a second does not
+const TABLE_LOAD_COUNT_STEP = 1000; // ms
 const TABLE_STOP = { attempts: 20, wait: 100 }; // the asks to stop a page (ms between two)
 const COLUMN_WIDTHS = { number: 110, date: 160, json: 220, binary: 180 }; // a text column takes what is left
 const COLUMN_MIN_WIDTH = 120;
@@ -129,7 +134,8 @@ const TableTab = function (database, table, filter = "") {
                 view.loadingCover = createIn(view.tableHolder, function () {
                     return LoadingScreen({
                         styleName: STYLE_NAME,
-                        messageText: "Reading the rows…",
+                        messageText: TABLE_LOAD_TEXT,
+                        spinnerType: "none",
                         opened: 0,
                         minDuration: TABLE_LOAD_COVER.minDuration,
                         fadeDuration: TABLE_LOAD_COVER.fadeDuration,
@@ -677,12 +683,21 @@ TableTab.loadPage = async function (view) {
 TableTab.showLoadingLater = function (view, loadNumber) {
     view.box.after(TABLE_LOAD_SHOWN_WAIT, function () {
         if (view.waitedLoad != loadNumber) return;
+        const askedAt = Date.now() - TABLE_LOAD_SHOWN_WAIT;
+        view.loadingCover.setMessageText(TABLE_LOAD_TEXT);
         view.loadingCover.open();
         view.btnStopLoad.visible = 1;
+        if (view.stopLoadCount) view.stopLoadCount();
+        view.stopLoadCount = view.box.every(TABLE_LOAD_COUNT_STEP, function () {
+            const seconds = Math.round((Date.now() - askedAt) / 1000);
+            view.loadingCover.setMessageText(TABLE_LOAD_TEXT + " " + seconds + " s");
+        });
     });
 };
 
 TableTab.hideLoading = function (view) {
+    if (view.stopLoadCount) view.stopLoadCount();
+    view.stopLoadCount = null;
     view.loadingCover.close();
     view.btnStopLoad.visible = 0;
 };

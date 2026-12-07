@@ -315,8 +315,14 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      Table | JSON düğmesini gizler). Table, metin JavaScript'te harf harf geri yazılamıyorsa açılmaz ve nedenini
      durum satırında söyler (2^53'ten uzun sayı, `1.0`, sırası değişen ya da iki kez yazılan anahtar); tabloda
      9007199254740991'den uzun bir tam sayı reddedilir. Tablonun yazdığı Text'e döner, Apply ve Save onu yazar.
-   - macOS CI'daki seyrek takılma için tanı satırları (`TIMES`: ana iş parçacığının ve sayfanın son sinyali; bekleyen
-     komutlar, sayfanın görünürlüğü).
+   - **macOS CI takılması bulundu ve düzeltildi**: 261422e'den beri macOS işi iki koşudan birinde düşüyordu (öncesinde
+     25 yeşil). Tanı satırları (`TIMES`, bekleyen komutlar) ve takılma anında `/usr/bin/sample` ile alınan yığın
+     (`STACK` satırları) gösterdi: ana iş parçacığı WebKit'in ekran yenilemesinde (`displayLinkFired` →
+     `RemoteScrollingCoordinatorProxyMac::displayDidRefresh`, her karede kaydırma iş parçacığını bekler) hiç boşta
+     kalmıyor, tao'nun olayları (async komutun cevabı da) gelmiyor. Display link'i sürekli çalıştıran tablo örtüsünün
+     sonsuz dönen saatiydi (a2d2403): örtü cevap gelince kapanır, cevap gelmez. Şimdi örtüde dönen saat yok, saniye
+     sayar ("Reading the rows… 3 s"); durum çubuğunun dönen halkası (`setBusy`) kullanılmıyor; pencere kontrolü bir
+     sayfa okunurken sonsuz animasyon olmadığını sınar. Kural CLAUDE.md'de ("No animation without end").
 
 ## Daha sonra
 

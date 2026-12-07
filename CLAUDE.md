@@ -202,6 +202,12 @@ To add one or to take a newer copy, change that list and run, from the root of j
 The window uses the `minimal` / `minimalDark` packages (`STYLE_NAME` in `app.js`), chosen once at the start from the
 look of the system.
 
+**No animation without end** in the page (a spinner, a busy ring, dots): it keeps the display link of WebKit running,
+and on a slow Mac (a VM, a macOS runner of CI) the main thread then never rests, so the events of Tauri stop coming
+(the answer of an async command too) and the page waits for ever. Something that waits shows a text that changes once
+a second ("Reading the rows… 3 s", `TABLE_LOAD_COUNT_STEP`); `StatusBar.setBusy()` is not used. The window check fails
+when one runs while a page is read.
+
 ## Reading the files of the project
 
 The headers of some files (`ui/basic/*.min.*`, the `.rs` and `.yml` files) hold the e-mail address of the author. A
