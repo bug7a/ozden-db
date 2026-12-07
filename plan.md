@@ -161,7 +161,8 @@ Konu: her gün kullanılan bir editör ve ilk indirilebilir sürüm. Buğra'nın
 5 - 8, OzdenUI ve Tauri şablonu üzerine değerlendirmeden (2026-12-06; v0.1 - v0.3: 41 commit, ~13 saat; Rust 8.700
 satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeğin çoğu Rust'a ve veri güvenliğine gitti):
 
-5. **Farklar sitede ve README'de** (Buğra'nın kararı, yukarıda): Ozden DB'nin iki gerçek farkı ilk bakışta görünmeli:
+5. **Farklar sitede ve README'de** (bitti, 2026-12-07; Buğra'nın kararı, yukarıda): Ozden DB'nin iki gerçek farkı ilk
+   bakışta görünmeli:
    - **küçüklük**: 3-5 MB'lık bir indirme, macOS'ta kurulu uygulama 7.4 MB;
    - **veriyi koruyan varsayılanlar**: Save tek transaction'da ve katı `sql_mode`'da, başka bir oturumun değiştirdiği
      hücrenin üzerine yazılmaz, SQL sekmesi kendi oturumunda ve `sql_safe_updates` ile çalışır, açık bir transaction
@@ -172,17 +173,30 @@ satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeği
    does"tan sonra. Yapılacak: ilk cümle bu iki farkı söylesin; hero'nun altında ve README'de "What it does"tan önce
    3-4 maddelik kısa bir "Neden Ozden DB". Site js-components `__projects/webpage-ozden-db/js/texts.js` (İngilizce ve
    Türkçe), README bu depoda.
+
+   Yapıldı (2026-12-07): README'nin ve hero'nun ilk cümlesi "3-5 MB'lık bir indirme, verinizi koruyan
+   varsayılanlarla" diyor ("nothing more" kalktı); README'de "What it does"tan önce "Why Ozden DB" (küçük, Save ya
+   hepsi ya hiçbiri, üzerine yazılmaz, önce sorulur), sitede hero'nun düğmeleri ile demo arasında aynı dört madde (EN,
+   TR; 390 px'te kesik yok). Sitenin meta satırından boyut çıktı (ilk cümlede), JSON-LD açıklaması ve `<noscript>` aynı
+   cümleyle, bağlantı önizlemesi (`og-image.jpg`) yeniden. Site yayında (`gh-pages` `5cbe1eb`).
 6. **Izgara** (öneri): bir veritabanı editörünün en çok kullanılan yeri, günlük kullanımda eksiği ilk hissedilecek
    yer. Önce `ui/table-tab.js` ve DataTable'da olanı ve olmayanı listelemek. İlk bakışta eksik görünenler (liste
    doğrular): sütun genişliğini sürükleyerek değiştirmek, birden çok satır seçip kopyalamak (TSV: bir tabloya
    yapıştırılır; DataTable bugün tek satır seçiyor), hücreler arasında klavyeyle gezmek. Eksikler kite eklenir
    (js-components `comp/data-table.js`, davranış testleriyle), sonra `components.min.js` yenilenir: kiti kullanan diğer
    uygulamalar da kazanır.
-7. **Bileşenlerin kısa API özeti** (öneri): basic.js ve OzdenUI modelin eğitiminde yok; bu depodaki bir oturum, bir
+7. **Bileşenlerin kısa API özeti** (bitti, 2026-12-07): basic.js ve OzdenUI modelin eğitiminde yok; bu depodaki bir oturum, bir
    bileşeni kullanmadan önce js-components'taki başlığını okuyor. `_make-standalone.sh` (js-components) kopyayla
    birlikte kullanılan bileşenlerin parametre ve setter özetini de yazsın (`ui/comp/API.md`; create-basicjs başlangıç
    projesinin `component-index.md`'si gibi): daha az okuma, uydurulan parametre riski daha düşük. İş js-components'ta.
-8. **Derslerin Tauri şablonuna taşınması** (öneri): js-components `04-templates/tauri-starter` Ozden DB'nin şu
+
+   Yapıldı (2026-12-07): `_make-standalone.sh` (js-components `7bb29ce`) `comp/API.md`'yi kaynaklardan, tarayıcısız
+   yazar: her parametre varsayılanı ve satırının notuyla, nesnenin fonksiyonları, stil paketleri, başlığın andığı
+   bileşen fonksiyonları (`Dialog.confirm`...). Buradaki `ui/comp/API.md` 17 bileşen, 587 satır; `components.min.js`
+   aynı kaldı (o an js-components'ta başka bir oturumun yarım değişiklikleri vardı: API.md, kopyanın yapıldığı
+   commit'in kaynaklarından üretildi ve kopya bayt bayt aynı çıktı). CLAUDE.md: bir bileşenden önce API.md'deki
+   bölümü okunur. `--no-api` siteler için (sitenin `make-site.sh`'ı ve demo kopyası onu almaz).
+8. **Derslerin Tauri şablonuna taşınması** (bitti, 2026-12-07): js-components `04-templates/tauri-starter` Ozden DB'nin şu
    derslerini bilmiyor:
    - `[profile.dev.package."*"] debug = false` (`target/` 12.7 GB'tan 2.2 GB'a indi);
    - `.deb`'i temiz bir Ubuntu'da kurup başlatan `try-deb.yml`;
@@ -190,3 +204,8 @@ satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeği
 
    Bir sonraki uygulama bunları baştan yaşamaz. Şablonun yayımlanan kopyası (`bug7a/ozdenui-tauri-template`) Buğra
    deyince güncellenir.
+
+   Yapıldı (2026-12-07, js-components `ea42ae1`): şablonun `Cargo.toml`'unda `[profile.dev.package."*"]` (temiz bir dev
+   + sürüm derlemesiyle `target/` 3,2 GB'tan 1,8 GB'a, Apple M1), `.github/workflows/try-deb.yml` (bu deponunkinin
+   aynısı), şifre deposunun Linux'taki dersi handbook 11'de ve AGENTS.md'de (şablonda `keyring` yok: kod değil, not).
+   Handbook iki dilde, README, sitenin handbook kopyası. Yayımlanan kopya değişmedi.
