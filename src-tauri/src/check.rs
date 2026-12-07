@@ -58,6 +58,9 @@ const BEAT: Duration = Duration::from_millis(500);
 const STALL_LIMIT_MILLIS: u64 = 4000;
 #[cfg(target_os = "macos")]
 const STACK_LINES: usize = 40;
+// The last frames of another thread: where it waits
+#[cfg(target_os = "macos")]
+const OTHER_THREAD_LINES: usize = 6;
 #[cfg(target_os = "macos")]
 static SAMPLED_AT_FAIL: AtomicBool = AtomicBool::new(false);
 // The errors of the page, kept from its first line (window-check.js reads them).
@@ -225,8 +228,10 @@ fn watch_the_beats() {
     }
 }
 
-// A report of /usr/bin/sample, short: the deep end of the heaviest path of the main thread (where it waits), then each
-// other thread that runs our code, with the frames of our code and the one it waits in
+// A report of /usr/bin/sample, short: the deep end of the heaviest path of the main thread (where it waits), then every
+// other thread: the frames of Rust it is in (ours, tauri, wry, tokio) and the last frames, where it waits.
+// WHY every thread: at a failure the main thread waits in WebKit for another thread (the one of scrolling) and no
+// thread ran our code; an answer can wait in tauri or wry (a worker of tokio), and only the other threads tell which
 #[cfg(target_os = "macos")]
 fn sample_stacks() -> Vec<String> {
     let file = std::env::temp_dir().join(format!("ozden-db-check-{}.sample", std::process::id()));
@@ -244,28 +249,37 @@ fn sample_stacks() -> Vec<String> {
     for (header, frames) in sampled_threads(&report) {
         let path = heaviest_path(&frames);
         let is_main = header.contains("com.apple.main-thread");
-        // WHY contains: a method of a trait is named <ozden_db_core::sqlite::Sqlite as ozden_db_core::Driver>::...
-        let is_ours = path.iter().any(|frame| frame.contains("ozden_db"));
         // WHY not the threads of the check itself: they only wait (the beat, the time limit, this watch, the test
         // SSH server)
         let is_check = path
             .iter()
             .any(|frame| frame.contains("ozden_db::check::") || frame.contains("ssh_test_server"));
-        if !is_main && (!is_ours || is_check) {
+        if is_check {
             continue;
         }
         out.push(header);
         let shown: Vec<&String> = if is_main {
             path.iter().rev().take(STACK_LINES).rev().collect()
         } else {
-            let last = path.last();
+            let last_start = path.len().saturating_sub(OTHER_THREAD_LINES);
             path.iter()
-                .filter(|frame| frame.contains("ozden_db") || Some(*frame) == last)
+                .enumerate()
+                .filter(|(index, frame)| *index >= last_start || is_rust_frame(frame))
+                .map(|(_, frame)| frame)
                 .collect()
         };
         out.extend(shown.into_iter().map(|frame| format!("  {frame}")));
     }
     out
+}
+
+// A frame of the code of the app (our crates, tauri, wry, tokio), not of the system
+// WHY contains: a method of a trait is named <ozden_db_core::sqlite::Sqlite as ozden_db_core::Driver>::...
+#[cfg(target_os = "macos")]
+fn is_rust_frame(frame: &str) -> bool {
+    ["ozden_db", "tauri", "wry::", "tokio::"]
+        .iter()
+        .any(|name| frame.contains(name))
 }
 
 // The threads of a report: (the line of the thread, the lines of its frames)
