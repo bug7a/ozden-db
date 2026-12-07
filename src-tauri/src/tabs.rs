@@ -2,7 +2,8 @@
 //
 // tabs.rs - Ozden DB v0.3
 // THE OPEN TABS of each connection, in tabs.json of the folder of the settings (next to connections.json): the tables
-// with their condition and the SQL tabs with their text, so they come back when the connection is opened again. A
+// with their condition (and the widths a drag gave to their columns) and the SQL tabs with their text, so they come
+// back when the connection is opened again. A
 // text that may hold a password is never written (the rule of history.rs), nor a very long one.
 //
 // Started Date: December 2026
@@ -47,6 +48,9 @@ pub struct SavedTab {
     /// The tab of a link of a foreign key
     #[serde(default)]
     pub is_link: bool,
+    /// The widths a drag gave to the columns of a table: the name of a column -> px
+    #[serde(default)]
+    pub widths: BTreeMap<String, u32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -191,5 +195,22 @@ mod tests {
             active: 0,
         });
         assert_eq!((first.tabs.len(), first.active), (1, 0));
+    }
+
+    #[test]
+    fn the_widths_of_the_columns_are_kept_and_an_older_file_without_them_is_read() {
+        let older = r#"{ "tabs": [{ "kind": "table", "database": "shop", "table": "customers", "filter": "" }], "active": 0 }"#;
+        let read: SavedTabs = serde_json::from_str(older).expect("a file of v0.3");
+        assert!(read.tabs[0].widths.is_empty());
+        let mut tab = table("customers", "");
+        tab.widths.insert("name".to_string(), 240);
+        let kept = kept_tabs(SavedTabs {
+            tabs: vec![tab.clone()],
+            active: 0,
+        });
+        let text = serde_json::to_string(&kept).expect("written");
+        let again: SavedTabs = serde_json::from_str(&text).expect("read again");
+        assert_eq!(again.tabs, vec![tab]);
+        assert!(text.contains(r#""widths":{"name":240}"#), "{text}");
     }
 }

@@ -492,9 +492,12 @@ QueryTab.showResultTable = function (view, result) {
             rows: result.rows.map(function (cells, rowIndex) { return cells.map(TableTab.toShownText).concat([rowIndex]); }),
             idIndex: columns.length,
             rowHeight: TABLE_ROW_HEIGHT,
+            multiple: 1,
+            canSelectCell: 1,
             emptyText: "No rows.",
             styleName: STYLE_NAME,
             style: { box: { border: 0, round: 0 } },
+            onCopy: function () { TableTab.sayCopied(); },
         });
     });
     QueryTab.paintCells(view, result);
@@ -513,6 +516,7 @@ QueryTab.makeColumn = function (column, index) {
         width: RESULT_COLUMN_WIDTHS[column.kind] || "auto",
         minWidth: COLUMN_MIN_WIDTH,
         sortable: 1,
+        resizable: 1,
     };
 };
 

@@ -237,8 +237,9 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `save_tabs` | `connectionId`, `saved: SavedTabs` | `null` |
 
 ```text
-SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql, isLink }], active }
+SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql, isLink, widths }], active }
                   filter: the condition of a table; sql: the text of an SQL tab; active: the place of the shown tab
+                  widths: the widths a drag gave to the columns of a table, { name: px } ({}: none)
 ```
 
 - `tabs.json` in the folder of the settings: the tabs of each connection, written when they change (the page waits

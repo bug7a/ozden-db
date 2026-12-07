@@ -155,7 +155,7 @@ Sıra: önce ızgara, sonra SSH agent, sonra SQLite, en son PostgreSQL. Her iş 
 (etiket, taslak, yayın) her seferinde Buğra'ya sorulur. Önerilen sürümler: ızgara + SSH agent v0.4, SQLite v0.5,
 PostgreSQL v0.6.
 
-1. **Izgara** ("Daha sonra" 6): ilk o, çünkü uygulamanın en çok kullanılan yeri ve veritabanının türünden bağımsız:
+1. **Izgara** (bitti, 2026-12-07; "Daha sonra" 6): ilk o, çünkü uygulamanın en çok kullanılan yeri ve veritabanının türünden bağımsız:
    SQLite ile PostgreSQL bitmiş bir ızgaraya gelir. Bugün DataTable tek satır seçiyor (oklar, Home / End, Enter);
    `ui/table-tab.js` çift tıkla hücreyi yazdırıyor, sağ tıkla tek değeri kopyalıyor. Yapılacak üç şey:
    - sütun genişliğini başlığın kenarından sürüklemek (genişlik, tablonun sekmesiyle hatırlanır);
@@ -165,6 +165,17 @@ PostgreSQL v0.6.
 
    Önce kit: js-components `comp/data-table.js`, her biri davranış testiyle; sonra buradaki `components.min.js`
    yenilenir. Kiti kullanan diğer uygulamalar da kazanır.
+
+   Yapıldı (2026-12-07, js-components `868d38d`): DataTable'a `multiple` (Shift / ⌘-Ctrl + tık ya da ok, ⌘A),
+   `canSelectCell` (seçili hücrede halka; ←/→, Tab, Shift+Tab), ⌘C ve tarayıcının copy olayı (TSV; tek satırda
+   seçili hücre), `getSelectedText(1)` / `copySelection(1)` sütun adlarıyla, sütunda `resizable` (başlığın kenarı,
+   başlığının sığdığından dar olmaz), `setColumnWidth`, `scrollToRow`; örnek `data-table-6.htm`, 3 davranış testi.
+   Burada: tablo sekmesi ve SQL sonucu bunları kullanıyor; Enter / F2 seçili hücreyi yazar (ilk seçimde kişinin
+   yazdığı ilk sütun, otomatik id değil); Delete seçili satırların hepsini işaretler (hepsi işaretliyse geri alır);
+   sağ tık menüsü seçili satırlarla çalışır ("Copy the 3 rows", "... with the column names", "Delete the 3 rows");
+   sürüklenen genişlikler sekmeyle `tabs.json`'a yazılır (`widths`, v0.3'ün dosyası da okunur: Rust testi). Pencere
+   kontrolüne 6 adım. Bilinen: tablo klavyeyle odaklanınca odak halkası yarı saydam seçili satırların solunda ince
+   bir çizgi olarak görünüyor (eskiden tek seçili satırda da vardı; halka kaydırılan satırların altında kalıyor).
 2. **SSH agent** ("Daha sonra" 2): küçük ve kendi başına bir iş. russh 0.66'nın `AgentClient`'ı hazır: macOS ve
    Linux'ta `SSH_AUTH_SOCK` soketi, Windows'ta OpenSSH agent'ın borusu (`\\.\pipe\openssh-ssh-agent`) ve Pageant.
    Bağlantı formunda SSH'ın kimlik seçeneklerine üçüncüsü: "SSH agent". Windows'ta "OpenSSH Authentication Agent"

@@ -39,10 +39,14 @@ The details are in [Your data](#your-data).
   table is made from the tree (a right-click). Each dialog shows the statement before you run it.
 - **Foreign keys**: right-click a cell to open the row it points at ("Open customers where id = 8") or the rows that
   point at it, each in a tab of its own with its condition.
-- **Editing**: double-click a cell, or press Enter or F2 on the selected row (right-click it, or press the menu key:
+- **The grid**: the arrows and Tab go from cell to cell; Shift and ⌘ (Ctrl) with a click or an arrow select more
+  rows, ⌘A all of them; ⌘C copies the rows as tab-separated text (it pastes into a spreadsheet; one row: its cell),
+  and the menu copies them with the column names too. Drag the edge of a column title to change its width; the tab
+  keeps it.
+- **Editing**: double-click a cell, or press Enter or F2 on the selected cell (right-click it, or press the menu key:
   edit, set to NULL, undo, copy); a value of more lines opens in a field of more lines (Shift+Enter writes a line
   break, its own line breaks are kept). **Add row** puts a new row at the end (the cells it still needs are marked
-  *required*); **Delete** (or the menu) marks a row. The changed, new and deleted rows are colored until **Save**
+  *required*); **Delete** (or the menu) marks the selected rows. The changed, new and deleted rows are colored until **Save**
   writes them all in one transaction, each row found by its primary key. A view or a table with no primary key is
   read only, and the window says why.
 - **SQL**: a tab with an editor of SQL; it runs the selected text or all of it (⌘↵ / Ctrl+Enter), shows a result
@@ -54,8 +58,8 @@ The details are in [Your data](#your-data).
   holds the names, its delimiter, and the column each value goes into.
 - **Export**: the rows of a table (every page of its condition) or the result of a query, into a CSV file or SQL
   `INSERT` statements. A query is run again for it, read only, so all its rows are written and nothing can change.
-- **Tabs**: the open tables (with their condition) and SQL tabs (with their text) come back when you open the
-  connection again.
+- **Tabs**: the open tables (with their condition and the widths of their columns) and SQL tabs (with their text)
+  come back when you open the connection again.
 - **Keys**: ⌘R or F5 refresh, ⌘S save, ⌘T a new query (Ctrl on Windows and Linux).
 
 ![The SQL tab](docs/images/query-light.png)

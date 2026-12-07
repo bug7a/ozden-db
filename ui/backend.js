@@ -180,7 +180,7 @@ Backend.clearHistory = function (connectionId) {
     return Backend.call("clear_history", { connectionId: connectionId });
 };
 
-// The tabs of a connection as they were when it was closed: { tabs: [{ kind, database, table, filter, sql, isLink }],
+// The tabs of a connection as they were when it was closed: { tabs: [{ kind, database, table, filter, sql, isLink, widths }],
 // active } (Rust leaves out a text that may hold a password)
 Backend.loadTabs = function (connectionId) {
     return Backend.call("load_tabs", { connectionId: connectionId });

@@ -730,9 +730,9 @@ const describeTabs = function () {
     const tabs = App.tabs.map(function (tab) {
         const view = tab.view;
         if (tab.kind == "table") {
-            return { kind: "table", database: view.database, table: view.table, filter: view.filter, sql: "", isLink: tab.isLink };
+            return { kind: "table", database: view.database, table: view.table, filter: view.filter, sql: "", isLink: tab.isLink, widths: view.columnWidths };
         }
-        return { kind: "query", database: view.database, table: "", filter: "", sql: view.editor.getValue(), isLink: false };
+        return { kind: "query", database: view.database, table: "", filter: "", sql: view.editor.getValue(), isLink: false, widths: {} };
     });
     return { tabs: tabs, active: Math.max(0, App.tabs.indexOf(App.activeTab)) };
 };
@@ -760,6 +760,8 @@ const restoreTab = function (item) {
     if (item.kind == "table") {
         const tab = addTab("table", item.table, function () { return TableTab(item.database, item.table, item.filter); });
         tab.isLink = item.isLink;
+        // WHY here: the rows of the table come later, and their grid takes the widths then
+        tab.view.columnWidths = item.widths || {};
         return;
     }
     const tab = openQueryTab(item.database);

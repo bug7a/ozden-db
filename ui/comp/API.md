@@ -472,13 +472,17 @@ Params:
 - `noResultText: "No records found."`
 - `sortIconFile: "data:image/svg+xml;utf8," + encodeURIComponent…`
 - `useScrollBar: 1`: basic/scroll-bar.js ScrollBar
+- `multiple: 0`: 1: more rows can be selected (Shift, Cmd / Ctrl + a click or an arrow, Cmd / Ctrl + A)
+- `canSelectCell: 0`: 1: a cell of the selected row is selected too: Left / Right, Tab go from cell to cell
 - `onRowClick: function (self, row)`: A click on a row, or Enter on the selected row
-- `onSelect: function (self, row)`: The selected row changed (row: null when nothing is selected). Not with silent: 1
+- `onSelect: function (self, row)`: The selected row changed (row: null when nothing is selected), the selected rows (multiple: getSelectedIds()) or the selected cell (canSelectCell: self.selectedColumn). Not with silent: 1
 - `onSort: function (self)`: self.sortKey, self.sortDirection
+- `onCopy: function (self, text)`: The selection went to the clipboard (Cmd / Ctrl + C, copySelection())
+- `onColumnResize: function (self, column)`: A drag changed the width of a column (column.width: a number now)
 - `styleName: "light"`: "light" ("classic": its old name), "plain", "dark", "minimal", "minimalDark" or a name added to DataTable.styles
 - `style: { box, focus, header, headerTitle, search, searchStyleName, titleRow, titleCell, titleIcon, sortIcon, row, empty, scrollBar }`: Light style package (default)
 
-Functions: `setRows(rows)`, `updateRows(rows)`, `addRow(data)`, `updateRow(data)`, `removeRow(id)`, `clearRows()`, `getRows()`, `getRow(id)`, `sortBy(key, direction = "asc")`, `clearSort()`, `search(text, key = "")`, `setRowFilter(fn)`, `select(id, silent = 0)`, `clearSelection(silent = 0)`, `getSelectedId()`, `getSelectedData()`, `setTitleText(text)`, `getBiggestId()`
+Functions: `setRows(rows)`, `updateRows(rows)`, `addRow(data)`, `updateRow(data)`, `removeRow(id)`, `clearRows()`, `getRows()`, `getRow(id)`, `sortBy(key, direction = "asc")`, `clearSort()`, `search(text, key = "")`, `setRowFilter(fn)`, `select(id, silent = 0)`, `selectCell(id, key, silent = 0)`, `selectAll(silent = 0)`, `clearSelection(silent = 0)`, `getSelectedId()`, `getSelectedData()`, `getSelectedIds()`, `getSelectedText(withTitles = 0)`, `copySelection(withTitles = 0)`, `scrollToRow(id)`, `setColumnWidth(key, width)`, `setTitleText(text)`, `getBiggestId()`
 
 Style packages: `light`, `plain`, `dark`, `classic`, `minimal`, `minimalDark`
 

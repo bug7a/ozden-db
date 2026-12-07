@@ -176,6 +176,18 @@ WindowCheck.cellText = function (view, rowIndex, columnName) {
     return view.rows[rowIndex][columnIndex];
 };
 
+// A drag of the edge of the title of a column, dx px to the right. Returns the width of the title after it.
+WindowCheck.dragTitleEdge = function (view, columnName, dx) {
+    const columnIndex = view.info.columns.findIndex(function (column) { return column.name == columnName; });
+    const title = view.dataTable.titleCells[columnIndex];
+    const rect = title.edge.elem.getBoundingClientRect();
+    const point = { bubbles: true, cancelable: true, clientX: rect.left + 4, clientY: rect.top + 4, pointerId: 9, pointerType: "mouse", isPrimary: true, button: 0 };
+    title.edge.elem.dispatchEvent(new PointerEvent("pointerdown", point));
+    title.edge.elem.dispatchEvent(new PointerEvent("pointermove", Object.assign({}, point, { clientX: point.clientX + dx })));
+    title.edge.elem.dispatchEvent(new PointerEvent("pointerup", Object.assign({}, point, { clientX: point.clientX + dx })));
+    return title.elem.offsetWidth;
+};
+
 WindowCheck.run = async function () {
 
     // THE PAGE IN THE APP, WITH THE SECURITY POLICY OF tauri.conf.json
@@ -331,8 +343,9 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
     WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT, "customers has its " + view.total + " rows again");
 
-    // THE KEYS OF A ROW: Enter and F2 write the first cell of the selected row (not its auto id), Enter in the field
-    // keeps the text and gives the keys back to the rows, the menu key (Shift+F10) opens the menu of that cell
+    // THE KEYS OF A ROW: Enter and F2 write the selected cell (at first the first cell a person writes, not the auto
+    // id), Enter in the field keeps the text and gives the keys back to the rows, the menu key (Shift+F10) opens the
+    // menu of that cell
     const pressOnRows = function (key, shiftKey = false) {
         view.dataTable.elem.dispatchEvent(new KeyboardEvent("keydown", { key: key, shiftKey: shiftKey, bubbles: true, cancelable: true }));
     };
@@ -360,6 +373,39 @@ WindowCheck.run = async function () {
     const menuCell = view.menuCell || {};
     WindowCheck.expect(view.menu.isOpen() == 1 && menuCell.rowIndex == 2 && menuCell.columnIndex == 1, "Keys: Shift+F10 opens the menu of that cell");
     view.menu.close();
+
+    // THE GRID: → goes to the next cell and Enter writes it; Shift+↓ selects more rows, they copy as TSV and Delete
+    // marks them all (again: keeps them); the menu of a selected row works on all of them; a drag of the edge of a
+    // title changes the width of its column
+    const selectedColumnName = function () {
+        return view.dataTable.selectedColumn ? view.dataTable.selectedColumn.key : "none";
+    };
+    pressOnRows("ArrowRight");
+    const rightColumn = selectedColumnName();
+    pressOnRows("Enter");
+    const rightField = fieldColumn();
+    if (view.editor) pressInField("Escape");
+    const nextColumn = view.info.columns[columnOf("name") + 1].name;
+    WindowCheck.expect(rightColumn == nextColumn && rightField == nextColumn && view.getChangeCount() == 0, "Grid: → goes to the next cell (" + rightColumn + "), Enter writes it");
+    pressOnRows("ArrowDown", true);
+    pressOnRows("ArrowDown", true);
+    const selectedIds = view.dataTable.getSelectedIds().join(",");
+    const tsvLines = view.dataTable.getSelectedText(1).split("\n");
+    const firstName = view.info.columns[0].name;
+    const isTsv = tsvLines.length == 4 && tsvLines[0].split("\t")[0] == firstName && tsvLines[1].split("\t")[0] == WindowCheck.cellText(view, 2, firstName);
+    WindowCheck.expect(selectedIds == "2,3,4" && isTsv, "Grid: Shift+↓ twice selects rows " + selectedIds + "; they copy as TSV with the column names");
+    pressOnRows("Delete");
+    const isAllMarked = [2, 3, 4].every(function (index) { return view.deleted.has(index); }) && view.getChangeCount() == 3;
+    const menuItems = TableTab.makeMenuItems(view, 3, 1).map(function (item) { return item.text || item; });
+    pressOnRows("Delete");
+    WindowCheck.expect(isAllMarked && view.deleted.size == 0 && view.getChangeCount() == 0, "Grid: Delete marks the 3 rows, Delete again keeps them");
+    WindowCheck.expect(menuItems.includes("Copy the 3 rows with the column names") && menuItems.includes("Keep the 3 rows"), "Grid: the menu of a selected row works on the 3 rows: " + menuItems.filter(function (text) { return text.includes("rows"); }).join(", "));
+    const nameStart = view.dataTable.titleCells[columnOf("name")].elem.offsetWidth;
+    const nameAfter = WindowCheck.dragTitleEdge(view, "name", 80);
+    const isWider = Math.abs(nameAfter - (nameStart + withPageZoom(80))) <= 1;
+    const cellWidth = view.dataTable.rowList[0].cells[columnOf("name")].elem.offsetWidth;
+    WindowCheck.expect(isWider && cellWidth == nameAfter && view.columnWidths.name == nameAfter, "Grid: a drag of the edge of a title widens its column (" + nameStart + " -> " + nameAfter + " px), the cells too, the tab keeps it");
+    view.dataTable.clearSelection(1);
 
     // THE STRUCTURE: the columns and the CREATE statement
     view.modeTabs.setValue("structure");
@@ -687,6 +733,7 @@ WindowCheck.run = async function () {
     closeAllTabs();
     const keptTable = await WindowCheck.openTable("customers");
     await WindowCheck.reload(keptTable, function () { return TableTab.applyFilter(keptTable, "city = 'İzmir'"); });
+    const keptWidth = WindowCheck.dragTitleEdge(keptTable, "city", 60);
     openQueryTab("shop").view.editor.setValue("SELECT COUNT(*) FROM orders;");
     openQueryTab("shop").view.editor.setValue("CREATE USER 'check' IDENTIFIED BY 'not kept';");
     bringTab(App.tabs[1]);
@@ -698,6 +745,9 @@ WindowCheck.run = async function () {
     const isTableBack = tabsBack[0].view.table == "customers" && tabsBack[0].view.filter == "city = 'İzmir'" && tabsBack[0].view.total == WindowCheck.IZMIR_COUNT;
     const isQueryBack = tabsBack[1].kind == "query" && tabsBack[1].view.editor.getValue() == "SELECT COUNT(*) FROM orders;";
     WindowCheck.expect(isTableBack && isQueryBack && App.activeTab == tabsBack[1], "Tabs: customers with its condition (" + tabsBack[0].view.total + " rows) and the SQL tab come back, the shown one shown; the one with a password is not kept");
+    // WHY the column, not the title: the table tab is not the shown one (a hidden title is 0 px wide)
+    const cityBack = tabsBack[0].view.dataTable.columns.find(function (column) { return column.key == "city"; });
+    WindowCheck.expect(cityBack.width == keptWidth, "Tabs: the width a drag gave to city comes back with the tab (" + cityBack.width + " px)");
     closeAllTabs();
 
     // AN SSH TUNNEL: the SSH server of the check (check.rs) reaches the test MySQL; the host of the database is then

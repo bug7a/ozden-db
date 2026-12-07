@@ -8,6 +8,9 @@ A TAB OF A TABLE: the rows of a table, a page of TABLE_PAGE_SIZE at a time, aske
 - WHERE: a condition of the rows (Enter applies it, Escape clears it). A click on a title orders by that column.
 - A double click on a cell writes it (Enter keeps it, Escape leaves it); the right click: write, NULL, copy, undo.
   A changed cell is yellow until Save (⌘S) writes all the changes in one transaction, found by the primary key.
+- The grid: the arrows and Tab go from cell to cell (Enter / F2 write the selected cell); Shift and ⌘ / Ctrl select
+  more rows (⌘A all of them), Delete marks them; ⌘C copies the rows as TSV (one row: its cell); the edge of a title
+  changes the width of its column (kept with the tab).
 - A table with no primary key, a view and a binary column are read only (the footer says why).
 The values come as the server wrote them (texts): a BIGINT or a DECIMAL is never rounded by JavaScript.
 
@@ -93,6 +96,7 @@ const TableTab = function (database, table, filter = "") {
         links: [], // the foreign keys the structure shows, in the order of their rows
         menuColumn: null, // the column of the right click on the structure
         isStale: 0, // 1: the structure changed, the rows are loaded again when they are shown
+        columnWidths: {}, // the widths a drag gave to the columns: the name of a column -> px (kept with the tab)
     };
 
     // BOX: The view of the tab
@@ -276,7 +280,7 @@ TableTab.createFooter = function (view) {
 
 // The DataTable of the columns of the table (made again when they change)
 TableTab.createDataTable = function (view) {
-    const columns = view.info.columns.map(TableTab.makeColumn);
+    const columns = view.info.columns.map(function (column) { return TableTab.makeColumn(column, view.columnWidths[column.name]); });
     if (view.dataTable) view.dataTable.remove();
     view.dataTable = createIn(view.tableHolder, function () {
         return DataTable({
@@ -289,12 +293,21 @@ TableTab.createDataTable = function (view) {
             rowHeight: TABLE_ROW_HEIGHT,
             sortKey: view.orderBy,
             sortDirection: view.descending ? "desc" : "asc",
+            multiple: 1,
+            canSelectCell: 1,
             emptyText: "No rows.",
             styleName: STYLE_NAME,
             style: { box: { border: 0, round: 0 } },
             onSort: function (self) { TableTab.onSort(view, self); },
+            onCopy: function () { TableTab.sayCopied(); },
+            onColumnResize: function (self, column) {
+                view.columnWidths[column.key] = Math.round(column.width);
+                rememberTabs();
+            },
         });
     });
+    // WHY: the keys write the selected cell, and the first one is the first a person writes (not an auto id)
+    view.dataTable.selectedColumn = view.dataTable.columns[TableTab.findOwnColumn(view)] || null;
     view.dataTable.listenTo(view.dataTable.elem, "dblclick", function (self, event) { TableTab.onDoubleClick(view, event); });
     view.dataTable.listenTo(view.dataTable.elem, "contextmenu", function (self, event) { TableTab.onRightClick(view, event); });
     view.dataTable.listenTo(view.dataTable.elem, "wheel", function () { TableTab.finishEdit(view, 1); });
@@ -317,16 +330,18 @@ TableTab.keepPainted = function (dataTable, paint) {
     });
 };
 
-TableTab.makeColumn = function (column) {
+// width: the width a drag gave it (undefined: the width of its kind)
+TableTab.makeColumn = function (column, width) {
     const isNumber = (column.kind == "number");
     return {
         key: column.name,
         title: column.name,
         type: isNumber ? "number" : "text",
         align: isNumber ? "right" : "left",
-        width: COLUMN_WIDTHS[column.kind] || "auto",
+        width: width || COLUMN_WIDTHS[column.kind] || "auto",
         minWidth: COLUMN_MIN_WIDTH,
         sortable: 1,
+        resizable: 1,
         iconFile: column.isKey ? lineIcon("key", COLORS.icon) : "",
     };
 };
@@ -942,10 +957,10 @@ TableTab.addRow = function (view) {
     view.rows.push(view.info.columns.map(function () { return undefined; }));
     view.added.add(rowIndex);
     view.dataTable.addRow(TableTab.makeShownRow(view, rowIndex));
-    view.dataTable.select(rowIndex, 1);
+    const columnIndex = TableTab.findFirstCellToWrite(view);
+    view.dataTable.selectCell(rowIndex, view.info.columns[columnIndex].name, 1);
     TableTab.paintCells(view);
     TableTab.paintFooter(view);
-    const columnIndex = TableTab.findFirstCellToWrite(view);
     // WHY a frame: the row is placed (and scrolled to) before the field is put over its cell; the page may have
     // changed in that frame (Save, another page), so the row must still be the new one
     requestAnimationFrame(function () {
@@ -985,8 +1000,8 @@ TableTab.toggleDelete = function (view, rowIndex) {
     TableTab.paintFooter(view);
 };
 
-// The keys of the selected row: Delete (or Backspace on a Mac) deletes it or keeps it again, Enter and F2 write its
-// first cell, the menu key (Shift+F10) opens the menu of that cell
+// The keys of the grid: Delete (or Backspace on a Mac) deletes the selected rows or keeps them again, Enter and F2
+// write the selected cell, the menu key (Shift+F10) opens its menu. (The arrows, Tab, ⌘A and ⌘C: DataTable.)
 TableTab.onTableKey = function (view, event) {
     if (view.editor) return;
     const rowIndex = view.dataTable.getSelectedId();
@@ -994,7 +1009,7 @@ TableTab.onTableKey = function (view, event) {
     const isDeleteKey = (event.key == "Delete") || (IS_MAC && event.key == "Backspace");
     if (isDeleteKey) {
         event.preventDefault();
-        TableTab.toggleDelete(view, rowIndex);
+        TableTab.toggleDeleteRows(view, view.dataTable.getSelectedIds());
         return;
     }
     // WHY the table itself: Enter on the title of a column sorts by it
@@ -1003,28 +1018,50 @@ TableTab.onTableKey = function (view, event) {
     const isMenuKey = (event.key == "ContextMenu" || (event.shiftKey && event.key == "F10"));
     if (!isEditKey && !isMenuKey) return;
     event.preventDefault();
-    // WHY select: the row may be scrolled out of the view (by the wheel), and only the rows in it are made
-    view.dataTable.select(rowIndex, 1);
-    const columnIndex = TableTab.findCellToOpen(view, rowIndex);
+    // WHY scrollToRow: the row may be scrolled out of the view (by the wheel), and only the rows in it are made; the
+    //     selected rows stay
+    const row = view.dataTable.scrollToRow(rowIndex);
+    const columnIndex = TableTab.findSelectedColumn(view);
     if (isEditKey) {
         TableTab.startEdit(view, rowIndex, columnIndex);
         return;
     }
-    const row = TableTab.findShownRow(view, rowIndex);
     if (!row) return;
     const rect = row.cells[columnIndex].elem.getBoundingClientRect();
     TableTab.openCellMenu(view, rowIndex, columnIndex, rect.left, rect.bottom);
 };
 
-// The cell the keys open in a row: the first one a new row needs; else the first that can be written and is not given
-// by the server (an auto id), else the first that can be written, else the first (startEdit then says why not)
-TableTab.findCellToOpen = function (view, rowIndex) {
-    if (view.added.has(rowIndex)) return TableTab.findFirstCellToWrite(view);
-    const columns = view.info.columns;
-    const canWrite = function (columnIndex) { return !TableTab.whyNotEditable(view, rowIndex, columnIndex); };
-    const own = columns.findIndex(function (column, columnIndex) { return !column.isAuto && canWrite(columnIndex); });
-    if (own != -1) return own;
-    return Math.max(0, columns.findIndex(function (column, columnIndex) { return canWrite(columnIndex); }));
+// The column of the selected cell (the first one a person writes when none is selected)
+TableTab.findSelectedColumn = function (view) {
+    const selected = view.dataTable.selectedColumn;
+    const index = selected ? view.info.columns.findIndex(function (column) { return column.name == selected.key; }) : -1;
+    return (index == -1) ? TableTab.findOwnColumn(view) : index;
+};
+
+// The first column a person writes: not given by the server (an auto id) and not bytes; else the first
+TableTab.findOwnColumn = function (view) {
+    const own = view.info.columns.findIndex(function (column) { return !column.isAuto && column.kind != "binary"; });
+    return Math.max(0, own);
+};
+
+// The selected rows are deleted at Save, or kept again when all of them are marked already; a new row goes at once
+TableTab.toggleDeleteRows = function (view, rowIndexes) {
+    if (!view.info || !view.info.canEdit || !rowIndexes.length) return;
+    const isAllDeleted = rowIndexes.every(function (rowIndex) { return view.added.has(rowIndex) || view.deleted.has(rowIndex); });
+    rowIndexes.forEach(function (rowIndex) {
+        const isMarked = view.deleted.has(rowIndex);
+        if (view.added.has(rowIndex) || isMarked == isAllDeleted) TableTab.toggleDelete(view, rowIndex);
+    });
+};
+
+// The rows of a right click: the selected ones when the row is one of them, else the row alone (it is selected)
+TableTab.findMenuRows = function (view, rowIndex) {
+    const selected = view.dataTable.getSelectedIds();
+    return selected.includes(rowIndex) ? selected : [rowIndex];
+};
+
+TableTab.sayCopied = function () {
+    setStatus("Copied", "success", 2000);
 };
 
 // *** SAVE
@@ -1183,7 +1220,9 @@ TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
     const canEditRows = Boolean(view.info.canEdit);
     const column = view.info.columns[columnIndex];
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
-    const isDeleted = view.deleted.has(rowIndex);
+    const rows = TableTab.findMenuRows(view, rowIndex);
+    const rowsText = (rows.length == 1) ? "the row" : "the " + formatCount(rows.length) + " rows";
+    const isDeleted = rows.every(function (index) { return view.deleted.has(index) || view.added.has(index); });
     view.menuLinks = TableTab.findRowLinks(view, rowIndex);
     const items = [
         { key: "edit", text: "Edit", enabled: canEdit },
@@ -1191,6 +1230,8 @@ TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
         { key: "revert", text: "Undo the change", enabled: TableTab.isChanged(view, rowIndex, columnIndex) },
         "-",
         { key: "copy", text: "Copy the value" },
+        { key: "copyRows", text: "Copy " + rowsText },
+        { key: "copyRowsWithNames", text: "Copy " + rowsText + " with the column names" },
     ];
     if (view.menuLinks.length) items.push("-");
     view.menuLinks.forEach(function (link, index) {
@@ -1198,7 +1239,7 @@ TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
     });
     items.push("-");
     items.push({ key: "addRow", text: "Add a row", enabled: canEditRows });
-    items.push({ key: "deleteRow", text: isDeleted ? "Keep the row" : "Delete the row", enabled: canEditRows });
+    items.push({ key: "deleteRow", text: (isDeleted ? "Keep " : "Delete ") + rowsText, enabled: canEditRows });
     return items;
 };
 
@@ -1259,6 +1300,10 @@ TableTab.onRightClick = function (view, event) {
     if (!found) return;
     event.preventDefault();
     TableTab.finishEdit(view, 1);
+    // WHY: the menu works on the selected rows; a row out of them becomes the selection (a menu of the selected rows
+    //     keeps them, only its cell is the one of the click)
+    const columnName = view.info.columns[found.columnIndex].name;
+    if (!view.dataTable.getSelectedIds().includes(found.rowIndex)) view.dataTable.selectCell(found.rowIndex, columnName);
     TableTab.openCellMenu(view, found.rowIndex, found.columnIndex, event.clientX, event.clientY);
 };
 
@@ -1276,17 +1321,22 @@ TableTab.onMenuClick = function (view, key) {
     if (key == "null") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, null);
     if (key == "revert") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, view.rows[cell.rowIndex][cell.columnIndex]);
     if (key == "copy") TableTab.copyValue(view, cell);
+    if (key == "copyRows" || key == "copyRowsWithNames") TableTab.copyRows(view, cell.rowIndex, (key == "copyRowsWithNames") ? 1 : 0);
     if (key == "addRow") TableTab.addRow(view);
-    if (key == "deleteRow") TableTab.toggleDelete(view, cell.rowIndex);
+    if (key == "deleteRow") TableTab.toggleDeleteRows(view, TableTab.findMenuRows(view, cell.rowIndex));
     if (key.startsWith("link")) TableTab.openLink(view.menuLinks[Number(key.slice(4))]);
 };
 
 TableTab.copyValue = function (view, cell) {
     const value = TableTab.getCellValue(view, cell.rowIndex, cell.columnIndex);
     const text = (typeof value == "object" && value !== null) ? "0x" + value.hex : TableTab.getShownText(view, cell.rowIndex, cell.columnIndex);
-    navigator.clipboard.writeText(text).then(function () {
-        setStatus("Copied", "success", 2000);
-    }, function (error) {
+    navigator.clipboard.writeText(text).then(TableTab.sayCopied, function (error) {
         showError(error);
     });
+};
+
+// The rows of the menu as TSV (a spreadsheet takes them), with the column names in the first line or not
+TableTab.copyRows = function (view, rowIndex, withNames) {
+    if (!view.dataTable.getSelectedIds().includes(rowIndex)) view.dataTable.select(rowIndex, 1);
+    view.dataTable.copySelection(withNames).catch(showError);
 };
