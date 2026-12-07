@@ -2,7 +2,7 @@
 
 # Ozden DB
 
-A small, free editor of MySQL, PostgreSQL and SQLite databases for macOS, Windows and Linux: a download of 3 to 5 MB, with
+A small, free editor of MySQL, PostgreSQL and SQLite databases for macOS, Windows and Linux: a download of 4 to 6 MB, with
 defaults that keep your data safe. Tables, edits, SQL and SSH tunnels, in a quiet window that follows the light or dark look of the system.
 
 **[Download](https://github.com/bug7a/ozden-db/releases/latest)** · **[Website](https://bug7a.github.io/ozden-db/)**, with
@@ -12,7 +12,7 @@ a live demo of its real window
 
 ## Why Ozden DB
 
-- **Small**: the whole download is 3 to 5 MB (10 MB once installed on macOS). The window is the web view of the
+- **Small**: the whole download is 4 to 6 MB (10 MB once installed on macOS). The window is the web view of the
   system, and the work is done in Rust.
 - **A Save is all or nothing**: every change in one transaction, each row found by its primary key, in a strict
   `sql_mode`. When one change fails, none is written.
