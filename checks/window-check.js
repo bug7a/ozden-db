@@ -486,6 +486,26 @@ WindowCheck.run = async function () {
     const menuCell = view.menuCell || {};
     WindowCheck.expect(view.menu.isOpen() == 1 && menuCell.rowIndex == 2 && menuCell.columnIndex == 1, "Keys: Shift+F10 opens the menu of that cell");
     view.menu.close();
+    // THE MOUSE (onRowDoubleClick, onContextMenu of DataTable): a double click writes the cell under it, a right click
+    // opens the menu of its cell and selects its row
+    const mouseOnCell = function (type, rowIndex, columnName) {
+        const columnIndex = view.info.columns.findIndex(function (column) { return column.name == columnName; });
+        const cell = view.dataTable.getRow(rowIndex).cells[columnIndex];
+        const rect = cell.elem.getBoundingClientRect();
+        const point = { bubbles: true, cancelable: true, clientX: rect.left + 4, clientY: rect.top + 4, button: (type == "contextmenu") ? 2 : 0 };
+        cell.label.elem.dispatchEvent(new MouseEvent(type, point));
+        return columnIndex;
+    };
+    mouseOnCell("dblclick", 1, "city");
+    const doubleClickColumn = fieldColumn();
+    if (view.editor) pressInField("Escape");
+    const emailIndex = mouseOnCell("contextmenu", 3, "email");
+    const rightClickCell = view.menuCell || {};
+    WindowCheck.expect(doubleClickColumn == "city" && view.menu.isOpen() == 1 && rightClickCell.rowIndex == 3 && rightClickCell.columnIndex == emailIndex && view.dataTable.getSelectedIds().join() == "3", "Mouse: a double click writes the cell under it (" + doubleClickColumn + "), a right click opens the menu of its cell and selects its row");
+    view.menu.close();
+    // (the next steps start from the cell the keys selected)
+    view.dataTable.selectCell(2, "name", 1);
+    view.dataTable.elem.focus();
 
     // THE GRID: → goes to the next cell and Enter writes it; Shift+↓ selects more rows, they copy as TSV and Delete
     // marks them all (again: keeps them); the menu of a selected row works on all of them; a drag of the edge of a

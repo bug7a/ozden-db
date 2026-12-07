@@ -645,12 +645,13 @@ QueryTab.showResultTable = function (view, result) {
             emptyText: "No rows.",
             styleName: STYLE_NAME,
             style: { box: { border: 0, round: 0 } },
+            paintCell: function (cell, value, row, self) { QueryTab.paintCell(result, cell, row, self); },
             onCopy: function () { TableTab.sayCopied(); },
+            onRowDoubleClick: function (self, row, column) {
+                if (column) QueryTab.openValue(view, row.id, self.columns.indexOf(column));
+            },
         });
     });
-    QueryTab.paintCells(view, result);
-    TableTab.keepPainted(view.resultTable, function () { QueryTab.paintCells(view, result); });
-    view.resultTable.listenTo(view.resultTable.elem, "dblclick", function (self, event) { QueryTab.onResultDoubleClick(view, event); });
     view.resultTable.listenTo(view.resultTable.elem, "keydown", function (self, event) { QueryTab.onResultKey(view, event); });
 };
 
@@ -659,11 +660,6 @@ QueryTab.openValue = function (view, rowIndex, columnIndex) {
     const result = view.shownResult;
     const column = result.columns[columnIndex];
     ValueDialog.open({ titleText: column.name, value: result.rows[rowIndex][columnIndex], isJson: (column.kind == "json") });
-};
-
-QueryTab.onResultDoubleClick = function (view, event) {
-    const found = TableTab.findCellIn(view.resultTable, view.shownResult.columns.length, event);
-    if (found) QueryTab.openValue(view, found.rowIndex, found.columnIndex);
 };
 
 // Enter (or F2, as in the rows of a table) opens the selected cell
@@ -696,16 +692,10 @@ QueryTab.makeColumn = function (column, index) {
     };
 };
 
-// NULL and a binary value are faint (NULL also italic)
-QueryTab.paintCells = function (view, result) {
-    const indexOfRow = result.columns.length;
-    view.resultTable.rowList.forEach(function (row) {
-        const cells = result.rows[row.data[indexOfRow]];
-        row.cells.forEach(function (cell, columnIndex) {
-            const value = cells[columnIndex];
-            const isFaint = (value === null || typeof value == "object");
-            cell.label.textColor = isFaint ? COLORS.faintText : COLORS.text;
-            cell.label.italic = (value === null) ? 1 : 0;
-        });
-    });
+// NULL and a binary value are faint (NULL also italic). WHY the value of the result: the cell shows its text
+QueryTab.paintCell = function (result, cell, row, dataTable) {
+    const value = result.rows[row.id][dataTable.columns.indexOf(cell.column)];
+    const isFaint = (value === null || typeof value == "object");
+    cell.label.textColor = isFaint ? COLORS.faintText : COLORS.text;
+    cell.label.italic = (value === null) ? 1 : 0;
 };

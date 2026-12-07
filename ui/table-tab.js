@@ -336,41 +336,34 @@ TableTab.createDataTable = function (view) {
             rowHeight: TABLE_ROW_HEIGHT,
             sortKey: view.orderBy,
             sortDirection: view.descending ? "desc" : "asc",
+            // WHY: the server orders the rows of every page (onSort reads them again); the page keeps its order
+            sortRows: 0,
             multiple: 1,
             canSelectCell: 1,
             emptyText: "No rows.",
             styleName: STYLE_NAME,
             style: { box: { border: 0, round: 0 } },
+            paintCell: function (cell, value, row, self) { TableTab.paintCell(view, cell, row, self); },
             onSort: function (self) { TableTab.onSort(view, self); },
             onCopy: function () { TableTab.sayCopied(); },
             onColumnResize: function (self, column) {
                 view.columnWidths[column.key] = Math.round(column.width);
                 rememberTabs();
             },
+            onRowDoubleClick: function (self, row, column) {
+                if (column) TableTab.startEdit(view, row.id, self.columns.indexOf(column));
+            },
+            onContextMenu: function (self, row, column, x, y) {
+                TableTab.finishEdit(view, 1);
+                const columnIndex = column ? self.columns.indexOf(column) : TableTab.findSelectedColumn(view);
+                TableTab.openCellMenu(view, row.id, columnIndex, x, y);
+            },
         });
     });
     // WHY: the keys write the selected cell, and the first one is the first a person writes (not an auto id)
     view.dataTable.selectedColumn = view.dataTable.columns[TableTab.findOwnColumn(view)] || null;
-    view.dataTable.listenTo(view.dataTable.elem, "dblclick", function (self, event) { TableTab.onDoubleClick(view, event); });
-    view.dataTable.listenTo(view.dataTable.elem, "contextmenu", function (self, event) { TableTab.onRightClick(view, event); });
     view.dataTable.listenTo(view.dataTable.elem, "wheel", function () { TableTab.finishEdit(view, 1); });
     view.dataTable.listenTo(view.dataTable.elem, "keydown", function (self, event) { TableTab.onTableKey(view, event); });
-    TableTab.keepPainted(view.dataTable, function () { TableTab.paintCells(view); });
-};
-
-// paint(): the colors of the cells again after a scroll. WHY: a long table makes only the rows near the scroll; the
-// ones it makes later come with the colors of DataTable (its own scroll asks for a frame first, so they are there).
-TableTab.keepPainted = function (dataTable, paint) {
-    let isQueued = 0;
-    dataTable.scrollBox.on("scroll", function () {
-        if (isQueued) return;
-        isQueued = 1;
-        requestAnimationFrame(function () {
-            isQueued = 0;
-            if (dataTable._isRemoved) return;
-            paint();
-        });
-    });
 };
 
 // width: the width a drag gave it (undefined: the width of its kind)
@@ -431,13 +424,13 @@ TableTab.createStructureView = function (view) {
             emptyText: "No columns.",
             styleName: STYLE_NAME,
             style: { box: { border: 0, round: 0 } },
+            onRowDoubleClick: function (self, row) { TableTab.onStructureDoubleClick(view, row); },
+            onContextMenu: function (self, row, column, x, y) { TableTab.openColumnMenu(view, row, x, y); },
         });
         view.structureTable.css = { flexBasis: "0px", minHeight: "0px" };
         view.linksTable = TableTab.createLinksTable(view);
         endGroup();
     });
-    view.structureTable.listenTo(view.structureTable.elem, "dblclick", function (self, event) { TableTab.onStructureDoubleClick(view, event); });
-    view.structureTable.listenTo(view.structureTable.elem, "contextmenu", function (self, event) { TableTab.onStructureRightClick(view, event); });
     view.columnMenu = ContextMenu({ styleName: STYLE_NAME, items: [], onClick: function (self, item) { TableTab.onColumnMenuClick(view, item.key); } });
     view.box.own(view.columnMenu);
     createIn(view.structureSplit.second, function () {
@@ -465,9 +458,9 @@ TableTab.createLinksTable = function (view) {
         style: { box: { border: 0, round: 0 } },
         ariaLabel: "The foreign keys",
         visible: 0,
+        onRowDoubleClick: function (self, row) { TableTab.onLinkDoubleClick(view, row); },
     });
     table.css = { flexShrink: "0", borderTop: LINE };
-    table.listenTo(table.elem, "dblclick", function (self, event) { TableTab.onLinkDoubleClick(view, event); });
     return table;
 };
 
@@ -506,10 +499,8 @@ TableTab.showLinks = function (view, structure) {
 };
 
 // The other table of the key: the one it points at, or the one that points at this table
-TableTab.onLinkDoubleClick = function (view, event) {
-    const row = view.linksTable.rowList.find(function (item) { return item.elem.contains(event.target); });
-    if (!row) return;
-    const key = view.links[row.data[LINKS.idIndex]];
+TableTab.onLinkDoubleClick = function (view, row) {
+    const key = view.links[row.id];
     if (!key) return;
     const isOwn = (key.database == view.database && key.table == view.table);
     if (isOwn) openTableTab(key.referencedDatabase, key.referencedTable);
@@ -582,23 +573,21 @@ TableTab.onSchemaMenuClick = function (view, key) {
     if (key == "drop") SchemaDialog.dropTable(structure.database, structure.table);
 };
 
-// The column of a row of the structure under the mouse (null: none, or the structure of a view)
-TableTab.findStructureColumn = function (view, event) {
+// The column of a row of the structure (null: the structure of a view)
+TableTab.findStructureColumn = function (view, row) {
     if (!view.structure || view.structure.kind != "table") return null;
-    const row = view.structureTable.rowList.find(function (item) { return item.elem.contains(event.target); });
-    if (!row) return null;
-    return view.structure.columns[row.data[STRUCTURE.idIndex]] || null;
+    return view.structure.columns[row.id] || null;
 };
 
-TableTab.onStructureDoubleClick = function (view, event) {
-    const column = TableTab.findStructureColumn(view, event);
+TableTab.onStructureDoubleClick = function (view, row) {
+    const column = TableTab.findStructureColumn(view, row);
     if (column) SchemaDialog.openColumn(view.structure, column);
 };
 
-TableTab.onStructureRightClick = function (view, event) {
-    const column = TableTab.findStructureColumn(view, event);
+// x, y: the point of the screen the menu opens at
+TableTab.openColumnMenu = function (view, row, x, y) {
+    const column = TableTab.findStructureColumn(view, row);
     if (!column) return;
-    event.preventDefault();
     view.menuColumn = column;
     view.columnMenu.setItems([
         { key: "edit", text: "Change the column…", enabled: Boolean(column.definition) },
@@ -606,7 +595,7 @@ TableTab.onStructureRightClick = function (view, event) {
         "-",
         { key: "drop", text: "Drop the column…" },
     ]);
-    view.columnMenu.openAt(event.clientX, event.clientY);
+    view.columnMenu.openAt(x, y);
 };
 
 TableTab.onColumnMenuClick = function (view, key) {
@@ -892,23 +881,26 @@ TableTab.makeShownRow = function (view, rowIndex) {
     return shown;
 };
 
-// A changed cell is yellow, a new row green, a row to delete red and crossed out; NULL, a binary value and a value
-// a new row takes by itself are faint (NULL and that value also italic)
+// The colors of the cells again, after a change the rows of DataTable do not hold (the changes, the deleted rows)
 TableTab.paintCells = function (view) {
-    view.dataTable.rowList.forEach(function (row) {
-        const rowIndex = row.data[view.info.columns.length];
-        const isAdded = view.added.has(rowIndex);
-        const isDeleted = view.deleted.has(rowIndex);
-        row.cells.forEach(function (cell, columnIndex) {
-            const value = TableTab.getCellValue(view, rowIndex, columnIndex);
-            const isTaken = (value === null || value === undefined);
-            const isFaint = isTaken || typeof value == "object" || isDeleted;
-            cell.color = TableTab.getCellColor(view, rowIndex, columnIndex, isAdded, isDeleted);
-            cell.label.textColor = TableTab.isMissing(view, rowIndex, columnIndex) ? COLORS.danger : (isFaint ? COLORS.faintText : COLORS.text);
-            cell.label.italic = isTaken ? 1 : 0;
-            cell.label.css = { textDecoration: isDeleted ? "line-through" : "none" };
-        });
-    });
+    if (view.dataTable) view.dataTable.paintCells();
+};
+
+// A changed cell is yellow, a new row green, a row to delete red and crossed out; NULL, a binary value and a value
+// a new row takes by itself are faint (NULL and that value also italic). (paintCell of DataTable: also the rows the
+// scroll makes later)
+TableTab.paintCell = function (view, cell, row, dataTable) {
+    const rowIndex = row.id;
+    const columnIndex = dataTable.columns.indexOf(cell.column);
+    const isAdded = view.added.has(rowIndex);
+    const isDeleted = view.deleted.has(rowIndex);
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const isTaken = (value === null || value === undefined);
+    const isFaint = isTaken || typeof value == "object" || isDeleted;
+    cell.color = TableTab.getCellColor(view, rowIndex, columnIndex, isAdded, isDeleted);
+    cell.label.textColor = TableTab.isMissing(view, rowIndex, columnIndex) ? COLORS.danger : (isFaint ? COLORS.faintText : COLORS.text);
+    cell.label.italic = isTaken ? 1 : 0;
+    cell.label.css = { textDecoration: isDeleted ? "line-through" : "none" };
 };
 
 TableTab.getCellColor = function (view, rowIndex, columnIndex, isAdded, isDeleted) {
@@ -916,24 +908,6 @@ TableTab.getCellColor = function (view, rowIndex, columnIndex, isAdded, isDelete
     if (TableTab.isChanged(view, rowIndex, columnIndex) && !isAdded) return COLORS.changed;
     if (isAdded) return COLORS.added;
     return "transparent";
-};
-
-// The row and the column under the mouse (the cells do not take the mouse: the row does)
-TableTab.findCell = function (view, event) {
-    if (!view.dataTable) return null;
-    return TableTab.findCellIn(view.dataTable, view.info.columns.length, event);
-};
-
-// The same in a DataTable of rows whose index is at idIndex of their arrays (the rows of a page, of a result)
-TableTab.findCellIn = function (dataTable, idIndex, event) {
-    const row = dataTable.rowList.find(function (item) { return item.elem.contains(event.target); });
-    if (!row) return null;
-    const columnIndex = row.cells.findIndex(function (cell) {
-        const rect = cell.elem.getBoundingClientRect();
-        return event.clientX >= rect.left && event.clientX < rect.right;
-    });
-    if (columnIndex == -1) return null;
-    return { row: row, cell: row.cells[columnIndex], rowIndex: row.data[idIndex], columnIndex: columnIndex };
 };
 
 // Why a cell can not be written ("": it can)
@@ -946,16 +920,6 @@ TableTab.whyNotEditable = function (view, rowIndex, columnIndex) {
     return "";
 };
 
-TableTab.onDoubleClick = function (view, event) {
-    const found = TableTab.findCell(view, event);
-    if (!found) return;
-    TableTab.startEdit(view, found.rowIndex, found.columnIndex);
-};
-
-// The row of the DataTable that shows a row of the page (null: it is not made, out of the view)
-TableTab.findShownRow = function (view, rowIndex) {
-    return view.dataTable.rowList.find(function (item) { return item.data[view.info.columns.length] == rowIndex; }) || null;
-};
 
 // *** WRITING A CELL: a field over it, on the page
 
@@ -970,7 +934,8 @@ TableTab.startEdit = function (view, rowIndex, columnIndex) {
     }
     TableTab.finishEdit(view, 1);
 
-    const row = TableTab.findShownRow(view, rowIndex);
+    // (null: the row is not made, out of the view)
+    const row = view.dataTable.getRow(rowIndex);
     if (!row) return;
     const rect = row.cells[columnIndex].elem.getBoundingClientRect();
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
@@ -1184,7 +1149,7 @@ TableTab.toggleDelete = function (view, rowIndex) {
 };
 
 // The keys of the grid: Delete (or Backspace on a Mac) deletes the selected rows or keeps them again, Enter and F2
-// write the selected cell, the menu key (Shift+F10) opens its menu. (The arrows, Tab, ⌘A and ⌘C: DataTable.)
+// write the selected cell. (The arrows, Tab, ⌘A, ⌘C and the menu key: DataTable.)
 TableTab.onTableKey = function (view, event) {
     if (view.editor) return;
     const rowIndex = view.dataTable.getSelectedId();
@@ -1197,21 +1162,12 @@ TableTab.onTableKey = function (view, event) {
     }
     // WHY the table itself: Enter on the title of a column sorts by it
     if (event.target != view.dataTable.elem) return;
-    const isEditKey = (event.key == "Enter" || event.key == "F2");
-    const isMenuKey = (event.key == "ContextMenu" || (event.shiftKey && event.key == "F10"));
-    if (!isEditKey && !isMenuKey) return;
+    if (event.key != "Enter" && event.key != "F2") return;
     event.preventDefault();
     // WHY scrollToRow: the row may be scrolled out of the view (by the wheel), and only the rows in it are made; the
     //     selected rows stay
-    const row = view.dataTable.scrollToRow(rowIndex);
-    const columnIndex = TableTab.findSelectedColumn(view);
-    if (isEditKey) {
-        TableTab.startEdit(view, rowIndex, columnIndex);
-        return;
-    }
-    if (!row) return;
-    const rect = row.cells[columnIndex].elem.getBoundingClientRect();
-    TableTab.openCellMenu(view, rowIndex, columnIndex, rect.left, rect.bottom);
+    view.dataTable.scrollToRow(rowIndex);
+    TableTab.startEdit(view, rowIndex, TableTab.findSelectedColumn(view));
 };
 
 // The column of the selected cell (the first one a person writes when none is selected)
@@ -1526,18 +1482,6 @@ TableTab.openLink = async function (link) {
         return;
     }
     if (isOpenHandle(handle)) openLinkedRows(link.database, link.table, filter);
-};
-
-TableTab.onRightClick = function (view, event) {
-    const found = TableTab.findCell(view, event);
-    if (!found) return;
-    event.preventDefault();
-    TableTab.finishEdit(view, 1);
-    // WHY: the menu works on the selected rows; a row out of them becomes the selection (a menu of the selected rows
-    //     keeps them, only its cell is the one of the click)
-    const columnName = view.info.columns[found.columnIndex].name;
-    if (!view.dataTable.getSelectedIds().includes(found.rowIndex)) view.dataTable.selectCell(found.rowIndex, columnName);
-    TableTab.openCellMenu(view, found.rowIndex, found.columnIndex, event.clientX, event.clientY);
 };
 
 // x, y: the point of the screen the menu opens at
