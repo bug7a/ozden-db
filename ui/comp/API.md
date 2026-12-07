@@ -480,7 +480,7 @@ Params:
 - `onCopy: function (self, text)`: The selection went to the clipboard (Cmd / Ctrl + C, copySelection())
 - `onColumnResize: function (self, column)`: A drag changed the width of a column (column.width: a number now)
 - `styleName: "light"`: "light" ("classic": its old name), "plain", "dark", "minimal", "minimalDark" or a name added to DataTable.styles
-- `style: { box, focus, header, headerTitle, search, searchStyleName, titleRow, titleCell, titleIcon, sortIcon, row, empty, scrollBar }`: Light style package (default)
+- `style: { box, focus, header, headerTitle, search, searchStyleName, titleHintStyleName, titleRow, titleCell, titleIcon, sortIcon, row, empty, scrollBar }`: Light style package (default)
 
 Functions: `setRows(rows)`, `updateRows(rows)`, `addRow(data)`, `updateRow(data)`, `removeRow(id)`, `clearRows()`, `getRows()`, `getRow(id)`, `sortBy(key, direction = "asc")`, `clearSort()`, `search(text, key = "")`, `setRowFilter(fn)`, `select(id, silent = 0)`, `selectCell(id, key, silent = 0)`, `selectAll(silent = 0)`, `clearSelection(silent = 0)`, `getSelectedId()`, `getSelectedData()`, `getSelectedIds()`, `getSelectedText(withTitles = 0)`, `copySelection(withTitles = 0)`, `scrollToRow(id)`, `setColumnWidth(key, width)`, `setTitleText(text)`, `getBiggestId()`
 
