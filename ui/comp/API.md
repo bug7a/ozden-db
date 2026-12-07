@@ -462,12 +462,14 @@ Params:
 - `idKey: "id"`: The id of a row object: row[idKey]
 - `sortKey: ""`: "": the order of the data
 - `sortDirection: "asc"`: "asc" or "desc"
+- `sortRows: 1`: 0: a sort shows its arrow and calls onSort; the rows keep the order of their data (a server orders them)
 - `canSelect: 1`: 0: a click runs onRowClick, no row is selected
 - `rowHeight: "auto"`: "auto": as high as its text (more lines); a number: one line, cut with "..."
 - `titleText: ""`: "": no title in the header
 - `showSearch: 0`: 1: a search box in the header (comp/search-input.js SearchInput must be loaded)
 - `searchParams: {}`: More params of the SearchInput. Ex: { placeholder: "Ara" }
 - `rowFilter: null`: function (data) { return true; } Only the rows it accepts are seen (with the search). setRowFilter()
+- `paintCell: null`: function (cell, value, row, self): paints a cell (cell.color, cell.label.textColor...) when it is made and when its value changes; paintCells() runs it again on the made cells (a state the data does not hold). null: none
 - `emptyText: "There are no records."`
 - `noResultText: "No records found."`
 - `sortIconFile: "data:image/svg+xml;utf8," + encodeURIComponent…`
@@ -479,10 +481,12 @@ Params:
 - `onSort: function (self)`: self.sortKey, self.sortDirection
 - `onCopy: function (self, text)`: The selection went to the clipboard (Cmd / Ctrl + C, copySelection())
 - `onColumnResize: function (self, column)`: A drag changed the width of a column (column.width: a number now)
+- `onRowDoubleClick: function (self, row, column, event)`: column: the column of the cell under the mouse, or null
+- `onContextMenu: null`: function (self, row, column, x, y, event): a right click on a row, or the menu key on the selected one; open your menu at x, y (px of the window). null: the menu of the browser
 - `styleName: "light"`: "light" ("classic": its old name), "plain", "dark", "minimal", "minimalDark" or a name added to DataTable.styles
 - `style: { box, focus, header, headerTitle, search, searchStyleName, titleHintStyleName, titleRow, titleCell, titleIcon, sortIcon, row, empty, scrollBar }`: Light style package (default)
 
-Functions: `setRows(rows)`, `updateRows(rows)`, `addRow(data)`, `updateRow(data)`, `removeRow(id)`, `clearRows()`, `getRows()`, `getRow(id)`, `sortBy(key, direction = "asc")`, `clearSort()`, `search(text, key = "")`, `setRowFilter(fn)`, `select(id, silent = 0)`, `selectCell(id, key, silent = 0)`, `selectAll(silent = 0)`, `clearSelection(silent = 0)`, `getSelectedId()`, `getSelectedData()`, `getSelectedIds()`, `getSelectedText(withTitles = 0)`, `copySelection(withTitles = 0)`, `scrollToRow(id)`, `setColumnWidth(key, width)`, `setTitleText(text)`, `getBiggestId()`
+Functions: `setRows(rows)`, `updateRows(rows)`, `addRow(data)`, `updateRow(data)`, `removeRow(id)`, `clearRows()`, `getRows()`, `getRow(id)`, `sortBy(key, direction = "asc")`, `clearSort()`, `search(text, key = "")`, `setRowFilter(fn)`, `select(id, silent = 0)`, `selectCell(id, key, silent = 0)`, `selectAll(silent = 0)`, `clearSelection(silent = 0)`, `getSelectedId()`, `getSelectedData()`, `getSelectedIds()`, `getSelectedText(withTitles = 0)`, `copySelection(withTitles = 0)`, `getCellOfEvent(event)`, `paintCells()`, `scrollToRow(id)`, `setColumnWidth(key, width)`, `setTitleText(text)`, `getBiggestId()`
 
 Style packages: `light`, `plain`, `dark`, `classic`, `minimal`, `minimalDark`
 
