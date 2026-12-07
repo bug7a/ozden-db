@@ -127,7 +127,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   `node test/screenshot.js __projects/ozden-db/ui/index.html` (`?dark` / `?light` force the theme, `?empty` no
   connection; `--run` code is the body of an async function: `await` at the top level, no IIFE).
 - The website is made outside this repository (js-components: `__projects/webpage-ozden-db/`, its `readme.md`). Its
-  live demo is this window (`ui/index.html?dark`, the sample answers), and it opens a table with `App.tree.expand`,
+  live demo is this window (`ui/index.html?dark`, the sample answers: three connections, MySQL, PostgreSQL and a SQLite
+  file, with the same tables; the first is opened at the start), and it opens a table with `App.tree.expand`,
   `databaseKey`, `openTableTab` and `App.open`: a new name of one of them changes `DEMO.firstSteps` there too.
 - The SSH tunnel needs no SSH server of the computer: the tests of `tunnel.rs` and the window check start their own
   (`ssh_test_server.rs`, a free port of 127.0.0.1, one user, forwarding only to 127.0.0.1). The SSH agent too
