@@ -58,6 +58,8 @@ const BEAT: Duration = Duration::from_millis(500);
 const STALL_LIMIT_MILLIS: u64 = 4000;
 #[cfg(target_os = "macos")]
 const STACK_LINES: usize = 40;
+#[cfg(target_os = "macos")]
+static SAMPLED_AT_FAIL: AtomicBool = AtomicBool::new(false);
 // The errors of the page, kept from its first line (window-check.js reads them).
 // WHY before the scripts of the page: an error while the page loads (a file that is not there or that the security
 // policy stops, a mistake in a script) comes before window-check.js runs.
@@ -228,11 +230,13 @@ fn sample_stacks() -> Vec<String> {
     for (header, frames) in sampled_threads(&report) {
         let path = heaviest_path(&frames);
         let is_main = header.contains("com.apple.main-thread");
-        let is_ours = path.iter().any(|frame| frame.starts_with("ozden_db"));
-        // WHY not the threads of the check itself: they only sleep (the beat, the time limit, this watch)
+        // WHY contains: a method of a trait is named <ozden_db_core::sqlite::Sqlite as ozden_db_core::Driver>::...
+        let is_ours = path.iter().any(|frame| frame.contains("ozden_db"));
+        // WHY not the threads of the check itself: they only wait (the beat, the time limit, this watch, the test
+        // SSH server)
         let is_check = path
             .iter()
-            .any(|frame| frame.starts_with("ozden_db::check::"));
+            .any(|frame| frame.contains("ozden_db::check::") || frame.contains("ssh_test_server"));
         if !is_main && (!is_ours || is_check) {
             continue;
         }
@@ -242,7 +246,7 @@ fn sample_stacks() -> Vec<String> {
         } else {
             let last = path.last();
             path.iter()
-                .filter(|frame| frame.starts_with("ozden_db") || Some(*frame) == last)
+                .filter(|frame| frame.contains("ozden_db") || Some(*frame) == last)
                 .collect()
         };
         out.extend(shown.into_iter().map(|frame| format!("  {frame}")));
@@ -378,7 +382,20 @@ fn keep_line(payload: &str) {
     LINES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(line);
+        .push(line.clone());
+    // WHY: a command that never answers waits somewhere in our code (a lock, SQLite), seen only while it waits
+    #[cfg(target_os = "macos")]
+    if line.contains("FAIL waited") && !SAMPLED_AT_FAIL.swap(true, Ordering::SeqCst) {
+        std::thread::spawn(move || {
+            println!(
+                "STACK at {:.1} s: {line}",
+                millis_since_start() as f64 / 1000.0
+            );
+            for stack_line in sample_stacks() {
+                println!("STACK {stack_line}");
+            }
+        });
+    }
 }
 
 // WHY the lines and the wait: a hang on a runner of CI (once, 2026-12-07) showed no step at all; now the steps that
