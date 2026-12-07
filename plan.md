@@ -250,6 +250,21 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
    metin sütununa gidiyordu (1, 10, 100, 1000...); her değer kendi adını alıyor (`value_0`...), sıra tablonun
    sütunuyla. Boyut (macOS, release): uygulama 9.1 MB'tan 9.6 MB'a (+0.5 MB), `gzip -9`
    ile 4.9 MB: README'deki "3 to 5 MB" indirme geçerli, kurulu uygulama 10 MB.
+5. **Yayından önce son işler** (bitti, 2026-12-07; Buğra'nın seçtiği: /hatabul'un dört hatası, ızgaranın dört eksiği,
+   iki öneri, sitede bir satır):
+   - Hatalar (`a4a9500`): VACUUM'un yeniden numaraladığı bir rowid başka bir satırı değiştirebiliyordu (artık her hücre
+     okunan değerle karşılaştırılır ve silmede de); sıralanan sütun adı değişince sayfa açılmıyordu (anahtara döner);
+     PostgreSQL'de json / xml / point... sütununa göre sıralama hata veriyordu (`::text`); sayfa değişince satırlar
+     yeniden sayılıyordu (sayı yalnız gerektiğinde: `knownTotal`).
+   - Izgara: uzun süren sayfada LoadingScreen (minimal) ve **Stop**; yeni bir sayfa eskisinin sorgusunu durdurur
+     (`a2d2403`; MySQL `KILL QUERY`, PostgreSQL iptal anahtarı, SQLite `progress_handler` + durdurma bayrağı); hücre
+     menüsünde **Filter by this value** (koşulu Rust yazar), **First** / **Last** sayfa düğmeleri (`459c79b`).
+   - **New table** diyaloğunda sütunlar baştan yazılır (ad, tür, Required; `0bdc1fd`); `createTable` `columns` alır.
+   - Demoda MySQL'in yanında PostgreSQL ve SQLite örnek bağlantıları (aynı tablolar, her türün tırnakları, türleri ve
+     ifadeleri; ilki açılışta seçilir: `c637f0e`). "Yeni sürüm var" bildirimi istenmedi.
+   - Sitenin meta satırına "No account, no tracking" / "Hesap yok, izleme yok" (yayımlanmadı).
+   - Bilinen boşluk: MySQL ve PostgreSQL'de Stop tam sayfa sorgusu ile COUNT arasına düşerse COUNT sunucuda sonuna
+     kadar koşar; cevabı atılır, pencere beklemez.
 
 ## Daha sonra
 
