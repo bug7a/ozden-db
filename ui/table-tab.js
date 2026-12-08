@@ -989,9 +989,14 @@ TableTab.startEdit = function (view, rowIndex, columnIndex) {
     const rect = row.cells[columnIndex].elem.getBoundingClientRect();
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
     const lineBreak = TableTab.findLineBreak(value);
-    const tableRight = view.dataTable.elem.getBoundingClientRect().right;
     const minWidth = lineBreak ? CELL_AREA.minWidth : CELL_EDITOR_MIN_WIDTH;
-    const place = { left: rect.left, top: rect.top, width: Math.max(rect.width, Math.min(minWidth, tableRight - rect.left)), height: rect.height };
+    // The whole cell at least, wider when there is room; moved inside the table when the cell is cut by its edge
+    // (WHY: a field out of the window scrolled the whole page aside)
+    const tableRect = view.dataTable.elem.getBoundingClientRect();
+    const wanted = Math.max(rect.width, Math.min(minWidth, tableRect.right - rect.left));
+    const width = Math.min(wanted, tableRect.width);
+    const left = Math.max(tableRect.left, Math.min(rect.left, tableRect.right - width));
+    const place = { left: left, top: rect.top, width: width, height: rect.height };
 
     const editor = lineBreak ? TableTab.createAreaField(place, value) : TableTab.createLineField(view, place, rowIndex, columnIndex);
     Object.assign(editor, { rowIndex: rowIndex, columnIndex: columnIndex, lineBreak: lineBreak });
@@ -1007,7 +1012,9 @@ TableTab.startEdit = function (view, rowIndex, columnIndex) {
         view.dataTable.elem.focus({ preventScroll: true });
     });
     editor.field.listenTo(editor.textElem, "focusout", function () { TableTab.finishEdit(view, 1); });
-    editor.textElem.focus();
+    // WHY preventScroll: a field that reaches the edge of the window would scroll the whole page aside (page never
+    // scrolls, so it stayed there until the field was gone)
+    editor.textElem.focus({ preventScroll: true });
     editor.textElem.select();
 
 };
@@ -1059,7 +1066,6 @@ TableTab.createLineField = function (view, place, rowIndex, columnIndex) {
             border: SIZE.line,
             borderColor: COLORS.ink,
             round: 2,
-            padding: [9, 0],
         });
     });
     return { field: input, textElem: input.inputElement };

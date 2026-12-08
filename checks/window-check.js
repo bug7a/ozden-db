@@ -388,6 +388,27 @@ WindowCheck.run = async function () {
     WindowCheck.expect(!isMixedOpened && isMixedShown && ValueDialog.current == null && view.getChangeCount() == 0, "a value of mixed line breaks is not opened in the grid: the value window shows it whole, only to read (an SQL tab changes it)");
     await setNameTo("'" + original.replace(/'/g, "''") + "'");
 
+    // THE FIELD OF A CELL AT THE EDGE of the table stays in it (a cell cut by the edge too, the table scrolled aside) and
+    // the window does not move aside (a field out of the window scrolled the whole page)
+    const tableArea = view.dataTable.scrollBox.elem;
+    const wrongFields = [];
+    for (const scrollLeft of [0, Math.round((tableArea.scrollWidth - tableArea.clientWidth) / 2)]) {
+        tableArea.scrollLeft = scrollLeft;
+        const tableRect = view.dataTable.elem.getBoundingClientRect();
+        view.info.columns.forEach(function (column, index) {
+            const rect = view.dataTable.getRow(2).cells[index].elem.getBoundingClientRect();
+            const isSeen = rect.right > tableRect.left && rect.left < tableRect.right;
+            if (!isSeen || column.kind == "json" || TableTab.whyNotEditable(view, 2, index)) return;
+            TableTab.startEdit(view, 2, index);
+            const field = view.editor ? view.editor.field.elem.getBoundingClientRect() : null;
+            const isInside = Boolean(field) && field.left >= tableRect.left - 0.5 && field.right <= tableRect.right + 0.5 && page.elem.scrollLeft == 0;
+            if (!isInside) wrongFields.push(column.name + (field ? " " + Math.round(field.left) + "-" + Math.round(field.right) + " scrolled " + page.elem.scrollLeft : " (no field)"));
+            TableTab.finishEdit(view, 0);
+        });
+    }
+    tableArea.scrollLeft = 0;
+    WindowCheck.expect(wrongFields.length == 0 && view.getChangeCount() == 0, "the field of a cell stays in the table at its edges and the window does not move aside: " + wrongFields.join(", "));
+
     // THE VALUE WINDOW OF A JSON CELL: its levels on lines, its numbers as the server wrote them (9007199254740993 is
     // not a number of JavaScript); a text that is not JSON is not applied; Apply makes a change, Save writes it
     const preferencesIndex = view.info.columns.findIndex(function (column) { return column.name == "preferences"; });
