@@ -341,7 +341,12 @@ pub(crate) fn definition_of(
             row.column_type
         ))
     })?;
-    if RAW_DEFAULT_TYPES.contains(&parsed.base.as_str()) && row.default_value.is_some() {
+    // WHY "NULL" on MariaDB: it writes the default of a column without one as NULL (MySQL gives no value)
+    let has_default = match &row.default_value {
+        Some(value) => !(is_mariadb && value == "NULL"),
+        None => false,
+    };
+    if RAW_DEFAULT_TYPES.contains(&parsed.base.as_str()) && has_default {
         return Err(locked(&format!("A default of a {} column", parsed.base)));
     }
     let extra = row.extra.trim().to_ascii_lowercase();
@@ -692,6 +697,14 @@ mod tests {
         text.collation = Some("utf8mb4_unicode_ci".to_string());
         assert!(read_mariadb_check(&mut text, "json_valid(`c`)").is_err());
         assert!(!is_mariadb_json("c", "json_valid(`d`)"));
+    }
+
+    #[test]
+    fn a_binary_column_without_a_default_is_not_locked_on_mariadb() {
+        let avatar = row("varbinary(64)", Some("NULL"), "");
+        assert!(definition_of_row(&avatar, true).is_ok());
+        let with_default = row("varbinary(64)", Some("'a'"), "");
+        assert!(definition_of_row(&with_default, true).is_err());
     }
 
     const CONTEXT: SchemaContext = SchemaContext {

@@ -434,7 +434,9 @@ WindowCheck.run = async function () {
     WindowCheck.expect(ValueDialog.current == null && view.getChangeCount() == 1, "Apply makes the text of the table a change of the cell");
     await WindowCheck.reload(view, function () { return view.save(); });
     const savedOfTable = await preferencesOfRow();
-    WindowCheck.expect(savedOfTable == '{"lang": "en", "mails": true}', "Save writes it: " + savedOfTable);
+    // WHY two texts: MySQL keeps a JSON in a form of its own and gives it back in one line; MariaDB keeps the text written
+    const isSavedOfTable = (savedOfTable == '{"lang": "en", "mails": true}') || (savedOfTable == textOfTable);
+    WindowCheck.expect(isSavedOfTable, "Save writes it: " + savedOfTable.split("\n").join(" "));
     // put back as tools/sample-shop.sql made it (the id is the n of its rows)
     await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET preferences = IF(id % 4 = 0, JSON_OBJECT('lang', ELT(1 + id % 3, 'tr', 'en', 'de'), 'mails', id % 2 = 0), NULL) WHERE id = " + rowId + ";");
     await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
