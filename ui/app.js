@@ -31,7 +31,8 @@ SPDX-License-Identifier: Apache-2.0
 
 // The choices of Settings (settings-dialog.js) when the app started. Rust gives them before the scripts of the page
 // (preferences.rs), so the theme is known before anything is drawn; a browser has none.
-const PREFERENCES_AT_START = Object.assign({ theme: "system", zoom: 1 }, window.OZDEN_DB_PREFERENCES);
+// openConnection: the connection that was open when the app was closed (not a choice: Rust keeps it, see below)
+const PREFERENCES_AT_START = Object.assign({ theme: "system", zoom: 1, openConnection: "" }, window.OZDEN_DB_PREFERENCES);
 
 // The themes of Settings ("system" is light or dark). The last two are dark, on a colored ground, with a color where
 // it says something (_designs/ozden-db.htm of OzdenUI: colorDark, colorWarm).
@@ -231,7 +232,7 @@ const start = function () {
     window.addEventListener("keydown", onShortcutKey, true);
     Backend.onWindowClose(onWindowClose);
     paintConnectionState();
-    loadConnections();
+    loadConnections(PREFERENCES_AT_START.openConnection);
 
 };
 
@@ -963,12 +964,14 @@ const loadConnections = async function (chosenId = "") {
     }
     fillConnectionList();
     paintViews();
-    if (chosenId) {
-        App.selConnection.setValue(chosenId);
-        return;
-    }
-    // WHY only one: with more connections the person chooses (a wrong server must not be opened by itself)
-    if (!App.open && App.connections.length == 1) App.selConnection.setValue(App.connections[0].id);
+    // chosenId: a connection just saved, or at the start the one that was open when the app was closed. WHY no other
+    // (not even the only saved one): it may be a server of production that the person did not mean to open now
+    if (chosenId && findConnection(chosenId)) App.selConnection.setValue(chosenId);
+};
+
+// WHY: the connection open when the app is closed opens again at the next start ("": none is open)
+const rememberOpenConnection = function (connectionId) {
+    Backend.rememberOpenConnection(connectionId).catch(function (error) { console.error(error); });
 };
 
 const describeConnection = function (connection) {
@@ -1071,6 +1074,7 @@ const openConnection = async function (connection, givenSecrets = null) {
     }
 
     App.open = { connection: connection, handle: answer.handle, serverVersion: answer.serverVersion };
+    rememberOpenConnection(connection.id);
     paintConnectionState();
     fillConnectionList();
     loadDatabases();
@@ -1148,6 +1152,7 @@ const closeConnection = async function (isForgotten = false) {
     closeAllTabs();
     App.isClosingTabs = false;
     App.open = null;
+    rememberOpenConnection("");
     App.databases = [];
     App.tablesOf.clear();
     App.expanded.clear();

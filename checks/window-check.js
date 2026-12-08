@@ -276,6 +276,9 @@ WindowCheck.run = async function () {
     await onConnectionSaved(saved);
     await WindowCheck.until(function () { return Boolean(App.open); }, "the connection opens");
     WindowCheck.expect(App.connections.length == 1 && App.selConnection.value == saved.id, "the tool bar shows the saved connection");
+    // WHY asked here: the page writes it without waiting (an error would only reach the console)
+    const rememberError = await WindowCheck.errorOf(Backend.rememberOpenConnection(saved.id));
+    WindowCheck.expect(rememberError == "", "Rust keeps the open connection, to open it again at the next start " + rememberError);
     await WindowCheck.until(function () { return App.tablesOf.has("shop"); }, "the tables of shop (the database of the connection opens in the tree)");
     const tableNames = (App.tablesOf.get("shop") || []).map(function (item) { return item.name + ":" + item.kind; }).join(", ");
     WindowCheck.expect(tableNames.includes("customers:table") && tableNames.includes("recent_orders:view") && tableNames.includes("odd `name:table"), "the tree lists the tables and the view of shop: " + tableNames);

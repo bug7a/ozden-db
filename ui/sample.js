@@ -57,8 +57,8 @@ Sample.KINDS = {
 Sample.kind = "mysql"; // the kind of the open connection
 Sample.isFirstList = true;
 
-// WHY: the demo starts with its first example open (the app opens a connection by itself only when it is the only
-//     one: a server of the person is chosen by the person). setTimeout: after the app has filled its list
+// WHY: the demo starts with its first example open (the app opens by itself only the connection that was open when
+//     it was closed, and a browser keeps none). setTimeout: after the app has filled its list
 Sample.openFirstExample = function () {
     setTimeout(function () {
         if (App.open || App.selConnection.value || Sample.connections.length == 0) return;
@@ -831,6 +831,10 @@ Sample.commands = {
 
     // WHY nothing more: a browser has no zoom of the app (settings-dialog.js says its own ⌘+ does it)
     save_preferences: function () {
+        return Sample.later(null);
+    },
+
+    remember_open_connection: function () {
         return Sample.later(null);
     },
 

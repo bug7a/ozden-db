@@ -357,10 +357,12 @@ SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql
 
 | Command | Arguments | Answer |
 |---|---|---|
-| `save_preferences` | `preferences: Preferences` | `null`; the zoom of the window changes at once |
+| `save_preferences` | `preferences: Preferences` | `null`; the zoom of the window changes at once (`openConnection` is not taken from the page) |
+| `remember_open_connection` | `connectionId` | `null`; the connection open now (`""`: none), opened again at the next start |
 
 ```text
-Preferences     { theme: "system" | "light" | "dark" | "nightBlue" | "warmBrown", zoom }   zoom: 1 is 100 % (0.5 to 2; the page offers 1, 1.1, 1.25)
+Preferences     { theme: "system" | "light" | "dark" | "nightBlue" | "warmBrown", zoom, openConnection }   zoom: 1 is 100 % (0.5 to 2; the page offers 1, 1.1, 1.25)
+                  openConnection: the id of the connection that was open when the app was closed ("": none)
 ```
 
 - `preferences.json` in the folder of the settings. The page does not ask for it: Rust makes the window itself

@@ -72,7 +72,8 @@ fn main() {
             history::clear_history,
             tabs::load_tabs,
             tabs::save_tabs,
-            preferences::save_preferences
+            preferences::save_preferences,
+            preferences::remember_open_connection
         ])
         // The window is made here, not by tauri.conf.json: its page gets the choices of Settings before its scripts
         .setup(|app| Ok(preferences::open_main_window(app.handle())?));

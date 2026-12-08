@@ -9,6 +9,8 @@
 // - The size of the text is the zoom of the webview, as the ⌘+ of a browser: every part of the window grows together
 //   and the places of the mouse stay right (page.zoom of basic.js is a CSS transform: the places would need a fix in
 //   every component). It changes at once.
+// - With them, the connection that was open when the app was closed (remember_open_connection): it opens again at the
+//   start. Not the only saved one: that may be a server of production, opened without a word.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -20,6 +22,7 @@
 use crate::settings::settings_folder;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::sync::Mutex;
 use tauri::utils::config::WindowConfig;
 use tauri::window::Color;
 use tauri::{AppHandle, LogicalSize, Webview, WebviewWindowBuilder};
@@ -29,6 +32,10 @@ const FILE_NAME: &str = "preferences.json";
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 2.0;
 const NO_ZOOM: f64 = 1.0;
+const LOCKED: &str = "The choices are locked.";
+
+// WHY a lock: Settings and a connection that opens may write the file at once
+static FILE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +79,9 @@ pub struct Preferences {
     pub theme: Theme,
     /// The zoom of the window: 1 is 100 %
     pub zoom: f64,
+    /// The id of the connection that was open when the app was closed ("": none). Not a choice of Settings: only
+    /// remember_open_connection writes it, and save_preferences keeps it
+    pub open_connection: String,
 }
 
 impl Default for Preferences {
@@ -79,6 +89,7 @@ impl Default for Preferences {
         Self {
             theme: Theme::System,
             zoom: NO_ZOOM,
+            open_connection: String::new(),
         }
     }
 }
@@ -115,6 +126,15 @@ fn write(app: &AppHandle, preferences: &Preferences) -> Result<(), String> {
     let path = folder.join(FILE_NAME);
     let text = serde_json::to_string_pretty(preferences).map_err(|error| error.to_string())?;
     fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The choices of the page, with the open connection Rust keeps
+// WHY: the page has the open connection of its start, an older one
+fn with_open_connection_of(preferences: Preferences, kept: &Preferences) -> Preferences {
+    Preferences {
+        open_connection: kept.open_connection.clone(),
+        ..preferences
+    }
 }
 
 /// The script that gives the choices to the page before its own scripts (app.js reads it)
@@ -192,7 +212,10 @@ pub fn save_preferences(
             MAX_ZOOM * 100.0
         ));
     }
+    let lock = FILE_LOCK.lock().map_err(|_| LOCKED.to_string())?;
+    let preferences = with_open_connection_of(preferences, &read(&app));
     write(&app, &preferences)?;
+    drop(lock);
     webview
         .set_zoom(preferences.zoom)
         .map_err(|error| format!("The size of the text is not changed: {error}"))?;
@@ -210,6 +233,18 @@ pub fn save_preferences(
         .window()
         .set_min_size(Some(size))
         .map_err(|error| format!("The smallest size of the window is not changed: {error}"))
+}
+
+/// The connection open now ("": none), so it opens again at the next start (app.js: rememberOpenConnection)
+#[tauri::command]
+pub fn remember_open_connection(app: AppHandle, connection_id: String) -> Result<(), String> {
+    let _lock = FILE_LOCK.lock().map_err(|_| LOCKED.to_string())?;
+    let mut preferences = read(&app);
+    if preferences.open_connection == connection_id {
+        return Ok(());
+    }
+    preferences.open_connection = connection_id;
+    write(&app, &preferences)
 }
 
 #[cfg(test)]
@@ -243,7 +278,7 @@ mod tests {
             from_text(r#"{ "theme": "dark" }"#),
             Preferences {
                 theme: Theme::Dark,
-                zoom: NO_ZOOM
+                ..Preferences::default()
             }
         );
     }
@@ -277,10 +312,29 @@ mod tests {
         let script = page_script(&Preferences {
             theme: Theme::Dark,
             zoom: 1.1,
+            open_connection: "c7".to_string(),
         });
         assert_eq!(
             script,
-            r#"window.OZDEN_DB_PREFERENCES = {"theme":"dark","zoom":1.1};"#
+            r#"window.OZDEN_DB_PREFERENCES = {"theme":"dark","zoom":1.1,"openConnection":"c7"};"#
+        );
+    }
+
+    #[test]
+    fn the_open_connection_is_kept_when_settings_are_saved() {
+        let kept = from_text(r#"{ "theme": "dark", "zoom": 1.1, "openConnection": "c7" }"#);
+        assert_eq!(kept.open_connection, "c7");
+        assert_eq!(from_text(r#"{ "theme": "dark" }"#).open_connection, "");
+        // the page sends the one of its start ("" here); Settings changes only the theme and the zoom
+        let from_page = Preferences {
+            theme: Theme::Light,
+            zoom: 1.25,
+            open_connection: String::new(),
+        };
+        let saved = with_open_connection_of(from_page, &kept);
+        assert_eq!(
+            (saved.theme, saved.zoom, saved.open_connection.as_str()),
+            (Theme::Light, 1.25, "c7")
         );
     }
 }
