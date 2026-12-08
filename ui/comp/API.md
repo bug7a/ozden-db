@@ -651,7 +651,7 @@ Params:
 - `colorOf: null`: function (value, self) { return a color }: the color a swatch paints, when only the page can read it (Ex: a token of another document). null: the value
 - `optionsOf: null`: function (key, value, self) { return [choices] or null }: the choices of a text of this name (a column, a row of an object), besides columns
 - `styleName: "light"`: "light", "dark", "minimal", "minimalDark" or a name added to JsonEditor.styles
-- `style: { box, colors, fontSize, headFontSize, titleFontSize, codeFontFamily, rowHeight, headHeight, popupShadow, searchStyleName, search, menuStyleName, window }`: Light style package (default)
+- `style: { box, colors, fontSize, headFontSize, titleFontSize, codeFontFamily, rowHeight, headHeight, scrollBarSize, scrollBarInset, scrollBarHoverInset, popupShadow, searchStyleName, search, menuStyleName, window }`: Light style package (default)
 
 Functions: `getValue()`, `setValue(value)`, `setJsonText(text)`, `getJsonText()`, `setView(view)`, `getView()`, `undo()`, `redo()`, `hasChanges()`, `setTitleText(titleText, noteText = box.noteText)`, `focus()`
 
