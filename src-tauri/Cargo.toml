@@ -23,6 +23,9 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "async-
 tauri-plugin-dialog = "2"
 # The links of About in the browser of the system: only the addresses of capabilities/default.json
 tauri-plugin-opener = "2"
+
+# WHY only macOS: the stacks of the window check are taken there (check.rs); elsewhere cargo warned that it is unused
+[target.'cfg(target_os = "macos")'.dependencies]
 rustc-demangle = { version = "0.1", optional = true }
 
 [features]
