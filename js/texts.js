@@ -2,7 +2,7 @@
 
 /*
 
-texts.js - the website of Ozden DB v0.3
+texts.js - the website of Ozden DB v0.4
 
 THE TEXTS OF THE SITE, in English (the default) and Turkish (?lang=tr). The English text is the source: a change
 there is carried over to Turkish in the same commit. The app itself is in English: its names (Save, Commit,
@@ -23,24 +23,24 @@ SPDX-License-Identifier: Apache-2.0
 const SITE_TEXTS = {
 
     en: {
-        pageTitle: "Ozden DB – a small, free MySQL editor for macOS, Windows, Linux",
-        metaDescription: "A small (3–5 MB), free, open-source MySQL editor for macOS, Windows and Linux: tables, safe edits in one transaction, SQL, SSH tunnels. Try it in your browser.",
+        pageTitle: "Ozden DB – a small, free MySQL, PostgreSQL and SQLite editor",
+        metaDescription: "A small (4–6 MB), free, open-source editor of MySQL, PostgreSQL and SQLite for macOS, Windows and Linux: tables, safe edits in one transaction, SQL, SSH tunnels. Try it in your browser.",
         nav: { features: "Features", data: "Your data", download: "Download", source: "GitHub", sourceHint: "The source code on GitHub", language: "Türkçe", languageHint: "Bu sayfa Türkçe", menu: "Sections" },
 
         hero: {
-            title: "MySQL, in a quiet window",
-            text: "A small, free MySQL editor for macOS, Windows and Linux: a download of 3 to 5 MB, with defaults that keep your data safe.",
+            title: "Your database, in a quiet window",
+            text: "A small, free editor of MySQL, PostgreSQL and SQLite for macOS, Windows and Linux: a download of 4 to 6 MB, with defaults that keep your data safe.",
             downloadFor: "Download for {system}",
             download: "Download",
             source: "Source code",
-            meta: "Version {version} · Free and open source (Apache 2.0)",
+            meta: "Version {version} · Free and open source (Apache 2.0) · No account, no tracking",
         },
 
         why: {
             label: "Why Ozden DB",
             items: [
-                { icon: "download", title: "3 to 5 MB", text: "The whole download: the window is the web view of your system, the work is done in Rust." },
-                { icon: "done", title: "All or nothing", text: "Save writes every change in one transaction, in a strict sql_mode. When one fails, none is written." },
+                { icon: "download", title: "4 to 6 MB", text: "The whole download: the window is the web view of your system, the work is done in Rust." },
+                { icon: "done", title: "All or nothing", text: "Save writes every change in one transaction. When one fails, none is written." },
                 { icon: "lock", title: "Never written over", text: "A cell another session changed after you read it stops the Save: that work is not lost." },
                 { icon: "alert", title: "Asked first", text: "An UPDATE of every row, a transaction left open, an unknown SSH server: each waits for your yes." },
             ],
@@ -48,24 +48,25 @@ const SITE_TEXTS = {
 
         demo: {
             label: "Live demo",
-            note: "The real window of the app, running in your browser with sample data: a small shop. Nothing is sent anywhere.",
+            note: "The real window of the app, running in your browser with sample data: a small shop, the same on MySQL, PostgreSQL and SQLite. Nothing is sent anywhere.",
             click: "Click to try it",
             open: "Open in a window of its own",
             narrow: "On a narrow screen this is only a picture: the window needs a wider one.",
+            kinds: "The kind of database of the demo",
         },
 
         features: {
             title: "What it does",
-            intro: "The everyday work with a MySQL database, in a window that follows the light or dark look of your system.",
+            intro: "The everyday work with a MySQL, PostgreSQL or SQLite database, in a window that follows the light or dark look of your system, or the theme and the text size you choose in Settings.",
             items: [
-                { icon: "server", title: "Connections", text: "A list of your servers, with TLS. A password stays in the store of the system (Keychain, Credential Manager, Secret Service) or is asked each time: never in a file." },
-                { icon: "lock", title: "SSH tunnel", text: "Reach a server through SSH with a key file or a password. A server met for the first time shows its fingerprint and waits for your yes; a changed key is refused." },
-                { icon: "table", title: "The rows of a table", text: "100 rows a page, a WHERE condition, sorting by a column. Big numbers, decimals and dates are shown exactly as the server wrote them." },
-                { icon: "edit", title: "Editing", text: "Double-click a cell, add a row, mark one to delete. The changes stay colored until Save writes them all in one transaction." },
-                { icon: "query", title: "SQL", text: "An editor that offers your tables, your columns and the functions of MySQL as you type. Run the selection or all of it, stop a long query, find it again in History." },
-                { icon: "columns", title: "Structure", text: "Add a column or an index, rename or drop a table. Every dialog shows the statement before it runs." },
+                { icon: "server", title: "Connections", text: "A MySQL or PostgreSQL server, or a SQLite file. A server with TLS; its password stays in the store of the system (Keychain, Credential Manager, Secret Service) or is asked each time: never in a file." },
+                { icon: "lock", title: "SSH tunnel", text: "Reach a server through SSH with a key file, a password or the SSH agent of your computer. A server met for the first time shows its fingerprint and waits for your yes; a changed key is refused." },
+                { icon: "table", title: "The rows of a table", text: "500 rows a page, a WHERE condition, sorting by a column; right-click a value to see only its rows, stop a page that takes long. Select rows and copy them into a spreadsheet. Big numbers, decimals and dates are shown exactly as the server wrote them." },
+                { icon: "edit", title: "Editing", text: "Double-click a cell, add a row, mark one to delete. The changes stay colored until Save writes them all in one transaction; Show SQL lists its statements first. A JSON value opens indented, as text or as a table, and its big numbers are never rounded." },
+                { icon: "query", title: "SQL", text: "An editor that offers your tables, your columns and the functions of your database as you type. Run the selection or all of it, stop a long query, find it again in History." },
+                { icon: "columns", title: "Structure", text: "Make a table, add a column or an index, rename or drop a table. Every dialog shows the statement before it runs." },
                 { icon: "link", title: "Foreign keys", text: "Right-click a cell to open the row it points at, or the rows that point at it, each in a tab of its own." },
-                { icon: "swap", title: "Import and export", text: "A CSV file into a table, in one transaction. A table or the result of a query into CSV or SQL INSERT statements." },
+                { icon: "swap", title: "Import and export", text: "A CSV file into a table, in one transaction. A table or the result of a query into CSV or SQL INSERT statements, a table with its CREATE TABLE too." },
                 { icon: "history", title: "Tabs that come back", text: "Your tables (with their condition) and your SQL tabs (with their text) open again with the connection." },
             ],
         },
@@ -76,10 +77,10 @@ const SITE_TEXTS = {
             items: [
                 { title: "One transaction", text: "Save writes every change in one transaction, each row found by its primary key. When one change fails, none is written." },
                 { title: "No lost work", text: "A cell another session changed after you read it stops the Save, and the error names the row and the column." },
-                { title: "No quiet changes", text: "A value the server would change (\"abc\" in a number, a text too long for its column) is refused, also on a server that is not strict." },
-                { title: "Asked first", text: "A delete that reaches other tables (ON DELETE CASCADE), and an UPDATE or DELETE with no key and no LIMIT in the SQL tab, wait for your yes." },
+                { title: "No quiet changes", text: "A value MySQL would change (\"abc\" in a number, a text too long for its column) is refused, also on a server that is not strict." },
+                { title: "Asked first", text: "A delete that reaches other tables (ON DELETE CASCADE), and an UPDATE or DELETE in the SQL tab that may change every row, wait for your yes." },
                 { title: "Transactions in view", text: "A transaction you open stays with its SQL tab, with Commit and Roll back on it. Closing asks first; whatever ends it rolls it back, never commits it." },
-                { title: "Reading never writes", text: "Browsing, the tree and an export only read. A change of the structure is written by the app from what it read, in a strict sql_mode." },
+                { title: "Reading never writes", text: "Browsing, the tree and an export only read. A change of the structure is a statement the app writes from what it read, shown before it runs." },
             ],
             note: "A database is precious all the same: back it up before you change the data of a live server. The app is given as it is, without a warranty (Apache License 2.0).",
         },
@@ -87,6 +88,7 @@ const SITE_TEXTS = {
         download: {
             title: "Download",
             intro: "Free, for macOS, Windows and Linux. Version {version}.",
+            servers: "Tested with MySQL 8.0 and 8.4, MariaDB 10.11 and 11.4, PostgreSQL 14, 16, 17 and 18, and SQLite.",
             systems: { mac: "macOS", windows: "Windows", linux: "Linux" },
             files: {
                 macArm: "Apple Silicon",
@@ -131,24 +133,24 @@ const SITE_TEXTS = {
     },
 
     tr: {
-        pageTitle: "Ozden DB – macOS, Windows, Linux için küçük, ücretsiz MySQL editörü",
-        metaDescription: "macOS, Windows ve Linux için küçük (3-5 MB), ücretsiz, açık kaynak MySQL editörü: tablolar, tek transaction'da güvenli düzenleme, SQL, SSH tüneli. Tarayıcıda deneyin.",
+        pageTitle: "Ozden DB – küçük, ücretsiz MySQL, PostgreSQL ve SQLite editörü",
+        metaDescription: "macOS, Windows ve Linux için küçük (4-6 MB), ücretsiz, açık kaynak MySQL, PostgreSQL ve SQLite editörü: tablolar, tek transaction'da güvenli düzenleme, SQL, SSH tüneli. Tarayıcıda deneyin.",
         nav: { features: "Özellikler", data: "Verileriniz", download: "İndir", source: "GitHub", sourceHint: "GitHub'da kaynak kod", language: "English", languageHint: "This page in English", menu: "Bölümler" },
 
         hero: {
-            title: "MySQL, sakin bir pencerede",
-            text: "macOS, Windows ve Linux için küçük, ücretsiz bir MySQL editörü: 3-5 MB'lık bir indirme, verinizi koruyan varsayılanlarla.",
+            title: "Veritabanınız, sakin bir pencerede",
+            text: "macOS, Windows ve Linux için küçük, ücretsiz bir MySQL, PostgreSQL ve SQLite editörü: 4-6 MB'lık bir indirme, verinizi koruyan varsayılanlarla.",
             downloadFor: "{system} için indir",
             download: "İndir",
             source: "Kaynak kod",
-            meta: "Sürüm {version} · Ücretsiz ve açık kaynak (Apache 2.0)",
+            meta: "Sürüm {version} · Ücretsiz ve açık kaynak (Apache 2.0) · Hesap yok, izleme yok",
         },
 
         why: {
             label: "Neden Ozden DB",
             items: [
-                { icon: "download", title: "3-5 MB", text: "İndirmenin tamamı: pencere sisteminizin web görünümü, iş Rust'ta yapılır." },
-                { icon: "done", title: "Ya hepsi ya hiçbiri", text: "Save her değişikliği tek transaction'da, katı bir sql_mode'da yazar. Biri başarısız olursa hiçbiri yazılmaz." },
+                { icon: "download", title: "4-6 MB", text: "İndirmenin tamamı: pencere sisteminizin web görünümü, iş Rust'ta yapılır." },
+                { icon: "done", title: "Ya hepsi ya hiçbiri", text: "Save her değişikliği tek transaction'da yazar. Biri başarısız olursa hiçbiri yazılmaz." },
                 { icon: "lock", title: "Üzerine yazılmaz", text: "Siz okuduktan sonra başka bir oturumun değiştirdiği hücre Save'i durdurur: o iş kaybolmaz." },
                 { icon: "alert", title: "Önce sorulur", text: "Her satırı değiştiren bir UPDATE, açık kalan bir transaction, tanınmayan bir SSH sunucusu: hepsi onayınızı bekler." },
             ],
@@ -156,24 +158,25 @@ const SITE_TEXTS = {
 
         demo: {
             label: "Canlı demo",
-            note: "Uygulamanın gerçek penceresi, tarayıcınızda örnek verilerle çalışıyor: küçük bir mağaza. Hiçbir şey bir yere gönderilmez. Pencere İngilizce.",
+            note: "Uygulamanın gerçek penceresi, tarayıcınızda örnek verilerle çalışıyor: küçük bir mağaza, MySQL, PostgreSQL ve SQLite'ta aynı. Hiçbir şey bir yere gönderilmez. Pencere İngilizce.",
             click: "Denemek için tıklayın",
             open: "Kendi penceresinde açın",
             narrow: "Dar bir ekranda bu yalnızca bir resim: pencere daha geniş bir ekran ister.",
+            kinds: "Demonun veritabanı türü",
         },
 
         features: {
             title: "Neler yapar",
-            intro: "Bir MySQL veritabanıyla günlük iş, sisteminizin açık ya da koyu görünümüne uyan bir pencerede.",
+            intro: "Bir MySQL, PostgreSQL ya da SQLite veritabanıyla günlük iş, sisteminizin açık ya da koyu görünümüne ya da Ayarlar'da seçtiğiniz temaya ve yazı boyutuna uyan bir pencerede.",
             items: [
-                { icon: "server", title: "Bağlantılar", text: "Sunucularınızın listesi, TLS ile. Şifre sistemin deposunda durur (Anahtar Zinciri, Kimlik Bilgileri Yöneticisi, Secret Service) ya da her seferinde sorulur: asla bir dosyada değil." },
-                { icon: "lock", title: "SSH tüneli", text: "Bir sunucuya SSH üzerinden, bir anahtar dosyasıyla ya da şifreyle ulaşın. İlk kez görülen sunucu parmak izini gösterir ve onayınızı bekler; değişmiş bir anahtar reddedilir." },
-                { icon: "table", title: "Tablonun satırları", text: "Sayfa başına 100 satır, bir WHERE koşulu, bir sütuna göre sıralama. Büyük sayılar, ondalıklar ve tarihler sunucunun yazdığı gibi gösterilir." },
-                { icon: "edit", title: "Düzenleme", text: "Bir hücreye çift tıklayın, bir satır ekleyin, birini silmek için işaretleyin. Değişiklikler, Save hepsini tek bir transaction'da yazana kadar renkli kalır." },
-                { icon: "query", title: "SQL", text: "Yazarken tablolarınızı, sütunlarınızı ve MySQL'in fonksiyonlarını öneren bir editör. Seçili kısmı ya da hepsini çalıştırın, uzun bir sorguyu durdurun, History'de yeniden bulun." },
-                { icon: "columns", title: "Yapı", text: "Bir sütun ya da indeks ekleyin, bir tabloyu yeniden adlandırın ya da silin. Her pencere, ifadeyi çalıştırmadan önce gösterir." },
+                { icon: "server", title: "Bağlantılar", text: "Bir MySQL ya da PostgreSQL sunucusu, ya da bir SQLite dosyası. TLS'li bir sunucu; şifresi sistemin deposunda durur (Anahtar Zinciri, Kimlik Bilgileri Yöneticisi, Secret Service) ya da her seferinde sorulur: asla bir dosyada değil." },
+                { icon: "lock", title: "SSH tüneli", text: "Bir sunucuya SSH üzerinden, bir anahtar dosyasıyla, şifreyle ya da bilgisayarınızın SSH agent'ıyla ulaşın. İlk kez görülen sunucu parmak izini gösterir ve onayınızı bekler; değişmiş bir anahtar reddedilir." },
+                { icon: "table", title: "Tablonun satırları", text: "Sayfa başına 500 satır, bir WHERE koşulu, bir sütuna göre sıralama; bir değere sağ tıklayıp yalnızca onun satırlarını görün, uzun süren bir sayfayı durdurun. Satırları seçip bir tabloya (Excel, Numbers) kopyalayın. Büyük sayılar, ondalıklar ve tarihler sunucunun yazdığı gibi gösterilir." },
+                { icon: "edit", title: "Düzenleme", text: "Bir hücreye çift tıklayın, bir satır ekleyin, birini silmek için işaretleyin. Değişiklikler, Save hepsini tek bir transaction'da yazana kadar renkli kalır; Show SQL önce ifadelerini gösterir. Bir JSON değeri girintili açılır, metin ya da tablo olarak düzenlenir; büyük sayıları hiç yuvarlanmaz." },
+                { icon: "query", title: "SQL", text: "Yazarken tablolarınızı, sütunlarınızı ve veritabanınızın fonksiyonlarını öneren bir editör. Seçili kısmı ya da hepsini çalıştırın, uzun bir sorguyu durdurun, History'de yeniden bulun." },
+                { icon: "columns", title: "Yapı", text: "Bir tablo yapın, bir sütun ya da indeks ekleyin, bir tabloyu yeniden adlandırın ya da silin. Her pencere, ifadeyi çalıştırmadan önce gösterir." },
                 { icon: "link", title: "Yabancı anahtarlar", text: "Bir hücreye sağ tıklayıp gösterdiği satırı ya da onu gösteren satırları açın; her biri kendi sekmesinde." },
-                { icon: "swap", title: "İçe ve dışa aktarma", text: "Bir CSV dosyası bir tabloya, tek transaction'da. Bir tablo ya da bir sorgunun sonucu CSV'ye ya da SQL INSERT ifadelerine." },
+                { icon: "swap", title: "İçe ve dışa aktarma", text: "Bir CSV dosyası bir tabloya, tek transaction'da. Bir tablo ya da bir sorgunun sonucu CSV'ye ya da SQL INSERT ifadelerine; bir tablo CREATE TABLE'ıyla da." },
                 { icon: "history", title: "Geri gelen sekmeler", text: "Tablolarınız (koşuluyla) ve SQL sekmeleriniz (metniyle) bağlantıyla birlikte yeniden açılır." },
             ],
         },
@@ -184,10 +187,10 @@ const SITE_TEXTS = {
             items: [
                 { title: "Tek transaction", text: "Save her değişikliği tek bir transaction'da yazar; her satır birincil anahtarıyla bulunur. Bir değişiklik başarısız olursa hiçbiri yazılmaz." },
                 { title: "Kaybolan iş yok", text: "Siz okuduktan sonra başka bir oturumun değiştirdiği hücre Save'i durdurur; hata satırı ve sütunu söyler." },
-                { title: "Sessiz değişiklik yok", text: "Sunucunun değiştireceği bir değer (bir sayıda \"abc\", sütununa sığmayan bir metin) reddedilir; katı olmayan bir sunucuda da." },
-                { title: "Önce sorulur", text: "Başka tablolara uzanan bir silme (ON DELETE CASCADE) ve SQL sekmesinde anahtarsız, LIMIT'siz bir UPDATE ya da DELETE onayınızı bekler." },
+                { title: "Sessiz değişiklik yok", text: "MySQL'in değiştireceği bir değer (bir sayıda \"abc\", sütununa sığmayan bir metin) reddedilir; katı olmayan bir sunucuda da." },
+                { title: "Önce sorulur", text: "Başka tablolara uzanan bir silme (ON DELETE CASCADE) ve SQL sekmesinde her satırı değiştirebilecek bir UPDATE ya da DELETE onayınızı bekler." },
                 { title: "Göz önünde transaction", text: "Açtığınız transaction SQL sekmesinde kalır, üstünde Commit ve Roll back ile. Kapatmadan önce sorulur; onu bitiren her şey geri alır, asla commit etmez." },
-                { title: "Okumak hiç yazmaz", text: "Göz atmak, ağaç ve dışa aktarma yalnızca okur. Yapı değişikliğini uygulama, okuduğundan ve katı bir sql_mode'da yazar." },
+                { title: "Okumak hiç yazmaz", text: "Göz atmak, ağaç ve dışa aktarma yalnızca okur. Yapı değişikliği, uygulamanın okuduğundan yazdığı ve çalıştırmadan önce gösterdiği bir ifadedir." },
             ],
             note: "Yine de veritabanı değerlidir: canlı bir sunucunun verisini değiştirmeden önce yedeğini alın. Uygulama olduğu gibi, garantisiz verilir (Apache Lisansı 2.0).",
         },
@@ -195,6 +198,7 @@ const SITE_TEXTS = {
         download: {
             title: "İndir",
             intro: "macOS, Windows ve Linux için ücretsiz. Sürüm {version}.",
+            servers: "MySQL 8.0 ve 8.4, MariaDB 10.11 ve 11.4, PostgreSQL 14, 16, 17 ve 18 ve SQLite ile denendi.",
             systems: { mac: "macOS", windows: "Windows", linux: "Linux" },
             files: {
                 macArm: "Apple Silicon",

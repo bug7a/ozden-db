@@ -2,7 +2,7 @@
 
 /*
 
-about-dialog.js - Ozden DB v0.3
+about-dialog.js - Ozden DB v0.4
 
 ABOUT: the name and the version of the app, what it is made with (basic.js, OzdenUI, OzdenUI for Tauri, the OzdenUI
 skill, Tauri and Rust), its author, the AI that wrote the code with him (Claude Code) and its source code. A row opens
@@ -57,7 +57,7 @@ AboutDialog.createContent = function (version) {
         VGroup({ width: "auto", height: "auto", grow: 1, align: "left top", gap: 2 });
             Label({ text: "Ozden DB", fontSize: ABOUT.titleSize, fontFamily: "opensans-bold", textColor: COLORS.text });
             Label({ text: (version ? "Version " + version + " · " : "") + "Free and open source (Apache 2.0)", fontSize: SIZE.small, textColor: COLORS.softText });
-            Label({ text: "A small editor of MySQL databases.", fontSize: SIZE.text, textColor: COLORS.text });
+            Label({ text: "A small editor of MySQL, PostgreSQL and SQLite databases.", fontSize: SIZE.text, textColor: COLORS.text });
         endGroup();
     endGroup();
 

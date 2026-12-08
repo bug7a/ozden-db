@@ -2,17 +2,19 @@
 
 /*
 
-app.js - Ozden DB v0.3
+app.js - Ozden DB v0.4
 
-THE WINDOW OF THE APP: a small editor of MySQL databases, in the minimal theme of OzdenUI (light or dark, as the
-system is when the app starts). The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
+THE WINDOW OF THE APP: a small editor of MySQL, PostgreSQL and SQLite databases, in the minimal theme of OzdenUI: light or
+dark (as the system is when the app starts, or as Settings says), or one of the two dark themes with meaningful colors,
+Night blue and Warm brown. The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
 - The tool bar: the connection (a list of the saved ones), a new one, its settings, refresh, a new query; Run.
 - The side: a filter and the tree of the databases and their tables (the tables are asked when a database opens).
 - The main part: the tabs of the open tables (table-tab.js) and of the queries (query-tab.js).
 - The status bar: the connection at the left, the numbers of the shown tab at the right.
 The page never calls Rust itself: backend.js does (docs/api.md). The dialogs of a connection: connection-dialog.js.
 
-KEYS: ⌘↵ (Ctrl+Enter) runs the query, ⌘S (Ctrl+S) saves the changed cells, ⌘T (Ctrl+T) a new query, F5 (⌘R) refresh.
+KEYS: ⌘↵ (Ctrl+Enter) runs the query, ⌘S (Ctrl+S) saves the changed cells, ⌘T (Ctrl+T) a new query, F5 (⌘R) refresh,
+⌘, (Ctrl+,) Settings, ⌘+ / ⌘− / ⌘0 the size of the text.
 
 Started Date: December 2026
 Webpage: https://bug7a.github.io/
@@ -27,20 +29,28 @@ SPDX-License-Identifier: Apache-2.0
 
 // *** THE LOOK (the tokens of _designs/minimal-theme.htm; the app's own at the end)
 
-// ?dark / ?light: a page in a browser can be drawn in the other theme
-const isDarkTheme = function () {
+// The choices of Settings (settings-dialog.js) when the app started. Rust gives them before the scripts of the page
+// (preferences.rs), so the theme is known before anything is drawn; a browser has none.
+const PREFERENCES_AT_START = Object.assign({ theme: "system", zoom: 1 }, window.OZDEN_DB_PREFERENCES);
+
+// The themes of Settings ("system" is light or dark). The last two are dark, on a colored ground, with a color where
+// it says something (_designs/ozden-db.htm of OzdenUI: colorDark, colorWarm).
+const THEME_NAMES = ["light", "dark", "nightBlue", "warmBrown"];
+
+// ?dark / ?light / ?nightBlue / ?warmBrown: a page in a browser can be drawn in another theme
+const chooseTheme = function () {
     const params = new URLSearchParams(location.search);
-    if (params.has("dark")) return true;
-    if (params.has("light")) return false;
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const asked = THEME_NAMES.find(function (name) { return params.has(name); });
+    if (asked) return asked;
+    if (THEME_NAMES.includes(PREFERENCES_AT_START.theme)) return PREFERENCES_AT_START.theme;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 };
 
 const PLATFORM = navigator.platform || "";
 const IS_MAC = PLATFORM.startsWith("Mac");
 const IS_WINDOWS = PLATFORM.startsWith("Win");
-const IS_DARK = isDarkTheme();
-const STYLE_NAME = IS_DARK ? "minimalDark" : "minimal";
-const INK_TONE = IS_DARK ? "inkDark" : "ink";
+const THEME = chooseTheme();
+const IS_DARK = (THEME != "light");
 
 const LIGHT_COLORS = {
     ground: "#FFFFFF",
@@ -78,7 +88,51 @@ const DARK_COLORS = {
     deleted: "rgba(255, 159, 147, 0.13)",
     keyword: "#D7A2E8",
 };
-const COLORS = IS_DARK ? DARK_COLORS : LIGHT_COLORS;
+
+// The two colored themes: the colors of the dark one on another ground, the side a tone darker, a blue accent (the
+// selected row and tab, the main button, a field while typing) and the colors of meaning. Every text and color reads
+// on their grounds (4.65:1 at least). The title bar of macOS takes its own color from Rust (preferences.rs).
+const ACCENT = { light: "#2A78D6", dark: "#7AB8FF" }; // the light one is not drawn: MinimalAccent asks for it
+const MEANING_COLORS = {
+    number: "#F0B56A", // a number in the grid (the color of a number in the code)
+    date: "#6FC6CD", // a date or a time
+    json: "#F2A2C8", // a JSON value
+    key: "#E5C07B", // the key of the primary key in the head of the grid
+    database: "#C3A6FF", // a database (a schema of PostgreSQL) in the tree
+};
+const COLORED_THEMES = {
+    nightBlue: { packageName: "minimalNightBlue", ground: "#161B27", sideGround: "#121722" },
+    warmBrown: { packageName: "minimalWarmBrown", ground: "#201B15", sideGround: "#1A1611" },
+};
+
+const makeColoredTheme = function (colored) {
+    return Object.assign({}, DARK_COLORS, {
+        ground: colored.ground,
+        sideGround: colored.sideGround,
+        ink: ACCENT.dark,
+        meaning: MEANING_COLORS,
+    });
+};
+
+const COLORED = COLORED_THEMES[THEME] || null;
+// WHY here: the packages of MinimalAccent are made from the components loaded before this file (components.min.js)
+const COLORED_LOOK = COLORED ? MinimalAccent.addPackages(COLORED.packageName, ACCENT.light, ACCENT.dark, COLORED.ground) : null;
+const STYLE_NAME = COLORED_LOOK ? COLORED_LOOK.dark : (IS_DARK ? "minimalDark" : "minimal");
+const INK_TONE = COLORED_LOOK ? COLORED_LOOK.dark : (IS_DARK ? "inkDark" : "ink");
+const COLORS = COLORED ? makeColoredTheme(COLORED) : (IS_DARK ? DARK_COLORS : LIGHT_COLORS);
+
+// The color that says what a thing is (a number, a date, JSON, the key, a database): the colored themes only; the
+// others draw it in otherColor
+const getMeaningColor = function (kind, otherColor) {
+    if (!COLORS.meaning || !COLORS.meaning[kind]) return otherColor;
+    return COLORS.meaning[kind];
+};
+
+// "#E5C07B" -> "#1A3F84" (a color as the filter invert(1) gives it back)
+const invertColor = function (color) {
+    const value = parseInt(color.slice(1), 16);
+    return "#" + (0xFFFFFF - value).toString(16).padStart(6, "0").toUpperCase();
+};
 
 const SIZE = { control: 28, text: 13, small: 12, line: 1, dot: 7, iconSize: 14 };
 const LINE = SIZE.line + "px solid " + COLORS.line;
@@ -105,8 +159,11 @@ const ICON_PATHS = {
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2M17 6l3 3M15 8l2 2"/>',
     lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    chevronDown: '<path d="m6 9 6 6 6-6"/>',
     chevronLeft: '<path d="m15 6-6 6 6 6"/>',
     chevronRight: '<path d="m9 6 6 6-6 6"/>',
+    chevronsLeft: '<path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/>',
+    chevronsRight: '<path d="m6 17 5-5-5-5"/><path d="m13 17 5-5-5-5"/>',
     alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/>',
     done: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
     dot: '<circle cx="12" cy="12" r="5" fill="CURRENT" stroke="none"/>',
@@ -115,6 +172,7 @@ const ICON_PATHS = {
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5v.01"/>',
     external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"/><path d="M3.5 3.5v5h5"/><path d="M12 7.5V12l3 2"/>',
+    settings: '<path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
 };
 const BUTTON_ICON_COLOR = "#1F1F1F";
 
@@ -127,6 +185,7 @@ const lineIcon = function (name, color = BUTTON_ICON_COLOR, strokeWidth = 2) {
 // *** THE STATE OF THE APP
 
 const App = {
+    preferences: Object.assign({}, PREFERENCES_AT_START), // the choices of Settings now (the theme waits for the next start)
     connections: [], // the saved connections (Backend.listConnections)
     open: null, // the open connection: { connection, handle, serverVersion }
     openNumber: 0, // the newest openConnection: an older one that comes late is dropped
@@ -163,6 +222,7 @@ const start = function () {
         createIn(App.split.first, createSide);
         createIn(App.split.second, createMain);
 
+        // WHY never setBusy(): its ring turns without end (TABLE_LOAD_COUNT_STEP says why that stops Tauri on a slow Mac)
         App.statusBar = StatusBar({ height: STATUS_HEIGHT, shrink: 0, styleName: STYLE_NAME, messageText: "Not connected", items: [{ key: "numbers", text: "" }] });
 
     endGroup();
@@ -190,8 +250,13 @@ const createToolBar = function () {
             searchable: 0,
             options: [],
             ariaLabel: "Connection",
-            onChange: function (self) { onConnectionChosen(self.value); },
+            onChange: function (self) {
+                CutTextHint.hide();
+                onConnectionChosen(self.value);
+            },
         });
+        App.selConnection.onHoverChange(onConnectionHover);
+        App.selConnection.on("mousedown", CutTextHint.hide);
         App.btnNewConnection = createIconButton("plus", "New connection", function () { ConnectionDialog.open(null); });
         App.btnEditConnection = createIconButton("edit", "Edit the connection", editChosenConnection);
 
@@ -209,6 +274,7 @@ const createToolBar = function () {
 
         App.btnRun = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Run  " + MOD_KEY_NAME + "↵", iconFile: lineIcon("play"), onClick: runActiveQuery });
         App.btnStop = SmartButton({ styleName: STYLE_NAME, labelText: "Stop", iconFile: lineIcon("stop"), visible: 0, onClick: stopActiveQuery });
+        App.btnSettings = createIconButton("settings", "Settings (" + MOD_KEY_NAME + ",)", function () { SettingsDialog.open(); });
         App.btnAbout = createIconButton("info", "About Ozden DB", function () { AboutDialog.open(); });
 
     endGroup();
@@ -235,25 +301,77 @@ const createQuietButton = function (text, iconName, onClick) {
     });
 };
 
+// *** A TEXT CUT WITH "…" (the chosen connection, a long name in the tree): its whole text in a bubble while the mouse
+// is on it, only when it is cut. WHY not a text that slides (ScrollingText): a bubble is read at once and without
+// motion, and it has room for the address of the connection; a text that moves draws the eye in a tool used for hours
+const CutTextHint = { bubble: null };
+
+CutTextHint.isCut = function (elem) {
+    return Boolean(elem) && elem.scrollWidth > elem.clientWidth;
+};
+
+// target: a basic.js object, or { elem: element } (the bubble is placed at it)
+CutTextHint.show = function (target, text, side) {
+    CutTextHint.hide();
+    CutTextHint.bubble = Tooltip.show(target, text, Tooltip.looks[STYLE_NAME], side);
+};
+
+CutTextHint.hide = function () {
+    if (CutTextHint.bubble) CutTextHint.bubble.remove();
+    CutTextHint.bubble = null;
+};
+
+// The chosen connection: its name and its address, when its name is cut in the box (not while its list is open)
+const onConnectionHover = function (select, isOver) {
+    const connection = App.connections.find(function (item) { return item.id == select.value; });
+    if (!isOver || !connection || select.isOpen() || !CutTextHint.isCut(select.fieldText.elem)) {
+        CutTextHint.hide();
+        return;
+    }
+    CutTextHint.show(select, connection.name + " · " + describeConnection(connection), "bottom");
+};
+
+// A row of the tree whose name (or its note) is cut; node: null when the mouse leaves the rows
+const onTreeHover = function (tree, node) {
+    const row = node ? tree.getRowElem(node.key) : null;
+    const textElem = row ? row.querySelector("[data-part=text]") : null;
+    const noteElem = (row && node.description) ? row.lastElementChild : null;
+    if (!textElem || !(CutTextHint.isCut(textElem) || CutTextHint.isCut(noteElem))) {
+        CutTextHint.hide();
+        return;
+    }
+    const text = node.description ? node.text + " · " + node.description : node.text;
+    // WHY right: a bubble under the row would cover the next one
+    CutTextHint.show({ elem: textElem }, text, "right");
+};
+
 // *** EXPORT: the rows of a table or of a query into a file
 
 const EXPORT_FORMATS = [
     { key: "csv", text: "CSV…" },
     { key: "sql", text: "SQL INSERT statements…" },
 ];
+// Only a table: its CREATE TABLE first (a view or a result of a query has no table of its own to make)
+const TABLE_EXPORT_FORMATS = EXPORT_FORMATS.concat([{ key: "sqlWithStructure", text: "SQL with CREATE TABLE…" }]);
 const EXPORT_DONE_MS = 6000;
 
-// A quiet "Export" button and the menu of its formats; onFormat(format) runs the export ("csv" or "sql")
-const createExportButton = function (owner, onFormat) {
+// A quiet "Export" button and the menu of its formats (button.menu); onFormat(format) runs the export ("csv", "sql" or
+// "sqlWithStructure"); getFormats(): the formats when the menu opens (EXPORT_FORMATS by default)
+const createExportButton = function (owner, onFormat, getFormats) {
     const menu = ContextMenu({ styleName: STYLE_NAME, items: EXPORT_FORMATS, onClick: function (self, item) { onFormat(item.key); } });
     owner.own(menu);
-    const button = createQuietButton("Export", "download", function () { menu.openBelow(button); });
+    const button = createQuietButton("Export", "download", function () {
+        if (getFormats) menu.setItems(getFormats());
+        menu.openBelow(button);
+    });
+    button.menu = menu;
     return button;
 };
 
 // The save dialog of the system, then writeFile(path) (a command of Backend); the status bar says how it went
 const exportToFile = async function (fileName, format, writeFile) {
-    const path = await Backend.chooseSaveFile(fileName + "." + format, format);
+    const extension = (format == "csv") ? "csv" : "sql";
+    const path = await Backend.chooseSaveFile(fileName + "." + extension, format);
     if (!path) return;
     const shownName = path.split(/[\\/]/).pop();
     setStatus("Exporting to " + shownName + "...", "info");
@@ -352,7 +470,7 @@ const clearHistory = async function () {
 const createSide = function () {
 
     // GROUP: Side
-    VGroup({ width: "100%", height: "100%", align: "left top", gap: SIDE.gap, padding: SIDE.padding });
+    VGroup({ width: "100%", height: "100%", align: "left top", gap: SIDE.gap, padding: SIDE.padding, color: COLORS.sideGround || "transparent" });
 
         App.txtFilter = SearchInput({ width: "100%", styleName: STYLE_NAME, placeholder: "Filter tables", clearOnEscape: 1, onChange: function () { fillTree(); } });
 
@@ -365,6 +483,7 @@ const createSide = function () {
             emptyText: "No connection",
             ariaLabel: "Databases",
             onSelect: function (self, node) { onTreeSelect(node); },
+            onHover: onTreeHover,
             onToggle: function (self, node) { onTreeToggle(node); },
             onLoadChildren: function (self, node) { loadTables(node.data.database); },
         });
@@ -399,7 +518,7 @@ const makeDatabaseNode = function (database, filterText) {
     const node = {
         key: databaseKey(database),
         text: database,
-        iconFile: lineIcon("database", COLORS.icon),
+        iconFile: lineIcon("database", getMeaningColor("database", COLORS.icon)),
         hasChildren: 1,
         expanded: App.expanded.has(database) ? 1 : 0,
         data: { kind: "database", database: database },
@@ -433,7 +552,11 @@ const loadDatabases = async function () {
         if (!isOpenHandle(handle)) return;
         App.databases = nodes.map(function (node) { return node.name; });
         fillTree();
-        const database = App.open.connection.database;
+        // WHY: an open database drawn again with no tables (Refresh) does not open again, so the tree never asks them
+        App.databases.forEach(function (database) {
+            if (App.expanded.has(database) && !App.tablesOf.has(database)) loadTables(database);
+        });
+        const database = getDefaultDatabase();
         if (database && App.databases.includes(database)) App.tree.expand(databaseKey(database));
     } catch (error) {
         showError(error);
@@ -492,7 +615,17 @@ const onTreeMenuClick = function (key) {
 const getChosenDatabase = function () {
     const node = App.tree.getSelectedNode();
     if (node) return node.data.database;
-    return App.open ? App.open.connection.database : "";
+    return getDefaultDatabase();
+};
+
+// The database of the connection, else its only one ("main" of a SQLite file); "": none chosen. PostgreSQL: the
+// database of the connection is not in the tree (its schemas are), so its schema public
+const getDefaultDatabase = function () {
+    if (!App.open) return "";
+    const isPostgres = (App.open.connection.kind == "postgres");
+    if (isPostgres && App.databases.includes(POSTGRES_SCHEMA)) return POSTGRES_SCHEMA;
+    if (App.open.connection.database && !isPostgres) return App.open.connection.database;
+    return (App.databases.length == 1) ? App.databases[0] : "";
 };
 
 // *** THE MAIN PART: the tabs and their views
@@ -536,7 +669,7 @@ const createFirstStart = function () {
 
             const icon = Icon({ width: EMPTY.iconSize, height: EMPTY.iconSize });
             icon.load(lineIcon("database", COLORS.icon, 1.5));
-            Label({ text: "Connect to a MySQL server", fontSize: 14, fontFamily: "opensans-bold", textColor: COLORS.text });
+            Label({ text: "Connect to a database", fontSize: 14, fontFamily: "opensans-bold", textColor: COLORS.text });
             Label({ width: EMPTY.textWidth, text: "The connections are kept on this computer, the passwords in " + getPasswordStoreName() + ".", fontSize: SIZE.text, textColor: COLORS.softText, textAlign: "center", lineHeight: "1.45", css: { maxWidth: "90%" } });
             SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "New connection", iconFile: lineIcon("plus"), onClick: function () { ConnectionDialog.open(null); } });
 
@@ -730,9 +863,9 @@ const describeTabs = function () {
     const tabs = App.tabs.map(function (tab) {
         const view = tab.view;
         if (tab.kind == "table") {
-            return { kind: "table", database: view.database, table: view.table, filter: view.filter, sql: "", isLink: tab.isLink };
+            return { kind: "table", database: view.database, table: view.table, filter: view.filter, sql: "", isLink: tab.isLink, widths: view.columnWidths };
         }
-        return { kind: "query", database: view.database, table: "", filter: "", sql: view.editor.getValue(), isLink: false };
+        return { kind: "query", database: view.database, table: "", filter: "", sql: view.editor.getValue(), isLink: false, widths: {} };
     });
     return { tabs: tabs, active: Math.max(0, App.tabs.indexOf(App.activeTab)) };
 };
@@ -760,6 +893,8 @@ const restoreTab = function (item) {
     if (item.kind == "table") {
         const tab = addTab("table", item.table, function () { return TableTab(item.database, item.table, item.filter); });
         tab.isLink = item.isLink;
+        // WHY here: the rows of the table come later, and their grid takes the widths then
+        tab.view.columnWidths = item.widths || {};
         return;
     }
     const tab = openQueryTab(item.database);
@@ -837,6 +972,7 @@ const loadConnections = async function (chosenId = "") {
 };
 
 const describeConnection = function (connection) {
+    if (ConnectionDialog.usesFile(connection)) return connection.file;
     const server = connection.user + "@" + connection.host + ":" + connection.port;
     if (!connection.ssh) return server;
     return server + " through " + connection.ssh.host;
@@ -911,7 +1047,6 @@ const openConnection = async function (connection, givenSecrets = null) {
     await closeConnection();
     if (openNumber != App.openNumber) return false;
     setStatus("Connecting to " + describeConnection(connection) + "...", "info");
-    App.statusBar.setBusy(1);
 
     let answer;
     try {
@@ -922,7 +1057,6 @@ const openConnection = async function (connection, givenSecrets = null) {
         App.passwords.delete(connection.id);
         App.sshSecrets.delete(connection.id);
         if (openNumber != App.openNumber) return false;
-        App.statusBar.setBusy(0);
         paintConnectionState();
         const refused = findRefusedSecret(connection, error);
         if (refused) return openWithNewSecret(connection, refused, error);
@@ -936,7 +1070,6 @@ const openConnection = async function (connection, givenSecrets = null) {
         return false;
     }
 
-    App.statusBar.setBusy(0);
     App.open = { connection: connection, handle: answer.handle, serverVersion: answer.serverVersion };
     paintConnectionState();
     fillConnectionList();
@@ -947,7 +1080,10 @@ const openConnection = async function (connection, givenSecrets = null) {
 
 };
 
+const POSTGRES_SCHEMA = "public";
 const MYSQL_ACCESS_DENIED = "Error 1045 ";
+// The errors of PostgreSQL for a wrong password, and for a password the server asks and none was given
+const POSTGRES_PASSWORD_ERRORS = ["FATAL 28P01:", "password missing"];
 const SSH_SECRET_ERRORS = ["with the password.", "has a passphrase"]; // the errors of tunnel.rs
 
 // The secret the server refused, of a connection that keeps its secrets: "password", "ssh", or "" (another error).
@@ -957,8 +1093,9 @@ const findRefusedSecret = function (connection, error) {
     if (!connection.keepPassword) return "";
     const text = String(error);
     if (text.startsWith(MYSQL_ACCESS_DENIED)) return "password";
+    if (POSTGRES_PASSWORD_ERRORS.some(function (part) { return text.includes(part); })) return "password";
     const isSshSecret = SSH_SECRET_ERRORS.some(function (part) { return text.includes(part); });
-    if (connection.ssh && isSshSecret) return "ssh";
+    if (ConnectionDialog.needsSshSecret(connection.ssh) && isSshSecret) return "ssh";
     return "";
 };
 
@@ -988,13 +1125,15 @@ const countChanges = function (tabs) {
 // The secrets to send: { password, sshSecret }, null in them when Rust takes the kept one; the ones of this run, or new
 // ones asked. null: the person closed the question.
 const getSecrets = async function (connection) {
-    if (connection.keepPassword) return { password: null, sshSecret: null };
-    const isGiven = App.passwords.has(connection.id) && (!connection.ssh || App.sshSecrets.has(connection.id));
+    // WHY a file too: it has no password to ask
+    if (connection.keepPassword || ConnectionDialog.usesFile(connection)) return { password: null, sshSecret: null };
+    const needsSshSecret = ConnectionDialog.needsSshSecret(connection.ssh);
+    const isGiven = App.passwords.has(connection.id) && (!needsSshSecret || App.sshSecrets.has(connection.id));
     if (isGiven) return { password: App.passwords.get(connection.id), sshSecret: App.sshSecrets.get(connection.id) || null };
     const secrets = await ConnectionDialog.askSecrets(connection);
     if (!secrets) return null;
     App.passwords.set(connection.id, secrets.password);
-    if (connection.ssh) App.sshSecrets.set(connection.id, secrets.sshSecret);
+    if (needsSshSecret) App.sshSecrets.set(connection.id, secrets.sshSecret);
     return secrets;
 };
 
@@ -1035,7 +1174,8 @@ const paintConnectionState = function () {
     App.btnHistory.setEnabled(isOpen ? 1 : 0);
     App.txtFilter.visible = isOpen ? 1 : 0;
     if (isOpen) {
-        setStatus("Connected · MySQL " + App.open.serverVersion + " · " + describeConnection(App.open.connection), "success");
+        const kindName = ConnectionDialog.kindName(App.open.connection.kind);
+        setStatus("Connected · " + kindName + " " + App.open.serverVersion + " · " + describeConnection(App.open.connection), "success");
     } else {
         setStatus("Not connected", "");
     }
@@ -1111,6 +1251,16 @@ const onShortcutKey = function (event) {
         return;
     }
     if (!isModKey(event)) return;
+    if (event.key == ",") {
+        event.preventDefault();
+        SettingsDialog.open();
+        return;
+    }
+    // WHY only in the app: a browser zooms the page by itself with the same keys
+    if (Backend.isInApp() && SettingsDialog.changeTextSizeByKey(event.key)) {
+        event.preventDefault();
+        return;
+    }
     if (event.key == "Enter" && tab && tab.kind == "query") {
         event.preventDefault();
         event.stopPropagation();

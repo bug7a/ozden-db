@@ -17,3 +17,6 @@ components.min.js <- comp/splitter.js
 components.min.js <- comp/status-bar.js
 components.min.js <- comp/code-editor.js
 components.min.js <- comp/scrolling-text.js
+components.min.js <- comp/loading-screen.js
+components.min.js <- comp/json-editor.js
+components.min.js <- comp/minimal-accent.js

@@ -37,9 +37,11 @@ Backend.call = function (command, args = {}) {
     return window.__TAURI__.core.invoke(command, args);
 };
 
-// *** THE SAVED CONNECTIONS (a connection: { id, name, kind, host, port, user, database, useTls, keepPassword, ssh });
-// ssh: null, or the SSH server it goes through: { host, port, user, keyFile } (keyFile "": a password).
-// The secrets: password (the database) and sshSecret (the SSH password, or the passphrase of the key file).
+// *** THE SAVED CONNECTIONS (a connection: { id, name, kind, host, port, user, file, database, useTls, keepPassword,
+// ssh }; kind "mysql" or "sqlite": a SQLite database is its file, with no host, password or SSH server);
+// ssh: null, or the SSH server it goes through: { host, port, user, keyFile, useAgent } (keyFile "": a password;
+// useAgent: the keys of the SSH agent of the computer). The secrets: password (the database) and sshSecret (the SSH
+// password, or the passphrase of the key file; none with the agent).
 // acceptedHostKey: null, or the fingerprint the person accepted after the error "SSH_UNKNOWN_HOST_KEY <fingerprint> <algorithm>"
 
 Backend.listConnections = function () {
@@ -88,6 +90,12 @@ Backend.openLink = function (url) {
     return window.__TAURI__.opener.openUrl(url);
 };
 
+// The choices of Settings: { theme: "system" | "light" | "dark", zoom } (zoom 1 is 100 %). Rust keeps them and gives the
+// window its zoom at once; the theme is taken at the next start (preferences.rs).
+Backend.savePreferences = function (preferences) {
+    return Backend.call("save_preferences", { preferences: preferences });
+};
+
 // isClosing(): a Promise of true when the window may close (false keeps it open). WHY closed on an error: a page that
 // fails must never keep its window open for ever.
 Backend.onWindowClose = function (isClosing) {
@@ -124,16 +132,39 @@ Backend.databaseColumns = function (handle, database) {
     return Backend.call("database_columns", { handle: handle, database: database });
 };
 
+// The foreign keys of every table of database: [{ name, database, table, columns, referencedDatabase,
+// referencedTable, referencedColumns, onDelete, onUpdate }] (the JOIN ... ON the SQL editor offers)
+Backend.databaseForeignKeys = function (handle, database) {
+    return Backend.call("database_foreign_keys", { handle: handle, database: database });
+};
+
+// The SELECT of the rows of a page (request as tablePage: its filter, its order, its offset): "Open as SQL"
+Backend.pageSql = function (handle, request) {
+    return Backend.call("page_sql", { handle: handle, request: request });
+};
+
 // The condition of the rows a foreign key links to: the columns of the other table, the values of this row (a text,
 // or { binary, hex }); Rust writes it, so it means the same in every sql_mode of the server
 Backend.rowFilter = function (handle, columns, values) {
     return Backend.call("row_filter", { handle: handle, columns: columns, values: values });
 };
 
-// edits: { updates: [{ key: [values of info.key], values: [{ column, value }] }], inserts: [[{ column, value }]],
-// deletes: [[values of info.key]] }. All or none; the answer: the count of the changed, new and deleted rows
+// "Filter by this value": the condition of the rows whose column has the value of a cell (null: IS NULL), after
+// filter (the condition of the rows shown); Rust writes it
+Backend.valueFilter = function (handle, filter, column, value) {
+    return Backend.call("value_filter", { handle: handle, filter: filter, column: column, value: value });
+};
+
+// edits: { updates: [{ key: [values of info.key], values: [{ column, value }], old: [{ column, value }] }],
+// inserts: [[{ column, value }]], deletes: [[values of info.key]], deletedOld: [[{ column, value }]] }. All or none;
+// the answer: the count of the changed, new and deleted rows
 Backend.saveChanges = function (handle, database, table, edits) {
     return Backend.call("save_changes", { handle: handle, database: database, table: table, edits: edits });
+};
+
+// What saveChanges would run for edits, as a text to read (its statements with their values written in): nothing runs
+Backend.saveSql = function (handle, database, table, edits) {
+    return Backend.call("save_sql", { handle: handle, database: database, table: table, edits: edits });
 };
 
 // change: a change of the structure of table ({ action: "addColumn", column, after } and the others of docs/api.md;
@@ -180,7 +211,7 @@ Backend.clearHistory = function (connectionId) {
     return Backend.call("clear_history", { connectionId: connectionId });
 };
 
-// The tabs of a connection as they were when it was closed: { tabs: [{ kind, database, table, filter, sql, isLink }],
+// The tabs of a connection as they were when it was closed: { tabs: [{ kind, database, table, filter, sql, isLink, widths }],
 // active } (Rust leaves out a text that may hold a password)
 Backend.loadTabs = function (connectionId) {
     return Backend.call("load_tabs", { connectionId: connectionId });
@@ -190,7 +221,8 @@ Backend.saveTabs = function (connectionId, saved) {
     return Backend.call("save_tabs", { connectionId: connectionId, saved: saved });
 };
 
-// *** EXPORT (format: "csv" or "sql"; path: a file the person chose with Backend.chooseSaveFile)
+// *** EXPORT (format: "csv", "sql" or "sqlWithStructure" (a table: its CREATE first); path: a file the person chose
+// with Backend.chooseSaveFile)
 
 // Every row of the condition of request, in its order (its offset and limit are not used). The answer: the count of the rows
 Backend.exportTable = function (handle, request, format, path) {
@@ -205,6 +237,7 @@ Backend.exportQuery = function (handle, database, sql, format, path) {
 const EXPORT_FILTERS = {
     csv: { name: "CSV", extensions: ["csv"] },
     sql: { name: "SQL", extensions: ["sql"] },
+    sqlWithStructure: { name: "SQL", extensions: ["sql"] },
 };
 
 // The open dialog of the system for a CSV file. The answer: its path, null when the person closed the dialog
@@ -233,6 +266,26 @@ Backend.chooseKeyFile = async function () {
     const path = window.__TAURI__.path;
     const folder = await path.join(await path.homeDir(), ".ssh");
     return window.__TAURI__.dialog.open({ defaultPath: folder, multiple: false, directory: false });
+};
+
+// *** A SQLITE FILE
+
+// The open dialog of the system for a database file. The answer: its path, null when the person closed the dialog.
+// WHY no filter: a database file has many endings (.sqlite, .db, .sqlite3, .db3...); a file that is not one is said
+Backend.chooseSqliteFile = function () {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/shop.sqlite");
+    return window.__TAURI__.dialog.open({ multiple: false, directory: false });
+};
+
+// The save dialog of the system for a new database file. The answer: its path, null when the person closed the dialog
+Backend.chooseNewSqliteFile = function () {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/new.sqlite");
+    return window.__TAURI__.dialog.save({ defaultPath: "database.sqlite", filters: [{ name: "SQLite", extensions: ["sqlite", "db"] }] });
+};
+
+// Makes a new empty database file (a file that is there is never written over)
+Backend.newSqliteFile = function (path) {
+    return Backend.call("new_sqlite_file", { path: path });
 };
 
 // The save dialog of the system. The answer: the path the person chose, null when they closed the dialog

@@ -34,6 +34,12 @@ const DEMO = {
     tries: 80,
     // The first steps of the demo: the tables of shop in the tree, the rows of customers in a tab
     firstSteps: "App.tree.expand(databaseKey('shop')); openTableTab('shop', 'customers');",
+    // The three connections of the sample (ui/sample.js) and the database of each that holds the tables of shop
+    kinds: [
+        { key: "mysql", text: "MySQL", connection: "c1", database: "shop" },
+        { key: "postgres", text: "PostgreSQL", connection: "c2", database: "public" },
+        { key: "sqlite", text: "SQLite", connection: "c3", database: "main" },
+    ],
 };
 
 const WHY = { minWidth: 220, gap: [32, 24], iconSize: 20 }; // four in a line on a wide window
@@ -127,9 +133,21 @@ Site.createDemo = function () {
 
     VGroup({ width: "100%", height: "auto", align: "left top", gap: 12, clipContent: 0 });
 
-        HGroup({ width: "100%", height: 28, align: "left center", gap: 8, clipContent: 0 });
-            Box({ width: 7, height: 7, round: 4, color: SITE_COLORS.ok }); // the dot of a connection, as in the status bar
-            Site.createEyebrow(TX.demo.label);
+        HGroup({ width: "100%", height: "auto", align: "left center", gap: [16, 8], wrap: 1, clipContent: 0 });
+            HGroup({ width: "auto", height: 28, align: "left center", gap: 8, clipContent: 0 });
+                Box({ width: 7, height: 7, round: 4, color: SITE_COLORS.ok }); // the dot of a connection, as in the status bar
+                Site.createEyebrow(TX.demo.label);
+            endGroup();
+            // The kind of database of the demo: the same tables of the shop on each
+            demo.kindTabs = Tabs({
+                width: "auto",
+                styleName: SITE_STYLE,
+                variant: "pill",
+                tabs: DEMO.kinds.map(function (kind) { return { key: kind.key, text: kind.text }; }),
+                value: DEMO.kinds[0].key,
+                ariaLabel: TX.demo.kinds,
+                onChange: function (self) { Site.showDemoKind(demo, self.value); },
+            });
             Box({ width: 1, height: 1, grow: 1, color: "transparent" });
             demo.btnOpen = Site.createQuietButton(TX.demo.open, "external", function () { Site.openURL(appPage); });
         endGroup();
@@ -227,6 +245,15 @@ Site.openDemoTable = function (demo) {
     });
 };
 
+// The connection of another kind in the demo, its customers in a tab (a change not saved there is asked about first)
+Site.showDemoKind = function (demo, key) {
+    const kind = DEMO.kinds.find(function (item) { return item.key == key; });
+    const database = JSON.stringify(kind.database);
+    Site.runInDemo(demo, "(async function () { await onConnectionChosen(" + JSON.stringify(kind.connection) + ");"
+        + " if (!App.open || App.open.connection.id != " + JSON.stringify(kind.connection) + ") return;"
+        + " App.tree.expand(databaseKey(" + database + ")); openTableTab(" + database + ", 'customers'); })()");
+};
+
 // WHY eval in the window of the demo: the functions of the app are consts of its scripts, not properties of its
 //     window (the same origin lets the site call them). A failure leaves the demo at its first screen.
 Site.runInDemo = function (demo, code) {
@@ -303,7 +330,7 @@ Site.createNote = function (text) {
 
 Site.createDownloads = function () {
     Site.startSection("download");
-        Site.createHeading(TX.download.title, Site.fill(TX.download.intro, { version: SITE_CONFIG.version }));
+        Site.createHeading(TX.download.title, Site.fill(TX.download.intro, { version: SITE_CONFIG.version }), TX.download.servers);
 
         const firstSystem = Site.system || SITE_CONFIG.systems[0];
         VGroup({ width: "100%", height: "auto", align: "left top", gap: 20, clipContent: 0 });
