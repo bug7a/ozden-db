@@ -333,6 +333,10 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      (`tools/sample-shop-sqlite.sql`, SQLite'ın türleriyle: NUMERIC, JSON, BLOB, DATETIME, izin verilen kelimeler için
      CHECK). Dosyayı uygulamanın SQLite'ı yapar (`core/examples/sample_sqlite.rs`): sqlite3 programı gerekmez; yalnız
      kendi sabit yolundaki dosyayı siler. Test: örnek uygulamanın SQLite'ında çalışır, satırları ve bağları tam.
+   - **v0.4 Windows'ta** (2026-12-08, Buğra'nın seçtiği): winpc'de pencere kontrolü b82327c ile 198 adım, ALL PASS
+     (ızgara, PostgreSQL, SQLite, Show SQL dahil; MySQL 8.4.11 ve PostgreSQL 18.7 test sunucuları, sonra kapatıldı).
+     Windows derlemesinin tek uyarısı (kullanılmayan `rustc-demangle`) bcc6c41'de gitti. SSH agent Windows'ta hâlâ
+     elle denenmedi.
 
 ## Daha sonra
 

@@ -148,7 +148,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   the app by hand: `./tools/test-sqlite.sh make` (the shop of the test servers in a file of the project; it deletes
   only that file).
 - **On Windows** (winpc of the author: `%USERPROFILE%\claude\ozden-db`, MySQL in `%USERPROFILE%\claude\mysql-8.4.11`,
-  PostgreSQL in `%USERPROFILE%\claude\postgresql-18.7\pgsql`):
+  PostgreSQL in `%USERPROFILE%\claude\postgresql-18.7\pgsql`; the folder is a shallow clone of GitHub, brought to the
+  pushed main with `git fetch --depth 1 origin main; git reset --hard FETCH_HEAD`, not a copy sent from the Mac):
   `powershell -ExecutionPolicy Bypass -File tools\test-mysql.ps1 start` (`MYSQL_BIN` = the bin folder of the MySQL
   ZIP), the same with `tools\test-postgres.ps1` (`PG_BIN`), `cargo test --workspace`, and the window check built with `cargo build --features window-check` in
   `src-tauri`. Over SSH a program has no desktop: the window check runs in the session of the user through
