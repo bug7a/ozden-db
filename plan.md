@@ -426,3 +426,9 @@ satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeği
    dışa aktarma gibi akarak. Üç sürücüde ayrı iş: MySQL `SHOW CREATE` (view, trigger, routine), PostgreSQL katalogdan
    (sequence'lar, türler), SQLite `sqlite_master`. Benzerlerinde var: Sequel Ace, HeidiSQL, TablePlus, DBeaver,
    DataGrip. Yedek almanın asıl yolu bu olur; bugün tablo tablo yapılıyor.
+10. **Microsoft Store rozeti** (Buğra, 2026-12-08: "Öneri 1 yapmak üzere plan'a ekle"): uygulama Store'da yayınlanınca
+    (sertifikadan sonra; Store ID 9PLJ5MVM6JXT) README'nin indirme satırına ve sitenin indirme bölümüne Microsoft'un
+    resmî "Get it from Microsoft" rozeti, bağlantısı `https://apps.microsoft.com/detail/9PLJ5MVM6JXT`. Rozetin
+    kurallarına uyulur (Microsoft'un verdiği görsel, değiştirilmeden). Sitede Windows kartının yanında üçüncü yol: Store
+    (kendiliğinden güncellenir, imza uyarısı yok); README'de "Download" yanında. Site js-components
+    `__projects/webpage-ozden-db/` (`js/texts.js` EN ve TR), README bu depoda. Yayınlandığını Buğra haber verir.
