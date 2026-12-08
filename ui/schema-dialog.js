@@ -6,7 +6,8 @@ schema-dialog.js - Ozden DB v0.4
 
 THE CHANGES OF THE STRUCTURE: the dialogs of a column, an index, a new table and a new name of a table, and the
 questions before a column, an index or a table is dropped. Every dialog shows the statement its change runs, as Rust
-writes it (Backend.schemaSql: the page never builds SQL), and the change runs only when its button is pressed. A table
+writes it (Backend.schemaSql: the page never builds SQL), in the colors of SQL, and the change runs only when its button
+is pressed. A table
 with unsaved changes asks about them first. What changes after it (the tree, the tabs) is in app.js
 (onSchemaChanged).
 
@@ -92,7 +93,8 @@ SchemaDialog.open = function (params) {
         messageText: params.messageText || "",
         content: function () {
             if (params.createFields) params.createFields(fields, onEdit);
-            // LABEL: The statement of the change. WHY a label and not a CodeEditor: a long statement wraps, all of it seen
+            // LABEL: The statement of the change, in the colors of SQL (showStatement). WHY a label and not a CodeEditor:
+            // a long statement wraps, all of it seen, and the label is as tall as its text
             fields.sql = Label({
                 width: "100%",
                 padding: [10, 8],
@@ -119,10 +121,16 @@ SchemaDialog.open = function (params) {
     showStatement();
 };
 
-// A statement, or why there is none yet (isNote: in the soft color)
+// A statement in the colors of SQL, or why there is none yet (isNote: a plain text in the soft color).
+// WHY text (HTML) and not plainText: CodeEditor.colorHtml escapes every part, so a name or a value the person wrote
+// is shown as it is, and its colors are the ones of the SQL tab
 SchemaDialog.showStatement = function (label, text, isNote) {
-    label.plainText = text;
     label.textColor = isNote ? COLORS.softText : COLORS.text;
+    if (isNote) {
+        label.plainText = text;
+        return;
+    }
+    label.text = CodeEditor.colorHtml(text, "sql", STYLE_NAME);
 };
 
 SchemaDialog.runChange = async function (dialog, params, fields, handle) {

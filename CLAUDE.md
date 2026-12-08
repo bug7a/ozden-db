@@ -179,6 +179,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   JavaScript number.
 - **Text from the server or from the person goes in with `plainText`**, never `text` (that is HTML): the names of
   tables and columns too. The window check opens a table named ``odd `name`` with a column `<b>html</b>` to prove it.
+  The one exception: a statement shown in the colors of SQL goes in as the HTML of `CodeEditor.colorHtml`, which
+  escapes every part (`schema-dialog.js`).
 - **The data of the person comes first**: a Save is one transaction in a strict `sql_mode`, each row found by its
   primary key and exactly one row changed (`client_found_rows`), each changed cell compared with the value the grid
   read (`RowChange.old`: another session's change is not written over); the SQL tab runs with `sql_safe_updates` (the page

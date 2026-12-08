@@ -571,6 +571,8 @@ Functions: `setValue(value, silent = 0)`, `getValue()`, `insertText(text)`, `get
 
 Style packages: `light`, `dark`, `minimal`, `minimalDark`
 
+Of the component: `CodeEditor.colorHtml(text, language = "text", styleName = "light")`
+
 ## ScrollingText
 
 `comp/scrolling-text.js` v26.12

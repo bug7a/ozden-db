@@ -861,6 +861,8 @@ WindowCheck.run = async function () {
     document.execCommand("insertText", false, "60");
     await WindowCheck.until(function () { return WindowCheck.dialogText().includes("CHANGE COLUMN `title` `title` varchar(60)"); }, "the statement of the type chosen, its length written over");
     WindowCheck.expect(mysqlTypes.includes("decimal(12,2)") && typeSelected == "255", "the list of types: varchar(255) chosen, its 255 selected and written over (" + mysqlTypes.length + " types)");
+    const alterWord = Array.from(Dialog.getTop().elem.querySelectorAll("span")).find(function (span) { return span.textContent == "ALTER"; });
+    WindowCheck.expect(Boolean(alterWord) && alterWord.style.color != "", "the statement is in the colors of SQL: ALTER in " + (alterWord ? alterWord.style.color : "no color"));
     WindowCheck.pressDialogButton("Cancel");
     await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the dialog closes");
 
