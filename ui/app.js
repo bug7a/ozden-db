@@ -204,6 +204,7 @@ const App = {
     tabsTimer: null, // the waiting write of the open tabs (rememberTabs)
     isRestoringTabs: false, // the tabs of the connection come back: they are not written while they are made
     isClosingTabs: false, // the connection closes: its tabs were written before they close
+    openedFiles: Promise.resolve(), // the files opened from the system, one after the other (startConnections)
 };
 
 // *** START
@@ -233,7 +234,7 @@ const start = function () {
     window.addEventListener("keydown", onShortcutKey, true);
     Backend.onWindowClose(onWindowClose);
     paintConnectionState();
-    loadConnections(PREFERENCES_AT_START.openConnection);
+    startConnections();
 
 };
 
@@ -968,6 +969,66 @@ const loadConnections = async function (chosenId = "") {
     // chosenId: a connection just saved, or at the start the one that was open when the app was closed. WHY no other
     // (not even the only saved one): it may be a server of production that the person did not mean to open now
     if (chosenId && findConnection(chosenId)) App.selConnection.setValue(chosenId);
+};
+
+// *** SQLITE FILES OPENED FROM THE SYSTEM (a double-click in Finder or Explorer, Open With > Ozden DB): Rust keeps
+// their paths until the page takes them. One after the other (App.openedFiles): a file that comes while the list of
+// the connections is read waits for it, so it never makes a second connection of the same file.
+
+const OPENED_FILE_NOTE_MS = 5000;
+
+// The connections of the start: a file the app was opened with, else the one that was open when it was closed
+const startConnections = function () {
+    Backend.onFilesOpened(function () {
+        App.openedFiles = App.openedFiles.then(takeOpenedFiles).then(openOpenedFiles);
+    });
+    App.openedFiles = takeOpenedFiles().then(async function (paths) {
+        await loadConnections(paths.length ? "" : PREFERENCES_AT_START.openConnection);
+        await openOpenedFiles(paths);
+    });
+};
+
+const takeOpenedFiles = async function () {
+    try {
+        return await Backend.takeOpenedFiles();
+    } catch (error) {
+        showError(error);
+        return [];
+    }
+};
+
+// The last of the files opened (one connection is open at a time): the saved connection of the same file, else a new
+// one named after the file (saved, so it is in the list the next time). The open connection is asked about first.
+const openOpenedFiles = async function (paths) {
+    const path = paths[paths.length - 1];
+    if (!path) return;
+    let connection = App.connections.find(function (item) {
+        return ConnectionDialog.usesFile(item) && isSamePath(item.file, path);
+    });
+    if (!connection) {
+        const name = path.split(/[\\/]/).pop();
+        const made = { id: "", name: name, kind: "sqlite", host: "", port: 0, user: "", file: path, database: "", useTls: false, keepPassword: false, ssh: null };
+        try {
+            connection = await Backend.saveConnection(made, null, null);
+        } catch (error) {
+            showError(error);
+            return;
+        }
+        await loadConnections();
+    }
+    if (App.open && App.open.connection.id == connection.id) return;
+    const isOpened = await openConnection(connection);
+    fillConnectionList();
+    if (isOpened) setStatus("Opened " + connection.file, "success", OPENED_FILE_NOTE_MS);
+};
+
+// WHY: a path of Windows takes both slashes and does not count the case of a letter
+const isSamePath = function (first, second) {
+    const normal = function (path) {
+        const text = String(path).split("\\").join("/");
+        return /^[a-z]:\//i.test(text) ? text.toLowerCase() : text;
+    };
+    return normal(first) == normal(second);
 };
 
 // WHY: the connection open when the app is closed opens again at the next start ("": none is open)

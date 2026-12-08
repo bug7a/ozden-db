@@ -8,7 +8,7 @@ THE PARTS OF THE WINDOW
 - basic.js and OzdenUI (the library and the components of the window): Apache-2.0
 - Open Sans 1.10 (the font of the window): Apache-2.0
 
-THE RUST CRATES (627; SQLite itself, bundled by libsqlite3-sys, is in the public domain)
+THE RUST CRATES (628; SQLite itself, bundled by libsqlite3-sys, is in the public domain)
 
 - adler2 2.0.1: 0BSD OR MIT OR Apache-2.0, https://github.com/oyvindln/adler2
 - aead 0.6.1: MIT OR Apache-2.0, https://github.com/RustCrypto/traits
@@ -477,6 +477,7 @@ THE RUST CRATES (627; SQLite itself, bundled by libsqlite3-sys, is in the public
 - tauri-plugin-dialog 2.9.0: Apache-2.0 OR MIT, https://github.com/tauri-apps/plugins-workspace
 - tauri-plugin-fs 2.8.0: Apache-2.0 OR MIT, https://github.com/tauri-apps/plugins-workspace
 - tauri-plugin-opener 2.7.3: Apache-2.0 OR MIT, https://github.com/tauri-apps/plugins-workspace
+- tauri-plugin-single-instance 2.5.5: Apache-2.0 OR MIT, https://github.com/tauri-apps/plugins-workspace
 - tauri-runtime 2.13.0: Apache-2.0 OR MIT, https://github.com/tauri-apps/tauri
 - tauri-runtime-wry 2.13.0: Apache-2.0 OR MIT, https://github.com/tauri-apps/tauri
 - tauri-utils 2.11.0: Apache-2.0 OR MIT, https://github.com/tauri-apps/tauri
@@ -879,7 +880,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 3, of: anyhow 1.0.104, async-trait 0.1.92, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.11, fdeflate 0.3.7, field-offset 0.3.6, itoa 1.0.18, libc 0.2.191, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, num_enum 0.7.6, num_enum_derive 0.7.6, pin-project-lite 0.2.17, portable-atomic 1.15.0, portable-atomic-util 0.2.8, proc-macro2 1.0.107, quote 1.0.47, raw-window-handle 0.6.2, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.3, rustversion 1.0.23, semver 1.0.28, serde 1.0.229, serde-untagged 0.1.9, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1, serde_json 1.0.154, serde_repr 0.1.21, syn 2.0.119, syn 3.0.9, sync_wrapper 1.0.2, tauri 2.13.0, tauri-codegen 2.8.0, tauri-macros 2.8.0, tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-opener 2.7.3, tauri-runtime 2.13.0, tauri-runtime-wry 2.13.0, tauri-utils 2.11.0, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, typeid 1.0.3, unicode-ident 1.0.27, wasm-streams 0.5.0, whoami 2.1.3
+Text 3, of: anyhow 1.0.104, async-trait 0.1.92, dtoa 1.0.11, dyn-clone 1.0.20, erased-serde 0.4.11, fdeflate 0.3.7, field-offset 0.3.6, itoa 1.0.18, libc 0.2.191, miniz_oxide 0.8.9, miniz_oxide 0.9.1, num-conv 0.2.2, num_enum 0.7.6, num_enum_derive 0.7.6, pin-project-lite 0.2.17, portable-atomic 1.15.0, portable-atomic-util 0.2.8, proc-macro2 1.0.107, quote 1.0.47, raw-window-handle 0.6.2, ref-cast 1.0.27, ref-cast-impl 1.0.27, rustc-hash 2.1.3, rustversion 1.0.23, semver 1.0.28, serde 1.0.229, serde-untagged 0.1.9, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1, serde_json 1.0.154, serde_repr 0.1.21, syn 2.0.119, syn 3.0.9, sync_wrapper 1.0.2, tauri 2.13.0, tauri-codegen 2.8.0, tauri-macros 2.8.0, tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-opener 2.7.3, tauri-plugin-single-instance 2.5.5, tauri-runtime 2.13.0, tauri-runtime-wry 2.13.0, tauri-utils 2.11.0, thiserror 1.0.69, thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, time 0.3.55, time-core 0.1.9, time-macros 0.2.32, typeid 1.0.3, unicode-ident 1.0.27, wasm-streams 0.5.0, whoami 2.1.3
 ====================================================================================================
 
 Apache License
@@ -3019,7 +3020,32 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 36, of: adler2 2.0.1, cargo-platform 0.3.3, proc-macro-crate 3.5.0
+Text 36, of: tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-opener 2.7.3, tauri-plugin-single-instance 2.5.5
+====================================================================================================
+
+SPDXVersion: SPDX-2.1
+DataLicense: CC0-1.0
+PackageName: tauri
+DataFormat: SPDXRef-1
+PackageSupplier: Organization: The Tauri Programme in the Commons Conservancy
+PackageHomePage: https://tauri.app
+PackageLicenseDeclared: Apache-2.0
+PackageLicenseDeclared: MIT
+PackageCopyrightText: 2019-2022, The Tauri Programme in the Commons Conservancy
+PackageSummary: <text>Tauri is a rust project that enables developers to make secure
+and small desktop applications using a web frontend.
+                </text>
+PackageComment: <text>The package includes the following libraries; see
+Relationship information.
+                </text>
+Created: 2019-05-20T09:00:00Z
+PackageDownloadLocation: git://github.com/tauri-apps/tauri
+PackageDownloadLocation: git+https://github.com/tauri-apps/tauri.git
+PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
+Creator: Person: Daniel Thompson-Yvetot
+
+====================================================================================================
+Text 37, of: adler2 2.0.1, cargo-platform 0.3.3, proc-macro-crate 3.5.0
 ====================================================================================================
 
 Apache License
@@ -3225,7 +3251,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ====================================================================================================
-Text 37, of: alloc-no-stdlib 3.0.0, brotli 9.1.1, brotli-decompressor 6.2.0
+Text 38, of: alloc-no-stdlib 3.0.0, brotli 9.1.1, brotli-decompressor 6.2.0
 ====================================================================================================
 
 Copyright (c) 2016 Dropbox, Inc.
@@ -3242,7 +3268,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ====================================================================================================
-Text 38, of: cbc 0.1.2, cbc 0.2.1, ctr 0.10.1
+Text 39, of: cbc 0.1.2, cbc 0.2.1, ctr 0.10.1
 ====================================================================================================
 
 Copyright (c) 2018-2022 RustCrypto Developers
@@ -3273,7 +3299,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 39, of: crossbeam-channel 0.5.17, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23
+Text 40, of: crossbeam-channel 0.5.17, crossbeam-queue 0.3.14, crossbeam-utils 0.8.23
 ====================================================================================================
 
 The MIT License (MIT)
@@ -3305,7 +3331,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 40, of: cssparser 0.38.0, cssparser-macros 0.7.1, dtoa-short 0.3.5
+Text 41, of: cssparser 0.38.0, cssparser-macros 0.7.1, dtoa-short 0.3.5
 ====================================================================================================
 
 Mozilla Public License Version 2.0
@@ -3683,7 +3709,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 ====================================================================================================
-Text 41, of: defmt 1.2.0, defmt-macros 1.2.0, defmt-parser 1.1.0
+Text 42, of: defmt 1.2.0, defmt-macros 1.2.0, defmt-parser 1.1.0
 ====================================================================================================
 
 Copyright (c) Ferrous Systems
@@ -3713,7 +3739,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 42, of: digest 0.10.7, hmac 0.12.1, hmac 0.13.0
+Text 43, of: digest 0.10.7, hmac 0.12.1, hmac 0.13.0
 ====================================================================================================
 
 Copyright (c) 2017 Artyom Pavlov
@@ -3743,7 +3769,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 43, of: ecdsa 0.17.0, ed25519 3.0.0, rfc6979 0.6.0
+Text 44, of: ecdsa 0.17.0, ed25519 3.0.0, rfc6979 0.6.0
 ====================================================================================================
 
 Apache License
@@ -3949,7 +3975,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ====================================================================================================
-Text 44, of: fdeflate 0.3.7, ident_case 1.0.1, whoami 2.1.3
+Text 45, of: fdeflate 0.3.7, ident_case 1.0.1, whoami 2.1.3
 ====================================================================================================
 
 MIT License
@@ -3979,7 +4005,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 45, of: foreign-types 0.5.0, foreign-types-macros 0.2.4, foreign-types-shared 0.3.1
+Text 46, of: foreign-types 0.5.0, foreign-types-macros 0.2.4, foreign-types-shared 0.3.1
 ====================================================================================================
 
 Copyright (c) 2017 The foreign-types Developers
@@ -4003,7 +4029,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 46, of: hashbrown 0.12.3, hashbrown 0.15.5, hashbrown 0.17.1
+Text 47, of: hashbrown 0.12.3, hashbrown 0.15.5, hashbrown 0.17.1
 ====================================================================================================
 
 Copyright (c) 2016 Amanieu d'Antras
@@ -4033,7 +4059,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 47, of: html5ever 0.40.1, markup5ever 0.40.0, web_atoms 0.3.0
+Text 48, of: html5ever 0.40.1, markup5ever 0.40.0, web_atoms 0.3.0
 ====================================================================================================
 
 Copyright (c) 2014 The html5ever Project Developers
@@ -4063,7 +4089,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 48, of: idna 1.1.0, percent-encoding 2.3.2, url 2.5.8
+Text 49, of: idna 1.1.0, percent-encoding 2.3.2, url 2.5.8
 ====================================================================================================
 
 Copyright (c) 2013-2025 The rust-url developers
@@ -4093,7 +4119,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 49, of: javascriptcore-rs-sys 2.1.0, soup3 0.9.0, soup3-sys 0.9.0
+Text 50, of: javascriptcore-rs-sys 2.1.0, soup3 0.9.0, soup3-sys 0.9.0
 ====================================================================================================
 
 The MIT License (MIT)
@@ -4119,7 +4145,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 50, of: lock_api 0.4.14, parking_lot 0.12.5, parking_lot_core 0.9.12
+Text 51, of: lock_api 0.4.14, parking_lot 0.12.5, parking_lot_core 0.9.12
 ====================================================================================================
 
 Copyright (c) 2016 The Rust Project Developers
@@ -4149,7 +4175,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 51, of: md-5 0.11.0, sha1 0.11.0, sha2 0.11.3
+Text 52, of: md-5 0.11.0, sha1 0.11.0, sha2 0.11.3
 ====================================================================================================
 
 Copyright (c) 2016-2026 The RustCrypto Project Developers
@@ -4182,7 +4208,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 52, of: ml-dsa 0.1.2, module-lattice 0.2.4, primefield 0.14.0
+Text 53, of: ml-dsa 0.1.2, module-lattice 0.2.4, primefield 0.14.0
 ====================================================================================================
 
 Copyright (c) 2024-2026 RustCrypto Developers
@@ -4212,7 +4238,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 53, of: postgres-protocol 0.6.13, postgres-types 0.2.15, tokio-postgres 0.7.19
+Text 54, of: postgres-protocol 0.6.13, postgres-types 0.2.15, tokio-postgres 0.7.19
 ====================================================================================================
 
 The MIT License (MIT)
@@ -4238,7 +4264,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 54, of: security-framework 2.11.1, security-framework 3.7.0, security-framework-sys 2.17.0
+Text 55, of: security-framework 2.11.1, security-framework 3.7.0, security-framework-sys 2.17.0
 ====================================================================================================
 
 The MIT License (MIT)
@@ -4261,31 +4287,6 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-====================================================================================================
-Text 55, of: tauri-plugin-dialog 2.9.0, tauri-plugin-fs 2.8.0, tauri-plugin-opener 2.7.3
-====================================================================================================
-
-SPDXVersion: SPDX-2.1
-DataLicense: CC0-1.0
-PackageName: tauri
-DataFormat: SPDXRef-1
-PackageSupplier: Organization: The Tauri Programme in the Commons Conservancy
-PackageHomePage: https://tauri.app
-PackageLicenseDeclared: Apache-2.0
-PackageLicenseDeclared: MIT
-PackageCopyrightText: 2019-2022, The Tauri Programme in the Commons Conservancy
-PackageSummary: <text>Tauri is a rust project that enables developers to make secure
-and small desktop applications using a web frontend.
-                </text>
-PackageComment: <text>The package includes the following libraries; see
-Relationship information.
-                </text>
-Created: 2019-05-20T09:00:00Z
-PackageDownloadLocation: git://github.com/tauri-apps/tauri
-PackageDownloadLocation: git+https://github.com/tauri-apps/tauri.git
-PackageDownloadLocation: git+ssh://github.com/tauri-apps/tauri.git
-Creator: Person: Daniel Thompson-Yvetot
 
 ====================================================================================================
 Text 56, of: time 0.3.55, time-core 0.1.9, time-macros 0.2.32
@@ -16441,7 +16442,33 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ====================================================================================================
-Text 274, of: tempfile 3.27.0
+Text 274, of: tauri-plugin-single-instance 2.5.5
+====================================================================================================
+
+MIT License
+
+Copyright (c) 2017 - Present The Tauri Programme in the Commons Conservancy
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+====================================================================================================
+Text 275, of: tempfile 3.27.0
 ====================================================================================================
 
 Copyright (c) 2015 Steven Allen
@@ -16471,7 +16498,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 275, of: tendril 0.5.1
+Text 276, of: tendril 0.5.1
 ====================================================================================================
 
 Copyright (c) 2015 Keegan McAllister
@@ -16501,7 +16528,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 276, of: tokio-macros 2.7.2
+Text 277, of: tokio-macros 2.7.2
 ====================================================================================================
 
 MIT License
@@ -16528,7 +16555,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 277, of: tokio-postgres-rustls 0.13.0
+Text 278, of: tokio-postgres-rustls 0.13.0
 ====================================================================================================
 
 MIT License
@@ -16554,7 +16581,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 278, of: tokio-rustls 0.26.6
+Text 279, of: tokio-rustls 0.26.6
 ====================================================================================================
 
 Apache License
@@ -16760,7 +16787,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ====================================================================================================
-Text 279, of: tokio-rustls 0.26.6
+Text 280, of: tokio-rustls 0.26.6
 ====================================================================================================
 
 Copyright (c) 2017 quininer kel
@@ -16790,7 +16817,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 280, of: tower-http 0.6.11
+Text 281, of: tower-http 0.6.11
 ====================================================================================================
 
 Copyright (c) 2019-2021 Tower Contributors
@@ -16820,7 +16847,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 281, of: tray-icon 0.27.0
+Text 282, of: tray-icon 0.27.0
 ====================================================================================================
 
 SPDXVersion: SPDX-2.1
@@ -16844,7 +16871,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ====================================================================================================
-Text 282, of: try-lock 0.2.5
+Text 283, of: try-lock 0.2.5
 ====================================================================================================
 
 Copyright (c) 2018-2023 Sean McArthur
@@ -16869,7 +16896,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ====================================================================================================
-Text 283, of: twox-hash 2.1.5
+Text 284, of: twox-hash 2.1.5
 ====================================================================================================
 
 The MIT License (MIT)
@@ -16895,13 +16922,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 284, of: typenum 1.20.1
+Text 285, of: typenum 1.20.1
 ====================================================================================================
 
 MIT OR Apache-2.0
 
 ====================================================================================================
-Text 285, of: typenum 1.20.1
+Text 286, of: typenum 1.20.1
 ====================================================================================================
 
 Apache License
@@ -17107,7 +17134,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ====================================================================================================
-Text 286, of: typenum 1.20.1
+Text 287, of: typenum 1.20.1
 ====================================================================================================
 
 The MIT License (MIT)
@@ -17133,7 +17160,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 287, of: uds_windows 1.2.1
+Text 288, of: uds_windows 1.2.1
 ====================================================================================================
 
 MIT License
@@ -17159,7 +17186,7 @@ MIT License
     SOFTWARE
 
 ====================================================================================================
-Text 288, of: unicode-bidi 0.3.18
+Text 289, of: unicode-bidi 0.3.18
 ====================================================================================================
 
 This project is copyright 2015, The Servo Project Developers (given in the
@@ -17172,7 +17199,7 @@ carrying such notice may not be copied, modified, or distributed except
 according to those terms.
 
 ====================================================================================================
-Text 289, of: unicode-properties 0.1.5
+Text 290, of: unicode-properties 0.1.5
 ====================================================================================================
 
 UNICODE LICENSE V3
@@ -17216,7 +17243,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 ====================================================================================================
-Text 290, of: universal-hash 0.6.1
+Text 291, of: universal-hash 0.6.1
 ====================================================================================================
 
 Copyright (c) 2019-2025 RustCrypto Developers
@@ -17246,7 +17273,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 291, of: untrusted 0.9.0
+Text 292, of: untrusted 0.9.0
 ====================================================================================================
 
 // Copyright 2015-2016 Brian Smith.
@@ -17264,7 +17291,7 @@ Text 291, of: untrusted 0.9.0
 // OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ====================================================================================================
-Text 292, of: urlpattern 0.6.0
+Text 293, of: urlpattern 0.6.0
 ====================================================================================================
 
 MIT License
@@ -17290,7 +17317,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 293, of: utf8_iter 1.1.0
+Text 294, of: utf8_iter 1.1.0
 ====================================================================================================
 
 Copyright Mozilla Foundation
@@ -17337,7 +17364,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
 ====================================================================================================
-Text 294, of: utf_types 1.0.0
+Text 295, of: utf_types 1.0.0
 ====================================================================================================
 
 Copyright Mozilla Foundation
@@ -17362,7 +17389,7 @@ Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 
 ====================================================================================================
-Text 295, of: uuid 1.29.0
+Text 296, of: uuid 1.29.0
 ====================================================================================================
 
 Copyright (c) 2014 The Rust Project Developers
@@ -17393,7 +17420,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 296, of: want 0.3.2
+Text 297, of: want 0.3.2
 ====================================================================================================
 
 Copyright (c) 2018-2019 Sean McArthur
@@ -17417,7 +17444,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ====================================================================================================
-Text 297, of: web-time 1.1.0
+Text 298, of: web-time 1.1.0
 ====================================================================================================
 
 Apache License
@@ -17623,7 +17650,7 @@ Apache License
    limitations under the License.
 
 ====================================================================================================
-Text 298, of: web-time 1.1.0
+Text 299, of: web-time 1.1.0
 ====================================================================================================
 
 MIT License
@@ -17649,7 +17676,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 299, of: webkit2gtk 3.1.0
+Text 300, of: webkit2gtk 3.1.0
 ====================================================================================================
 
 Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
@@ -17674,7 +17701,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 300, of: webkit2gtk-sys 3.1.0
+Text 301, of: webkit2gtk-sys 3.1.0
 ====================================================================================================
 
 Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
@@ -17697,7 +17724,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 301, of: webpki-roots 1.0.12
+Text 302, of: webpki-roots 1.0.12
 ====================================================================================================
 
 # Community Data License Agreement - Permissive - Version 2.0
@@ -17763,7 +17790,7 @@ of Data, including for example machine learning models and models'
 insights.
 
 ====================================================================================================
-Text 302, of: whoami 2.1.3
+Text 303, of: whoami 2.1.3
 ====================================================================================================
 
 Boost Software License - Version 1.0 - August 17th, 2003
@@ -17791,7 +17818,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 303, of: winapi 0.3.9
+Text 304, of: winapi 0.3.9
 ====================================================================================================
 
 Copyright (c) 2015-2018 The winapi-rs Developers
@@ -17815,7 +17842,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 304, of: window-vibrancy 0.8.1
+Text 305, of: window-vibrancy 0.8.1
 ====================================================================================================
 
 MIT License
@@ -17841,7 +17868,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 305, of: window-vibrancy 0.8.1
+Text 306, of: window-vibrancy 0.8.1
 ====================================================================================================
 
 SPDXVersion: SPDX-2.1
@@ -17865,7 +17892,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ====================================================================================================
-Text 306, of: wnaf 0.14.1
+Text 307, of: wnaf 0.14.1
 ====================================================================================================
 
 Copyright (c) 2026 RustCrypto Developers
@@ -17896,7 +17923,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 307, of: wry 0.58.2
+Text 308, of: wry 0.58.2
 ====================================================================================================
 
 MIT License
@@ -17922,7 +17949,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ====================================================================================================
-Text 308, of: wry 0.58.2
+Text 309, of: wry 0.58.2
 ====================================================================================================
 
 SPDXVersion: SPDX-2.1
@@ -17947,7 +17974,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ====================================================================================================
-Text 309, of: x509-cert 0.2.5
+Text 310, of: x509-cert 0.2.5
 ====================================================================================================
 
 Copyright (c) 2021 The RustCrypto Project Developers
@@ -17977,7 +18004,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 310, of: zcheapstr 1.4.0
+Text 311, of: zcheapstr 1.4.0
 ====================================================================================================
 
 Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
@@ -18007,7 +18034,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ====================================================================================================
-Text 311, of: zlib-rs 0.6.8
+Text 312, of: zlib-rs 0.6.8
 ====================================================================================================
 
 (C) 2024 Trifecta Tech Foundation 

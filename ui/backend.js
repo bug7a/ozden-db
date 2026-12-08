@@ -305,6 +305,19 @@ Backend.newSqliteFile = function (path) {
     return Backend.call("new_sqlite_file", { path: path });
 };
 
+// *** SQLITE FILES OPENED FROM THE SYSTEM (a double-click in Finder or Explorer, Open With > Ozden DB)
+
+// The paths of the files opened since the page asked last, the oldest first: at the start, and after onFilesOpened
+Backend.takeOpenedFiles = function () {
+    return Backend.call("take_opened_files");
+};
+
+// fn() when a file is opened from the system while the app runs (takeOpenedFiles then gives it)
+Backend.onFilesOpened = function (fn) {
+    if (!Backend.isInApp()) return;
+    window.__TAURI__.event.listen("files-opened", function () { fn(); });
+};
+
 // *** A CELL OF BYTES. cell: { key: [the values of the key of its row], column, bytesStart: { binary, hex } }: the
 // size and the first bytes the page shows, which must still be the ones of the cell (else the command fails)
 

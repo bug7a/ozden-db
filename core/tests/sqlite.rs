@@ -747,6 +747,44 @@ async fn a_file_is_written_into_a_cell_of_bytes_and_read_back_whole() {
     );
 }
 
+// WHY: a file may come from anybody (a double-click on a file from a mail)
+#[tokio::test]
+async fn a_file_from_anybody_can_not_break_itself_or_run_unsafe_functions() {
+    let driver = shop().await;
+    assert_eq!(
+        first_value(driver.as_ref(), "PRAGMA trusted_schema").await,
+        text("0")
+    );
+    let run = driver
+        .run_query(
+            "",
+            "PRAGMA writable_schema = ON; UPDATE sqlite_master SET sql = 'x' WHERE name = 'notes'",
+            true,
+        )
+        .await
+        .unwrap();
+    let error = run.error.unwrap_or_default();
+    assert!(error.contains("may not be modified"), "{error}");
+    // the trigger and the view of the file still work
+    let added = TableEdits {
+        inserts: vec![vec![
+            edit("customer_id", Some("2")),
+            edit("total", Some("7")),
+        ]],
+        ..TableEdits::default()
+    };
+    assert_eq!(driver.save_changes("main", "orders", &added).await, Ok(1));
+    assert_eq!(
+        first_value(
+            driver.as_ref(),
+            "SELECT score = 4 FROM customers WHERE id = 2"
+        )
+        .await,
+        text("1")
+    );
+    assert_eq!(rows(driver.as_ref(), "big_orders", "").await.len(), 1);
+}
+
 #[tokio::test]
 async fn a_save_is_all_or_nothing() {
     let driver = shop().await;

@@ -31,7 +31,8 @@ The details are in [Your data](#your-data).
   each time: it is never written to a file.
 - **SQLite** (since v0.4): a connection can be a SQLite file of your computer (**Choose...**, or
   **New file...** to make an empty one): no password, no server. The same tree, grid, SQL tab, import and export; a
-  table with no primary key is changed by its `rowid`.
+  table with no primary key is changed by its `rowid`. A `.sqlite`, `.sqlite3` or `.db3` file opens in Ozden DB with a
+  double-click (a `.db` file with **Open With**): its saved connection, or a new one named after the file.
 - **PostgreSQL** (since v0.4): a connection opens one database of the server (`postgres` when
   none is written); the tree shows its schemas, with their tables and views. The same grid, SQL tab, structure,
   import, export, TLS and SSH tunnel; a table with no primary key is only read.
@@ -121,7 +122,9 @@ Ozden DB writes only what you ask it to write, and it is careful with it:
 - **SQLite** keeps the same rules: a Save is one transaction and each statement must change exactly one row (found by
   its primary key, or its `rowid`); a cell another session changed is not written over; the SQL tab asks before an
   `UPDATE` or a `DELETE` that would read every row (SQLite has no `sql_safe_updates`: the app asks SQLite how it would
-  run it). A file that is not there is an error, never a new empty database.
+  run it). A file that is not there is an error, never a new empty database. A file may come from anybody (a mail, a
+  download): its views and triggers may use only the functions of SQLite that change nothing (`trusted_schema` off),
+  and no statement can write it into a broken file (the defensive mode of SQLite).
 - **PostgreSQL** keeps them too: a Save is one transaction (it waits 10 s at most for a row another session holds, then
   saves nothing), each statement changes exactly one row found by its primary key, a cell another session changed is
   not written over; the SQL tab asks before an `UPDATE` or a `DELETE` that would read its whole table (the app asks

@@ -8,8 +8,9 @@
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap rescap">
+  IgnorableNamespaces="uap uap3 rescap">
 
   <Identity Name="25867BugraOzden.OzdenDB" Publisher="CN=E1077FEB-267E-4D80-AB2E-C9F27A28FD0E" Version="{VERSION}" ProcessorArchitecture="x64" />
 
@@ -35,6 +36,22 @@
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png" />
+      <!-- A SQLite file opens with Ozden DB (Open With; Windows lets the person choose the app of a type): its path
+           comes as the argument of the program, as from the setup of the installer (src-tauri/src/opened_files.rs).
+           WHY .db too: many SQLite files end so; here it is only offered, never taken -->
+      <Extensions>
+        <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="sqlite" Parameters="&quot;%1&quot;">
+            <uap:DisplayName>SQLite database</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.sqlite</uap:FileType>
+              <uap:FileType>.sqlite3</uap:FileType>
+              <uap:FileType>.db3</uap:FileType>
+              <uap:FileType>.db</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+      </Extensions>
     </Application>
   </Applications>
 

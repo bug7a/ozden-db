@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "fileAssociations": [
+      {
+        "ext": [
+          "sqlite",
+          "sqlite3",
+          "db3"
+        ],
+        "name": "SQLite Database",
+        "description": "SQLite database",
+        "role": "Editor",
+        "mimeType": "application/vnd.sqlite3",
+        "rank": "Default"
+      },
+      {
+        "ext": [
+          "db"
+        ],
+        "name": "Database",
+        "description": "Database",
+        "role": "Editor",
+        "rank": "Alternate"
+      }
+    ]
+  }
+}

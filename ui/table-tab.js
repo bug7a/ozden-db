@@ -1035,7 +1035,7 @@ TableTab.saveFile = async function (view, rowIndex, columnIndex) {
         const path = await Backend.chooseCellSavePath(fileName);
         if (!path) return;
         const size = await Backend.saveCellFile(handle, view.database, view.table, cell, path);
-        setStatus("Saved " + formatCount(size) + " bytes to the file", "ok", EDIT_WARNING_MS);
+        setStatus("Saved " + formatCount(size) + " bytes to the file", "success", EDIT_WARNING_MS);
     } catch (error) {
         showError(error);
     }

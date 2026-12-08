@@ -1423,6 +1423,22 @@ WindowCheck.run = async function () {
     WindowCheck.expect(savedItem == "1 Tea 3.5" && items.total == 1, "SQLite from nothing: a row added in the grid is saved: " + savedItem);
     closeAllTabs();
 
+    // A FILE OPENED FROM THE SYSTEM (a double-click in Finder or Explorer: Rust keeps its path until the page takes it):
+    // the saved connection of the same file is used; another file gets a connection of its own, named after it
+    const takenAtStart = await Backend.takeOpenedFiles();
+    WindowCheck.expect(Array.isArray(takenAtStart) && takenAtStart.length == 0, "no file was opened with the check: " + JSON.stringify(takenAtStart));
+    const connectionCount = App.connections.length;
+    await openOpenedFiles([CHECK.sqliteFile]);
+    WindowCheck.expect(App.connections.length == connectionCount && App.open.connection.id == fileSaved.id, "a file opened from the system again: its saved connection, no new one");
+    const otherFile = CHECK.sqliteFile.replace(/check\.sqlite$/, "opened.sqlite");
+    const otherMade = await WindowCheck.errorOf(Backend.newSqliteFile(otherFile));
+    await openOpenedFiles([CHECK.sqliteFile, otherFile]);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.file == otherFile); }, "the opened file is the open connection");
+    const openedConnection = App.open.connection;
+    WindowCheck.expect(otherMade == "" && openedConnection.name == "opened.sqlite" && openedConnection.kind == "sqlite" && App.connections.length == connectionCount + 1, "another file: a connection named after it, saved and opened (the last of the files): " + openedConnection.name);
+    App.selConnection.setValue(fileSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id); }, "the file of the check open again");
+
     // POSTGRESQL: a connection to the database shop of the test server saved and opened; the tree shows its schemas
     // and opens public; the values as the server wrote them; a cell saved and put back; the every-row ask; a session;
     // the structure; the same server through the SSH server of the check

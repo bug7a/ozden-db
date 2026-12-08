@@ -280,7 +280,16 @@ The same commands and shapes; what is not the same as MySQL:
 
 - **The file**: `open_connection` opens the file of the connection, never makes one (a missing file is an error, so a
   typo does not leave an empty database); a new file is `new_sqlite_file`. `PRAGMA foreign_keys = ON`, and 5 s of
-  waiting for a file another program writes. The library is in the app (rusqlite, `bundled`): nothing to install.
+  waiting for a file another program writes. A file may come from anybody (a double-click on a file of a mail):
+  `SQLITE_DBCONFIG_TRUSTED_SCHEMA` off (a view, a trigger, a default may use only the functions that change nothing)
+  and `SQLITE_DBCONFIG_DEFENSIVE` on (no `writable_schema`, nothing that writes the file into a broken one).
+- **A file opened from the system** (a double-click in Finder or Explorer, Open With; `bundle.fileAssociations` of
+  `tauri.conf.json`: `.sqlite`, `.sqlite3`, `.db3`; on macOS `.db` too, as an alternative, `tauri.macos.conf.json`;
+  the MSIX offers all four): macOS gives its path as an event of the app, Windows and Linux as an argument of the
+  program; a second start gives its arguments to the app that runs (`tauri-plugin-single-instance`, not in the
+  window check) and ends. `src-tauri/src/opened_files.rs` keeps the paths until the page takes them
+  (`take_opened_files`, at its start and on the event `files-opened`); the page opens the last one: the saved
+  connection of the same file, else a new one named after the file. The library is in the app (rusqlite, `bundled`): nothing to install.
 - **The tree** has one database, `main` (the file), and the page opens it. A database an `ATTACH` of the SQL tab
   adds is not in the tree.
 - **The values**: an integer and a text are sent as they are; a real number as its shortest exact text (`0.1`,
@@ -378,6 +387,7 @@ SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql
 |---|---|---|
 | `save_preferences` | `preferences: Preferences` | `null`; the zoom of the window changes at once (`openConnection` is not taken from the page) |
 | `remember_open_connection` | `connectionId` | `null`; the connection open now (`""`: none), opened again at the next start |
+| `take_opened_files` | none | `[path]`: the SQLite files opened from the system since the page asked last, the oldest first (a file the app started with too: then the connection of the last start does not open) |
 
 ```text
 Preferences     { theme: "system" | "light" | "dark" | "nightBlue" | "warmBrown", zoom, openConnection }   zoom: 1 is 100 % (0.5 to 2; the page offers 1, 1.1, 1.25)

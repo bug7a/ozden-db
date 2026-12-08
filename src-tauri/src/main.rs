@@ -24,12 +24,22 @@ mod history;
 #[cfg(any(target_os = "macos", feature = "window-check"))]
 mod menu;
 mod notices;
+mod opened_files;
 mod preferences;
 mod settings;
 mod tabs;
 
 fn main() {
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    // WHY first: the plugin must be the first one (its docs). WHY not in the window check: an installed Ozden DB of the
+    // same identifier would take the start of the check
+    #[cfg(not(feature = "window-check"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, folder| {
+        opened_files::on_second_start(app, args, folder)
+    }));
+
+    let builder = builder
         // The dialogs of the system to choose a file: the page may use only "save" and "open" (capabilities/default.json)
         .plugin(tauri_plugin_dialog::init())
         // WHY not the links of the page by themselves: a link opens only through Backend.openLink, and only an address
@@ -43,6 +53,8 @@ fn main() {
         .manage(connections::OpenConnections::default())
         // The files the person chose for cells of bytes, kept until the Save: State<cell_files::ChosenFiles>
         .manage(cell_files::ChosenFiles::default())
+        // The SQLite files opened from the system that the page has not taken yet (the ones of the start first)
+        .manage(opened_files::OpenedFiles::from_args())
         // The commands the page can call. A new one: write it with #[tauri::command], then add it here.
         .invoke_handler(tauri::generate_handler![
             settings::list_connections,
@@ -75,6 +87,7 @@ fn main() {
             cell_files::keep_cell_file,
             cell_files::save_cell_file,
             cell_files::cell_picture,
+            opened_files::take_opened_files,
             history::list_history,
             history::add_history,
             history::clear_history,
@@ -96,6 +109,7 @@ fn main() {
     let builder = check::add_to(builder);
 
     builder
-        .run(tauri::generate_context!())
-        .expect("the app could not start");
+        .build(tauri::generate_context!())
+        .expect("the app could not start")
+        .run(opened_files::on_run_event);
 }

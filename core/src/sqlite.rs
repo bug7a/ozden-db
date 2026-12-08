@@ -34,6 +34,7 @@ use crate::{
     TableStructure, TreeNode, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
+use rusqlite::config::DbConfig;
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Batch, Connection, ErrorCode, InterruptHandle, OpenFlags, Statement};
@@ -143,6 +144,7 @@ fn open(file: &Path) -> DbResult<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(file, flags).map_err(describe)?;
     conn.busy_timeout(BUSY_TIMEOUT).map_err(describe)?;
+    guard(&conn)?;
     // WHY on: SQLite checks the foreign keys only on a connection that asks, so the links a table shows (CASCADE,
     // RESTRICT...) do what they say
     conn.execute_batch("PRAGMA foreign_keys = ON")
@@ -151,6 +153,17 @@ fn open(file: &Path) -> DbResult<Connection> {
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
         .map_err(|error| format!("{}: {}", file.display(), describe(error)))?;
     Ok(conn)
+}
+
+/// The guards of a file that may come from anybody (a double-click on a file from a mail): its schema (a view, a
+/// trigger, a default) may use only the functions that change nothing (trusted_schema off), and no statement can
+/// write the file into a broken one (defensive: no writable_schema, no journal_mode=OFF...)
+fn guard(conn: &Connection) -> DbResult<()> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
+        .map_err(describe)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .map_err(describe)?;
+    Ok(())
 }
 
 /// Makes a new empty database file (a file that is there already is never written over)

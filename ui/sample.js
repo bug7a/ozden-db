@@ -82,6 +82,7 @@ Sample.history = [
 Sample.knownHosts = new Set();
 Sample.savedTabs = new Map(); // the id of a connection -> its tabs
 Sample.openTransactions = new Set(); // the sessions of the SQL tabs with a transaction open
+Sample.openedFiles = []; // the paths take_opened_files gives (a browser opens no file from the system)
 Sample.keptFiles = new Map(); // the token of a file chosen for a cell -> { binary, hex } (a browser reads no file)
 // The first bytes of a PNG file: the sample "reads" one of this size
 Sample.FILE_START = { binary: 2048, hex: "89504E470D0A1A0A0000000D49484452" };
@@ -799,6 +800,10 @@ Sample.commands = {
         const begin = { mysql: "START TRANSACTION;", postgres: "BEGIN;", sqlite: "BEGIN IMMEDIATE;" }[Sample.kind] || "BEGIN;";
         const top = ["-- What Save runs. Each statement must change exactly one row, or", "-- nothing is written. The values go to the server apart from the", "-- statements (as parameters): here they are written in, to be read.", ""];
         return Sample.later(top.concat([begin], lines, ["COMMIT;"]).join("\n"));
+    },
+
+    take_opened_files: function () {
+        return Sample.later(Sample.openedFiles.splice(0));
     },
 
     keep_cell_file: function (args) {

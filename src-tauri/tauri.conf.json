@@ -36,6 +36,16 @@
       "../NOTICE": "NOTICE.txt",
       "../THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
     },
+    "fileAssociations": [
+      {
+        "ext": ["sqlite", "sqlite3", "db3"],
+        "name": "SQLite Database",
+        "description": "SQLite database",
+        "role": "Editor",
+        "mimeType": "application/vnd.sqlite3",
+        "rank": "Default"
+      }
+    ],
     "macOS": {
       "signingIdentity": "-"
     },

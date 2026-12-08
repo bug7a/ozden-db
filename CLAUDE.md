@@ -188,6 +188,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   names, the pages, the types) stays in its driver; the page never builds SQL, it sends the text the person wrote.
 - **A value of a cell is a text** (or null, or `{ binary, hex }`): never parse a number of the server into a
   JavaScript number.
+- **One app at a time** (`tauri-plugin-single-instance`): a second start gives its files to the open app and ends.
+  The window check does not add the plugin: an installed Ozden DB of the same identifier would take its start.
 - **The bytes of a file chosen for a cell stay in Rust** (`src-tauri/src/cell_files.rs`): the page gets a token, the
   size and the first bytes. A Save compares an old value of bytes by its size and first bytes, as every other cell.
 - **Text from the server or from the person goes in with `plainText`**, never `text` (that is HTML): the names of
