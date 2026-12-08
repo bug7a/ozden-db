@@ -1361,6 +1361,18 @@ WindowCheck.run = async function () {
     SettingsDialog.selTextSize.setValue(1.25);
     await WindowCheck.until(function () { return isZoomedTo(1.25); }, "the window at 125%");
     WindowCheck.expect(App.preferences.zoom == 1.25, "Settings: 125% zooms the window at once (" + widthAt100 + " CSS px -> " + window.innerWidth + ")");
+    // A TREE WITH ROOM: the zoom gives the tree a height in parts of a pixel, then WebKit reads 1 px more under its rows
+    // (clientHeight 419, scrollHeight 420): not a scroll, no bar (ScrollBar of the kit)
+    const treeArea = App.tree.listArea.elem;
+    let treeBarAt = "";
+    for (const lessPx of [0, 0.25, 0.5, 0.75, 1.5]) {
+        App.tree.elem.style.marginBottom = lessPx + "px";
+        await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+        if (App.tree.scrollBar.boxScrollBarTop.visible == 1) treeBarAt += " " + lessPx + " px less (" + treeArea.clientHeight + " / " + treeArea.scrollHeight + ")";
+    }
+    App.tree.elem.style.marginBottom = "";
+    const roomUnderRows = treeArea.clientHeight - App.tree.list.elem.offsetHeight;
+    WindowCheck.expect(roomUnderRows > 0 && treeBarAt == "", "Settings: at 125% the tree has no scroll bar while its rows fit (" + roomUnderRows + " px under them)" + treeBarAt);
     // (the two colored themes: Rust keeps them, an unknown name would be refused)
     const themeNames = THEMES.map(function (theme) { return theme.value; });
     let coloredThemeError = "";
