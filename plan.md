@@ -357,6 +357,33 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      düşüyordu; kendi CHECK'i olan başka bir sütunda da düşerdi (artık kilitli); boş varsayılanı `NULL` yazısı olan
      VARBINARY sütunu gereksiz kilitleniyordu. Site ve README yalnız geçen sunucuları sayar.
 
+10. **Hücre düzenleyicileri, yapıştır, yabancı anahtar, baytlar, sistemden açılan dosya** (2026-12-09, Buğra'nın
+   "önerdiğin tüm geliştirmeleri yap"ı; kit değişiklikleri js-components c3cdf5d, 3d1b65f):
+   - **Hücre düzenleyicisi** (4f12a41): hücre TextField minimal'de yazılır, yalnız sütunun aldığını alır
+     (`ui/cell-values.js`: sayıda harf, olmayan gün, decimal(12,2)'ye sığmayan basamak, unsigned'da eksi, varchar'ın
+     uzunluğu; uyarı noktası ve nedeni durum çubuğunda; boş sayı ya da tarih NULL; oklar tam sayıyı BigInt ile
+     sayar). Kitte `maxLength: 0` sınırsız (c3cdf5d). PhoneField / NumberField / CurrencyField değil: kendi
+     biçimlerini dayatırlar (34b2484 3e8bf0e'de geri alındı).
+   - **Yapıştır** (4f12a41): satırlarda Cmd / Ctrl + V panodaki metni seçili hücreye yazar, yazılmış gibi denetlenir
+     (JSON JSON olmalı, sayıda "NULL" NULL); hücre menüsünde Paste, Ozden DB'nin son kopyaladığı değerle (kopyalanan
+     NULL, NULL kalır).
+   - **ENUM ve evet / hayır** (4f12a41): SelectBox (MySQL'de türünden, PostgreSQL'de pg_enum'dan; tinyint(1),
+     boolean, SQLite BOOLEAN; sütun alıyorsa NULL da listede).
+   - **Tarih** (4f12a41): DatePicker düğmesi (Alt + Aşağı da); seçilen gün yalnız tarihi değiştirir, saat kalır.
+   - **Yabancı anahtar** (4d206e9): tek sütunlu yabancı anahtarın hücresi o tablonun satırlarından seçilir (ilk 50
+     satır, anahtar ve adını veren sütun); yazılan metni sunucu arar (`search_filter`, üç sürücüde), kısa listede
+     COUNT okunmaz. Kitte SelectBox `onSearch(self, text)` (3d1b65f).
+   - **Baytlar** (7e74159): hücre menüsünde "Load from a file…" ve "Save to a file…"; seçilen dosyanın baytları
+     Rust'ta kalır (bir anahtarla, 64 MB'a kadar), sayfaya yalnız ilk 16 bayt gelir; Show SQL'de ilk 32 bayt ve
+     uzunluk. Eski değer denetimi baytlarda da: uzunluk + ilk 16 bayt (aynı boyda ve aynı başlangıçlı başka bir dosya
+     fark edilmez). Değer penceresinde resim (PNG, JPEG, GIF, BMP, WebP; 16 MB'a kadar). Üç türde test.
+   - **Sistemden açılan SQLite dosyası** (07111cb): Finder / Explorer'da çift tık ya da "Birlikte aç": `.sqlite`,
+     `.sqlite3`, `.db3` (macOS'ta ve MSIX'te `.db` de, yalnız seçenek olarak). Aynı dosyanın kayıtlı bağlantısı, yoksa
+     dosyanın adıyla yeni bir bağlantı açılır. Tek uygulama (`tauri-plugin-single-instance`): ikinci açılış dosyasını
+     açık olana verir. Her yerden gelebilen dosya için SQLite `trusted_schema` kapalı, `DEFENSIVE` açık (test:
+     `writable_schema` reddedilir, trigger ve view çalışır). Gerçek çift tık elle denenmedi (pencere kontrolü
+     yolu sayfaya verir); MSIX bildirimi değişti, Store'daki ilk gönderim eskisiyle.
+
 ## Daha sonra
 
 1. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization (Apple Developer, yıllık ücret), Windows'ta
