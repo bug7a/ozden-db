@@ -22,8 +22,10 @@ a live demo of its real window
 
 The details are in [Your data](#your-data).
 
-## What it does (v0.3)
+## What it does (v0.4)
 
+- **The servers**: tested with MySQL 8.0 and 8.4, MariaDB 10.11 and 11.4, PostgreSQL 14, 16, 17 and 18, and SQLite
+  (in the app: no server). On MariaDB a JSON column (a `LONGTEXT` with its `CHECK`) is edited as JSON.
 - **Connections**: a list of servers (host, port, user, a database or all of them, TLS). A password is kept in the
   store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux), or asked
   each time: it is never written to a file.
@@ -219,7 +221,8 @@ and Linux an SSH agent of their own (a socket in their folder): your agent and y
 
 `OZDEN_DB_TEST_MYSQL=host:port` and `OZDEN_DB_TEST_POSTGRES=host:port` point the tests at another server that holds
 the same sample data. The GitHub workflow `tests.yml` runs them on Linux and macOS (a MySQL 8.4 and a PostgreSQL 18
-of its own) and the tests without a server (SQLite too) on Windows.
+of its own) and the tests without a server (SQLite too) on Windows; `servers.yml` runs them and the window check on
+Linux against MySQL 8.0, MariaDB 10.11 and 11.4, and PostgreSQL 14, 16 and 17 (containers with the same sample data).
 
 ## License
 

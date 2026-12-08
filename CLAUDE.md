@@ -161,6 +161,11 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   another server with the same sample data (the Linux job of `tests.yml`). The Windows job of `tests.yml` starts the
   PostgreSQL of the runner (an older version than 18) with `tools\test-postgres.ps1`: the tests of PostgreSQL run
   there too, not the ones of MySQL.
+- `servers.yml` runs the tests of the core and the window check against MySQL 8.0, MariaDB 10.11 / 11.4 and
+  PostgreSQL 14 / 16 / 17 (containers of GitHub, `tools/sample-shop.sql` loads into MariaDB too): the website and the
+  README name only the servers that pass there. MariaDB differs: its JSON is a `LONGTEXT` with `CHECK (json_valid())`
+  (`read_mariadb_check`: read as json, another CHECK of a column locks it), it gives a default quoted (a backslash in
+  it locks the column) and NULL as the text `NULL`, it keeps a JSON as written (MySQL in one line of its own).
 
 ## The rules of the code
 

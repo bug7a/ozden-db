@@ -338,6 +338,14 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      (ızgara, PostgreSQL, SQLite, Show SQL dahil; MySQL 8.4.11 ve PostgreSQL 18.7 test sunucuları, sonra kapatıldı).
      Windows derlemesinin tek uyarısı (kullanılmayan `rustc-demangle`) bcc6c41'de gitti. SSH agent Windows'ta hâlâ
      elle denenmedi.
+   - **Başka sunucular** (2026-12-08, Buğra'nın seçtiği 1: sitede "çalıştığı sunucular" satırı, önce denenerek):
+     `servers.yml` her push'ta çekirdeğin testlerini ve pencere kontrolünü MySQL 8.0, MariaDB 10.11 / 11.4 ve
+     PostgreSQL 14 / 16 / 17'ye karşı koşar (GitHub konteynerleri; `tools/sample-shop.sql` artık MariaDB'ye de yüklenir:
+     WITH RECURSIVE yerine sayı tablosu, JSON metin olarak, MariaDB'nin collation'ı kendi yorumunda). MySQL 8.0 ve
+     PostgreSQL 14 / 16 / 17 ilk koşuda geçti. MariaDB üç gerçek hata gösterdi, düzeldi: JSON sütunu (`LONGTEXT` +
+     `CHECK (json_valid())`) metin sanılıyordu (JSON penceresi açılmıyordu) ve sütun değiştirilince CHECK'i
+     düşüyordu; kendi CHECK'i olan başka bir sütunda da düşerdi (artık kilitli); boş varsayılanı `NULL` yazısı olan
+     VARBINARY sütunu gereksiz kilitleniyordu. Site ve README yalnız geçen sunucuları sayar.
 
 ## Daha sonra
 
