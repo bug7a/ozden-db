@@ -932,6 +932,17 @@ impl Driver for SqliteDriver {
         row_filter(columns, values)
     }
 
+    fn search_filter(&self, columns: &[String], text: &str) -> DbResult<String> {
+        let term = |column: &str| format!("CAST({} AS TEXT)", quote(column));
+        crate::grid::search_filter(
+            columns,
+            text,
+            term,
+            "LIKE",
+            crate::sqlite_schema::literal_of,
+        )
+    }
+
     fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String> {
         value_filter(
             filter,

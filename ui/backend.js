@@ -126,7 +126,8 @@ Backend.treeChildren = function (handle, path) {
     return Backend.call("tree_children", { handle: handle, path: path });
 };
 
-// request: { database, table, filter, orderBy, descending, offset, limit }. The answer: { info, rows, total, offset, millis }
+// request: { database, table, filter, orderBy, descending, offset, limit, knownTotal, cancelKey, skipCount }. The
+// answer: { info, rows, total, offset, millis } (skipCount: total is the rows read, no COUNT)
 Backend.tablePage = function (handle, request) {
     return Backend.call("table_page", { handle: handle, request: request });
 };
@@ -163,6 +164,12 @@ Backend.rowFilter = function (handle, columns, values) {
 // filter (the condition of the rows shown); Rust writes it
 Backend.valueFilter = function (handle, filter, column, value) {
     return Backend.call("value_filter", { handle: handle, filter: filter, column: column, value: value });
+};
+
+// The condition of the rows whose columns hold text (a part of a value of one of them; "": every row): the list of the
+// rows a foreign key can point at; Rust writes it (the % and _ of the text are letters)
+Backend.searchFilter = function (handle, columns, text) {
+    return Backend.call("search_filter", { handle: handle, columns: columns, text: text });
 };
 
 // edits: { updates: [{ key: [values of info.key], values: [{ column, value }], old: [{ column, value }] }],

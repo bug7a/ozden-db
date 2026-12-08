@@ -1072,6 +1072,29 @@ WindowCheck.run = async function () {
     WindowCheck.expect(customerLinks.length == 1 && String(linkedOrders.total) == orderCount, "Links: the orders that point at the customer: " + linkedOrders.total + " of " + orderCount);
     App.tabs.filter(function (tab) { return tab.isLink; }).forEach(closeTab);
     bringTab(findTableTab("shop", "orders"));
+
+    // THE LIST OF A FOREIGN KEY (SelectBox with onSearch): the first customers at once, their name under their key; a
+    // name typed finds its customers on the server (search_filter, no COUNT); a row chosen is kept
+    const customerColumn = ordersView.info.columns.findIndex(function (column) { return column.name == "customer_id"; });
+    const idToChoose = (customerId == "7") ? "8" : "7";
+    const nameToFind = await WindowCheck.firstValue("SELECT name FROM customers WHERE id = " + idToChoose);
+    TableTab.startEdit(ordersView, 0, customerColumn);
+    const linkField = ordersView.editor ? ordersView.editor.field : null;
+    await WindowCheck.until(function () { return Boolean(linkField) && linkField.options.length > 1; }, "the first rows of the list of a foreign key");
+    const firstCount = linkField.options.length;
+    const labelColumn = ordersView.editor.search.labelColumn;
+    linkField.searchInput.text = nameToFind;
+    linkField.searchInput.inputElement.dispatchEvent(new Event("input", { bubbles: true }));
+    await WindowCheck.until(function () {
+        return linkField.options.length > 0 && linkField.options.every(function (option) { return option.description == nameToFind; });
+    }, "the customers of a name typed in the list");
+    const hasOther = linkField.options.some(function (option) { return option.value == idToChoose; });
+    linkField.setValue(idToChoose);
+    linkField.close();
+    await WindowCheck.until(function () { return ordersView.editor == null; }, "the list of a foreign key closes after a choice");
+    const chosenCustomer = TableTab.getCellValue(ordersView, 0, customerColumn);
+    TableTab.discardChanges(ordersView);
+    WindowCheck.expect(firstCount >= 50 && labelColumn == "name" && hasOther && chosenCustomer == idToChoose, "the list of a foreign key: the first " + firstCount + " customers by their " + labelColumn + ", \"" + nameToFind + "\" found on the server, " + chosenCustomer + " chosen");
     ordersView.showStructure();
     await WindowCheck.until(function () { return Boolean(ordersView.structure) && !ordersView.isLoading(); }, "the structure of orders");
     WindowCheck.expect(ordersView.links.length == 2 && ordersView.linksTable.visible == 1 && ordersView.lblStructure.elem.textContent.includes("2 foreign keys"), "Links: the structure of orders lists its key and the one that points at it");

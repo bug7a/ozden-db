@@ -90,6 +90,7 @@ fn request(schema: &str, table: &str, filter: &str) -> PageRequest {
         limit: 100,
         known_total: None,
         cancel_key: String::new(),
+        skip_count: false,
     }
 }
 
@@ -186,6 +187,33 @@ async fn the_tree_shows_the_schemas_and_their_tables() {
         .err()
         .expect("the test server has no TLS");
     assert!(error.contains("TLS"), "{error}");
+}
+
+#[tokio::test]
+async fn the_list_of_a_foreign_key_finds_a_part_of_a_key_or_a_name() {
+    let driver = open("shop").await;
+    let columns = vec!["id".to_string(), "name".to_string()];
+    let mut search = request("public", "customers", "");
+    search.skip_count = true;
+    search.limit = 5;
+    // The case is not counted; a % of the text is a letter (no name or id has one)
+    search.filter = driver.search_filter(&columns, "zEyNeP").unwrap();
+    let page = driver.table_page(&search).await.unwrap();
+    let names: Vec<String> = page
+        .rows
+        .iter()
+        .map(|row| match &row[1] {
+            CellValue::Text(name) => name.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert!(
+        !names.is_empty() && names.iter().all(|name| name.contains("Zeynep")),
+        "{names:?}"
+    );
+    assert_eq!(page.total, page.rows.len() as u64, "skip_count: no COUNT");
+    search.filter = driver.search_filter(&columns, "100%").unwrap();
+    assert!(driver.table_page(&search).await.unwrap().rows.is_empty());
 }
 
 #[tokio::test]

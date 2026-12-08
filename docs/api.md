@@ -56,13 +56,14 @@ ForeignKey      { name, database, table, columns, referencedDatabase, referenced
                   onDelete, onUpdate } referencedColumns: in the order of columns; onDelete / onUpdate: "CASCADE",
                   "SET NULL", "SET DEFAULT", "RESTRICT" or "NO ACTION" (what a delete or a change of a key does
                   to the rows that point at it)
-PageRequest     { database, table, filter, orderBy, descending, offset, limit, knownTotal, cancelKey }
+PageRequest     { database, table, filter, orderBy, descending, offset, limit, knownTotal, cancelKey, skipCount }
                   filter: the text after WHERE ("" = all rows); orderBy: "" = the order of the key; limit <= 1000
                   (a column of orderBy is followed by the key: rows of the same value keep one order across pages)
                   knownTotal: the count of the rows of this condition the page got before (a page turn, a sort;
                   null: count them): the server does not count them again while the rows it reads agree with it
                   cancelKey: the key cancel_query stops the page by while it is read (a key of its own for each
                   page: a Stop that comes late never stops the next one; "": none)
+                  skipCount: true: no COUNT (a short list to choose from), total is the rows read
 TablePage       { info: TableInfo, rows: [[Cell]], total, offset, orderBy, millis }
                   orderBy: the column of the order: the one of the request, or "" when the table has it no more (a
                   tab keeps the name of a column renamed or dropped since: the key, ascending); json, xml and the
@@ -156,6 +157,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `database_foreign_keys` | `handle`, `database` | `[ForeignKey]`: the foreign keys of its tables (at most 5 000), the `JOIN ... ON` the SQL editor offers |
 | `page_sql` | `handle`, `request` (as `table_page`) | the `SELECT` of the rows of that page (its condition, its order with the key, its `LIMIT` / `OFFSET`), a text for a new SQL tab: Open as SQL |
 | `row_filter` | `handle`, `columns`, `values: [Cell]` | the condition of the rows whose columns have these values (a text) |
+| `search_filter` | `handle`, `columns`, `text` | the condition of the rows whose columns hold the text (a part of a value, as a text, the case not counted where the server can: `ILIKE` of PostgreSQL); `""` for an empty text: the list of the rows a foreign key can point at |
 | `value_filter` | `handle`, `filter`, `column`, `value: Cell` | "Filter by this value": the condition of the rows whose column has the value (`IS NULL` for null), as `(filter) AND ...` when filter is not "" (its line comments, `--` and `#` of MySQL, go first: the WHERE field is one line, a comment would hide the rest) |
 | `save_changes` | `handle`, `database`, `table`, `edits: TableEdits` | the count of the changed, new and deleted rows |
 | `save_sql` | `handle`, `database`, `table`, `edits: TableEdits` | the statements `save_changes` would run, their values written in (a text): Show SQL |

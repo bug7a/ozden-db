@@ -513,11 +513,24 @@ Sample.createSqlOfKind = function (database, table, columns, indexes) {
 // The sample knows one kind of condition: column = 'text' (or a number). Any other condition shows every row.
 Sample.filterRows = function (table, filter) {
     if (filter.includes(";")) throw "The condition is one expression: it can not have a \";\" in it.";
+    const searched = Sample.readSearch(table, filter);
+    if (searched) return searched;
     const match = filter.trim().match(/^[`"]?(\w+)[`"]?\s*=\s*'?([^']*)'?$/);
     if (!match) return table.rows;
     const index = table.columns.findIndex(function (column) { return column.name == match[1]; });
     if (index == -1) throw "Error 1054 (42S22): Unknown column '" + match[1] + "' in 'where clause'";
     return table.rows.filter(function (row) { return row[index] == match[2]; });
+};
+
+// The rows of a condition of search_filter ("`id` LIKE '%8%' OR `name` LIKE '%8%'"), or null for another condition
+Sample.readSearch = function (table, filter) {
+    const parts = filter.trim().split(" OR ").map(function (part) { return part.match(/^[`"](\w+)[`"] LIKE '%(.*)%'$/); });
+    if (!filter.trim() || parts.some(function (part) { return !part; })) return null;
+    const indexes = parts.map(function (part) { return table.columns.findIndex(function (column) { return column.name == part[1]; }); });
+    const text = parts[0][2].replace(/''/g, "'").toLowerCase();
+    return table.rows.filter(function (row) {
+        return indexes.some(function (index) { return index != -1 && row[index] !== null && String(row[index]).toLowerCase().includes(text); });
+    });
 };
 
 Sample.sortRows = function (table, rows, request) {
@@ -640,6 +653,14 @@ Sample.commands = {
             return Sample.quote(column) + " = '" + String(args.values[index]).replace(/'/g, "''") + "'";
         });
         return Sample.later(parts.join(" AND "));
+    },
+
+    // (the form Sample.filterRows reads: a LIKE of each column)
+    search_filter: function (args) {
+        const text = args.text.trim();
+        if (!text) return Sample.later("");
+        const parts = args.columns.map(function (column) { return Sample.quote(column) + " LIKE '%" + text.replace(/'/g, "''") + "%'"; });
+        return Sample.later(parts.join(" OR "));
     },
 
     value_filter: function (args) {

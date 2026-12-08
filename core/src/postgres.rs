@@ -1142,6 +1142,17 @@ impl Driver for PostgresDriver {
         row_filter(columns, values)
     }
 
+    fn search_filter(&self, columns: &[String], text: &str) -> DbResult<String> {
+        let term = |column: &str| format!("{}::text", quote(column));
+        crate::grid::search_filter(
+            columns,
+            text,
+            term,
+            "ILIKE",
+            crate::pg_schema::value_literal,
+        )
+    }
+
     fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String> {
         value_filter(
             filter,

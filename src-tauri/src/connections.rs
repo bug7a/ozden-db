@@ -234,6 +234,17 @@ pub fn row_filter(
     open.get(handle)?.row_filter(&columns, &values)
 }
 
+/// The condition of the rows whose columns hold a text: the list of the rows a foreign key can point at
+#[tauri::command]
+pub fn search_filter(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    columns: Vec<String>,
+    text: String,
+) -> Result<String, String> {
+    open.get(handle)?.search_filter(&columns, &text)
+}
+
 /// The condition of the rows whose column has the value of a cell, after the condition of the rows shown
 #[tauri::command]
 pub fn value_filter(

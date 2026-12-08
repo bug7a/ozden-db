@@ -31,6 +31,7 @@ fn page(table: &str, filter: &str, offset: u64, limit: u64) -> PageRequest {
         limit,
         known_total: None,
         cancel_key: String::new(),
+        skip_count: false,
     }
 }
 
@@ -97,6 +98,27 @@ async fn it_connects_and_lists_the_databases_and_tables() {
     assert_eq!(kind_of("customers").as_deref(), Some("table"));
     assert_eq!(kind_of("recent_orders").as_deref(), Some("view"));
     assert_eq!(kind_of("odd `name").as_deref(), Some("table"));
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn the_list_of_a_foreign_key_finds_a_part_of_a_key_or_a_name() {
+    let driver = open().await;
+    let columns = vec!["id".to_string(), "name".to_string()];
+    let mut search = page("customers", "", 0, 5);
+    search.skip_count = true;
+    search.limit = 5;
+    // The case is not counted; a % of the text is a letter (no name or id has one)
+    search.filter = driver.search_filter(&columns, "zEyNeP").unwrap();
+    let page = driver.table_page(&search).await.unwrap();
+    let names: Vec<String> = page.rows.iter().map(|row| text(&row[1])).collect();
+    assert!(
+        !names.is_empty() && names.iter().all(|name| name.contains("Zeynep")),
+        "{names:?}"
+    );
+    assert_eq!(page.total, page.rows.len() as u64, "skip_count: no COUNT");
+    search.filter = driver.search_filter(&columns, "100%").unwrap();
+    assert!(driver.table_page(&search).await.unwrap().rows.is_empty());
     driver.close().await;
 }
 

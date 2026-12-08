@@ -528,7 +528,7 @@ pub(crate) fn row_filter(columns: &[String], values: &[CellValue]) -> DbResult<S
     Ok(parts.join(" AND "))
 }
 
-fn value_literal(value: &CellValue) -> DbResult<String> {
+pub(crate) fn value_literal(value: &CellValue) -> DbResult<String> {
     match value {
         CellValue::Null => Err("The value is NULL: it points at no row.".to_string()),
         CellValue::Binary { binary, hex } => {

@@ -102,6 +102,7 @@ async fn the_keys_of_a_database_and_the_select_of_a_page() {
         limit: 500,
         known_total: Some(1284),
         cancel_key: String::new(),
+        skip_count: false,
     };
     assert_eq!(
         driver.page_sql(&request).await.unwrap(),
@@ -132,6 +133,7 @@ async fn count_of(driver: &dyn Driver, table: &str, filter: &str) -> u64 {
         limit: 10,
         known_total: None,
         cancel_key: String::new(),
+        skip_count: false,
     };
     let page = driver.table_page(&request).await.unwrap();
     page.total

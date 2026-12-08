@@ -343,6 +343,7 @@ Params:
 - `onChange: function (self)`: self.value, self.getSelectedOptions()
 - `onOpen: function (self)`
 - `onClose: function (self)`
+- `onSearch: null`: function (self, text) { } The page searches (a server, a big list): called when the list opens and when its search text changes; the box shows self.options as they are (no search of its own) and the page gives the matches with setOptions(). Searchable then.
 - `styleName: "light"`: "light" ("classic": its old name), "dark", "ozden", "ozdenDark", "minimal", "minimalDark" or a name added to SelectBox.styles
 - `style: { field, fieldHover, fieldFocus, fieldText, fieldOption, placeholder, arrow, panel, searchInput, search, option, optionActive, optionSelected, optionDisabled, description, group, highlight, empty, footerButton, divider, disabled, itemListStyleName, itemList, scrollBar }`: Light style package (default)
 

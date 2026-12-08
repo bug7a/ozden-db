@@ -378,6 +378,10 @@ pub struct PageRequest {
     /// The key cancel_query() stops the page by while it is read (a key of its own for each page: "" for none)
     #[serde(default)]
     pub cancel_key: String,
+    /// true: the rows are not counted (a short list to choose from: the first rows are enough), total is the rows
+    /// read. WHY: COUNT(*) reads every row of the condition a second time
+    #[serde(default)]
+    pub skip_count: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -490,6 +494,9 @@ pub trait Driver: Send + Sync {
     /// The condition of the rows whose column has this value (NULL: IS NULL), after filter (the condition of the rows
     /// shown) when it has one: "Filter by this value" of the menu of a cell
     fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String>;
+    /// The condition of the rows whose columns hold a text (a part of one of their values): the list of the rows a
+    /// foreign key can point at. "": no text, every row
+    fn search_filter(&self, columns: &[String], text: &str) -> DbResult<String>;
     /// The columns of every table and view of a database, table by table in their order (at most COLUMN_NAMES_MAX)
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>>;
     /// The foreign keys of every table of a database (at most FOREIGN_KEYS_MAX): the SQL tab offers the conditions of

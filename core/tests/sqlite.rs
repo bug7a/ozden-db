@@ -16,7 +16,7 @@
 use ozden_db_core::{
     connect, create_sqlite_file, CellEdit, CellValue, ConnectionSettings, CsvImport, CsvOptions,
     Driver, ExportFormat, PageRequest, QueryRun, RowChange, SchemaChange, Secrets, SshTrust,
-    TableEdits,
+    TableEdits, TablePage,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -117,6 +117,7 @@ fn request(table: &str, filter: &str) -> PageRequest {
         limit: 100,
         known_total: None,
         cancel_key: String::new(),
+        skip_count: false,
     }
 }
 
@@ -181,6 +182,40 @@ async fn the_keys_of_the_file_and_the_select_of_a_page() {
         notes,
         "SELECT *\nFROM \"main\".\"notes\"\nORDER BY \"rowid\" ASC\nLIMIT 100;"
     );
+}
+
+#[tokio::test]
+async fn the_list_of_a_foreign_key_finds_a_part_of_a_key_or_a_name() {
+    let driver = shop().await;
+    let columns = vec!["id".to_string(), "name".to_string()];
+    let names = |page: &TablePage| -> Vec<String> {
+        page.rows
+            .iter()
+            .map(|row| match &row[1] {
+                CellValue::Text(name) => name.clone(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    };
+    let mut search = request("customers", "");
+    search.skip_count = true;
+    search.limit = 2;
+    // A quote and a wildcard of LIKE are letters of the text; the case is not counted (ASCII in SQLite)
+    for (text, expected) in [
+        ("IT'", vec!["it's"]),
+        ("%", vec![]),
+        ("_", vec![]),
+        ("3", vec!["it's"]),
+    ] {
+        search.filter = driver.search_filter(&columns, text).unwrap();
+        let page = driver.table_page(&search).await.unwrap();
+        assert_eq!(names(&page), expected, "{text}: {}", search.filter);
+    }
+    // No text: every row; skip_count: the total is the rows read (no COUNT)
+    search.filter = driver.search_filter(&columns, "  ").unwrap();
+    assert_eq!(search.filter, "");
+    let page = driver.table_page(&search).await.unwrap();
+    assert_eq!((page.rows.len(), page.total), (2, 2));
 }
 
 #[tokio::test]

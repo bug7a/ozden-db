@@ -50,6 +50,10 @@ const NULL_CHOICE = "\u0000NULL"; // the value of NULL in the list of a cell (no
 const CALENDAR_GAP = 4; // px between the field of a date and its calendar
 const SCREEN_EDGE = 8; // px: the calendar keeps this far from the edge of the window
 const EDIT_WARNING_MS = 6000;
+const LINK_LIST_LIMIT = 50; // the rows of the list of a foreign key (a search finds the others)
+const LINK_SEARCH_WAIT_MS = 200; // ms after the last letter typed in the list of a foreign key
+const LINK_LABEL_LENGTH = 60; // the letters of the column that names a row, in that list
+const LABEL_COLUMN_NAMES = ["name", "title", "label", "full_name", "fullname", "username", "email", "code"];
 const NEEDS_VALUE_TEXT = "The column needs a value (it takes no NULL)."; // ms: why a text of a cell is not kept, in the status bar
 const CELL_AREA = { minWidth: 360, height: 120 }; // px: the field of a value of more lines (about 6 lines)
 const LINK_VALUE_LENGTH = 24; // the letters of a value in the menu item of a link
@@ -1002,6 +1006,11 @@ TableTab.startEdit = function (view, rowIndex, columnIndex) {
     const minWidth = lineBreak ? CELL_AREA.minWidth : CELL_EDITOR_MIN_WIDTH;
     const place = TableTab.findEditorPlace(view, row.cells[columnIndex].elem.getBoundingClientRect(), minWidth);
 
+    const link = lineBreak ? null : TableTab.findLinkOfColumn(view, columnIndex);
+    if (link) {
+        TableTab.openLinkField(view, place, rowIndex, columnIndex, link);
+        return;
+    }
     const choices = lineBreak ? [] : TableTab.findChoices(view, rowIndex, columnIndex);
     if (choices.length) {
         TableTab.openChoiceField(view, place, rowIndex, columnIndex, choices);
@@ -1285,6 +1294,8 @@ TableTab.openChoiceField = function (view, place, rowIndex, columnIndex, choices
             width: place.width,
             height: place.height,
             styleName: STYLE_NAME,
+            // WHY a ground: the field lies over the cells
+            style: { field: { color: COLORS.ground } },
             options: choices,
             value: (value === null) ? NULL_CHOICE : value,
             ariaLabel: view.info.columns[columnIndex].name,
@@ -1295,6 +1306,116 @@ TableTab.openChoiceField = function (view, place, rowIndex, columnIndex, choices
     });
     view.editor = editor;
     editor.field.open();
+};
+
+// The foreign key of one column a cell is in (its value points at a row of another table), or null
+TableTab.findLinkOfColumn = function (view, columnIndex) {
+    const name = view.info.columns[columnIndex].name;
+    const keys = view.info.foreignKeys || [];
+    return keys.find(function (key) { return key.columns.length == 1 && key.columns[0] == name; }) || null;
+};
+
+// SELECTBOX: the rows a foreign key can point at, found by the server while a person types (onSearch): the value of
+// their key, and a column that names them (name, title...) under it. A row chosen is kept, as in the list of an ENUM.
+TableTab.openLinkField = function (view, place, rowIndex, columnIndex, link) {
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const editor = { kind: "choice", rowIndex: rowIndex, columnIndex: columnIndex, lineBreak: "", chosen: undefined };
+    editor.search = { link: link, labelColumn: "", count: 0, timer: null };
+    editor.field = createIn(page, function () {
+        return SelectBox({
+            left: place.left,
+            top: place.top,
+            width: place.width,
+            height: place.height,
+            styleName: STYLE_NAME,
+            style: { field: { color: COLORS.ground } },
+            options: TableTab.makeLinkOptions(view, editor, []),
+            value: (value === null) ? NULL_CHOICE : value,
+            searchPlaceholder: "Search " + link.referencedTable + "...",
+            emptyText: "No rows",
+            ariaLabel: view.info.columns[columnIndex].name,
+            onSearch: function (self, text) { TableTab.waitAndSearchRows(view, editor, text); },
+            onChange: function (self) { editor.chosen = self.value; },
+            onClose: function () { view.box.after(0, function () { TableTab.finishChoice(view, editor); }); },
+        });
+    });
+    view.editor = editor;
+    editor.field.open();
+};
+
+// WHY a wait: a person types a few letters in a row; the server is asked once, after them (the first list at once)
+TableTab.waitAndSearchRows = function (view, editor, text) {
+    const wait = editor.search.count ? LINK_SEARCH_WAIT_MS : 0;
+    editor.search.timer = waitAndRun(editor.search.timer, function () { TableTab.searchLinkedRows(view, editor, text); }, wait);
+};
+
+// The first rows of the other table that hold the text (in their key, or in the column that names them)
+TableTab.searchLinkedRows = async function (view, editor, text) {
+    const search = editor.search;
+    const count = ++search.count;
+    const handle = App.open.handle;
+    const keyColumn = search.link.referencedColumns[0];
+    const columns = search.labelColumn ? [keyColumn, search.labelColumn] : [keyColumn];
+    let page = null;
+    try {
+        const filter = await Backend.searchFilter(handle, columns, text);
+        page = await Backend.tablePage(handle, {
+            database: search.link.referencedDatabase,
+            table: search.link.referencedTable,
+            filter: filter,
+            orderBy: search.labelColumn,
+            descending: false,
+            offset: 0,
+            limit: LINK_LIST_LIMIT,
+            knownTotal: null,
+            cancelKey: "",
+            skipCount: true,
+        });
+    } catch (error) {
+        setStatus(String(error), "warn", EDIT_WARNING_MS);
+        return;
+    }
+    // (a newer search, or the list closed while the server answered)
+    if (view.editor !== editor || count != search.count) return;
+    const isFirstPage = !search.labelColumn;
+    if (isFirstPage) search.labelColumn = TableTab.findLabelColumn(page.info, keyColumn);
+    editor.field.setOptions(TableTab.makeLinkOptions(view, editor, TableTab.readLinkedRows(page, keyColumn, search.labelColumn), text));
+};
+
+// The column that names a row: a text column with a name a person reads (name, title...), else the first text
+// column; "" when there is none (the list shows the key alone)
+TableTab.findLabelColumn = function (info, keyColumn) {
+    const texts = info.columns.filter(function (column) { return column.kind == "text" && column.name != keyColumn; });
+    const named = texts.find(function (column) { return LABEL_COLUMN_NAMES.includes(column.name.toLowerCase()); });
+    const column = named || texts[0];
+    return column ? column.name : "";
+};
+
+// [{ key, label }] of the rows of a page (a key of bytes can not be chosen)
+TableTab.readLinkedRows = function (page, keyColumn, labelColumn) {
+    const keyIndex = page.info.columns.findIndex(function (column) { return column.name == keyColumn; });
+    const labelIndex = page.info.columns.findIndex(function (column) { return column.name == labelColumn; });
+    return page.rows.filter(function (row) {
+        return typeof row[keyIndex] == "string";
+    }).map(function (row) {
+        return { key: row[keyIndex], label: (labelIndex == -1) ? "" : TableTab.shortenLabel(row[labelIndex]) };
+    });
+};
+
+TableTab.shortenLabel = function (value) {
+    const text = String(TableTab.toShownText(value)).split(/\s+/).join(" ");
+    return (text.length <= LINK_LABEL_LENGTH) ? text : text.slice(0, LINK_LABEL_LENGTH - 1) + "…";
+};
+
+// The options of the list: the rows found, the value of the cell first when no text was searched (it may be past the
+// first rows), NULL last when the column takes it
+TableTab.makeLinkOptions = function (view, editor, rows, text = "") {
+    const value = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
+    const options = rows.map(function (row) { return { value: row.key, label: row.key, description: row.label }; });
+    const isValueListed = options.some(function (option) { return option.value === value; });
+    if (typeof value == "string" && !isValueListed && !text.trim()) options.unshift({ value: value, label: value });
+    if (view.info.columns[editor.columnIndex].isNullable) options.push({ value: NULL_CHOICE, label: "NULL" });
+    return options;
 };
 
 TableTab.finishChoice = function (view, editor) {

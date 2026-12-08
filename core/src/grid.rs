@@ -181,8 +181,11 @@ pub(crate) fn page_sql_text(
 /// are counted (the first page, a new condition, or a page that shows rows were added or deleted since).
 // WHY: COUNT(*) reads every row of the condition (seconds on a big table), and a page turn does not change it
 pub(crate) fn known_total(request: &PageRequest, row_count: usize, limit: u64) -> Option<u64> {
-    let total = request.known_total?;
     let row_count = row_count as u64;
+    if request.skip_count {
+        return Some(request.offset + row_count);
+    }
+    let total = request.known_total?;
     let end = request.offset + row_count;
     let agrees = if row_count < limit {
         end == total
@@ -190,6 +193,36 @@ pub(crate) fn known_total(request: &PageRequest, row_count: usize, limit: u64) -
         end <= total
     };
     agrees.then_some(total)
+}
+
+/// The condition of the rows whose columns hold a text (a part of the value of one of them, the case not counted where
+/// the server can): the list of a foreign key finds the row a person names. term: a column as a text (Ex: CAST(`name`
+/// AS CHAR)), like: LIKE or ILIKE, literal: a text as the driver writes it. "": no text, every row.
+// WHY an escape of its own: a % or a _ of the text is a letter, not a wildcard of LIKE
+pub(crate) fn search_filter(
+    columns: &[String],
+    text: &str,
+    term: impl Fn(&str) -> String,
+    like: &str,
+    literal: impl Fn(&CellValue) -> DbResult<String>,
+) -> DbResult<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+    if columns.is_empty() {
+        return Err("A search needs a column to look in.".to_string());
+    }
+    let escaped = text
+        .replace('!', "!!")
+        .replace('%', "!%")
+        .replace('_', "!_");
+    let pattern = literal(&CellValue::Text(format!("%{escaped}%")))?;
+    let parts: Vec<String> = columns
+        .iter()
+        .map(|column| format!("{} {like} {pattern} ESCAPE '!'", term(column)))
+        .collect();
+    Ok(parts.join(" OR "))
 }
 
 /// "(filter) AND condition" of the rows whose column has the value (NULL: IS NULL). quote, row_filter and
