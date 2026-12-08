@@ -1,0 +1,109 @@
+# Bismillah
+#
+# servers.yml - Ozden DB v0.4
+# The servers beside the ones of tests.yml (MySQL 8.4, PostgreSQL 18): at every push the tests of the core and the
+# window check run against an older MySQL, MariaDB and older PostgreSQL servers, each in a container of GitHub with
+# the sample data. What passes here is what the website and the README say Ozden DB works with.
+#
+# Started Date: December 2026
+# Webpage: https://bug7a.github.io/
+#
+# Licensed under the Apache License, Version 2.0
+# SPDX-License-Identifier: Apache-2.0
+
+name: Servers
+
+on:
+  push:
+    branches: [main]
+    # WHY: a change of the texts can not break the app
+    paths-ignore: ["docs/**", "**.md"]
+  workflow_dispatch:
+
+# WHY: a newer push of a branch stops the run of the older one
+concurrency:
+  group: servers-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  OZDEN_DB_TEST_MYSQL: 127.0.0.1:3307
+  OZDEN_DB_TEST_POSTGRES: 127.0.0.1:5433
+
+jobs:
+
+  servers:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: MySQL 8.0, PostgreSQL 14
+            mysql: mysql:8.0
+            client: mysql
+            health: mysqladmin ping -h 127.0.0.1
+            postgres: postgres:14
+          - name: MariaDB 10.11, PostgreSQL 16
+            mysql: mariadb:10.11
+            client: mariadb
+            health: healthcheck.sh --connect --innodb_initialized
+            postgres: postgres:16
+          - name: MariaDB 11.4, PostgreSQL 17
+            mysql: mariadb:11.4
+            client: mariadb
+            health: healthcheck.sh --connect --innodb_initialized
+            postgres: postgres:17
+    services:
+      mysql:
+        image: ${{ matrix.mysql }}
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "yes"
+        ports: ["3307:3306"]
+        options: --health-cmd "${{ matrix.health }}" --health-interval 5s --health-timeout 5s --health-retries 30
+      postgres:
+        image: ${{ matrix.postgres }}
+        env:
+          # WHY trust: a server of tests, only for this run (as the one of tools/test-postgres.sh)
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5433:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+
+      - uses: actions/checkout@v7
+
+      # WHY the client of the container: it is the one of that server; --comments keeps the /*M! ... */ of MariaDB
+      - name: The sample data
+        run: >
+          docker exec -i ${{ job.services.mysql.id }}
+          ${{ matrix.client }} -u root --default-character-set=utf8mb4 --comments < tools/sample-shop.sql
+
+      - name: The sample data of PostgreSQL
+        run: >
+          docker exec -i -e PGOPTIONS="-c client_min_messages=warning" ${{ job.services.postgres.id }}
+          psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres < tools/sample-shop-postgres.sql
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: The tests of the core
+        run: cargo test -p ozden-db-core
+
+      # The window check, as in the Linux job of tests.yml
+      - name: The packages of the system
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xvfb gnome-keyring
+
+      - name: The window check
+        working-directory: src-tauri
+        run: |
+          dbus-run-session -- bash -c 'echo -n "window-check" | gnome-keyring-daemon --unlock --components=secrets > /dev/null; xvfb-run --auto-servernum cargo run --features window-check'
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: 1
+          LIBGL_ALWAYS_SOFTWARE: 1

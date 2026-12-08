@@ -8,7 +8,7 @@
 -- - log_lines: no primary key (a row can not be told apart: the editor does not change it).
 -- - `odd ``name`: a table whose name has a space and a backtick; its column `select` is a word of SQL.
 -- - recent_orders: a view.
--- The database "shop" is made anew each time this file runs.
+-- The database "shop" is made anew each time this file runs. The same file loads into MySQL 8 and MariaDB 10.11+.
 --
 -- Started Date: December 2026
 -- Webpage: https://bug7a.github.io/
@@ -18,10 +18,18 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 DROP DATABASE IF EXISTS shop;
-CREATE DATABASE shop CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+-- WHY the collation only in a comment of MariaDB: MySQL 8 takes utf8mb4_0900_ai_ci (its default), which MariaDB does
+-- not know; uca1400_ai_ci is the same kind (Unicode, no case, no accents)
+CREATE DATABASE shop CHARACTER SET utf8mb4 /*M! COLLATE utf8mb4_uca1400_ai_ci */;
 USE shop;
 
-SET SESSION cte_max_recursion_depth = 10000;
+-- WHY a table of numbers and not WITH RECURSIVE: MySQL and MariaDB name the limit of a recursion differently
+-- (cte_max_recursion_depth, max_recursive_iterations); this one is dropped after the rows are made
+CREATE TABLE sample_digits (d INT NOT NULL);
+INSERT INTO sample_digits VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9);
+CREATE TABLE sample_numbers (n INT NOT NULL PRIMARY KEY);
+INSERT INTO sample_numbers
+SELECT 1 + a.d + 10 * b.d + 100 * c.d + 1000 * e.d FROM sample_digits a, sample_digits b, sample_digits c, sample_digits e;
 
 CREATE TABLE customers (
     id INT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -39,7 +47,6 @@ CREATE TABLE customers (
 );
 
 INSERT INTO customers (name, email, city, created_at, is_active, balance, external_id, preferences, avatar)
-WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 1284)
 SELECT
     CONCAT(
         ELT(1 + n % 12, 'Ayşe', 'John', 'Elif', 'Marco', 'Zeynep', 'Lena', 'Mehmet', 'Sofia', 'Can', 'Emma', 'Deniz', 'Çağla'),
@@ -52,9 +59,10 @@ SELECT
     n % 7 <> 0,
     ROUND((n * 37.13) % 5000, 2),
     IF(n % 5 = 0, 9007199254740993 + n, NULL),
-    IF(n % 4 = 0, JSON_OBJECT('lang', ELT(1 + n % 3, 'tr', 'en', 'de'), 'mails', n % 2 = 0), NULL),
+    -- WHY a text and not JSON_OBJECT: MariaDB would write the condition as 1 / 0, MySQL as true / false
+    IF(n % 4 = 0, CONCAT('{"lang": "', ELT(1 + n % 3, 'tr', 'en', 'de'), '", "mails": ', IF(n % 2 = 0, 'true', 'false'), '}'), NULL),
     IF(n % 6 = 0, UNHEX(CONCAT('89504E47', LPAD(HEX(n), 8, '0'))), NULL)
-FROM seq;
+FROM sample_numbers WHERE n <= 1284 ORDER BY n;
 
 CREATE TABLE products (
     id INT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -69,7 +77,6 @@ CREATE TABLE products (
 );
 
 INSERT INTO products (sku, title, price, stock, category, description)
-WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 40)
 SELECT
     CONCAT('P-', LPAD(n, 6, '0')),
     CONCAT(ELT(1 + n % 4, 'The book of', 'Songs of', 'A game of', 'A tool for'), ' ', ELT(1 + n % 8, 'stars', 'rivers', 'kings', 'robots', 'gardens', 'ships', 'clocks', 'maps')),
@@ -77,7 +84,7 @@ SELECT
     (n * 13) % 120,
     ELT(1 + n % 4, 'book', 'music', 'game', 'tool'),
     IF(n % 3 = 0, NULL, CONCAT('A long description of product ', n, '.\nIt has two lines.'))
-FROM seq;
+FROM sample_numbers WHERE n <= 40 ORDER BY n;
 
 CREATE TABLE orders (
     id INT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -91,13 +98,12 @@ CREATE TABLE orders (
 );
 
 INSERT INTO orders (customer_id, ordered_on, status, note)
-WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 3000)
 SELECT
     1 + (n * 7) % 1284,
     DATE('2026-01-01') + INTERVAL (n % 330) DAY,
     ELT(1 + n % 4, 'new', 'paid', 'sent', 'cancelled'),
     IF(n % 10 = 0, 'Please gift-wrap it.', NULL)
-FROM seq;
+FROM sample_numbers WHERE n <= 3000 ORDER BY n;
 
 CREATE TABLE order_items (
     order_id INT UNSIGNED NOT NULL,
@@ -110,13 +116,14 @@ CREATE TABLE order_items (
 );
 
 INSERT INTO order_items (order_id, product_id, quantity, unit_price)
-WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 6000)
 SELECT
     1 + (n - 1) DIV 2,
     1 + ((n - 1) % 2) * 20 + (n DIV 2) % 20,
     1 + n % 3,
     ROUND(4.99 + (n * 3.1) % 90, 2)
-FROM seq;
+FROM sample_numbers WHERE n <= 6000 ORDER BY n;
+
+DROP TABLE sample_numbers, sample_digits;
 
 CREATE TABLE log_lines (
     logged_at DATETIME NOT NULL,
