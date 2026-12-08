@@ -122,20 +122,31 @@ async fn check_backslashes() {
         .await
         .unwrap();
     let code = structure.columns.last().unwrap();
-    assert_eq!(code.default_value.as_deref(), Some("a\\b"));
-    let change = SchemaChange::ChangeColumn {
-        name: "code".to_string(),
-        column: code.definition.clone().unwrap(),
-    };
-    driver
-        .change_schema(SAFETY_DATABASE, "backslashes", &change)
-        .await
-        .unwrap();
-    let again = driver
-        .table_structure(SAFETY_DATABASE, "backslashes")
-        .await
-        .unwrap();
-    assert_eq!(again.create_sql, structure.create_sql);
+    // WHY MariaDB locks it: it writes the default quoted with its backslash doubled ('a\\b'), and how it does so in
+    // this mode is not certain: the column is changed in the SQL tab, never guessed
+    if driver.server_version().to_lowercase().contains("mariadb") {
+        assert!(code.definition.is_none(), "{:?}", code.default_value);
+        assert!(
+            code.locked_reason.contains("default"),
+            "{}",
+            code.locked_reason
+        );
+    } else {
+        assert_eq!(code.default_value.as_deref(), Some("a\\b"));
+        let change = SchemaChange::ChangeColumn {
+            name: "code".to_string(),
+            column: code.definition.clone().unwrap(),
+        };
+        driver
+            .change_schema(SAFETY_DATABASE, "backslashes", &change)
+            .await
+            .unwrap();
+        let again = driver
+            .table_structure(SAFETY_DATABASE, "backslashes")
+            .await
+            .unwrap();
+        assert_eq!(again.create_sql, structure.create_sql);
+    }
     // The link to a value with a backslash finds its rows in this mode too
     let filter = driver
         .row_filter(

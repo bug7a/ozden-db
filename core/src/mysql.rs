@@ -19,7 +19,9 @@ use crate::grid::{
 };
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{literal_of, read_database_foreign_keys, read_foreign_keys, row_filter};
-use crate::mysql_schema::{definition_of, statement_of, ColumnRow, SchemaContext};
+use crate::mysql_schema::{
+    definition_of, is_mariadb_json, read_mariadb_check, statement_of, ColumnRow, SchemaContext,
+};
 use crate::mysql_sessions::{end_session, make_ready, QuerySessions, LOST_IN_RUN_TEXT};
 use crate::{
     check_condition, is_one_statement, one_statement, CellEdit, CellValue, ColumnDetail,
@@ -454,6 +456,27 @@ async fn read_session_mode(conn: &mut Conn) -> DbResult<String> {
         .await
         .map_err(describe)?;
     Ok(mode.unwrap_or_default())
+}
+
+/// The CHECK of each column of a table that has one, on MariaDB: (the column, its clause). MariaDB names the CHECK of a
+/// column after it and keeps a JSON column as a LONGTEXT with CHECK (json_valid(`name`)). MySQL keeps every CHECK on
+/// its table (a change of a column does not lose it): nothing is read there.
+async fn read_column_checks(
+    conn: &mut Conn,
+    is_mariadb: bool,
+    database: &str,
+    table: &str,
+) -> DbResult<Vec<(String, String)>> {
+    if !is_mariadb {
+        return Ok(Vec::new());
+    }
+    conn.exec(
+        "SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS \
+         WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?",
+        (database, table),
+    )
+    .await
+    .map_err(describe)
 }
 
 /// The indexes of a table, the primary key first
@@ -969,13 +992,23 @@ impl Driver for MySqlDriver {
             )
             .await
             .map_err(describe)?;
+        let checks = read_column_checks(&mut conn, self.is_mariadb(), database, table).await?;
+        let is_json = |name: &str| {
+            checks
+                .iter()
+                .any(|(column, clause)| column == name && is_mariadb_json(name, clause))
+        };
         let columns: Vec<ColumnInfo> = rows
             .into_iter()
             .map(
                 |(name, column_type, data_type, nullable, default_value, extra)| ColumnInfo {
                     is_key: key.contains(&name),
+                    kind: if is_json(&name) {
+                        "json".to_string()
+                    } else {
+                        kind_of_type(&data_type).to_string()
+                    },
                     name,
-                    kind: kind_of_type(&data_type).to_string(),
                     type_name: column_type,
                     is_nullable: nullable == "YES",
                     default_value,
@@ -1084,6 +1117,7 @@ impl Driver for MySqlDriver {
             .await
             .map_err(describe)?;
         let table_collation = table_collation.flatten().unwrap_or_default();
+        let checks = read_column_checks(&mut conn, is_mariadb, database, table).await?;
         let columns = rows
             .into_iter()
             .map(
@@ -1098,7 +1132,7 @@ impl Driver for MySqlDriver {
                     charset,
                     collation,
                 )| {
-                    let row = ColumnRow {
+                    let mut row = ColumnRow {
                         name,
                         column_type: type_name,
                         is_nullable: nullable == "YES",
@@ -1108,14 +1142,18 @@ impl Driver for MySqlDriver {
                         charset,
                         collation,
                     };
-                    let (definition, locked_reason) =
-                        match definition_of(&row, is_mariadb, &table_collation) {
-                            _ if !is_table => {
-                                (None, "A view is changed in the SQL tab.".to_string())
-                            }
-                            Ok(definition) => (Some(definition), String::new()),
-                            Err(reason) => (None, reason),
-                        };
+                    let check = checks.iter().find(|(column, _)| *column == row.name);
+                    let read = match check {
+                        Some((_, clause)) => read_mariadb_check(&mut row, clause),
+                        None => Ok(()),
+                    };
+                    let (definition, locked_reason) = match read
+                        .and_then(|()| definition_of(&row, is_mariadb, &table_collation))
+                    {
+                        _ if !is_table => (None, "A view is changed in the SQL tab.".to_string()),
+                        Ok(definition) => (Some(definition), String::new()),
+                        Err(reason) => (None, reason),
+                    };
                     ColumnDetail {
                         name: row.name,
                         type_name: row.column_type,

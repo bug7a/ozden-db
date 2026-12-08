@@ -45,6 +45,10 @@ const HARD_TABLE: &str = "CREATE TABLE `hard columns` (
     ascii_code CHAR(3) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT ''
 )";
 
+fn is_mariadb(driver: &dyn Driver) -> bool {
+    driver.server_version().to_lowercase().contains("mariadb")
+}
+
 async fn create_sql(driver: &dyn Driver, table: &str) -> String {
     driver
         .table_structure(SAFETY_DATABASE, table)
@@ -63,6 +67,11 @@ async fn change_nothing(driver: &dyn Driver, table: &str) -> usize {
     let mut written = 0;
     for column in structure.columns {
         let Some(definition) = column.definition else {
+            // WHY on MariaDB: a default with a backslash is locked there on purpose (default_of of mysql_schema.rs)
+            let default_value = column.default_value.as_deref().unwrap_or("");
+            if is_mariadb(driver) && default_value.contains('\\') {
+                continue;
+            }
             panic!(
                 "{table}.{} is locked: {}",
                 column.name, column.locked_reason
@@ -110,12 +119,54 @@ async fn a_column_written_again_changes_nothing() {
     let sql = format!("DROP TABLE IF EXISTS `hard columns`; {HARD_TABLE}");
     let made = run_safely(driver.as_ref(), &sql).await;
     assert_eq!(made.error, None, "the hard table");
-    assert_eq!(change_nothing(driver.as_ref(), "hard columns").await, 14);
+    let written = if is_mariadb(driver.as_ref()) { 13 } else { 14 };
+    assert_eq!(
+        change_nothing(driver.as_ref(), "hard columns").await,
+        written
+    );
     run_safely(
         driver.as_ref(),
         "DROP TABLE `hard columns`; DROP TABLE same_columns",
     )
     .await;
+    driver.close().await;
+}
+
+/// MariaDB keeps the CHECK of a column on the column (MODIFY COLUMN without it would drop it): such a column is locked.
+/// Its JSON is a LONGTEXT with CHECK (json_valid(...)): read as json (a_column_written_again_changes_nothing writes the
+/// JSON of customers again).
+#[tokio::test]
+async fn a_column_with_a_check_of_its_own_is_locked_on_mariadb() {
+    let driver = open().await;
+    if !is_mariadb(driver.as_ref()) {
+        driver.close().await;
+        return;
+    }
+    safety_table(driver.as_ref(), "checked_columns", "InnoDB").await;
+    let made = run_safely(
+        driver.as_ref(),
+        "ALTER TABLE checked_columns ADD amount INT NOT NULL DEFAULT 1 CHECK (amount > 0), ADD data JSON NULL",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let structure = driver
+        .table_structure(SAFETY_DATABASE, "checked_columns")
+        .await
+        .unwrap();
+    let amount = &structure.columns[2];
+    assert!(amount.definition.is_none(), "amount is not locked");
+    assert!(
+        amount.locked_reason.contains("CHECK"),
+        "{}",
+        amount.locked_reason
+    );
+    assert_eq!(structure.columns[3].type_name, "json");
+    let info = driver
+        .table_info(SAFETY_DATABASE, "checked_columns")
+        .await
+        .unwrap();
+    assert_eq!(info.columns[3].kind, "json");
+    run_safely(driver.as_ref(), "DROP TABLE checked_columns").await;
     driver.close().await;
 }
 

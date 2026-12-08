@@ -77,10 +77,11 @@ fn name_change(id: &str, name: &str) -> RowChange {
 #[tokio::test]
 async fn it_connects_and_lists_the_databases_and_tables() {
     let driver = open().await;
+    // WHY MariaDB too: the servers job of CI runs these tests on MariaDB 10.11 and 11.4 (its version reads 11.4.x-MariaDB)
+    let version = driver.server_version();
     assert!(
-        driver.server_version().starts_with('8'),
-        "{}",
-        driver.server_version()
+        version.starts_with('8') || version.to_lowercase().contains("mariadb"),
+        "{version}"
     );
     let databases = driver.children(&[]).await.unwrap();
     assert!(databases

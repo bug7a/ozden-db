@@ -76,6 +76,8 @@ const TEXT_TYPES: &[&str] = &[
 ];
 /// A default of these types is written by the server in a form of its own (b'1', 0x61): it is changed in the SQL tab
 const RAW_DEFAULT_TYPES: &[&str] = &["bit", "binary", "varbinary"];
+/// The collation MariaDB gives a JSON column (another one would change if it were written as JSON again)
+const MARIADB_JSON_COLLATION: &str = "utf8mb4_bin";
 const TYPE_WORDS: &[&str] = &["unsigned", "signed", "zerofill"];
 /// The names of the time of now a default or an ON UPDATE may have (written as CURRENT_TIMESTAMP)
 const NOW_NAMES: &[&str] = &["CURRENT_TIMESTAMP", "NOW", "LOCALTIME", "LOCALTIMESTAMP"];
@@ -302,6 +304,27 @@ pub(crate) fn column_sql(column: &ColumnDefinition, backslashes: bool) -> DbResu
         ));
     }
     Ok(sql)
+}
+
+/// MariaDB keeps a JSON column as a LONGTEXT with CHECK (json_valid(`name`)), the CHECK named after its column
+pub(crate) fn is_mariadb_json(name: &str, clause: &str) -> bool {
+    clause.trim() == format!("json_valid({})", quote(name))
+}
+
+/// A column of MariaDB with a CHECK of its own, made ready for definition_of. A JSON column (LONGTEXT of utf8mb4_bin)
+/// is read as json: written as JSON again, MariaDB gives it the same CHECK. Err for another CHECK: MODIFY COLUMN
+/// without it would drop it.
+pub(crate) fn read_mariadb_check(row: &mut ColumnRow, clause: &str) -> Result<(), String> {
+    let is_json = is_mariadb_json(&row.name, clause)
+        && row.column_type.eq_ignore_ascii_case("longtext")
+        && row.collation.as_deref() == Some(MARIADB_JSON_COLLATION);
+    if !is_json {
+        return Err("It has a CHECK of its own: it is changed in the SQL tab.".to_string());
+    }
+    row.column_type = "json".to_string();
+    row.charset = None;
+    row.collation = None;
+    Ok(())
 }
 
 /// The definition of a column of the server, as the page edits it; Err: why it is changed in the SQL tab.
@@ -653,6 +676,22 @@ mod tests {
             (own.charset.as_str(), own.collation.as_str()),
             ("utf8mb4", "utf8mb4_bin")
         );
+    }
+
+    #[test]
+    fn a_json_column_of_mariadb_is_written_as_json_and_another_check_locks_its_column() {
+        let mut json = row("longtext", Some("NULL"), "");
+        json.charset = Some("utf8mb4".to_string());
+        json.collation = Some("utf8mb4_bin".to_string());
+        read_mariadb_check(&mut json, "json_valid(`c`)").unwrap();
+        let written = column_sql(&definition_of_row(&json, true).unwrap(), true).unwrap();
+        assert_eq!(written, "`c` json NULL DEFAULT NULL");
+        let mut other = row("int", None, "");
+        assert!(read_mariadb_check(&mut other, "`c` > 0").is_err());
+        let mut text = row("longtext", None, "");
+        text.collation = Some("utf8mb4_unicode_ci".to_string());
+        assert!(read_mariadb_check(&mut text, "json_valid(`c`)").is_err());
+        assert!(!is_mariadb_json("c", "json_valid(`d`)"));
     }
 
     const CONTEXT: SchemaContext = SchemaContext {
