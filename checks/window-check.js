@@ -1324,6 +1324,16 @@ WindowCheck.run = async function () {
     WindowCheck.expect(refused != "", "About: an address the app does not allow is not opened: " + refused);
     const aiRow = AboutDialog.linkRows.find(function (row) { return row.item.name == "Claude Code"; });
     WindowCheck.expect(Boolean(aiRow) && aiRow.textBox.isLonger == 1 && aiRow.textBox.label.elem.textContent == aiRow.item.text, "About: Claude Code is named; a text longer than its row is a ScrollingText that holds the whole text");
+    // LICENSES: THIRD-PARTY-NOTICES.txt of the resources (in a build of cargo, the copy tauri-build put next to the
+    // program), in a window over About; its Close leaves About open
+    const licensesRow = AboutDialog.linkRows.find(function (row) { return row.item.name == "Licenses"; });
+    licensesRow.elem.click();
+    await WindowCheck.until(function () { return Boolean(ValueDialog.current); }, "the window of the licenses");
+    const licenses = ValueDialog.current.field.getText();
+    WindowCheck.expect(licenses.startsWith("THIRD-PARTY NOTICES OF OZDEN DB") && licenses.includes("- Open Sans 1.10") && licenses.includes("- tauri 2."), "About: Licenses shows THIRD-PARTY-NOTICES.txt of the resources (" + Math.round(licenses.length / 1024) + " KB)");
+    WindowCheck.pressDialogButton("Close");
+    await WindowCheck.until(function () { return ValueDialog.current == null; }, "the licenses closed");
+    WindowCheck.expect(WindowCheck.dialogText().includes("Made with"), "About: still open under the licenses");
     WindowCheck.pressDialogButton("Close");
 
     // A CUT NAME: the chosen connection with a long name shows its whole name and its address in a bubble under the

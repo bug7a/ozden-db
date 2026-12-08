@@ -5,7 +5,7 @@
 # THIRD-PARTY-NOTICES.txt: the open source parts that go into the app (the Rust crates it links, on every system, read
 # from `cargo metadata`; the font and the library of the page) and the texts of their licenses, each text once with
 # the parts that use it. MIT, BSD and Apache ask for these notices in every copy of the program, so the file goes with
-# the packages (tools/make-msix.ps1 puts it in the MSIX). Run it again when Cargo.lock changes.
+# the packages (a resource of each in tauri.conf.json; tools/make-msix.ps1 puts it in the MSIX). Run it again when Cargo.lock changes.
 #
 #     python3 tools/make-notices.py
 #
@@ -27,10 +27,11 @@ OUT = os.path.join(PROJECT, "THIRD-PARTY-NOTICES.txt")
 APPS = ("ozden-db",)
 LICENSE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE|COPYRIGHT)([-_.].*)?$", re.IGNORECASE)
 
-# The parts of the page: not crates, written here by hand
+# The parts of the page: not crates, written here by hand (a name, what it is, its license, the file of its text)
+# WHY the text of each too: the font's file holds the copyright of Google, which every copy must keep
 PAGE_PARTS = [
-    ("basic.js and OzdenUI (the library and the components of the window)", "Apache-2.0", "LICENSE of this repository"),
-    ("Open Sans (the font of the window)", "OFL-1.1", "ui/basic/font/open-sans/LICENSE.txt"),
+    ("basic.js and OzdenUI", "the library and the components of the window", "Apache-2.0", "LICENSE"),
+    ("Open Sans 1.10", "the font of the window", "Apache-2.0", "ui/basic/font/open-sans/LICENSE.txt"),
 ]
 
 
@@ -73,11 +74,20 @@ def license_texts(package):
     return texts
 
 
+def add_text(users_of_text, text, user):
+    # WHY by the words: the same license is often written with other line breaks or spaces
+    key = re.sub(r"\s+", " ", text)
+    users_of_text.setdefault(key, {"text": text, "users": []})["users"].append(user)
+
+
 def main():
     packages = linked_packages(read_metadata())
     users_of_text = {}
     without_file = []
     lines = []
+    for name, _, _, text_file in PAGE_PARTS:
+        with open(os.path.join(PROJECT, text_file), encoding="utf-8") as file:
+            add_text(users_of_text, file.read().strip(), name)
     for package in packages:
         label = package["name"] + " " + package["version"]
         source = package.get("repository") or "https://crates.io/crates/" + package["name"]
@@ -86,17 +96,15 @@ def main():
         if not texts:
             without_file.append(label)
         for text in texts:
-            # WHY by the words: the same license is often written with other line breaks or spaces
-            key = re.sub(r"\s+", " ", text)
-            users_of_text.setdefault(key, {"text": text, "users": []})["users"].append(label)
+            add_text(users_of_text, text, label)
 
     with open(OUT, "w", encoding="utf-8") as out:
         out.write("THIRD-PARTY NOTICES OF OZDEN DB\n\n")
         out.write("Ozden DB is free and open source (Apache License 2.0: LICENSE). It is made with the open source parts\n")
         out.write("below; each keeps its own license. This file is made by tools/make-notices.py from Cargo.lock.\n\n")
         out.write("THE PARTS OF THE WINDOW\n\n")
-        for name, license_id, where in PAGE_PARTS:
-            out.write("- " + name + ": " + license_id + " (" + where + ")\n")
+        for name, what, license_id, _ in PAGE_PARTS:
+            out.write("- " + name + " (" + what + "): " + license_id + "\n")
         out.write("\nTHE RUST CRATES (" + str(len(packages)) + "; SQLite itself, bundled by libsqlite3-sys, is in the public domain)\n\n")
         out.write("\n".join(lines) + "\n")
         if without_file:

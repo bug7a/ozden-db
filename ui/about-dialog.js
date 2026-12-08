@@ -5,9 +5,10 @@
 about-dialog.js - Ozden DB v0.4
 
 ABOUT: the name and the version of the app, what it is made with (basic.js, OzdenUI, OzdenUI for Tauri, the OzdenUI
-skill, Tauri and Rust), its author, the AI that wrote the code with him (Claude Code) and its source code. A row opens
-its address in the browser of the system (Backend.openLink: only the addresses capabilities/default.json allows). A
-text longer than its row ends with "...", and slides to its end under the mouse (ScrollingText).
+skill, Tauri and Rust), its author, the AI that wrote the code with him (Claude Code), its source code and the
+licenses of its parts. A row opens its address in the browser of the system (Backend.openLink: only the addresses
+capabilities/default.json allows); Licenses opens THIRD-PARTY-NOTICES.txt of the package in a window of the app (no
+network). A text longer than its row ends with "...", and slides to its end under the mouse (ScrollingText).
 
 Started Date: December 2026
 Webpage: https://bug7a.github.io/
@@ -31,6 +32,7 @@ const MADE_WITH = [
 const ABOUT_AUTHOR = { name: "Buğra Özden", text: "The author · bug7a.github.io", url: "https://bug7a.github.io/" };
 const ABOUT_AI = { name: "Claude Code", text: "The AI of Anthropic that wrote the code with the author", url: "https://claude.com/product/claude-code" };
 const ABOUT_SOURCE = { name: "Source code", text: "github.com/bug7a/ozden-db", url: "https://github.com/bug7a/ozden-db" };
+const ABOUT_LICENSES = { name: "Licenses", text: "The open source parts and their licenses", open: function () { AboutDialog.openLicenses(); } };
 
 const AboutDialog = {};
 AboutDialog.linkRows = []; // The rows of the open dialog (the window check reads them)
@@ -74,30 +76,33 @@ AboutDialog.createContent = function (version) {
         AboutDialog.createLinkRow(ABOUT_AUTHOR);
         AboutDialog.createLinkRow(ABOUT_AI);
         AboutDialog.createLinkRow(ABOUT_SOURCE);
+        AboutDialog.createLinkRow(ABOUT_LICENSES);
     endGroup();
 
 };
 
-// GROUP: A row that opens its address in the browser of the system ({ name, text, url })
+// GROUP: A row that opens its address in the browser of the system ({ name, text, url }), or a window of the app
+// ({ name, text, open })
 AboutDialog.createLinkRow = function (item) {
+    const open = item.open || function () { AboutDialog.openLink(item.url); };
     const row = HGroup({ width: "100%", height: "auto", align: "left center", gap: ABOUT.gap, padding: ABOUT.rowPadding, clipContent: 0 });
     row.round = ABOUT.rowRound;
     row.clickable = 1;
     row.cursor = "pointer";
     row.role = "link";
     row.tabIndex = 0;
-    row.aria = { label: item.name + ": " + item.url };
+    row.aria = { label: item.url ? item.name + ": " + item.url : item.name };
         Label({ text: item.name, width: ABOUT.nameWidth, fontSize: SIZE.text, fontFamily: "opensans-bold", textColor: COLORS.text, shrink: 0 });
         // WHY width 1 and grow: the text takes the room the name and the arrow leave, never the width of its text
         row.textBox = ScrollingText({ width: 1, grow: 1, labelText: item.text, mode: "hover", style: { label: { fontSize: SIZE.small, textColor: COLORS.softText } } });
         const arrow = Icon({ width: SIZE.iconSize, height: SIZE.iconSize, shrink: 0 });
-        arrow.load(lineIcon("external", COLORS.icon));
+        arrow.load(lineIcon(item.url ? "external" : "chevronRight", COLORS.icon));
     endGroup();
-    row.on("click", function () { AboutDialog.openLink(item.url); });
+    row.on("click", open);
     row.on("keydown", function (self, event) {
         if (event.key != "Enter" && event.key != " ") return;
         event.preventDefault();
-        AboutDialog.openLink(item.url);
+        open();
     });
     row.onHoverChange(function (self, isOver) { row.color = isOver ? COLORS.hover : "transparent"; });
     row.item = item;
@@ -107,4 +112,14 @@ AboutDialog.createLinkRow = function (item) {
 
 AboutDialog.openLink = function (url) {
     Backend.openLink(url).catch(showError);
+};
+
+// The licenses of the parts of the app, over the About dialog: the file every package carries, only to read and copy
+AboutDialog.openLicenses = async function () {
+    try {
+        const text = await Backend.thirdPartyNotices();
+        return ValueDialog.open({ titleText: "Licenses", fieldName: "The licenses of the parts of Ozden DB", value: text, note: "THIRD-PARTY-NOTICES.txt, in the folder of the app." });
+    } catch (error) {
+        showError(error);
+    }
 };

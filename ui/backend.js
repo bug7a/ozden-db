@@ -90,6 +90,11 @@ Backend.openLink = function (url) {
     return window.__TAURI__.opener.openUrl(url);
 };
 
+// The text of THIRD-PARTY-NOTICES.txt, a resource of the package: the open source parts of the app and their licenses
+Backend.thirdPartyNotices = function () {
+    return Backend.call("third_party_notices");
+};
+
 // The choices of Settings: { theme: "system" | "light" | "dark", zoom } (zoom 1 is 100 %). Rust keeps them and gives the
 // window its zoom at once; the theme is taken at the next start (preferences.rs).
 Backend.savePreferences = function (preferences) {

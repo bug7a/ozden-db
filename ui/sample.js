@@ -838,6 +838,11 @@ Sample.commands = {
         return Sample.later(null);
     },
 
+    // WHY not the file: a browser has no package; the website links the file of the repository
+    third_party_notices: function () {
+        return Sample.later("THIRD-PARTY NOTICES OF OZDEN DB\n\nThe app shows here the licenses of its open source parts: the file THIRD-PARTY-NOTICES.txt of its package.\nThe same file: https://github.com/bug7a/ozden-db/blob/main/THIRD-PARTY-NOTICES.txt");
+    },
+
     // No file is written in a browser: the answer is the count of the rows an export would write
     export_table: function (args) {
         const request = args.request;

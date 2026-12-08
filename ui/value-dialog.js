@@ -31,7 +31,8 @@ const TABLE_NEEDS_TEXT = "A table holds a list or an object of JSON: write one i
 const ValueDialog = {};
 ValueDialog.current = null; // the open window: { dialog, field, shownText }
 
-// params: { titleText, value (a text, null: NULL, or { binary, hex }), isJson, language ("sql": statements, in the
+// params: { titleText, fieldName (what a screen reader says of the text; "The value of <titleText>" by default),
+// value (a text, null: NULL, or { binary, hex }), isJson, language ("sql": statements, in the
 // colors of the SQL tab), note (why it is only read; ""), placeholder (what an empty value is: "NULL" by default), onApply(text): the
 // new text when it was changed, its answer "" or why it was not written (none: the value is only read), actionText + onAction(): a button that closes the
 // window and does what the text was shown for (Save) }
@@ -59,7 +60,7 @@ ValueDialog.open = function (params) {
         content: function () {
             const placeholder = (params.value === null) ? (params.placeholder || "NULL") : "";
             const language = params.isJson ? "json" : (params.language || "");
-            const fieldName = params.language ? params.titleText : "The value of " + params.titleText;
+            const fieldName = params.fieldName || (params.language ? params.titleText : "The value of " + params.titleText);
             if (hasTableView) ValueDialog.createViewTabs(state);
             if (language) state.field = ValueDialog.createCodeField(shownText, placeholder, isWritable, fieldName, language);
             else state.field = ValueDialog.createTextField(shownText, placeholder, isWritable, fieldName);

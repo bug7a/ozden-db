@@ -55,7 +55,8 @@ ui/settings-dialog.js    Settings (the button of the tool bar, ⌘,): the theme 
                          the text (the zoom of the webview, at once; ⌘+ / ⌘− / ⌘0 too); Rust keeps them (preferences.rs)
 ui/about-dialog.js       About (the ⓘ of the tool bar): the version, what the app is made with, the author and
                          Claude Code; a row opens its address in the browser (Backend.openLink, opener: only the
-                         allowed addresses), a long text slides under the mouse (ScrollingText)
+                         allowed addresses), a long text slides under the mouse (ScrollingText); Licenses shows
+                         THIRD-PARTY-NOTICES.txt of the package in the value window (notices.rs, no network)
 ui/images/logo.png       the logo (the icons of the app: src-tauri/icons/, made by cargo tauri icon)
 ui/schema-dialog.js      the changes of the structure: a column, an index, a new table, a new name, a drop; each
                          dialog shows the statement Rust wrote (schema_sql) before it runs; a type is a free field
@@ -95,7 +96,8 @@ src-tauri/src/           main.rs (the commands in generate_handler!), connection
                          history.rs (history.json), tabs.rs (tabs.json: the open tabs of each connection),
                          menu.rs (macOS: the menu of the app, its Quit asks the page first), preferences.rs
                          (preferences.json: the choices of Settings; it makes the window, so its page gets them
-                         before its scripts), check.rs (the window check)
+                         before its scripts), notices.rs (THIRD-PARTY-NOTICES.txt of the resources, for About),
+                         check.rs (the window check)
 src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
 core/tests/mysql.rs      the driver on the test server (common/: what the test files share)
 core/tests/schema.rs     the changes of the structure; a column written again changes nothing
@@ -119,7 +121,8 @@ msix/                    the MSIX package of the Microsoft Store (Store ID 9PLJ5
                          tools/make-msix.ps1 packs it (Windows SDK), .github/workflows/msix.yml makes it from a release
 PRIVACY.md               the privacy policy (the Store links to it): what the app keeps and where it connects
 THIRD-PARTY-NOTICES.txt  the licenses of the crates and parts in the app, made by tools/make-notices.py (run it again
-                         when Cargo.lock changes); it goes into the MSIX
+                         when Cargo.lock changes); with LICENSE and NOTICE a resource of every package
+                         (bundle.resources of tauri.conf.json) and of the MSIX; About > Licenses shows it
 tools/test-sqlite.sh     a SQLite file to try the app by hand (.test-sqlite/shop.sqlite; test-sqlite.ps1 on Windows), the
                          shop of tools/sample-shop-sqlite.sql made by core/examples/sample_sqlite.rs (the SQLite of the app)
 ```
