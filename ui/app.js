@@ -250,8 +250,13 @@ const createToolBar = function () {
             searchable: 0,
             options: [],
             ariaLabel: "Connection",
-            onChange: function (self) { onConnectionChosen(self.value); },
+            onChange: function (self) {
+                CutTextHint.hide();
+                onConnectionChosen(self.value);
+            },
         });
+        App.selConnection.onHoverChange(onConnectionHover);
+        App.selConnection.on("mousedown", CutTextHint.hide);
         App.btnNewConnection = createIconButton("plus", "New connection", function () { ConnectionDialog.open(null); });
         App.btnEditConnection = createIconButton("edit", "Edit the connection", editChosenConnection);
 
@@ -294,6 +299,50 @@ const createQuietButton = function (text, iconName, onClick) {
         style: { box: { borderColor: "transparent" } },
         onClick: onClick,
     });
+};
+
+// *** A TEXT CUT WITH "…" (the chosen connection, a long name in the tree): its whole text in a bubble while the mouse
+// is on it, only when it is cut. WHY not a text that slides (ScrollingText): a bubble is read at once and without
+// motion, and it has room for the address of the connection; a text that moves draws the eye in a tool used for hours
+const CutTextHint = { bubble: null };
+
+CutTextHint.isCut = function (elem) {
+    return Boolean(elem) && elem.scrollWidth > elem.clientWidth;
+};
+
+// target: a basic.js object, or { elem: element } (the bubble is placed at it)
+CutTextHint.show = function (target, text, side) {
+    CutTextHint.hide();
+    CutTextHint.bubble = Tooltip.show(target, text, Tooltip.looks[STYLE_NAME], side);
+};
+
+CutTextHint.hide = function () {
+    if (CutTextHint.bubble) CutTextHint.bubble.remove();
+    CutTextHint.bubble = null;
+};
+
+// The chosen connection: its name and its address, when its name is cut in the box (not while its list is open)
+const onConnectionHover = function (select, isOver) {
+    const connection = App.connections.find(function (item) { return item.id == select.value; });
+    if (!isOver || !connection || select.isOpen() || !CutTextHint.isCut(select.fieldText.elem)) {
+        CutTextHint.hide();
+        return;
+    }
+    CutTextHint.show(select, connection.name + " · " + describeConnection(connection), "bottom");
+};
+
+// A row of the tree whose name (or its note) is cut; node: null when the mouse leaves the rows
+const onTreeHover = function (tree, node) {
+    const row = node ? tree.getRowElem(node.key) : null;
+    const textElem = row ? row.querySelector("[data-part=text]") : null;
+    const noteElem = (row && node.description) ? row.lastElementChild : null;
+    if (!textElem || !(CutTextHint.isCut(textElem) || CutTextHint.isCut(noteElem))) {
+        CutTextHint.hide();
+        return;
+    }
+    const text = node.description ? node.text + " · " + node.description : node.text;
+    // WHY right: a bubble under the row would cover the next one
+    CutTextHint.show({ elem: textElem }, text, "right");
 };
 
 // *** EXPORT: the rows of a table or of a query into a file
@@ -434,6 +483,7 @@ const createSide = function () {
             emptyText: "No connection",
             ariaLabel: "Databases",
             onSelect: function (self, node) { onTreeSelect(node); },
+            onHover: onTreeHover,
             onToggle: function (self, node) { onTreeToggle(node); },
             onLoadChildren: function (self, node) { loadTables(node.data.database); },
         });

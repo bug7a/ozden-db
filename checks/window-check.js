@@ -1323,6 +1323,21 @@ WindowCheck.run = async function () {
     WindowCheck.expect(Boolean(aiRow) && aiRow.textBox.isLonger == 1 && aiRow.textBox.label.elem.textContent == aiRow.item.text, "About: Claude Code is named; a text longer than its row is a ScrollingText that holds the whole text");
     WindowCheck.pressDialogButton("Close");
 
+    // A CUT NAME: the chosen connection with a long name shows its whole name and its address in a bubble under the
+    // mouse; a name that is not cut shows none
+    const chosen = App.connections.find(function (item) { return item.id == App.selConnection.value; });
+    const shortName = chosen.name;
+    App.selConnection.elem.dispatchEvent(new MouseEvent("mouseenter"));
+    const isShortWithout = !CutTextHint.bubble;
+    chosen.name = "A connection with a long name (read replica, eu-west-1)";
+    fillConnectionList();
+    App.selConnection.elem.dispatchEvent(new MouseEvent("mouseenter"));
+    const bubbleText = CutTextHint.bubble ? CutTextHint.bubble.elem.textContent : "";
+    App.selConnection.elem.dispatchEvent(new MouseEvent("mouseleave"));
+    WindowCheck.expect(isShortWithout && bubbleText == chosen.name + " · " + describeConnection(chosen) && !CutTextHint.bubble, "A cut name: the bubble of the connection: " + bubbleText);
+    chosen.name = shortName;
+    fillConnectionList();
+
     // SETTINGS: Rust gives the page its choices before its scripts (the defaults: the folder of the check is new). The
     // size of the text is the zoom of the window: the page gets fewer CSS px at once; ⌘− and ⌘0 change it too. A new
     // theme waits for the next start and says so. The choices go back to the defaults at the end.
