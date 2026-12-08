@@ -68,12 +68,17 @@ TablePage       { info: TableInfo, rows: [[Cell]], total, offset, orderBy, milli
                   orderBy: the column of the order: the one of the request, or "" when the table has it no more (a
                   tab keeps the name of a column renamed or dropped since: the key, ascending); json, xml and the
                   geometric types of PostgreSQL are ordered by their text
-RowChange       { key: [the values of info.key, as the page got them], values: [{ column, value }],
-                  old: [{ column, value }: the cells as the page read them (at least the changed ones); may be
-                  empty] }  value: null = NULL. The changed cells are compared; SQLite compares every cell of a
-                  table it finds by its rowid (VACUUM gives its rows new numbers)
-TableEdits      { updates: [RowChange], inserts: [[{ column, value }]], deletes: [[the values of info.key]],
-                  deletedOld: [[{ column, value }]: the cells of each deleted row as the page read them, in the
+RowChange       { key: [the values of info.key, as the page got them], values: [CellEdit],
+                  old: [CellEdit: the cells as the page read them (at least the changed ones); may be
+                  empty] }  The changed cells are compared; SQLite compares every cell of a table it finds by its
+                  rowid (VACUUM gives its rows new numbers)
+CellEdit        { column, value, file, bytesStart }  value: a text, null = NULL. file: the token of keep_cell_file
+                  (a new value: the bytes of a file the app keeps; value is null). bytesStart: { binary, hex } (an
+                  old value of bytes: its size and the hex of its first bytes, all the page has of it)
+CellRequest     { key: [the values of info.key], column, bytesStart: { binary, hex } }  a cell of bytes whose whole
+                  value is read; it must still have the size and the first bytes the page shows
+TableEdits      { updates: [RowChange], inserts: [[CellEdit]], deletes: [[the values of info.key]],
+                  deletedOld: [[CellEdit]: the cells of each deleted row as the page read them, in the
                   order of deletes; may be empty: only SQLite compares them, for a table found by its rowid] }
                   a new row names only the columns it was given (the others take their defaults)
 TableStructure  { database, table, kind, columns: [{ name, typeName, isNullable, isKey, defaultValue, extra,
@@ -170,6 +175,9 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `export_query` | `handle`, `database`, `sql`, `format`, `path` | the count of the rows written |
 | `preview_csv` | `path`, `delimiter` (`""`: found from the first line), `hasHeader` | `CsvPreview` |
 | `import_csv` | `handle`, `import: CsvImport`, `path` | the count of the rows written |
+| `keep_cell_file` | `path` | `{ token, name, binary, hex }`: the app reads the file (at most 64 MB) and keeps it until a Save writes it into a cell (`CellEdit.file`); the page gets its name, its size and the hex of its first 16 bytes, never its bytes |
+| `save_cell_file` | `handle`, `database`, `table`, `cell: CellRequest`, `path` | the size written: the whole value of the cell into the file (a `.part` file first, then its name) |
+| `cell_picture` | `handle`, `database`, `table`, `cell: CellRequest` | the whole value of the cell (at most 16 MB) as an `ArrayBuffer` of the page (`tauri::ipc::Response`): the picture of the value window |
 
 - `open_connection` with `password: null` uses the kept password. The page asks the person when there is none.
   With an SSH server, the core opens a tunnel first (`core/src/tunnel.rs`): it listens on a free port of 127.0.0.1
@@ -186,8 +194,14 @@ closed or unknown gives the error "The connection is closed: open it again."
   was read), or a new row is refused (a value it needs), nothing is saved and the error says so. Each changed cell is
   also compared with its value in `old` (`<=>`, a text in a binary collation, so the case of a letter counts): a cell
   another session changed since it was read is not written over, and the error names the row and the column. A
-  float, a JSON value and bytes are not compared (the text of a float or a JSON is not always the value written). A
-  table with no primary key, and a view, can not be changed: `info.canEdit` is false and `readOnlyReason` says why.
+  float and a JSON value are not compared (their text is not always the value written); bytes are compared by their
+  size and their first 16 bytes (`bytesStart`), all the page has of them. A table with no primary key, and a view,
+  can not be changed: `info.canEdit` is false and `readOnlyReason` says why.
+  A column of bytes (BLOB, BINARY, VARBINARY, bytea, a BLOB of SQLite) takes only a file (`CellEdit.file`) or NULL,
+  never a text; a file goes only into such a column (not a BIT or a shape of MySQL). The app puts the bytes of the
+  file into the edit before the driver sees it (`src-tauri/src/cell_files.rs`): a token it keeps no more (the app
+  was opened again, more than 256 MB of files chosen since) stops the Save with a text that asks for the file again.
+  The kept files of a Save are let go when it is written.
   A Save runs in a **strict** `sql_mode` (`STRICT_ALL_TABLES` added for its time): a server without a strict mode
   would write 0 for `"abc"` in a number or cut a long text with only a warning; a Save refuses such a value.
   On a table that can not take changes back (`isTransactional` false: MyISAM, MEMORY...) each change is written at
@@ -199,8 +213,9 @@ closed or unknown gives the error "The connection is closed: open it again."
   transaction (`START TRANSACTION`, `BEGIN` with its `lock_timeout`, `BEGIN IMMEDIATE`) and `COMMIT`, with a comment
   at the top. Save sends the values apart from the statements (as parameters); here they are written in, to be read:
   a text in quotes (a quote written twice; in MySQL a text with a backslash or a control character other than a new
-  line or a tab as the hex of its UTF-8 bytes, so it means the same in every `sql_mode`), bytes in hex. It runs
-  nothing. `core/tests/sqlite.rs` and `core/tests/postgres.rs` run the text and find the rows Save makes.
+  line or a tab as the hex of its UTF-8 bytes, so it means the same in every `sql_mode`), bytes in hex (more than 32
+  of them, a file: its first 32 and a comment with its size, `X'89504E47...' /* the first 32 of 2048 bytes */`: a
+  file of megabytes would be a text of more megabytes). It runs nothing. `core/tests/sqlite.rs` and `core/tests/postgres.rs` run the text and find the rows Save makes.
 - `schema_sql` and `change_schema` write the statement of a change of the structure in Rust
   (`core/src/mysql_schema.rs`): a name is quoted, a type is read word by word against the types the editor knows and
   written again, a text (a default, a comment) is quoted for the `sql_mode` of the session (`NO_BACKSLASH_ESCAPES`
@@ -379,7 +394,8 @@ Preferences     { theme: "system" | "light" | "dark" | "nightBlue" | "warmBrown"
 
 ### The dialogs of the system (in the page, through Tauri's dialog plugin)
 
-`Backend.chooseSaveFile(name, format)` (the save dialog of an export), `Backend.chooseKeyFile()` (the open dialog,
+`Backend.chooseSaveFile(name, format)` (the save dialog of an export), `Backend.chooseCellFile()` and
+`Backend.chooseCellSavePath(name)` (a file for a cell of bytes, the file of its value), `Backend.chooseKeyFile()` (the open dialog,
 in `~/.ssh`), `Backend.chooseSqliteFile()` (the open dialog of a SQLite file) and `Backend.chooseNewSqliteFile()` (the
 save dialog of a new one, then `new_sqlite_file`). They are not commands of the app: `capabilities/default.json` gives the page only `dialog:allow-save` and
 `dialog:allow-open`, not the message or ask dialogs of the plugin.

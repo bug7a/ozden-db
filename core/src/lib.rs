@@ -412,12 +412,51 @@ pub struct RowChange {
     pub old: Vec<CellEdit>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CellEdit {
     pub column: String,
     /// None: NULL
     pub value: Option<String>,
+    /// The token of a file the person chose for a binary cell (the app keeps its bytes: the page never holds them)
+    #[serde(default)]
+    pub file: Option<String>,
+    /// The bytes of file, put in by the app before a Save: written in place of value. Only into a binary column.
+    #[serde(skip)]
+    pub bytes: Option<std::sync::Arc<Vec<u8>>>,
+    /// Of an old value of bytes (RowChange::old): its size and its first bytes, all the page has of it. A Save
+    /// compares them with the cell (a binary cell is compared only when it is written).
+    #[serde(default)]
+    pub bytes_start: Option<BytesStart>,
+}
+
+/// The size of a value of bytes and the hex of its first bytes (CellValue::Binary)
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct BytesStart {
+    pub binary: u64,
+    pub hex: String,
+}
+
+impl BytesStart {
+    /// Its first bytes, when they are hex and not more than the size
+    pub fn first_bytes(&self) -> DbResult<Vec<u8>> {
+        let bytes = crate::import::hex_bytes(&format!("0x{}", self.hex));
+        match bytes {
+            Some(bytes) if bytes.len() as u64 <= self.binary => Ok(bytes),
+            _ => Err("The first bytes of a value are not hex: nothing is saved.".to_string()),
+        }
+    }
+}
+
+/// A cell of bytes whose whole value is read (Save to a file, the picture of a value), found by the key of its row
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellRequest {
+    /// The values of TableInfo::key, in its order
+    pub key: Vec<Option<String>>,
+    pub column: String,
+    /// The size and the first bytes the page shows: the value read must still be that one
+    pub bytes_start: BytesStart,
 }
 
 /// What Save writes to a table, all or nothing: the changed cells of rows, new rows and deleted rows
@@ -512,6 +551,13 @@ pub trait Driver: Send + Sync {
     /// What save_changes would run for edits, as a text to read: the statements with their values written in, in
     /// their transaction (the page shows it before a Save). Nothing runs.
     async fn save_sql(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<String>;
+    /// The whole value of a cell of bytes, when it is still the one the page read (its size and first bytes)
+    async fn cell_bytes(
+        &self,
+        database: &str,
+        table: &str,
+        cell: &CellRequest,
+    ) -> DbResult<Vec<u8>>;
     /// Runs the statements of sql in database ("": the default of the connection). An UPDATE or a DELETE that may
     /// change every row of its table stops the run (QueryRun::every_row) unless allow_every_row. A transaction the
     /// run leaves open is taken back (QueryRun::notice says it).

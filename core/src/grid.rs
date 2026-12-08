@@ -11,7 +11,10 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{CellEdit, CellValue, ColumnDefinition, ColumnInfo, DbResult, PageRequest, TableInfo};
+use crate::{
+    CellEdit, CellRequest, CellValue, ColumnDefinition, ColumnInfo, DbResult, PageRequest,
+    TableInfo,
+};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
@@ -84,11 +87,7 @@ pub(crate) const NOT_ALONE_TEXT: &str =
 
 /// Bytes that are not a text: their count and the hex of the first ones
 pub(crate) fn binary_cell(bytes: &[u8]) -> CellValue {
-    let hex: String = bytes
-        .iter()
-        .take(PREVIEW_BYTES)
-        .map(|byte| format!("{byte:02X}"))
-        .collect();
+    let hex = hex_of(&bytes[..bytes.len().min(PREVIEW_BYTES)]);
     CellValue::Binary {
         binary: bytes.len(),
         hex,
@@ -309,16 +308,129 @@ pub(crate) fn check_editable(info: &TableInfo, edit: &CellEdit) -> DbResult<()> 
     else {
         return Err(format!("The table has no column \"{}\".", edit.column));
     };
-    if column.kind == "binary" {
+    if edit.file.is_some() && edit.bytes.is_none() {
+        return Err(FILE_GONE_TEXT.to_string());
+    }
+    if edit.bytes.is_some() && !takes_file(column) {
         return Err(format!(
-            "\"{}\" holds bytes: it is not changed here.",
+            "\"{}\" does not hold bytes: a file is written only into a column of bytes.",
             column.name
         ));
     }
-    if edit.value.is_none() && !column.is_nullable {
+    let is_text_into_bytes = edit.bytes.is_none() && edit.value.is_some();
+    if column.kind == "binary" && is_text_into_bytes {
+        return Err(format!(
+            "\"{}\" holds bytes: a file is written into it, not a text.",
+            column.name
+        ));
+    }
+    if edit.value.is_none() && edit.bytes.is_none() && !column.is_nullable {
         return Err(format!("\"{}\" can not be NULL.", column.name));
     }
     Ok(())
+}
+
+/// The SELECT of the whole value of a cell, after a check of the request: the table finds its rows by a key and has
+/// the column. quote: a name as the driver quotes it; key_part: the WHERE of the row in the words of the driver.
+pub(crate) fn cell_sql(
+    info: &TableInfo,
+    cell: &CellRequest,
+    table_name: &str,
+    quote: impl Fn(&str) -> String,
+    key_part: impl FnOnce() -> String,
+) -> DbResult<String> {
+    let has_key = !info.key.is_empty() && cell.key.len() == info.key.len();
+    if !has_key || cell.key.iter().any(Option::is_none) {
+        return Err("The row of the cell has no key: its value is not read.".to_string());
+    }
+    let Some(column) = info
+        .columns
+        .iter()
+        .find(|column| column.name == cell.column)
+    else {
+        return Err(format!("The table has no column \"{}\".", cell.column));
+    };
+    Ok(format!(
+        "SELECT {} FROM {table_name} WHERE {} LIMIT 2",
+        quote(&column.name),
+        key_part()
+    ))
+}
+
+/// The bytes of the one row a cell_sql found, when they are still the ones the page read
+pub(crate) fn checked_cell(
+    info: &TableInfo,
+    cell: &CellRequest,
+    rows: Vec<Option<Vec<u8>>>,
+) -> DbResult<Vec<u8>> {
+    let row = describe_row(info, &cell.key);
+    if rows.len() > 1 {
+        return Err(format!(
+            "More than one row has the key {row}: the value is not read."
+        ));
+    }
+    let Some(found) = rows.into_iter().next() else {
+        return Err(format!(
+            "The row {row} is not in the table any more: show the rows again."
+        ));
+    };
+    let first = cell.bytes_start.first_bytes()?;
+    let is_same = found.as_ref().is_some_and(|bytes| {
+        bytes.len() as u64 == cell.bytes_start.binary && bytes.starts_with(&first)
+    });
+    match found {
+        Some(bytes) if is_same => Ok(bytes),
+        _ => Err(format!(
+            "Another session changed {} of the row {row}: show the rows again.",
+            cell.column
+        )),
+    }
+}
+
+/// The error of a Save whose file the app keeps no more (the app was opened again, or many files were chosen since)
+pub const FILE_GONE_TEXT: &str =
+    "A file chosen for a cell is no longer kept by the app: choose it again. Nothing is saved.";
+
+/// Types of the kind "binary" that are not plain bytes: a bit field, a shape of MySQL
+const NOT_FILE_TYPES: &[&str] = &[
+    "bit",
+    "geometry",
+    "point",
+    "linestring",
+    "polygon",
+    "multipoint",
+    "multilinestring",
+    "multipolygon",
+    "geometrycollection",
+    "geomcollection",
+];
+
+/// true: a file can be written into the column (BLOB, BINARY, VARBINARY, bytea)
+pub fn takes_file(column: &ColumnInfo) -> bool {
+    let type_name = column.type_name.to_lowercase();
+    let base_type = type_name.split(['(', ' ']).next().unwrap_or_default();
+    column.kind == "binary" && !NOT_FILE_TYPES.contains(&base_type)
+}
+
+/// The most bytes of a file Show SQL writes out: the rest is told by its size
+const SHOWN_BYTES: usize = 32;
+
+/// bytes in hex, two capital letters a byte
+pub fn hex_of(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+}
+
+/// A value of bytes as Show SQL writes it: all of it when it is short, else its first bytes and its size (a file of
+/// megabytes would be a text of more megabytes). literal makes the literal of a hex.
+pub(crate) fn shown_bytes(bytes: &[u8], literal: impl Fn(&str) -> String) -> String {
+    if bytes.len() <= SHOWN_BYTES {
+        return literal(&hex_of(bytes));
+    }
+    format!(
+        "{} /* the first {SHOWN_BYTES} of {} bytes */",
+        literal(&hex_of(&bytes[..SHOWN_BYTES])),
+        bytes.len()
+    )
 }
 
 pub(crate) fn read_only_reason(kind: &str, key: &[String], columns: &[ColumnInfo]) -> String {

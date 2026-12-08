@@ -16,8 +16,10 @@ mod common;
 
 use common::{n_of, open, run_safely, safety_table, SAFETY_DATABASE};
 use ozden_db_core::{
-    CellEdit, CellValue, Driver, ExportFormat, PageRequest, RowChange, TableEdits,
+    BytesStart, CellEdit, CellRequest, CellValue, Driver, ExportFormat, PageRequest, RowChange,
+    TableEdits,
 };
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn page(table: &str, filter: &str, offset: u64, limit: u64) -> PageRequest {
@@ -61,6 +63,7 @@ fn edit(column: &str, value: &str) -> CellEdit {
     CellEdit {
         column: column.to_string(),
         value: Some(value.to_string()),
+        ..Default::default()
     }
 }
 
@@ -70,9 +73,192 @@ fn name_change(id: &str, name: &str) -> RowChange {
         values: vec![CellEdit {
             column: "name".to_string(),
             value: Some(name.to_string()),
+            ..Default::default()
         }],
         old: Vec::new(),
     }
+}
+
+/// A file chosen for a cell, with its bytes put in (as the app does before a Save)
+fn file_edit(column: &str, bytes: &[u8]) -> CellEdit {
+    CellEdit {
+        column: column.to_string(),
+        file: Some("file-1".to_string()),
+        bytes: Some(Arc::new(bytes.to_vec())),
+        ..Default::default()
+    }
+}
+
+/// The size and the first 16 bytes of a value, as the page has them
+fn start_of(bytes: &[u8]) -> BytesStart {
+    BytesStart {
+        binary: bytes.len() as u64,
+        hex: bytes
+            .iter()
+            .take(16)
+            .map(|byte| format!("{byte:02X}"))
+            .collect(),
+    }
+}
+
+/// A cell of bytes as the page read it (None: NULL)
+fn read_bytes(column: &str, bytes: Option<&[u8]>) -> CellEdit {
+    CellEdit {
+        column: column.to_string(),
+        bytes_start: bytes.map(start_of),
+        ..Default::default()
+    }
+}
+
+fn cell_of(id: &str, column: &str, bytes: &[u8]) -> CellRequest {
+    CellRequest {
+        key: vec![Some(id.to_string())],
+        column: column.to_string(),
+        bytes_start: start_of(bytes),
+    }
+}
+
+/// The bytes of a value cut by Show SQL: the hex of its first 32 bytes and its size
+fn shown_start(bytes: &[u8]) -> String {
+    let hex: String = bytes
+        .iter()
+        .take(32)
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    format!("{hex}' /* the first 32 of {} bytes */", bytes.len())
+}
+
+fn bytes_change(id: &str, value: CellEdit, old: CellEdit) -> TableEdits {
+    updates(vec![RowChange {
+        key: vec![Some(id.to_string())],
+        values: vec![value],
+        old: vec![old],
+    }])
+}
+
+// WHY the row 7: each test changes its own rows; the value is put back at the end
+#[tokio::test]
+async fn a_file_is_written_into_a_cell_of_bytes_and_read_back_whole() {
+    let driver = open().await;
+    let found = driver
+        .table_page(&page("customers", "id = 7", 0, 1))
+        .await
+        .unwrap();
+    let place = found
+        .info
+        .columns
+        .iter()
+        .position(|column| column.name == "avatar")
+        .unwrap();
+    let original = match &found.rows[0][place] {
+        CellValue::Null => None,
+        CellValue::Binary { binary, hex } => {
+            let start = BytesStart {
+                binary: *binary as u64,
+                hex: hex.clone(),
+            };
+            let cell = CellRequest {
+                key: vec![Some("7".to_string())],
+                column: "avatar".to_string(),
+                bytes_start: start,
+            };
+            Some(driver.cell_bytes("shop", "customers", &cell).await.unwrap())
+        }
+        other => panic!("{other:?}"),
+    };
+    // WHY 48: the column is VARBINARY(64)
+    let file: Vec<u8> = (0..48).collect();
+    let written = bytes_change(
+        "7",
+        file_edit("avatar", &file),
+        read_bytes("avatar", original.as_deref()),
+    );
+    assert_eq!(
+        driver.save_changes("shop", "customers", &written).await,
+        Ok(1)
+    );
+    assert_eq!(
+        driver
+            .cell_bytes("shop", "customers", &cell_of("7", "avatar", &file))
+            .await,
+        Ok(file.clone())
+    );
+    // a value read before: another size, or the same size with other first bytes, is not written over
+    let mut same_size = file.clone();
+    same_size[3] = 200;
+    for stale in [vec![1u8; 5], same_size] {
+        let edits = bytes_change(
+            "7",
+            file_edit("avatar", &[9]),
+            read_bytes("avatar", Some(&stale)),
+        );
+        let error = driver
+            .save_changes("shop", "customers", &edits)
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with("Another session changed avatar of the row id = 7"),
+            "{error}"
+        );
+        let error = driver
+            .cell_bytes("shop", "customers", &cell_of("7", "avatar", &stale))
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with("Another session changed avatar"),
+            "{error}"
+        );
+    }
+    let again = bytes_change(
+        "7",
+        file_edit("avatar", &file),
+        read_bytes("avatar", Some(&file)),
+    );
+    let sql = driver.save_sql("shop", "customers", &again).await.unwrap();
+    assert!(
+        sql.contains(&format!("`avatar` = X'{}", shown_start(&file))),
+        "{sql}"
+    );
+    assert!(sql.contains("LENGTH(`avatar`) = "), "{sql}");
+    // a text into bytes, bytes into a text, a file the app keeps no more
+    let text_into_bytes = bytes_change("7", edit("avatar", "x"), read_bytes("avatar", None));
+    assert!(driver
+        .save_changes("shop", "customers", &text_into_bytes)
+        .await
+        .is_err());
+    let bytes_into_text = bytes_change("7", file_edit("name", &file), edit("name", "x"));
+    let error = driver
+        .save_changes("shop", "customers", &bytes_into_text)
+        .await
+        .unwrap_err();
+    assert!(error.contains("does not hold bytes"), "{error}");
+    let mut gone = file_edit("avatar", &file);
+    gone.bytes = None;
+    let error = driver
+        .save_changes(
+            "shop",
+            "customers",
+            &bytes_change("7", gone, read_bytes("avatar", Some(&file))),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("A file chosen for a cell is no longer kept"),
+        "{error}"
+    );
+    let back = match &original {
+        Some(bytes) => file_edit("avatar", bytes),
+        None => CellEdit {
+            column: "avatar".to_string(),
+            ..Default::default()
+        },
+    };
+    let put_back = bytes_change("7", back, read_bytes("avatar", Some(&file)));
+    assert_eq!(
+        driver.save_changes("shop", "customers", &put_back).await,
+        Ok(1)
+    );
+    driver.close().await;
 }
 
 #[tokio::test]
@@ -442,10 +628,12 @@ async fn show_sql_writes_the_values_of_a_save_in_its_statements() {
                 CellEdit {
                     column: "title".to_string(),
                     value: Some("it's ? a\nbook".to_string()),
+                    ..Default::default()
                 },
                 CellEdit {
                     column: "description".to_string(),
                     value: Some("a \\ b".to_string()),
+                    ..Default::default()
                 },
             ],
             old: vec![],
@@ -455,10 +643,12 @@ async fn show_sql_writes_the_values_of_a_save_in_its_statements() {
             CellEdit {
                 column: "sku".to_string(),
                 value: Some("S-000001".to_string()),
+                ..Default::default()
             },
             CellEdit {
                 column: "price".to_string(),
                 value: Some("9.50".to_string()),
+                ..Default::default()
             },
         ]],
         ..TableEdits::default()
@@ -484,6 +674,7 @@ async fn show_sql_writes_the_values_of_a_save_in_its_statements() {
         inserts: vec![vec![CellEdit {
             column: "sku".to_string(),
             value: None,
+            ..Default::default()
         }]],
         ..TableEdits::default()
     };

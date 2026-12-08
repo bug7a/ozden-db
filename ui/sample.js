@@ -82,6 +82,9 @@ Sample.history = [
 Sample.knownHosts = new Set();
 Sample.savedTabs = new Map(); // the id of a connection -> its tabs
 Sample.openTransactions = new Set(); // the sessions of the SQL tabs with a transaction open
+Sample.keptFiles = new Map(); // the token of a file chosen for a cell -> { binary, hex } (a browser reads no file)
+// The first bytes of a PNG file: the sample "reads" one of this size
+Sample.FILE_START = { binary: 2048, hex: "89504E470D0A1A0A0000000D49484452" };
 Sample.HOST_KEY = "SHA256:q3Nf8mZbV0xTqk7nL2pE1wYcR5uJ9dHs4aGiK6oBtXM";
 
 Sample.later = function (value, ms = Sample.WAIT) {
@@ -120,7 +123,7 @@ Sample.postgresType = function (typeName) {
     if (typeName == "datetime") return "timestamp";
     if (typeName == "json") return "jsonb";
     if (typeName.startsWith("enum")) return "text";
-    if (typeName.includes("binary")) return "bytea";
+    if (/binary|blob/.test(typeName)) return "bytea";
     return typeName;
 };
 
@@ -341,7 +344,7 @@ Sample.makeCustomer = function (n) {
         ((n * 37) % 5000) + "." + String(n % 100).padStart(2, "0"),
         (n % 5 == 0) ? String(9007199254740993n + BigInt(n)) : null,
         (n % 4 == 0) ? '{"theme": "dark", "news": ' + (n % 8 == 0) + "}" : null,
-        hasAvatar ? { binary: 8, hex: "89504E47" + n.toString(16).toUpperCase().padStart(8, "0") } : null,
+        hasAvatar ? { binary: 1200 + n * 37, hex: Sample.FILE_START.hex } : null,
     ];
 };
 
@@ -357,7 +360,7 @@ Sample.makeTables = function () {
                 Sample.column("email", "text", "varchar(120)", 1), Sample.column("city", "text", "varchar(40)"),
                 Sample.column("created_at", "date", "datetime"), Sample.column("is_active", "number", "tinyint(1)", 0, "1"),
                 Sample.column("balance", "number", "decimal(12,2)", 0, "0.00"), Sample.column("external_id", "number", "bigint unsigned", 1),
-                Sample.column("preferences", "json", "json", 1), Sample.column("avatar", "binary", "varbinary(32)", 1),
+                Sample.column("preferences", "json", "json", 1), Sample.column("avatar", "binary", "mediumblob", 1),
             ],
             indexes: [{ name: "city", columns: ["city"], isUnique: false, indexType: "BTREE" }],
             rows: customers,
@@ -459,8 +462,54 @@ Sample.readOnlyReason = function (table) {
 };
 
 // A new row: the values given, an AUTO_INCREMENT value, the defaults. A text: the error of a value that is missing.
+// The value a cell of an edit takes: a file chosen for it is its bytes; null when its token is not kept
+Sample.valueOfEdit = function (edit) {
+    if (!edit.file) return edit.value;
+    return Sample.keptFiles.get(edit.file) || null;
+};
+
+// true: a cell still has the value the page read (bytes: their size and first bytes)
+Sample.isSameValue = function (value, read) {
+    if (!read.bytesStart) return value == read.value;
+    const isBytes = (value !== null && typeof value == "object");
+    return isBytes && value.binary == read.bytesStart.binary && value.hex == read.bytesStart.hex;
+};
+
+// The row of a cell request, when its cell still has the bytes the page read; else the text of the error
+Sample.findCell = function (args) {
+    const table = Sample.findTable(args.database, args.table);
+    if (!table) return "The table is not in the sample.";
+    const indexOf = function (name) { return table.columns.findIndex(function (column) { return column.name == name; }); };
+    const row = table.rows.find(function (item) {
+        return table.key.every(function (name, index) { return item[indexOf(name)] == args.cell.key[index]; });
+    });
+    if (!row) return "The row is not in the table any more: show the rows again.";
+    const value = row[indexOf(args.cell.column)];
+    if (!Sample.isSameValue(value, { bytesStart: args.cell.bytesStart })) return "Another session changed " + args.cell.column + " of the row: show the rows again.";
+    return value;
+};
+
+// A small picture made in the page, as the bytes of a PNG (the sample has no file of the cell)
+Sample.makePicture = function () {
+    const canvas = document.createElement("canvas");
+    canvas.width = 240;
+    canvas.height = 160;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#3B82C4";
+    context.fillRect(0, 0, 240, 160);
+    context.fillStyle = "#F4C542";
+    context.beginPath();
+    context.arc(170, 56, 26, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = "#2E7D4F";
+    context.fillRect(0, 112, 240, 48);
+    return new Promise(function (resolve) {
+        canvas.toBlob(function (blob) { resolve(blob.arrayBuffer()); }, "image/png");
+    });
+};
+
 Sample.makeNewRow = function (table, values) {
-    const given = new Map(values.map(function (edit) { return [edit.column, edit.value]; }));
+    const given = new Map(values.map(function (edit) { return [edit.column, Sample.valueOfEdit(edit)]; }));
     const row = [];
     for (const [index, column] of table.columns.entries()) {
         if (given.has(column.name)) row.push(given.get(column.name));
@@ -729,23 +778,46 @@ Sample.commands = {
         const reason = Sample.readOnlyReason(table);
         if (reason) return Sample.fail(reason);
         const target = Sample.quote(args.database) + "." + Sample.quote(args.table);
-        const literal = function (value) { return (value === null) ? "NULL" : "'" + String(value).replace(/'/g, "''") + "'"; };
+        const literal = function (value) {
+            if (value === null) return "NULL";
+            if (typeof value == "object") return "X'" + value.hex + "' /* the first " + (value.hex.length / 2) + " of " + value.binary + " bytes */";
+            return "'" + String(value).replace(/'/g, "''") + "'";
+        };
         const pair = function (name, value) { return Sample.quote(name) + " = " + literal(value); };
         const findByKey = function (key) { return table.key.map(function (name, index) { return pair(name, key[index]); }).join(" AND "); };
         const lines = [];
         args.edits.updates.forEach(function (change) {
-            const set = change.values.map(function (edit) { return pair(edit.column, edit.value); }).join(", ");
+            const set = change.values.map(function (edit) { return pair(edit.column, Sample.valueOfEdit(edit)); }).join(", ");
             lines.push("UPDATE " + target + " SET " + set + " WHERE " + findByKey(change.key) + ";");
         });
         args.edits.deletes.forEach(function (key) { lines.push("DELETE FROM " + target + " WHERE " + findByKey(key) + ";"); });
         args.edits.inserts.forEach(function (values) {
             const names = values.map(function (edit) { return Sample.quote(edit.column); }).join(", ");
-            const texts = values.map(function (edit) { return literal(edit.value); }).join(", ");
+            const texts = values.map(function (edit) { return literal(Sample.valueOfEdit(edit)); }).join(", ");
             lines.push("INSERT INTO " + target + " (" + names + ") VALUES (" + texts + ");");
         });
         const begin = { mysql: "START TRANSACTION;", postgres: "BEGIN;", sqlite: "BEGIN IMMEDIATE;" }[Sample.kind] || "BEGIN;";
         const top = ["-- What Save runs. Each statement must change exactly one row, or", "-- nothing is written. The values go to the server apart from the", "-- statements (as parameters): here they are written in, to be read.", ""];
         return Sample.later(top.concat([begin], lines, ["COMMIT;"]).join("\n"));
+    },
+
+    keep_cell_file: function (args) {
+        const token = "file-" + (Sample.keptFiles.size + 1);
+        Sample.keptFiles.set(token, Object.assign({}, Sample.FILE_START));
+        const name = args.path.split("/").pop();
+        return Sample.later(Object.assign({ token: token, name: name }, Sample.FILE_START));
+    },
+
+    save_cell_file: function (args) {
+        const value = Sample.findCell(args);
+        if (typeof value == "string") return Sample.fail(value);
+        return Sample.later(value.binary);
+    },
+
+    cell_picture: function (args) {
+        const value = Sample.findCell(args);
+        if (typeof value == "string") return Sample.fail(value);
+        return Sample.makePicture();
     },
 
     // All or nothing, as the server: every row is found and every new row has its values before anything changes
@@ -761,8 +833,11 @@ Sample.commands = {
         if (!keys.every(findRow)) return Sample.fail("A changed row is not in the table any more (another session changed or deleted it). Nothing is saved: show the rows again.");
         const changedElsewhere = edits.updates.find(function (change) {
             const row = findRow(change.key);
-            return (change.old || []).some(function (edit) { return row[indexOf(edit.column)] != edit.value; });
+            return (change.old || []).some(function (read) { return !Sample.isSameValue(row[indexOf(read.column)], read); });
         });
+        const allValues = edits.updates.flatMap(function (change) { return change.values; }).concat(edits.inserts.flat());
+        const isFileGone = allValues.some(function (edit) { return edit.file && !Sample.keptFiles.has(edit.file); });
+        if (isFileGone) return Sample.fail("A file chosen for a cell is no longer kept by the app: choose it again. Nothing is saved.");
         if (changedElsewhere) return Sample.fail("Another session changed a cell of a row after it was read. Nothing is saved: show the rows again to see the value it has now, then change it again.");
         const newRows = [];
         for (const values of edits.inserts) {
@@ -772,7 +847,7 @@ Sample.commands = {
         }
         edits.updates.forEach(function (change) {
             const row = findRow(change.key);
-            change.values.forEach(function (edit) { row[indexOf(edit.column)] = edit.value; });
+            change.values.forEach(function (edit) { row[indexOf(edit.column)] = Sample.valueOfEdit(edit); });
         });
         edits.deletes.forEach(function (key) { table.rows.splice(table.rows.indexOf(findRow(key)), 1); });
         newRows.forEach(function (row) { table.rows.push(row); });

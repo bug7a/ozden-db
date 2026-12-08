@@ -90,6 +90,15 @@ CellValues.readChoices = function (column, connectionKind) {
     return [];
 };
 
+// Types of the kind "binary" that are not plain bytes: a bit field, a shape of MySQL (Rust: takes_file of grid.rs)
+const NOT_FILE_TYPES = ["bit", "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon", "geometrycollection", "geomcollection"];
+
+// true: a file can be written into a cell of the column (BLOB, BINARY, VARBINARY, bytea)
+CellValues.takesFile = function (column) {
+    const baseType = String(column.typeName || "").toLowerCase().split(/[( ]/)[0];
+    return column.kind == "binary" && !NOT_FILE_TYPES.includes(baseType);
+};
+
 CellValues.isBoolean = function (column, connectionKind) {
     const type = String(column.typeName || "").toLowerCase().trim();
     if (connectionKind == "mysql") return /^tinyint\(1\)/.test(type) || type == "bool" || type == "boolean";

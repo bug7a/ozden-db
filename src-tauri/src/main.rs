@@ -15,6 +15,7 @@
 // WHY: no console window next to the app on Windows (the release build)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cell_files;
 #[cfg(feature = "window-check")]
 mod check;
 mod connections;
@@ -40,6 +41,8 @@ fn main() {
         )
         // The drivers of the open connections: a command gets it as State<connections::OpenConnections>
         .manage(connections::OpenConnections::default())
+        // The files the person chose for cells of bytes, kept until the Save: State<cell_files::ChosenFiles>
+        .manage(cell_files::ChosenFiles::default())
         // The commands the page can call. A new one: write it with #[tauri::command], then add it here.
         .invoke_handler(tauri::generate_handler![
             settings::list_connections,
@@ -69,6 +72,9 @@ fn main() {
             connections::export_query,
             connections::preview_csv,
             connections::import_csv,
+            cell_files::keep_cell_file,
+            cell_files::save_cell_file,
+            cell_files::cell_picture,
             history::list_history,
             history::add_history,
             history::clear_history,

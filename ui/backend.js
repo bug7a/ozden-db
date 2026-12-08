@@ -305,6 +305,39 @@ Backend.newSqliteFile = function (path) {
     return Backend.call("new_sqlite_file", { path: path });
 };
 
+// *** A CELL OF BYTES. cell: { key: [the values of the key of its row], column, bytesStart: { binary, hex } }: the
+// size and the first bytes the page shows, which must still be the ones of the cell (else the command fails)
+
+// The open dialog of the system for a file to write into a cell. The answer: its path, null when the person closed
+// the dialog
+Backend.chooseCellFile = function () {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/photo.png");
+    return window.__TAURI__.dialog.open({ multiple: false, directory: false });
+};
+
+// Reads the file and keeps it in the app until the Save (the page never holds its bytes). The answer: { token, name,
+// binary, hex }: the size and the first bytes, as a value of bytes; the token goes into the edits of the Save as the
+// file of the cell ({ column, value: null, file: token })
+Backend.keepCellFile = function (path) {
+    return Backend.call("keep_cell_file", { path: path });
+};
+
+// The save dialog of the system for the value of a cell. The answer: the path, null when the person closed the dialog
+Backend.chooseCellSavePath = function (fileName) {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/" + fileName);
+    return window.__TAURI__.dialog.save({ defaultPath: fileName });
+};
+
+// Writes the whole value of the cell to the file at path. The answer: its size
+Backend.saveCellFile = function (handle, database, table, cell, path) {
+    return Backend.call("save_cell_file", { handle: handle, database: database, table: table, cell: cell, path: path });
+};
+
+// The whole value of the cell as an ArrayBuffer, to be shown as a picture (at most 16 MB)
+Backend.cellPicture = function (handle, database, table, cell) {
+    return Backend.call("cell_picture", { handle: handle, database: database, table: table, cell: cell });
+};
+
 // The save dialog of the system. The answer: the path the person chose, null when they closed the dialog
 Backend.chooseSaveFile = function (fileName, format) {
     if (!Backend.isInApp()) return Promise.resolve("/sample/" + fileName);

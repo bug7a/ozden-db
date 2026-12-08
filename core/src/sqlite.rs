@@ -21,17 +21,17 @@ use crate::grid::{
     read_only_reason, value_filter, NOT_ALONE_TEXT, STOPPED_TEXT,
 };
 use crate::sql::first_word;
-use crate::sqlite_save::{import_rows, make_statements, save_sql, write_statements};
+use crate::sqlite_save::{import_rows, make_statements, read_cell, save_sql, write_statements};
 use crate::sqlite_schema::{
     read_database_foreign_keys, read_export_structure, read_foreign_keys, read_structure,
     row_filter, statement_of,
 };
 use crate::tunnel::expand_home;
 use crate::{
-    check_condition, one_statement, CellValue, ColumnInfo, ConnectionSettings, CsvImport, DbResult,
-    Driver, ExportFormat, ExportWriter, PageRequest, QueryResult, QueryRun, SchemaChange,
-    SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
-    COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    check_condition, one_statement, CellRequest, CellValue, ColumnInfo, ConnectionSettings,
+    CsvImport, DbResult, Driver, ExportFormat, ExportWriter, PageRequest, QueryResult, QueryRun,
+    SchemaChange, SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage,
+    TableStructure, TreeNode, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use rusqlite::fallible_iterator::FallibleIterator;
@@ -1007,6 +1007,21 @@ impl Driver for SqliteDriver {
             let statements = make_statements(&info, &edits)?;
             write_statements(conn, &statements)?;
             Ok(edits.count() as u64)
+        })
+        .await
+    }
+
+    async fn cell_bytes(
+        &self,
+        database: &str,
+        table: &str,
+        cell: &CellRequest,
+    ) -> DbResult<Vec<u8>> {
+        let (database, table) = (schema_of(database).to_string(), table.to_string());
+        let cell = cell.clone();
+        self.with_main(move |conn| {
+            let info = read_table_info(conn, &database, &table)?;
+            read_cell(conn, &info, &cell)
         })
         .await
     }

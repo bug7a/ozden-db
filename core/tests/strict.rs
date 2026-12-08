@@ -206,6 +206,7 @@ async fn save_n(driver: &dyn Driver, value: &str) -> Result<u64, String> {
             values: vec![CellEdit {
                 column: "n".to_string(),
                 value: Some(value.to_string()),
+                ..Default::default()
             }],
             old: Vec::new(),
         }],

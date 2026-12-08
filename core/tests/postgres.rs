@@ -15,9 +15,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use ozden_db_core::{
-    connect, CellEdit, CellValue, ColumnDefault, ColumnDefinition, ConnectionSettings, CsvImport,
-    CsvOptions, Driver, ExportFormat, PageRequest, QueryRun, RowChange, SchemaChange, Secrets,
-    SshTrust, TableEdits,
+    connect, BytesStart, CellEdit, CellRequest, CellValue, ColumnDefault, ColumnDefinition,
+    ConnectionSettings, CsvImport, CsvOptions, Driver, ExportFormat, PageRequest, QueryRun,
+    RowChange, SchemaChange, Secrets, SshTrust, TableEdits,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -102,6 +102,7 @@ fn edit(column: &str, value: Option<&str>) -> CellEdit {
     CellEdit {
         column: column.to_string(),
         value: value.map(str::to_string),
+        ..Default::default()
     }
 }
 
@@ -113,6 +114,45 @@ fn change(key: &[&str], values: Vec<CellEdit>, old: Vec<CellEdit>) -> TableEdits
             old,
         }],
         ..TableEdits::default()
+    }
+}
+
+/// A file chosen for a cell, with its bytes put in (as the app does before a Save)
+fn file_edit(column: &str, bytes: &[u8]) -> CellEdit {
+    CellEdit {
+        column: column.to_string(),
+        file: Some("file-1".to_string()),
+        bytes: Some(Arc::new(bytes.to_vec())),
+        ..Default::default()
+    }
+}
+
+/// The size and the first 16 bytes of a value, as the page has them
+fn start_of(bytes: &[u8]) -> BytesStart {
+    BytesStart {
+        binary: bytes.len() as u64,
+        hex: bytes
+            .iter()
+            .take(16)
+            .map(|byte| format!("{byte:02X}"))
+            .collect(),
+    }
+}
+
+/// A cell of bytes as the page read it (None: NULL)
+fn read_bytes(column: &str, bytes: Option<&[u8]>) -> CellEdit {
+    CellEdit {
+        column: column.to_string(),
+        bytes_start: bytes.map(start_of),
+        ..Default::default()
+    }
+}
+
+fn cell_of(id: &str, column: &str, bytes: &[u8]) -> CellRequest {
+    CellRequest {
+        key: vec![Some(id.to_string())],
+        column: column.to_string(),
+        bytes_start: start_of(bytes),
     }
 }
 
@@ -1550,5 +1590,114 @@ async fn the_pages_of_a_sorted_column_show_each_row_once() {
         }
     }
     assert_eq!(seen.len(), 1284);
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_file_is_written_into_a_cell_of_bytes_and_read_back_whole() {
+    let driver = test_schema(
+        "bytes_files",
+        "CREATE TABLE files (id int PRIMARY KEY, name text NOT NULL, body bytea);
+         INSERT INTO files VALUES (1, 'a', '\\x0102'), (2, 'b', NULL);",
+    )
+    .await;
+    let file: Vec<u8> = (0..=255u8).cycle().take(600).collect();
+    let written = change(
+        &["2"],
+        vec![file_edit("body", &file)],
+        vec![read_bytes("body", None)],
+    );
+    assert_eq!(
+        driver.save_changes("bytes_files", "files", &written).await,
+        Ok(1)
+    );
+    assert_eq!(
+        driver
+            .cell_bytes("bytes_files", "files", &cell_of("2", "body", &file))
+            .await,
+        Ok(file.clone())
+    );
+    // a value read before: another size, or the same size with other first bytes, is not written over
+    let mut same_size = file.clone();
+    same_size[3] = 200;
+    for stale in [vec![1u8, 2], same_size] {
+        let edits = change(
+            &["2"],
+            vec![file_edit("body", &[9])],
+            vec![read_bytes("body", Some(&stale))],
+        );
+        let error = driver
+            .save_changes("bytes_files", "files", &edits)
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with("Another session changed body of the row id = 2"),
+            "{error}"
+        );
+        let error = driver
+            .cell_bytes("bytes_files", "files", &cell_of("2", "body", &stale))
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("Another session changed body"), "{error}");
+    }
+    let again = change(
+        &["2"],
+        vec![file_edit("body", &file)],
+        vec![read_bytes("body", Some(&file))],
+    );
+    let sql = driver
+        .save_sql("bytes_files", "files", &again)
+        .await
+        .unwrap();
+    let hex: String = file
+        .iter()
+        .take(32)
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    let shown = format!("\"body\" = '\\x{hex}'::bytea /* the first 32 of 600 bytes */");
+    assert!(sql.contains(&shown), "{sql}");
+    assert!(sql.contains("octet_length(\"body\") = '600'"), "{sql}");
+    // the value read is NULL again; a new row takes a file
+    let to_null = change(
+        &["2"],
+        vec![edit("body", None)],
+        vec![read_bytes("body", Some(&file))],
+    );
+    assert_eq!(
+        driver.save_changes("bytes_files", "files", &to_null).await,
+        Ok(1)
+    );
+    let added = TableEdits {
+        inserts: vec![vec![
+            edit("id", Some("3")),
+            edit("name", Some("c")),
+            file_edit("body", &[0, 255]),
+        ]],
+        ..TableEdits::default()
+    };
+    assert_eq!(
+        driver.save_changes("bytes_files", "files", &added).await,
+        Ok(1)
+    );
+    let run = driver
+        .run_query(
+            "bytes_files",
+            "SELECT encode(body, 'hex') FROM files WHERE id = 3",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.results[0].rows[0][0], text("00ff"));
+    let text_into_bytes = change(&["1"], vec![edit("body", Some("x"))], vec![]);
+    assert!(driver
+        .save_changes("bytes_files", "files", &text_into_bytes)
+        .await
+        .is_err());
+    let bytes_into_text = change(&["1"], vec![file_edit("name", &file)], vec![]);
+    let error = driver
+        .save_changes("bytes_files", "files", &bytes_into_text)
+        .await
+        .unwrap_err();
+    assert!(error.contains("does not hold bytes"), "{error}");
     driver.close().await;
 }

@@ -14,9 +14,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use ozden_db_core::{
-    connect, create_sqlite_file, CellEdit, CellValue, ConnectionSettings, CsvImport, CsvOptions,
-    Driver, ExportFormat, PageRequest, QueryRun, RowChange, SchemaChange, Secrets, SshTrust,
-    TableEdits, TablePage,
+    connect, create_sqlite_file, BytesStart, CellEdit, CellRequest, CellValue, ConnectionSettings,
+    CsvImport, CsvOptions, Driver, ExportFormat, PageRequest, QueryRun, RowChange, SchemaChange,
+    Secrets, SshTrust, TableEdits, TablePage,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -129,6 +129,7 @@ fn edit(column: &str, value: Option<&str>) -> CellEdit {
     CellEdit {
         column: column.to_string(),
         value: value.map(str::to_string),
+        ..Default::default()
     }
 }
 
@@ -141,6 +142,55 @@ fn change(key: &[&str], values: Vec<CellEdit>, old: Vec<CellEdit>) -> TableEdits
         }],
         ..TableEdits::default()
     }
+}
+
+/// A file chosen for a cell, with its bytes put in (as the app does before a Save)
+fn file_edit(column: &str, bytes: &[u8]) -> CellEdit {
+    CellEdit {
+        column: column.to_string(),
+        file: Some("file-1".to_string()),
+        bytes: Some(Arc::new(bytes.to_vec())),
+        ..Default::default()
+    }
+}
+
+/// The size and the first 16 bytes of a value, as the page has them
+fn start_of(bytes: &[u8]) -> BytesStart {
+    BytesStart {
+        binary: bytes.len() as u64,
+        hex: bytes
+            .iter()
+            .take(16)
+            .map(|byte| format!("{byte:02X}"))
+            .collect(),
+    }
+}
+
+/// A cell of bytes as the page read it (None: NULL)
+fn read_bytes(column: &str, bytes: Option<&[u8]>) -> CellEdit {
+    CellEdit {
+        column: column.to_string(),
+        bytes_start: bytes.map(start_of),
+        ..Default::default()
+    }
+}
+
+fn cell_of(id: &str, column: &str, bytes: &[u8]) -> CellRequest {
+    CellRequest {
+        key: vec![Some(id.to_string())],
+        column: column.to_string(),
+        bytes_start: start_of(bytes),
+    }
+}
+
+/// The bytes of a value cut by Show SQL: the hex of its first 32 bytes and its size
+fn shown_start(bytes: &[u8]) -> String {
+    let hex: String = bytes
+        .iter()
+        .take(32)
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    format!("{hex}' /* the first 32 of {} bytes */", bytes.len())
 }
 
 async fn rows(driver: &dyn Driver, table: &str, filter: &str) -> Vec<Vec<CellValue>> {
@@ -577,6 +627,124 @@ async fn a_save_finds_a_change_of_another_connection() {
         .save_changes("main", "customers", &bytes)
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn a_file_is_written_into_a_cell_of_bytes_and_read_back_whole() {
+    let driver = shop().await;
+    let file: Vec<u8> = (0..=255u8).cycle().take(600).collect();
+    let written = change(
+        &["2"],
+        vec![file_edit("photo", &file)],
+        vec![read_bytes("photo", None)],
+    );
+    assert_eq!(
+        driver.save_changes("main", "customers", &written).await,
+        Ok(1)
+    );
+    assert_eq!(
+        driver
+            .cell_bytes("main", "customers", &cell_of("2", "photo", &file))
+            .await,
+        Ok(file.clone())
+    );
+    // a value read before: another size, or the same size with other first bytes, is not written over
+    let mut same_size = file.clone();
+    same_size[3] = 200;
+    for stale in [vec![0x89, 0x50, 0x4E, 0x47], same_size] {
+        let edits = change(
+            &["2"],
+            vec![file_edit("photo", &[9])],
+            vec![read_bytes("photo", Some(&stale))],
+        );
+        let error = driver
+            .save_changes("main", "customers", &edits)
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with("Another session changed photo of the row id = 2"),
+            "{error}"
+        );
+        let error = driver
+            .cell_bytes("main", "customers", &cell_of("2", "photo", &stale))
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with("Another session changed photo"),
+            "{error}"
+        );
+    }
+    let again = change(
+        &["2"],
+        vec![file_edit("photo", &file)],
+        vec![read_bytes("photo", Some(&file))],
+    );
+    let sql = driver.save_sql("main", "customers", &again).await.unwrap();
+    assert!(
+        sql.contains(&format!("\"photo\" = X'{}", shown_start(&file))),
+        "{sql}"
+    );
+    // a table found by its rowid compares its cells of bytes too: a row whose BLOB is another is not deleted
+    let run = driver
+        .run_query(
+            "",
+            "CREATE TABLE blobs (b BLOB); INSERT INTO blobs VALUES (X'0102'), (X'0304');",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    let deleted = |bytes: &[u8]| TableEdits {
+        deletes: vec![vec![Some("1".to_string())]],
+        deleted_old: vec![vec![edit("rowid", Some("1")), read_bytes("b", Some(bytes))]],
+        ..TableEdits::default()
+    };
+    assert!(driver
+        .save_changes("main", "blobs", &deleted(&[3, 4]))
+        .await
+        .is_err());
+    assert_eq!(
+        driver
+            .save_changes("main", "blobs", &deleted(&[1, 2]))
+            .await,
+        Ok(1)
+    );
+    // a new row takes a file; a text is not written into bytes, nor bytes into a text
+    let added = TableEdits {
+        inserts: vec![vec![
+            edit("name", Some("Deniz")),
+            file_edit("photo", &[0, 255]),
+        ]],
+        ..TableEdits::default()
+    };
+    assert_eq!(
+        driver.save_changes("main", "customers", &added).await,
+        Ok(1)
+    );
+    assert_eq!(
+        first_value(
+            driver.as_ref(),
+            "SELECT hex(photo) FROM customers WHERE name = 'Deniz'"
+        )
+        .await,
+        text("00FF")
+    );
+    let bytes_into_text = change(&["1"], vec![file_edit("name", &file)], vec![]);
+    let error = driver
+        .save_changes("main", "customers", &bytes_into_text)
+        .await
+        .unwrap_err();
+    assert!(error.contains("does not hold bytes"), "{error}");
+    let mut gone = file_edit("photo", &file);
+    gone.bytes = None;
+    let error = driver
+        .save_changes("main", "customers", &change(&["1"], vec![gone], vec![]))
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("A file chosen for a cell is no longer kept"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

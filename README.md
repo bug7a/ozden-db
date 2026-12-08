@@ -44,7 +44,8 @@ The details are in [Your data](#your-data).
 - **The rows of a table**: 500 rows a page (the first and the last page a click away; the rows are counted again only
   when they may have changed), a `WHERE` condition (or **Filter by this value** from the menu of a cell), sorting by
   a column; **Stop** ends a page that takes long, and a newer page stops the query of the older one. Big numbers, decimals and dates
-  are shown exactly as the server wrote them; `NULL` and binary values are marked. **Structure** shows the columns
+  are shown exactly as the server wrote them; `NULL` and binary values are marked. A binary cell takes a file
+  (**Load from a file**), its whole value goes to a file (**Save to a file**), and a picture is shown in its window. **Structure** shows the columns
   (type, null, key, default, extra, comment), the foreign keys and the `CREATE` statement with its indexes.
 - **Changing the structure**: in Structure, **Change** adds a column or an index, drops an index, renames or drops
   the table; a column is changed with a double-click (or added after it, or dropped, with a right-click), and a new
@@ -98,7 +99,8 @@ Ozden DB writes only what you ask it to write, and it is careful with it:
 - **A Save is one transaction**: each row is found by its primary key (one row, never more), and when one change
   fails, none is written. The values are sent as the text you typed, so a number is not rounded on the way.
 - **A Save never writes over the work of another session**: a cell someone else changed after you read it stops the
-  Save, and the error names the row and the column (a float, a JSON value and bytes are not compared).
+  Save, and the error names the row and the column (a float and a JSON value are not compared; bytes by their size
+  and their first bytes).
 - **A Save refuses a value the server would change** (`"abc"` in a number, a text too long for its column), also on
   a server whose `sql_mode` is not strict.
 - **A table that can not take changes back** (MyISAM, MEMORY...): the app asks before it saves more than one change,

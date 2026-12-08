@@ -126,11 +126,13 @@ async fn save_every_cell(driver: &dyn Driver, table: &str) -> usize {
             let old = CellEdit {
                 column: column.name.clone(),
                 value: value.clone(),
+                ..Default::default()
             };
             // WHY another date: a strict Save refuses to write a zero date, it may only replace one
             let cell = CellEdit {
                 column: column.name.clone(),
                 value: value.map(|text| text.replace(ZERO_DATE, "2026-12-05")),
+                ..Default::default()
             };
             let edits = TableEdits {
                 updates: vec![RowChange {
@@ -193,10 +195,12 @@ fn change(id: &str, column: &str, value: &str, old: Option<&str>) -> TableEdits 
             values: vec![CellEdit {
                 column: column.to_string(),
                 value: Some(value.to_string()),
+                ..Default::default()
             }],
             old: vec![CellEdit {
                 column: column.to_string(),
                 value: old.map(str::to_string),
+                ..Default::default()
             }],
         }],
         ..TableEdits::default()

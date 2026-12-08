@@ -21,11 +21,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::grid::{
-    binary_cell, known_total, make_order, make_where, order_column, page_sql_text,
+    binary_cell, checked_cell, known_total, make_order, make_where, order_column, page_sql_text,
     read_only_reason, value_filter, Running, NOT_ALONE_TEXT,
 };
 use crate::mysql_sessions::{LOST_IN_RUN_TEXT, LOST_TEXT};
-use crate::pg_save::{import_rows, make_statements, save_sql, write_statements};
+use crate::pg_save::{
+    cell_select, import_rows, make_statements, params_of, save_sql, write_statements,
+};
 use crate::pg_schema::{
     read_database_foreign_keys, read_foreign_keys, read_structure, row_filter, run_change,
     statements_of,
@@ -34,10 +36,10 @@ use crate::pg_sql::{check_condition, one_statement, split_statements};
 use crate::sql::first_word;
 use crate::tunnel::Tunnel;
 use crate::{
-    CellValue, ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat,
-    ExportWriter, PageRequest, QueryResult, QueryRun, SchemaChange, SqlDialect, SqlNames,
-    TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode, COLUMN_NAMES_MAX,
-    PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    CellRequest, CellValue, ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver,
+    ExportFormat, ExportWriter, PageRequest, QueryResult, QueryRun, SchemaChange, SqlDialect,
+    SqlNames, TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
+    COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -1230,6 +1232,32 @@ impl Driver for PostgresDriver {
         .await;
         self.pool.put(conn);
         saved
+    }
+
+    async fn cell_bytes(
+        &self,
+        database: &str,
+        table: &str,
+        cell: &CellRequest,
+    ) -> DbResult<Vec<u8>> {
+        let conn = self.pool.get().await?;
+        let read = async {
+            let info = read_table_info(&conn.client, database, table).await?;
+            let (sql, values) = cell_select(&info, cell)?;
+            let rows = conn
+                .client
+                .query(sql.as_str(), &params_of(&values))
+                .await
+                .map_err(describe)?;
+            let cells = rows
+                .iter()
+                .map(|row| row.try_get::<_, Option<Vec<u8>>>(0).map_err(describe))
+                .collect::<DbResult<Vec<_>>>()?;
+            checked_cell(&info, cell, cells)
+        }
+        .await;
+        self.pool.put(conn);
+        read
     }
 
     async fn save_sql(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<String> {

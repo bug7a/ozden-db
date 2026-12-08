@@ -13,14 +13,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::grid::{
-    changed_text, check_editable, describe_row, fill_marks, row_gone_text, save_sql_text,
-    NOT_ADDED_TEXT,
+    cell_sql, changed_text, check_editable, checked_cell, describe_row, fill_marks, row_gone_text,
+    save_sql_text, shown_bytes, NOT_ADDED_TEXT,
 };
 use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
 use crate::sqlite::{describe, quote, real_text, table_name, text_value, value_of, ROWID_TYPE};
 use crate::sqlite_schema::literal_of;
-use crate::{CellEdit, CellValue, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo};
-use rusqlite::types::Value;
+use crate::{
+    CellEdit, CellRequest, CellValue, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo,
+};
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{params_from_iter, Connection, Transaction, TransactionBehavior};
 use std::io::BufRead;
 
@@ -59,16 +61,36 @@ fn find_by_key(info: &TableInfo, key: &[Option<String>]) -> (String, Vec<Value>)
 }
 
 /// How a cell is compared with the value the page read: as the value SQLite keeps or as its text (a column without
-/// a type may keep "5" as a text). None: it can not be compared (the page has only the first bytes of a BLOB).
+/// a type may keep "5" as a text); a BLOB by its size and its first bytes, all the page has of it
 // WHY COLLATE BINARY: in a column of COLLATE NOCASE "a" would be taken for "A", a change missed
-fn read_value_condition(column: &ColumnInfo) -> Option<String> {
-    if column.kind == "binary" {
-        return None;
-    }
+fn read_value_condition(
+    column: &ColumnInfo,
+    cell: &CellEdit,
+    values: &mut Vec<Value>,
+) -> DbResult<String> {
     let name = quote(&column.name);
-    Some(format!(
+    if let Some(start) = &cell.bytes_start {
+        let first = start.first_bytes()?;
+        values.push(Value::Integer(start.binary as i64));
+        values.push(Value::Integer(first.len() as i64));
+        values.push(Value::Blob(first));
+        return Ok(format!(
+            "(typeof({name}) = 'blob' AND length({name}) = ? AND substr({name}, 1, ?) = ?)"
+        ));
+    }
+    values.push(value_of(&cell.value));
+    values.push(text_value(&cell.value));
+    Ok(format!(
         "({name} IS ? COLLATE BINARY OR CAST({name} AS TEXT) IS ? COLLATE BINARY)"
     ))
+}
+
+/// The new value of a cell: the bytes of a file, or its text as SQLite would keep it
+fn edit_value(edit: &CellEdit) -> Value {
+    match &edit.bytes {
+        Some(bytes) => Value::Blob(bytes.to_vec()),
+        None => value_of(&edit.value),
+    }
 }
 
 /// true: the rows of the table are found by their rowid (it has no primary key)
@@ -96,7 +118,7 @@ fn read_conditions(
     info: &TableInfo,
     old: &[CellEdit],
     changed: &[CellEdit],
-) -> (Vec<String>, Vec<Value>, Vec<String>) {
+) -> DbResult<(Vec<String>, Vec<Value>, Vec<String>)> {
     let compares_every_cell = is_rowid_key(info);
     let mut conditions = Vec::new();
     let mut values = Vec::new();
@@ -110,15 +132,13 @@ fn read_conditions(
             .columns
             .iter()
             .find(|column| column.name == cell.column);
-        let Some(condition) = column.and_then(read_value_condition) else {
+        let Some(column) = column else {
             continue;
         };
-        conditions.push(condition);
-        values.push(value_of(&cell.value));
-        values.push(text_value(&cell.value));
+        conditions.push(read_value_condition(column, cell, &mut values)?);
         names.push(cell.column.clone());
     }
-    (conditions, values, names)
+    Ok((conditions, values, names))
 }
 
 /// The UPDATE of a changed row, and the names of the cells it compares with the values the page read
@@ -140,15 +160,11 @@ fn make_update(
         .iter()
         .map(|edit| format!("{} = ?", quote(&edit.column)))
         .collect();
-    let mut values: Vec<Value> = change
-        .values
-        .iter()
-        .map(|edit| value_of(&edit.value))
-        .collect();
+    let mut values: Vec<Value> = change.values.iter().map(edit_value).collect();
     let (key_part, key_values) = find_by_key(info, &change.key);
     let mut where_part = vec![key_part];
     values.extend(key_values);
-    let (conditions, read_values, compared) = read_conditions(info, &change.old, &change.values);
+    let (conditions, read_values, compared) = read_conditions(info, &change.old, &change.values)?;
     where_part.extend(conditions);
     values.extend(read_values);
     let sql = format!(
@@ -178,10 +194,7 @@ fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<V
             marks.join(", ")
         )
     };
-    Ok((
-        sql,
-        values.iter().map(|edit| value_of(&edit.value)).collect(),
-    ))
+    Ok((sql, values.iter().map(edit_value).collect()))
 }
 
 /// The DELETE of a row, and the names of the cells it compares with the values the page read (a table found by its
@@ -196,7 +209,7 @@ fn make_delete(
     }
     let (key_part, mut values) = find_by_key(info, key);
     let mut where_part = vec![key_part];
-    let (conditions, read_values, compared) = read_conditions(info, old, &[]);
+    let (conditions, read_values, compared) = read_conditions(info, old, &[])?;
     where_part.extend(conditions);
     values.extend(read_values);
     let sql = format!(
@@ -231,6 +244,28 @@ fn find_changed(
         key_values,
         changed_error(info, compared, row),
     ))
+}
+
+/// The whole value of a cell of bytes (CellRequest), when it is still the one the page read
+pub(crate) fn read_cell(
+    conn: &Connection,
+    info: &TableInfo,
+    cell: &CellRequest,
+) -> DbResult<Vec<u8>> {
+    let (key_part, values) = find_by_key(info, &cell.key);
+    let sql = cell_sql(info, cell, &table_name(info), quote, || key_part)?;
+    let mut statement = conn.prepare(&sql).map_err(describe)?;
+    let rows = statement
+        .query_map(params_from_iter(values.iter()), |row| {
+            Ok(match row.get_ref(0)? {
+                ValueRef::Blob(bytes) => Some(bytes.to_vec()),
+                _ => None,
+            })
+        })
+        .map_err(describe)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(describe)?;
+    checked_cell(info, cell, rows)
 }
 
 fn find_row_sql(info: &TableInfo, key_part: &str) -> String {
@@ -306,10 +341,7 @@ fn save_literal(value: &Value) -> String {
         Value::Text(text) => {
             literal_of(&CellValue::Text(text.clone())).unwrap_or_else(|error| error)
         }
-        Value::Blob(bytes) => {
-            let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
-            format!("X'{hex}'")
-        }
+        Value::Blob(bytes) => shown_bytes(bytes, |hex| format!("X'{hex}'")),
     }
 }
 

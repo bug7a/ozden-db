@@ -11,7 +11,8 @@ A TAB OF A TABLE: the rows of a table, a page of TABLE_PAGE_SIZE at a time, aske
 - The grid: the arrows and Tab go from cell to cell (Enter / F2 write the selected cell); Shift and ⌘ / Ctrl select
   more rows (⌘A all of them), Delete marks them; ⌘C copies the rows as TSV (one row: its cell); the edge of a title
   changes the width of its column (kept with the tab).
-- A table with no primary key, a view and a binary column are read only (the footer says why).
+- A table with no primary key and a view are read only (the footer says why). A cell of bytes takes a file (Load from a
+  file, kept by the app until Save) or NULL; Save to a file writes its whole value, a picture is shown in its window.
 The values come as the server wrote them (texts): a BIGINT or a DECIMAL is never rounded by JavaScript.
 
 Started Date: December 2026
@@ -878,6 +879,7 @@ TableTab.paintFooter = function (view) {
 // A value as the table shows it: NULL, the first bytes of a binary value, or the text
 TableTab.toShownText = function (value) {
     if (value === null) return "NULL";
+    if (typeof value == "object" && value.file) return "File " + value.name + " (" + formatCount(value.binary) + " bytes)";
     if (typeof value == "object") {
         const isCut = (value.hex.length / 2 < value.binary);
         return "0x" + value.hex + (isCut ? "…" : "") + " (" + formatCount(value.binary) + " bytes)";
@@ -962,14 +964,89 @@ TableTab.getCellColor = function (view, rowIndex, columnIndex, isAdded, isDelete
 
 // Why a cell can not be written ("": it can)
 TableTab.whyNotEditable = function (view, rowIndex, columnIndex) {
-    if (!view.info.canEdit) return view.info.readOnlyReason;
-    if (view.deleted.has(rowIndex)) return "The row is deleted at Save: keep it to change it.";
-    if (view.info.columns[columnIndex].kind == "binary") return "A binary value is not written here.";
+    const rowReason = TableTab.whyRowNotEditable(view, rowIndex);
+    if (rowReason) return rowReason;
+    if (view.info.columns[columnIndex].kind == "binary") return "A binary value is written from a file: Load from a file in the menu of the cell.";
     // WHY: the field gives every line break as "\n"; mixed ones would change without a word, even when nothing is written
     if (TableTab.findLineBreak(TableTab.getCellValue(view, rowIndex, columnIndex)) === null) return "A value with mixed line breaks is changed in an SQL tab.";
     return "";
 };
 
+
+// Why no cell of a row can be written ("": they can; a cell of bytes takes a file or NULL)
+TableTab.whyRowNotEditable = function (view, rowIndex) {
+    if (!view.info.canEdit) return view.info.readOnlyReason;
+    if (view.deleted.has(rowIndex)) return "The row is deleted at Save: keep it to change it.";
+    return "";
+};
+
+// *** A CELL OF BYTES: a file goes into it (the app keeps the file until the Save), its value goes to a file, a
+// picture is shown in the window of the value
+
+// The cell as the app finds it to read its whole value: { key, column, bytesStart }; null when it can not be found
+// (a new row, a table with no key, a cell changed on the page, a value that is not bytes)
+TableTab.findCellRequest = function (view, rowIndex, columnIndex) {
+    if (rowIndex >= view.serverRowCount || !view.info.key.length) return null;
+    if (TableTab.isChanged(view, rowIndex, columnIndex)) return null;
+    const value = view.rows[rowIndex][columnIndex];
+    if (value === null || typeof value != "object") return null;
+    const key = view.info.key.map(function (name) {
+        const keyIndex = view.info.columns.findIndex(function (column) { return column.name == name; });
+        return view.rows[rowIndex][keyIndex];
+    });
+    if (key.some(function (part) { return typeof part != "string"; })) return null;
+    return { key: key, column: view.info.columns[columnIndex].name, bytesStart: { binary: value.binary, hex: value.hex } };
+};
+
+// The rows of the page are the ones a file was chosen for (a file chosen while they were read again is not put
+// into another row)
+TableTab.isSameLoad = function (view, handle, loadNumber) {
+    return isOpenHandle(handle) && view.loadNumber == loadNumber && !TableTab.isBusy(view);
+};
+
+// The open dialog of the system, then the file into the cell (as a change: Save writes it)
+TableTab.loadFile = async function (view, rowIndex, columnIndex) {
+    const handle = App.open.handle;
+    const loadNumber = view.loadNumber;
+    let chosen = null;
+    try {
+        const path = await Backend.chooseCellFile();
+        if (!path) return;
+        chosen = await Backend.keepCellFile(path);
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    if (!TableTab.isSameLoad(view, handle, loadNumber) || !view.rows[rowIndex]) {
+        setStatus("Not loaded: the rows were read again or saved while the file was chosen", "warn", EDIT_WARNING_MS);
+        return;
+    }
+    TableTab.setCell(view, rowIndex, columnIndex, { binary: chosen.binary, hex: chosen.hex, file: chosen.token, name: chosen.name });
+    setStatus("The file " + chosen.name + " goes into the cell at Save", "", EDIT_WARNING_MS);
+};
+
+// The whole value of the cell into a file the person chooses
+TableTab.saveFile = async function (view, rowIndex, columnIndex) {
+    const handle = App.open.handle;
+    const cell = TableTab.findCellRequest(view, rowIndex, columnIndex);
+    if (!cell) return;
+    const fileName = view.table + "-" + cell.column + TableTab.findFileEnding(view.rows[rowIndex][columnIndex]);
+    try {
+        const path = await Backend.chooseCellSavePath(fileName);
+        if (!path) return;
+        const size = await Backend.saveCellFile(handle, view.database, view.table, cell, path);
+        setStatus("Saved " + formatCount(size) + " bytes to the file", "ok", EDIT_WARNING_MS);
+    } catch (error) {
+        showError(error);
+    }
+};
+
+// ".png" for a value whose first bytes say a picture of that type; else ".bin"
+TableTab.findFileEnding = function (value) {
+    const type = ValueDialog.findPictureType(value);
+    if (!type) return ".bin";
+    return "." + type.split("/")[1].replace("jpeg", "jpg");
+};
 
 // *** WRITING A CELL: a field over it, on the page
 
@@ -1127,9 +1204,15 @@ TableTab.openValue = function (view, rowIndex, columnIndex) {
         TableTab.setCell(view, rowIndex, columnIndex, lineBreak ? text.split("\n").join(lineBreak) : text);
         return "";
     };
+    const cell = TableTab.findCellRequest(view, rowIndex, columnIndex);
+    const loadPicture = function () {
+        return Backend.cellPicture(handle, view.database, view.table, cell);
+    };
+    const canShowPicture = Boolean(cell) && Boolean(ValueDialog.findPictureType(value));
     ValueDialog.open({
         titleText: view.table + " · " + column.name,
         value: (value === undefined) ? null : value,
+        loadPicture: canShowPicture ? loadPicture : null,
         isJson: (column.kind == "json"),
         note: reason,
         placeholder: TableTab.getShownText(view, rowIndex, columnIndex), // (NULL, required, DEFAULT...)
@@ -1668,20 +1751,25 @@ TableTab.makeEdits = function (view) {
     const keyOf = function (rowIndex) {
         return keyIndexes.map(function (columnIndex) { return view.rows[rowIndex][columnIndex]; });
     };
+    // A file chosen for a cell goes as its token (the app keeps its bytes)
     const valuesOf = function (rowIndex) {
         const edits = view.changes.get(rowIndex) || new Map();
-        return Array.from(edits, function (edit) { return { column: edit[0], value: edit[1] }; });
-    };
-    // Every cell as the grid read it: Rust picks the ones it compares. WHY no bytes: Rust does not compare them (the
-    // page has only their first bytes)
-    const readValuesOf = function (rowIndex) {
-        const read = [];
-        view.info.columns.forEach(function (column, columnIndex) {
-            const value = view.rows[rowIndex][columnIndex];
-            if (value !== null && typeof value == "object") return;
-            read.push({ column: column.name, value: value });
+        return Array.from(edits, function (edit) {
+            const value = edit[1];
+            if (value !== null && typeof value == "object") return { column: edit[0], value: null, file: value.file };
+            return { column: edit[0], value: value };
         });
-        return read;
+    };
+    // Every cell as the grid read it: Rust picks the ones it compares. Bytes by their size and first bytes, all the
+    // page has of them
+    const readValuesOf = function (rowIndex) {
+        return view.info.columns.map(function (column, columnIndex) {
+            const value = view.rows[rowIndex][columnIndex];
+            if (value !== null && typeof value == "object") {
+                return { column: column.name, value: null, bytesStart: { binary: value.binary, hex: value.hex } };
+            }
+            return { column: column.name, value: value };
+        });
     };
     const edits = { updates: [], inserts: [], deletes: [], deletedOld: [] };
     view.changes.forEach(function (cells, rowIndex) {
@@ -1856,6 +1944,7 @@ TableTab.createCellMenu = function (view) {
 // The items of the menu of a cell (what it can do with this cell and its row)
 TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
     const canEdit = !TableTab.whyNotEditable(view, rowIndex, columnIndex);
+    const canWriteRow = !TableTab.whyRowNotEditable(view, rowIndex);
     const canEditRows = Boolean(view.info.canEdit);
     const column = view.info.columns[columnIndex];
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
@@ -1866,16 +1955,23 @@ TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
     const items = [
         { key: "edit", text: "Edit", enabled: canEdit },
         { key: "openValue", text: canEdit ? "Open the value…" : "Show the whole value…" },
-        { key: "null", text: "Set to NULL", enabled: canEdit && column.isNullable && value !== null },
+        { key: "null", text: "Set to NULL", enabled: canWriteRow && column.isNullable && value !== null },
         { key: "revert", text: "Undo the change", enabled: TableTab.isChanged(view, rowIndex, columnIndex) },
         "-",
+    ];
+    if (column.kind == "binary") {
+        items.push({ key: "loadFile", text: "Load from a file…", enabled: canWriteRow && CellValues.takesFile(column) });
+        items.push({ key: "saveFile", text: "Save to a file…", enabled: Boolean(TableTab.findCellRequest(view, rowIndex, columnIndex)) });
+        items.push("-");
+    }
+    items.push(
         { key: "copy", text: "Copy the value" },
         { key: "paste", text: TableTab.describePaste(), enabled: canEdit && TableTab.copied != null },
         { key: "copyRows", text: "Copy " + rowsText },
         { key: "copyRowsWithNames", text: "Copy " + rowsText + " with the column names" },
         "-",
-        { key: "filterByValue", text: "Filter by this value", enabled: TableTab.canFilterByValue(view, rowIndex, columnIndex) },
-    ];
+        { key: "filterByValue", text: "Filter by this value", enabled: TableTab.canFilterByValue(view, rowIndex, columnIndex) }
+    );
     if (view.menuLinks.length) items.push("-");
     view.menuLinks.forEach(function (link, index) {
         items.push({ key: "link" + index, text: link.text, enabled: link.canOpen });
@@ -1951,6 +2047,8 @@ TableTab.onMenuClick = function (view, key) {
     if (key == "edit") TableTab.startEdit(view, cell.rowIndex, cell.columnIndex);
     if (key == "openValue") TableTab.openValue(view, cell.rowIndex, cell.columnIndex);
     if (key == "null") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, null);
+    if (key == "loadFile") TableTab.loadFile(view, cell.rowIndex, cell.columnIndex);
+    if (key == "saveFile") TableTab.saveFile(view, cell.rowIndex, cell.columnIndex);
     if (key == "revert") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, view.rows[cell.rowIndex][cell.columnIndex]);
     if (key == "copy") TableTab.copyValue(view, cell);
     if (key == "paste" && TableTab.copied) TableTab.pasteInto(view, cell.rowIndex, cell.columnIndex, { value: TableTab.copied.value });

@@ -312,6 +312,29 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return view.save(); });
     WindowCheck.expect(WindowCheck.cellText(view, 2, "name") == original, "the name is put back: " + original);
 
+    // A CELL OF BYTES: its whole value to a file, the file into another cell (the app keeps it until Save), the whole
+    // value as an ArrayBuffer (the picture of the value window); then NULL again
+    const avatarIndex = view.info.columns.findIndex(function (column) { return column.name == "avatar"; });
+    const emptyRow = view.rows.findIndex(function (row, index) { return index > 10 && row[avatarIndex] === null; });
+    const emptyId = WindowCheck.cellText(view, emptyRow, "id");
+    const bytesCell = TableTab.findCellRequest(view, 5, avatarIndex);
+    const avatarFile = WindowCheck.exportPath("avatar.bin");
+    const savedSize = await Backend.saveCellFile(App.open.handle, "shop", "customers", bytesCell, avatarFile).catch(String);
+    WindowCheck.expect(savedSize === 8, "Save to a file: the whole value of the cell, 8 bytes: " + savedSize);
+    const wholeValue = await Backend.cellPicture(App.open.handle, "shop", "customers", bytesCell).catch(String);
+    WindowCheck.expect(wholeValue instanceof ArrayBuffer && wholeValue.byteLength == 8, "the picture of the window: the whole value as an ArrayBuffer: " + (wholeValue && wholeValue.byteLength));
+    const keptFile = await Backend.keepCellFile(avatarFile).catch(String);
+    WindowCheck.expect(keptFile.binary == 8 && keptFile.hex == avatar.hex && keptFile.name == "avatar.bin", "Load from a file: the app keeps it, the page gets its size and first bytes: " + JSON.stringify(keptFile));
+    TableTab.setCell(view, emptyRow, avatarIndex, { binary: keptFile.binary, hex: keptFile.hex, file: keptFile.token, name: keptFile.name });
+    WindowCheck.expect(TableTab.getShownText(view, emptyRow, avatarIndex) == "File avatar.bin (8 bytes)", "the cell shows the file until Save: " + TableTab.getShownText(view, emptyRow, avatarIndex));
+    await WindowCheck.reload(view, function () { return view.save(); });
+    const writtenHex = await WindowCheck.firstValue("SELECT HEX(avatar) FROM customers WHERE id = " + emptyId);
+    WindowCheck.expect(writtenHex == avatar.hex && view.getChangeCount() == 0, "Save writes the file into the cell: " + writtenHex);
+    TableTab.setCell(view, emptyRow, avatarIndex, null);
+    await WindowCheck.reload(view, function () { return view.save(); });
+    const isNullAgain = await WindowCheck.firstValue("SELECT avatar IS NULL FROM customers WHERE id = " + emptyId);
+    WindowCheck.expect(isNullAgain == "1", "the cell is NULL again (its bytes compared by their size and first bytes): " + isNullAgain);
+
     // TWO SESSIONS: a cell another session changed after the grid read it is not written over
     const rowId = WindowCheck.cellText(view, 2, "id");
     const nameOfRow = async function () {

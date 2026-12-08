@@ -14,13 +14,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::grid::{
-    changed_text, check_editable, describe_row, fill_marks, row_gone_text, save_sql_text,
-    NOT_ADDED_TEXT,
+    cell_sql, changed_text, check_editable, describe_row, fill_marks, row_gone_text, save_sql_text,
+    shown_bytes, NOT_ADDED_TEXT,
 };
 use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
 use crate::pg_schema::literal_of;
 use crate::postgres::{describe, quote, table_name};
-use crate::{CellEdit, DbResult, RowChange, TableEdits, TableInfo};
+use crate::{CellEdit, CellRequest, DbResult, RowChange, TableEdits, TableInfo};
 use bytes::BytesMut;
 use std::error::Error;
 use std::io::BufRead;
@@ -71,24 +71,65 @@ pub(crate) fn params_of(values: &[TextValue]) -> Vec<&(dyn ToSql + Sync)> {
         .collect()
 }
 
-/// The values of a statement and their marks ($1, $2...)
+/// The values of a statement and their marks ($1, $2...), and how Show SQL writes each one (None: as its literal)
 #[derive(Default)]
 struct Params {
     values: Vec<TextValue>,
+    shown: Vec<Option<String>>,
 }
 
 impl Params {
     /// The mark of a new value
     fn add(&mut self, value: &Option<String>) -> String {
         self.values.push(TextValue(value.clone()));
+        self.shown.push(None);
         format!("${}", self.values.len())
     }
+
+    /// The mark of bytes, sent as the text of a bytea ("\\x" and their hex)
+    fn add_bytes(&mut self, bytes: &[u8]) -> String {
+        let mark = self.add(&Some(bytea_text(bytes)));
+        let shown = shown_bytes(bytes, |hex| format!("'\\x{hex}'::bytea"));
+        self.shown[self.values.len() - 1] = Some(shown);
+        mark
+    }
+
+    /// The mark of the new value of a cell: the bytes of a file, a text or NULL
+    fn add_edit(&mut self, edit: &CellEdit) -> String {
+        match &edit.bytes {
+            Some(bytes) => self.add_bytes(bytes),
+            None => self.add(&edit.value),
+        }
+    }
+}
+
+/// The condition that a cell of bytes is still the one the page read: NULL, or the size and the first bytes (all
+/// the page has of it)
+fn read_bytes_condition(name: &str, old: &CellEdit, params: &mut Params) -> DbResult<String> {
+    if let Some(start) = &old.bytes_start {
+        let first = start.first_bytes()?;
+        let size = params.add(&Some(start.binary.to_string()));
+        let count = params.add(&Some(first.len().to_string()));
+        let bytes = params.add_bytes(&first);
+        return Ok(format!(
+            "(octet_length({name}) = {size} AND substring({name} from 1 for {count}) = {bytes})"
+        ));
+    }
+    if old.value.is_none() {
+        return Ok(format!("{name} IS NULL"));
+    }
+    Ok(format!(
+        "{name}::text IS NOT DISTINCT FROM {}::text",
+        params.add(&old.value)
+    ))
 }
 
 /// A statement of a Save, and what its error says when it does not change exactly one row
 pub(crate) struct SaveStatement {
     sql: String,
     values: Vec<TextValue>,
+    /// How Show SQL writes each value (None: as its literal)
+    shown: Vec<Option<String>>,
     /// Ex: "id = 7"
     row: String,
     gone: String,
@@ -116,10 +157,7 @@ fn check_key(info: &TableInfo, key: &[Option<String>], what: &str) -> DbResult<(
 }
 
 /// The UPDATE of a changed row, and the names of the cells it compares with the values the page read
-fn make_update(
-    info: &TableInfo,
-    change: &RowChange,
-) -> DbResult<(String, Vec<TextValue>, Vec<String>)> {
+fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Params, Vec<String>)> {
     check_key(info, &change.key, "changed")?;
     if change.values.is_empty() {
         return Err("A changed row has no changed cell: nothing is saved.".to_string());
@@ -131,16 +169,25 @@ fn make_update(
     let set_part: Vec<String> = change
         .values
         .iter()
-        .map(|edit| format!("{} = {}", quote(&edit.column), params.add(&edit.value)))
+        .map(|edit| format!("{} = {}", quote(&edit.column), params.add_edit(edit)))
         .collect();
     let mut where_part = vec![find_by_key(info, &change.key, &mut params)];
     let mut compared = Vec::new();
     for old in &change.old {
         let is_changed = change.values.iter().any(|edit| edit.column == old.column);
         let column = info.columns.iter().find(|column| column.name == old.column);
-        let Some(column) = column.filter(|column| is_changed && column.kind != "binary") else {
+        let Some(column) = column.filter(|_| is_changed) else {
             continue;
         };
+        if column.kind == "binary" {
+            where_part.push(read_bytes_condition(
+                &quote(&column.name),
+                old,
+                &mut params,
+            )?);
+            compared.push(old.column.clone());
+            continue;
+        }
         // WHY as texts: the page read the cell as its text, so the text tells whether another session changed it
         // (a number written 12.50 or a json with its keys in another order is the same text it read)
         where_part.push(format!(
@@ -156,12 +203,12 @@ fn make_update(
         set_part.join(", "),
         where_part.join(" AND ")
     );
-    Ok((sql, params.values, compared))
+    Ok((sql, params, compared))
 }
 
 /// "INSERT INTO "schema"."table" ("a", "b") VALUES ($1, $2)": the columns the person gave; the others take their
 /// defaults
-fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<TextValue>)> {
+fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Params)> {
     for edit in values {
         check_editable(info, edit)?;
     }
@@ -169,19 +216,19 @@ fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<T
     if values.is_empty() {
         return Ok((
             format!("INSERT INTO {} DEFAULT VALUES", table_name(info)),
-            Vec::new(),
+            Params::default(),
         ));
     }
     let mut params = Params::default();
     let names: Vec<String> = values.iter().map(|edit| quote(&edit.column)).collect();
-    let marks: Vec<String> = values.iter().map(|edit| params.add(&edit.value)).collect();
+    let marks: Vec<String> = values.iter().map(|edit| params.add_edit(edit)).collect();
     let sql = format!(
         "INSERT INTO {} ({}) VALUES ({})",
         table_name(info),
         names.join(", "),
         marks.join(", ")
     );
-    Ok((sql, params.values))
+    Ok((sql, params))
 }
 
 fn make_delete(info: &TableInfo, key: &[Option<String>]) -> DbResult<(String, Vec<TextValue>)> {
@@ -192,6 +239,18 @@ fn make_delete(info: &TableInfo, key: &[Option<String>]) -> DbResult<(String, Ve
         format!("DELETE FROM {} WHERE {key_part}", table_name(info)),
         params.values,
     ))
+}
+
+/// The SELECT of the whole value of a cell (CellRequest) and its values
+pub(crate) fn cell_select(
+    info: &TableInfo,
+    cell: &CellRequest,
+) -> DbResult<(String, Vec<TextValue>)> {
+    let mut params = Params::default();
+    let sql = cell_sql(info, cell, &table_name(info), quote, || {
+        find_by_key(info, &cell.key, &mut params)
+    })?;
+    Ok((sql, params.values))
 }
 
 /// The statement that finds a row by its key alone
@@ -214,7 +273,7 @@ pub(crate) fn make_statements(
 ) -> DbResult<Vec<SaveStatement>> {
     let mut statements = Vec::new();
     for change in &edits.updates {
-        let (sql, values, compared) = make_update(info, change)?;
+        let (sql, params, compared) = make_update(info, change)?;
         let row = describe_row(info, &change.key);
         let changed = (!compared.is_empty()).then(|| {
             let (find_sql, key_values) = find_row(info, &change.key);
@@ -222,7 +281,8 @@ pub(crate) fn make_statements(
         });
         statements.push(SaveStatement {
             sql,
-            values,
+            values: params.values,
+            shown: params.shown,
             gone: row_gone_text(&row),
             row,
             changed,
@@ -233,6 +293,7 @@ pub(crate) fn make_statements(
         let row = describe_row(info, key);
         statements.push(SaveStatement {
             sql,
+            shown: vec![None; values.len()],
             values,
             gone: row_gone_text(&row),
             row,
@@ -240,10 +301,11 @@ pub(crate) fn make_statements(
         });
     }
     for values in &edits.inserts {
-        let (sql, values) = make_insert(info, values)?;
+        let (sql, params) = make_insert(info, values)?;
         statements.push(SaveStatement {
             sql,
-            values,
+            values: params.values,
+            shown: params.shown,
             row: String::new(),
             gone: NOT_ADDED_TEXT.to_string(),
             changed: None,
@@ -260,9 +322,11 @@ pub(crate) fn save_sql(info: &TableInfo, edits: &TableEdits) -> DbResult<String>
             let literals: Vec<String> = statement
                 .values
                 .iter()
-                .map(|value| match &value.0 {
-                    None => "NULL".to_string(),
-                    Some(text) => literal_of(text),
+                .zip(&statement.shown)
+                .map(|(value, shown)| match (&value.0, shown) {
+                    (_, Some(shown)) => shown.clone(),
+                    (None, None) => "NULL".to_string(),
+                    (Some(text), None) => literal_of(text),
                 })
                 .collect();
             fill_marks(&statement.sql, '"', &literals)
@@ -505,6 +569,7 @@ mod tests {
         CellEdit {
             column: column.to_string(),
             value: value.map(str::to_string),
+            ..Default::default()
         }
     }
 
@@ -519,14 +584,14 @@ mod tests {
             values: vec![edit("note", Some("it's new"))],
             old: vec![edit("note", None), edit("order_id", Some("1"))],
         };
-        let (sql, values, compared) = make_update(&info(), &change).unwrap();
+        let (sql, params, compared) = make_update(&info(), &change).unwrap();
         assert_eq!(
             sql,
             "UPDATE \"shop\".\"items\" SET \"note\" = $1 WHERE \"order_id\" = $2 AND \"product_id\" = $3 \
              AND \"note\"::text IS NOT DISTINCT FROM $4::text"
         );
         assert_eq!(
-            texts(&values),
+            texts(&params.values),
             vec![
                 Some("it's new".to_string()),
                 Some("1".to_string()),

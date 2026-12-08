@@ -12,6 +12,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::cell_files::ChosenFiles;
 use crate::settings;
 use ozden_db_core::{
     csv_preview, CellValue, ConnectionSettings, CsvImport, CsvPreview, DbResult, Driver,
@@ -34,7 +35,7 @@ pub struct OpenConnections {
 }
 
 impl OpenConnections {
-    fn get(&self, handle: u32) -> Result<Arc<dyn Driver>, String> {
+    pub(crate) fn get(&self, handle: u32) -> Result<Arc<dyn Driver>, String> {
         let drivers = self
             .drivers
             .lock()
@@ -257,17 +258,23 @@ pub fn value_filter(
     open.get(handle)?.value_filter(&filter, &column, &value)
 }
 
+/// Writes the edits of a table, all or nothing; the bytes of a chosen file go into its cell (cell_files.rs)
 #[tauri::command]
 pub async fn save_changes(
     open: State<'_, OpenConnections>,
+    files: State<'_, ChosenFiles>,
     handle: u32,
     database: String,
     table: String,
-    edits: TableEdits,
+    mut edits: TableEdits,
 ) -> Result<u64, String> {
-    open.get(handle)?
+    files.fill(&mut edits)?;
+    let saved = open
+        .get(handle)?
         .save_changes(&database, &table, &edits)
-        .await
+        .await?;
+    files.forget(&mut edits);
+    Ok(saved)
 }
 
 /// What a Save of edits would run, as a text to read: its statements with their values written in (the page shows
@@ -275,11 +282,13 @@ pub async fn save_changes(
 #[tauri::command]
 pub async fn save_sql(
     open: State<'_, OpenConnections>,
+    files: State<'_, ChosenFiles>,
     handle: u32,
     database: String,
     table: String,
-    edits: TableEdits,
+    mut edits: TableEdits,
 ) -> Result<String, String> {
+    files.fill(&mut edits)?;
     open.get(handle)?.save_sql(&database, &table, &edits).await
 }
 

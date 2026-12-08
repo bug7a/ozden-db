@@ -13,9 +13,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::grid::{
-    binary_cell, changed_text, check_editable, describe_row, fill_marks, known_total, make_order,
-    make_where, order_column, page_sql_text, read_only_reason, row_gone_text, save_sql_text,
-    value_filter, Running, NOT_ADDED_TEXT, NOT_ALONE_TEXT,
+    binary_cell, cell_sql, changed_text, check_editable, checked_cell, describe_row, fill_marks,
+    known_total, make_order, make_where, order_column, page_sql_text, read_only_reason,
+    row_gone_text, save_sql_text, shown_bytes, value_filter, Running, NOT_ADDED_TEXT,
+    NOT_ALONE_TEXT,
 };
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{literal_of, read_database_foreign_keys, read_foreign_keys, row_filter};
@@ -24,11 +25,11 @@ use crate::mysql_schema::{
 };
 use crate::mysql_sessions::{end_session, make_ready, QuerySessions, LOST_IN_RUN_TEXT};
 use crate::{
-    check_condition, is_one_statement, one_statement, CellEdit, CellValue, ColumnDetail,
-    ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter,
-    IndexInfo, PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlDialect, SqlNames,
-    TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode, Tunnel,
-    COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    check_condition, is_one_statement, one_statement, CellEdit, CellRequest, CellValue,
+    ColumnDetail, ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat,
+    ExportWriter, IndexInfo, PageRequest, QueryResult, QueryRun, RowChange, SchemaChange,
+    SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
+    Tunnel, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use mysql_async::consts::{ColumnType, StatusFlags};
@@ -692,6 +693,59 @@ fn table_of_result(columns: &[Column]) -> String {
     first.to_string()
 }
 
+/// The values of a statement, and how Show SQL writes each one (None: as save_literal writes it)
+#[derive(Debug, Default)]
+struct Marks {
+    values: Vec<Value>,
+    shown: Vec<Option<String>>,
+}
+
+impl Marks {
+    fn add(&mut self, value: Value) {
+        self.values.push(value);
+        self.shown.push(None);
+    }
+
+    /// Bytes, shown in hex (save_literal would read them as a text)
+    fn add_bytes(&mut self, bytes: &[u8]) {
+        self.values.push(Value::Bytes(bytes.to_vec()));
+        self.shown
+            .push(Some(shown_bytes(bytes, |hex| format!("X'{hex}'"))));
+    }
+
+    /// The new value of a cell: the bytes of a file, a text or NULL
+    fn add_edit(&mut self, edit: &CellEdit) {
+        match &edit.bytes {
+            Some(bytes) => self.add_bytes(bytes),
+            None => self.add(to_value(&edit.value)),
+        }
+    }
+}
+
+/// The condition that a cell of bytes is still the one the page read: NULL, or the size and the first bytes (all
+/// the page has of it). WHY a cast to bytes: the first bytes are compared byte by byte, not as letters.
+fn read_bytes_condition(
+    column: &ColumnInfo,
+    old: &CellEdit,
+    marks: &mut Marks,
+) -> DbResult<String> {
+    let name = quote(&column.name);
+    if let Some(start) = &old.bytes_start {
+        let first = start.first_bytes()?;
+        marks.add(Value::UInt(start.binary));
+        marks.add(Value::UInt(first.len() as u64));
+        marks.add_bytes(&first);
+        return Ok(format!(
+            "(LENGTH({name}) = ? AND LEFT({name}, ?) = CAST(? AS BINARY))"
+        ));
+    }
+    if old.value.is_none() {
+        return Ok(format!("{name} IS NULL"));
+    }
+    marks.add(to_value(&old.value));
+    Ok(format!("{name} <=> ?"))
+}
+
 /// "UPDATE `db`.`table` SET `a` = ?, `b` = ? WHERE `id` = ? LIMIT 1" and its values (the new ones, then the key)
 /// How a cell is compared with the value the page read, so a change of another session is found. None: it can not be
 /// compared exactly (the server writes a float rounded, a JSON is compared as JSON, the page has only the first bytes)
@@ -712,10 +766,7 @@ fn read_value_condition(column: &ColumnInfo) -> Option<String> {
 }
 
 /// The UPDATE of a changed row, and the names of the cells it compares with the values the page read
-fn make_update(
-    info: &TableInfo,
-    change: &RowChange,
-) -> DbResult<(String, Vec<Value>, Vec<String>)> {
+fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Marks, Vec<String>)> {
     if change.key.len() != info.key.len() || change.key.iter().any(Option::is_none) {
         return Err("A changed row has no key: nothing is saved.".to_string());
     }
@@ -735,21 +786,26 @@ fn make_update(
         .iter()
         .map(|name| format!("{} = ?", quote(name)))
         .collect();
-    let mut values: Vec<Value> = change
-        .values
-        .iter()
-        .map(|edit| to_value(&edit.value))
-        .collect();
-    values.extend(change.key.iter().map(to_value));
+    let mut marks = Marks::default();
+    change.values.iter().for_each(|edit| marks.add_edit(edit));
+    change.key.iter().for_each(|key| marks.add(to_value(key)));
     let mut compared = Vec::new();
     for old in &change.old {
         let is_changed = change.values.iter().any(|edit| edit.column == old.column);
         let column = info.columns.iter().find(|column| column.name == old.column);
-        let Some(condition) = column.filter(|_| is_changed).and_then(read_value_condition) else {
+        let Some(column) = column.filter(|_| is_changed) else {
+            continue;
+        };
+        if column.kind == "binary" {
+            where_part.push(read_bytes_condition(column, old, &mut marks)?);
+            compared.push(old.column.clone());
+            continue;
+        }
+        let Some(condition) = read_value_condition(column) else {
             continue;
         };
         where_part.push(condition);
-        values.push(to_value(&old.value));
+        marks.add(to_value(&old.value));
         compared.push(old.column.clone());
     }
     let sql = format!(
@@ -759,11 +815,11 @@ fn make_update(
         set_part.join(", "),
         where_part.join(" AND ")
     );
-    Ok((sql, values, compared))
+    Ok((sql, marks, compared))
 }
 
 /// "INSERT INTO `db`.`table` (`a`, `b`) VALUES (?, ?)": the columns the person gave; the others take their defaults
-fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<Value>)> {
+fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Marks)> {
     for edit in values {
         check_editable(info, edit)?;
     }
@@ -776,10 +832,9 @@ fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<V
         names.join(", "),
         marks.join(", ")
     );
-    Ok((
-        sql,
-        values.iter().map(|edit| to_value(&edit.value)).collect(),
-    ))
+    let mut written = Marks::default();
+    values.iter().for_each(|edit| written.add_edit(edit));
+    Ok((sql, written))
 }
 
 /// "DELETE FROM `db`.`table` WHERE `id` = ? LIMIT 1" and the values of the key
@@ -863,6 +918,8 @@ fn with_written_part(info: &TableInfo, error: String, done: usize) -> String {
 struct SaveStatement {
     sql: String,
     values: Vec<Value>,
+    /// How Show SQL writes each value (None: as save_literal writes it)
+    shown: Vec<Option<String>>,
     gone: String,
     /// A changed row whose cells were compared: the statement that finds it by its key alone (the error can then say
     /// it is still there) and the error when it is
@@ -872,7 +929,7 @@ struct SaveStatement {
 fn make_statements(info: &TableInfo, edits: &TableEdits) -> DbResult<Vec<SaveStatement>> {
     let mut statements = Vec::new();
     for change in &edits.updates {
-        let (sql, values, compared) = make_update(info, change)?;
+        let (sql, marks, compared) = make_update(info, change)?;
         let row = describe_row(info, &change.key);
         let changed = (!compared.is_empty()).then(|| {
             let text = changed_text(&compared, &row);
@@ -884,7 +941,8 @@ fn make_statements(info: &TableInfo, edits: &TableEdits) -> DbResult<Vec<SaveSta
         });
         statements.push(SaveStatement {
             sql,
-            values,
+            values: marks.values,
+            shown: marks.shown,
             gone: row_gone_text(&row),
             changed,
         });
@@ -893,16 +951,18 @@ fn make_statements(info: &TableInfo, edits: &TableEdits) -> DbResult<Vec<SaveSta
         let (sql, values) = make_delete(info, key)?;
         statements.push(SaveStatement {
             sql,
+            shown: vec![None; values.len()],
             values,
             gone: row_gone_text(&describe_row(info, key)),
             changed: None,
         });
     }
     for values in &edits.inserts {
-        let (sql, values) = make_insert(info, values)?;
+        let (sql, marks) = make_insert(info, values)?;
         statements.push(SaveStatement {
             sql,
-            values,
+            values: marks.values,
+            shown: marks.shown,
             gone: NOT_ADDED_TEXT.to_string(),
             changed: None,
         });
@@ -1328,6 +1388,28 @@ impl Driver for MySqlDriver {
         Ok(edits.count() as u64)
     }
 
+    async fn cell_bytes(
+        &self,
+        database: &str,
+        table: &str,
+        cell: &CellRequest,
+    ) -> DbResult<Vec<u8>> {
+        let info = self.table_info(database, table).await?;
+        let table_name = format!("{}.{}", quote(&info.database), quote(&info.table));
+        let sql = cell_sql(&info, cell, &table_name, quote, || {
+            let parts: Vec<String> = info
+                .key
+                .iter()
+                .map(|name| format!("{} = ?", quote(name)))
+                .collect();
+            parts.join(" AND ")
+        })?;
+        let values: Vec<Value> = cell.key.iter().map(to_value).collect();
+        let mut conn = get_conn(&self.pool).await?;
+        let rows: Vec<Option<Vec<u8>>> = conn.exec(sql, values).await.map_err(describe)?;
+        checked_cell(&info, cell, rows)
+    }
+
     async fn save_sql(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<String> {
         let info = self.table_info(database, table).await?;
         if !info.can_edit {
@@ -1336,7 +1418,12 @@ impl Driver for MySqlDriver {
         let texts: Vec<String> = make_statements(&info, edits)?
             .iter()
             .map(|statement| {
-                let literals: Vec<String> = statement.values.iter().map(save_literal).collect();
+                let literals: Vec<String> = statement
+                    .values
+                    .iter()
+                    .zip(&statement.shown)
+                    .map(|(value, shown)| shown.clone().unwrap_or_else(|| save_literal(value)))
+                    .collect();
                 fill_marks(&statement.sql, '`', &literals)
             })
             .collect();
@@ -1595,21 +1682,23 @@ mod tests {
                 CellEdit {
                     column: "city".to_string(),
                     value: Some("İzmir".to_string()),
+                    ..Default::default()
                 },
                 CellEdit {
                     column: "email".to_string(),
                     value: None,
+                    ..Default::default()
                 },
             ],
             old: Vec::new(),
         };
-        let (sql, values, compared) = make_update(&customers(), &change).unwrap();
+        let (sql, marks, compared) = make_update(&customers(), &change).unwrap();
         assert_eq!(
             sql,
             "UPDATE `shop`.`odd ``name` SET `city` = ?, `email` = ? WHERE `id` = ? LIMIT 1"
         );
-        assert_eq!(values.len(), 3);
-        assert_eq!(values[1], Value::NULL);
+        assert_eq!(marks.values.len(), 3);
+        assert_eq!(marks.values[1], Value::NULL);
         assert!(compared.is_empty());
     }
 
@@ -1624,6 +1713,7 @@ mod tests {
         let edit = |column: &str, value: Option<&str>| CellEdit {
             column: column.to_string(),
             value: value.map(str::to_string),
+            ..Default::default()
         };
         let change = RowChange {
             key: vec![Some("7".to_string())],
@@ -1634,14 +1724,14 @@ mod tests {
                 edit("email", None),
             ],
         };
-        let (sql, values, compared) = make_update(&info, &change).unwrap();
+        let (sql, marks, compared) = make_update(&info, &change).unwrap();
         assert_eq!(
             sql,
             "UPDATE `shop`.`odd ``name` SET `city` = ?, `score` = ? WHERE `id` = ? AND \
              `city` <=> CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin LIMIT 1",
             "a float is not compared, nor a cell that is not changed"
         );
-        assert_eq!(values.len(), 4);
+        assert_eq!(marks.values.len(), 4);
         assert_eq!(compared, vec!["city"]);
         let edits = TableEdits {
             updates: vec![change],
@@ -1671,6 +1761,7 @@ mod tests {
             values: vec![CellEdit {
                 column: column.to_string(),
                 value: value.map(str::to_string),
+                ..Default::default()
             }],
             old: Vec::new(),
         };
@@ -1690,15 +1781,17 @@ mod tests {
         let values = vec![CellEdit {
             column: "city".to_string(),
             value: Some("Bursa".to_string()),
+            ..Default::default()
         }];
         let (sql, written) = make_insert(&customers(), &values).unwrap();
         assert_eq!(sql, "INSERT INTO `shop`.`odd ``name` (`city`) VALUES (?)");
-        assert_eq!(written.len(), 1);
+        assert_eq!(written.values.len(), 1);
         let (sql, _) = make_insert(&customers(), &[]).unwrap();
         assert_eq!(sql, "INSERT INTO `shop`.`odd ``name` () VALUES ()");
         let bytes = vec![CellEdit {
             column: "avatar".to_string(),
             value: Some("x".to_string()),
+            ..Default::default()
         }];
         assert!(make_insert(&customers(), &bytes).is_err());
     }
@@ -1719,6 +1812,7 @@ mod tests {
                 values: vec![CellEdit {
                     column: "city".to_string(),
                     value: Some("Roma".to_string()),
+                    ..Default::default()
                 }],
                 old: Vec::new(),
             }],
