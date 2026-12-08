@@ -211,7 +211,8 @@ look of the system.
 and on a slow Mac (a VM, a macOS runner of CI) the main thread then never rests, so the events of Tauri stop coming
 (the answer of an async command too) and the page waits for ever. Something that waits shows a text that changes once
 a second ("Reading the rows… 3 s", `TABLE_LOAD_COUNT_STEP`); `StatusBar.setBusy()` is not used. The window check fails
-when one runs while a page is read.
+when one runs while a page is read. Even without one, WebKit on the macOS VM of CI sometimes stops (plan.md): its job
+runs the window check once more after a failure, with a warning; a real mistake fails twice.
 
 ## Reading the files of the project
 

@@ -6,7 +6,8 @@
 # The tests of the database need the test servers (tools/test-mysql.sh, port 3307, the data of tools/sample-shop.sql;
 # tools/test-postgres.sh, port 5433, the data of tools/sample-shop-postgres.sql):
 # - Linux: MySQL 8.4 and PostgreSQL 18 in containers of GitHub, filled with the sample data; everything runs.
-# - macOS: MySQL 8.4 and PostgreSQL 18 of Homebrew, started by the two scripts; everything runs.
+# - macOS: MySQL 8.4 and PostgreSQL 18 of Homebrew, started by the two scripts; everything runs. The window check
+#   runs once more after a failure (WebKit on a VM without a graphics card: see its step).
 # - Windows: no MySQL (GitHub gives no container there); the PostgreSQL of the runner (an older version, its service
 #   off) started on port 5433 by tools/test-postgres.ps1: the tests of the code, of SQLite (a file), of PostgreSQL and
 #   of the project; the window of Windows is tried by hand.
@@ -133,9 +134,17 @@ jobs:
       - name: The tests
         run: cargo test --workspace
 
+      # WHY once more after a failure: on the macOS VM of GitHub (no graphics card) WebKit sometimes stops (its display
+      # refresh and its scrolling thread wait for each other, the answer of a command never reaches the page: plan.md),
+      # about one run in four; the app on a real Mac does not. A real mistake fails twice. The data of shop is loaded
+      # again first: the check changes rows and puts them back, a stop in the middle leaves them changed
       - name: The window check
         working-directory: src-tauri
-        run: cargo run --features window-check
+        run: |
+          if cargo run --features window-check; then exit 0; fi
+          echo "::warning title=Window check::It failed once (its FAIL and STACK lines are above); it runs again with the sample data loaded again"
+          ../tools/test-mysql.sh seed
+          cargo run --features window-check
 
   windows:
     name: Windows
@@ -149,7 +158,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # WHY a limit of its own: it takes about 15 s; once it hung until the job's 30 minutes ended (no log was kept)
       - name: The test server of PostgreSQL
+        timeout-minutes: 5
         run: powershell -ExecutionPolicy Bypass -File tools\test-postgres.ps1 start
 
       # WHY not tests/mysql.rs of core: it needs the MySQL test server (SQLite is a file: its tests run here too)
