@@ -500,14 +500,20 @@ ConnectionDialog.save = async function (dialog, fields, data) {
     });
 };
 
-ConnectionDialog.deleteConnection = function (data) {
-    return Backend.deleteConnection(data.id).then(function () {
-        onConnectionDeleted(data.id);
-        return true;
-    }, function (error) {
+// WHY asked before Rust deletes it: the open connection closes with it, and its changed cells and open transactions
+// would be lost without a word (another connection chosen asks the same)
+ConnectionDialog.deleteConnection = async function (data) {
+    const isOpen = Boolean(App.open && App.open.connection.id == data.id);
+    const changedTabs = isOpen ? getChangedTabs() : [];
+    if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
+    try {
+        await Backend.deleteConnection(data.id);
+    } catch (error) {
         showError(error);
         return false;
-    });
+    }
+    onConnectionDeleted(data.id);
+    return true;
 };
 
 ConnectionDialog.createSecretField = function (titleText) {

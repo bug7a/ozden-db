@@ -343,6 +343,15 @@ async fn filter_by_a_value_adds_it_to_the_condition() {
         rows(driver.as_ref(), "notes", &quoted).await,
         vec![vec![text("4"), text("it's")]]
     );
+    // a comment at the end of the condition (the field is one line) would swallow the value: it goes
+    let after_comment = driver
+        .value_filter("rowid > 1 -- the later ones", "body", &text("it's"))
+        .unwrap();
+    assert_eq!(after_comment, "(rowid > 1) AND \"body\" = 'it''s'");
+    assert_eq!(
+        rows(driver.as_ref(), "notes", &after_comment).await.len(),
+        1
+    );
 }
 
 #[tokio::test]

@@ -23,6 +23,28 @@ pub fn check_condition(condition: &str) -> DbResult<()> {
     Ok(())
 }
 
+/// The condition without its line comments (# and "-- " to the end of their line), each one a space. WHY: the field
+/// of the condition is one line, so a comment in it would swallow a condition put after it (Filter by this value)
+pub fn without_line_comments(condition: &str) -> String {
+    let mut out = String::with_capacity(condition.len());
+    let mut letters = condition.chars().peekable();
+    while let Some(letter) = letters.next() {
+        let is_line_comment_start = letter == '#' || (letter == '-' && is_line_comment(&letters));
+        if is_line_comment_start {
+            skip_line(&mut letters);
+            out.push(' ');
+            continue;
+        }
+        out.push(letter);
+        if matches!(letter, '\'' | '"' | '`') {
+            copy_quoted(&mut letters, letter, &mut out);
+        } else if letter == '/' && is_block_comment(&letters) {
+            copy_block(&mut letters, &mut out);
+        }
+    }
+    out
+}
+
 /// The one statement of a query, without the ";" at its end. An export runs its query again, so it must be one
 /// statement (a second one could change data).
 pub fn one_statement(sql: &str) -> DbResult<&str> {
@@ -136,6 +158,37 @@ fn skip_quoted(letters: &mut Peekable<Chars>, quote: char) {
     }
 }
 
+// As skip_quoted, the letters copied into out
+fn copy_quoted(letters: &mut Peekable<Chars>, quote: char, out: &mut String) {
+    while let Some(letter) = letters.next() {
+        out.push(letter);
+        if letter == '\\' && quote != '`' {
+            if let Some(escaped) = letters.next() {
+                out.push(escaped);
+            }
+            continue;
+        }
+        if letter == quote {
+            return;
+        }
+    }
+}
+
+// As skip_block, the letters copied into out
+fn copy_block(letters: &mut Peekable<Chars>, out: &mut String) {
+    if let Some(star) = letters.next() {
+        out.push(star);
+    }
+    let mut previous = ' ';
+    for letter in letters.by_ref() {
+        out.push(letter);
+        if previous == '*' && letter == '/' {
+            return;
+        }
+        previous = letter;
+    }
+}
+
 fn skip_line(letters: &mut Peekable<Chars>) {
     for letter in letters.by_ref() {
         if letter == '\n' {
@@ -157,7 +210,7 @@ fn skip_block(letters: &mut Peekable<Chars>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_condition, is_one_statement, one_statement};
+    use super::{check_condition, is_one_statement, one_statement, without_line_comments};
 
     #[test]
     fn an_export_runs_one_statement() {
@@ -184,6 +237,29 @@ mod tests {
         assert!(check_condition("id = 5 /* a comment; here */ AND 1").is_ok());
         assert!(check_condition("note = 'it\\'s; fine'").is_ok());
         assert!(check_condition("note = 'it''s; fine'").is_ok());
+    }
+
+    #[test]
+    fn the_line_comments_of_a_condition_go() {
+        assert_eq!(without_line_comments("id > 5 -- big ones"), "id > 5  ");
+        assert_eq!(without_line_comments("id > 5 # big ones"), "id > 5  ");
+        assert_eq!(without_line_comments("id = 5--3"), "id = 5--3");
+        assert_eq!(
+            without_line_comments("note = '-- a; # b' OR `a -- b` = \"#\" /* -- c */ AND 1"),
+            "note = '-- a; # b' OR `a -- b` = \"#\" /* -- c */ AND 1"
+        );
+        assert_eq!(
+            without_line_comments("note = 'it\\'s -- x'"),
+            "note = 'it\\'s -- x'"
+        );
+        assert_eq!(
+            without_line_comments("a = 1 -- x\nAND b = 2"),
+            "a = 1  AND b = 2"
+        );
+        assert_eq!(
+            without_line_comments("city = 'İzmir' # ş"),
+            "city = 'İzmir'  "
+        );
     }
 
     #[test]

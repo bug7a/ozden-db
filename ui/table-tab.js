@@ -38,14 +38,17 @@ const TABLE_STOP = { attempts: 20, wait: 100 }; // the asks to stop a page (ms b
 const COLUMN_WIDTHS = { number: 110, date: 160, json: 220, binary: 180 }; // a text column takes what is left
 const COLUMN_MIN_WIDTH = 120;
 const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
-const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8 };
+const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8, narrowGap: 4 }; // narrowGap: a narrow tab (BUTTON_ICONS_WIDTH)
 // Under this width of the tab its named buttons (Open as SQL above, Add row, Import and Export below) show only their
 // icons, their names in a bubble: the field of the condition keeps its room, and in the footer a change not saved and
-// the pages fill it (the narrowest window cut the buttons: "Ac", "In")
-const BUTTON_ICONS_WIDTH = 780;
+// the pages fill it (the narrowest window cut the buttons: "Ac", "In"). The footer with a change not saved and the
+// names needs about 860 px (the tab of a window of 1100 px is 869): with 780 a window of 1020 px cut the pages
+// ("1–500 of 1" and smaller arrows)
+const BUTTON_ICONS_WIDTH = 860;
 const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
 const CELL_AREA = { minWidth: 360, height: 120 }; // px: the field of a value of more lines (about 6 lines)
 const LINK_VALUE_LENGTH = 24; // the letters of a value in the menu item of a link
+const BUSY_NOTE_MS = 3000; // ms: the note that the cells wait for a Save or for the rows
 // What a Save does to the rows of other tables that point at a deleted row or at a changed key (ON DELETE / ON
 // UPDATE): the end of "The rows of orders that point at the deleted rows ..."; " in": the columns come after it
 const LINKED_CHANGE_TEXTS = {
@@ -317,7 +320,8 @@ TableTab.createFooter = function (view) {
 
         view.btnFirst = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsLeft"), ariaLabel: "The first page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, 0); } });
         view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
-        view.lblPage = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText });
+        // WHY nowrap: "1–500 of 1,284" in two lines made the footer taller and pushed its buttons
+        view.lblPage = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText, css: { whiteSpace: "nowrap" } });
         view.btnNext = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronRight"), ariaLabel: "The next page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset + TABLE_PAGE_SIZE); } });
         view.btnLast = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsRight"), ariaLabel: "The last page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, TableTab.lastPageOffset(view.total)); } });
 
@@ -820,6 +824,8 @@ TableTab.fitButtons = function (view) {
     const isNarrow = (width < BUTTON_ICONS_WIDTH) ? 1 : 0;
     if (isNarrow == view.isNarrow) return;
     view.isNarrow = isNarrow;
+    // WHY: in the narrowest window (820 px) the footer had 11 px too few and cut "1–500 of 1,284"
+    view.footer.gap = isNarrow ? TABLE_FOOTER.narrowGap : TABLE_FOOTER.gap;
     view.namedButtons.forEach(function (button) {
         button.setLabelText(isNarrow ? "" : button.ariaLabel);
         if (isNarrow) {
@@ -952,9 +958,23 @@ TableTab.whyNotEditable = function (view, rowIndex, columnIndex) {
 
 // *** WRITING A CELL: a field over it, on the page
 
+// WHY: when a Save ends or a page comes, the changes of the page are let go (the rows are read again), so a cell
+// written, a row added or deleted while one waits would be lost without a word
+TableTab.isBusy = function (view) {
+    return view.isSaving || view.waitedLoad != 0;
+};
+
+// true (and the status says why) when the page can not be changed now
+TableTab.refuseWhileBusy = function (view) {
+    if (!TableTab.isBusy(view)) return false;
+    const text = view.isSaving ? "Saving: the rows can be changed when it ends" : "Reading the rows: they can be changed when they come";
+    setStatus(text, "warn", BUSY_NOTE_MS);
+    return true;
+};
+
 TableTab.startEdit = function (view, rowIndex, columnIndex) {
 
-    if (!view.rows[rowIndex]) return;
+    if (!view.rows[rowIndex] || TableTab.refuseWhileBusy(view)) return;
     const reason = TableTab.whyNotEditable(view, rowIndex, columnIndex);
     // WHY a window: a cell that is only read can still be read whole; a JSON value is written over lines of its own
     if (reason || view.info.columns[columnIndex].kind == "json") {
@@ -1000,10 +1020,16 @@ TableTab.openValue = function (view, rowIndex, columnIndex) {
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
     const reason = TableTab.whyNotEditable(view, rowIndex, columnIndex);
     const lineBreak = TableTab.findLineBreak(value);
+    const loadNumber = view.loadNumber;
+    // "": written; else why not (the window stays open with its text)
     const write = function (text) {
-        if (!isOpenHandle(handle) || !view.rows[rowIndex]) return;
+        if (!isOpenHandle(handle) || !view.rows[rowIndex]) return "The connection or the tab is closed.";
+        if (TableTab.isBusy(view)) return "The rows are saved or read now: Apply again when they come.";
+        // WHY: the row of rowIndex may be another one now
+        if (view.loadNumber != loadNumber) return "The rows were read again: copy the text, close the window and open the cell again.";
         // WHY: the editor gives its lines with "\n" only; a value of "\r\n" keeps its own
         TableTab.setCell(view, rowIndex, columnIndex, lineBreak ? text.split("\n").join(lineBreak) : text);
+        return "";
     };
     ValueDialog.open({
         titleText: view.table + " · " + column.name,
@@ -1097,6 +1123,7 @@ TableTab.finishEdit = function (view, isKept) {
 
 // A new value of a cell (null: NULL). The value the server sent takes the change away.
 TableTab.setCell = function (view, rowIndex, columnIndex, value) {
+    if (TableTab.refuseWhileBusy(view)) return;
     const name = view.info.columns[columnIndex].name;
     const original = view.rows[rowIndex][columnIndex];
     const edits = view.changes.get(rowIndex) || new Map();
@@ -1128,7 +1155,7 @@ TableTab.discardChanges = function (view) {
 
 // A new row at the end of the page; the first cell that needs a value is opened for writing
 TableTab.addRow = function (view) {
-    if (!view.info || !view.info.canEdit) return;
+    if (!view.info || !view.info.canEdit || TableTab.refuseWhileBusy(view)) return;
     TableTab.finishEdit(view, 1);
     const rowIndex = view.rows.length;
     view.rows.push(view.info.columns.map(function () { return undefined; }));
@@ -1160,7 +1187,7 @@ TableTab.findFirstCellToWrite = function (view) {
 
 // A row is deleted at Save, or kept again; a new row goes at once
 TableTab.toggleDelete = function (view, rowIndex) {
-    if (!view.info || !view.info.canEdit) return;
+    if (!view.info || !view.info.canEdit || TableTab.refuseWhileBusy(view)) return;
     TableTab.finishEdit(view, 1);
     view.changes.delete(rowIndex);
     if (view.added.has(rowIndex)) {
@@ -1214,7 +1241,7 @@ TableTab.findOwnColumn = function (view) {
 
 // The selected rows are deleted at Save, or kept again when all of them are marked already; a new row goes at once
 TableTab.toggleDeleteRows = function (view, rowIndexes) {
-    if (!view.info || !view.info.canEdit || !rowIndexes.length) return;
+    if (!view.info || !view.info.canEdit || !rowIndexes.length || TableTab.refuseWhileBusy(view)) return;
     const isAllDeleted = rowIndexes.every(function (rowIndex) { return view.added.has(rowIndex) || view.deleted.has(rowIndex); });
     rowIndexes.forEach(function (rowIndex) {
         const isMarked = view.deleted.has(rowIndex);

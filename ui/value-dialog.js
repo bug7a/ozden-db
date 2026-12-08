@@ -33,7 +33,7 @@ ValueDialog.current = null; // the open window: { dialog, field, shownText }
 
 // params: { titleText, value (a text, null: NULL, or { binary, hex }), isJson, language ("sql": statements, in the
 // colors of the SQL tab), note (why it is only read; ""), placeholder (what an empty value is: "NULL" by default), onApply(text): the
-// new text when it was changed (none: the value is only read), actionText + onAction(): a button that closes the
+// new text when it was changed, its answer "" or why it was not written (none: the value is only read), actionText + onAction(): a button that closes the
 // window and does what the text was shown for (Save) }
 ValueDialog.open = function (params) {
     const isWritable = (typeof params.onApply == "function");
@@ -281,7 +281,11 @@ ValueDialog.apply = function (dialog, state, params) {
         dialog.setStatus(fault, "error");
         return false;
     }
-    params.onApply(text);
+    const refused = params.onApply(text);
+    if (refused) {
+        dialog.setStatus(refused, "error");
+        return false;
+    }
     return true;
 };
 

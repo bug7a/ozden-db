@@ -53,6 +53,28 @@ pub(crate) fn check_condition(condition: &str) -> DbResult<()> {
     Ok(())
 }
 
+/// The condition without its line comments (-- to the end of their line), each one a space. WHY: the field of the
+/// condition is one line, so a comment in it would swallow a condition put after it (Filter by this value)
+pub(crate) fn without_line_comments(condition: &str) -> String {
+    let bytes = condition.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut scanner = Scanner::new(condition);
+    let mut start = 0;
+    while let Some(piece) = scanner.next_piece() {
+        // WHY min: a backslash at the very end of an E'...' text steps past the end
+        let end = scanner.at.min(bytes.len());
+        let part = &bytes[start..end];
+        if matches!(piece, Piece::Comment) && part.starts_with(b"--") {
+            out.push(b' ');
+        } else {
+            out.extend_from_slice(part);
+        }
+        start = end;
+    }
+    // WHY it is always UTF-8: a comment starts with "-" and ends after a new line or at the end
+    String::from_utf8(out).unwrap_or_else(|_| condition.to_string())
+}
+
 /// The one statement of a query that reads rows, without its ";" (an export runs it again)
 pub(crate) fn one_statement(sql: &str) -> DbResult<&str> {
     let statements = split_statements(sql);
@@ -235,7 +257,7 @@ fn is_name_byte(byte: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_condition, one_statement, split_statements};
+    use super::{check_condition, one_statement, split_statements, without_line_comments};
 
     #[test]
     fn the_statements_are_split_as_postgresql_reads_them() {
@@ -298,5 +320,25 @@ mod tests {
             1
         );
         assert_eq!(split_statements("SELECT 1; SELECT 2").len(), 2);
+    }
+
+    #[test]
+    fn the_line_comments_of_a_condition_go() {
+        assert_eq!(without_line_comments("id > 5 -- big ones"), "id > 5  ");
+        assert_eq!(without_line_comments("id > 5--big"), "id > 5 ");
+        assert_eq!(without_line_comments("flags # 2 = 3"), "flags # 2 = 3");
+        assert_eq!(
+            without_line_comments("note = '-- a' OR \"b -- c\" = $$--$$ /* -- d */ AND 1"),
+            "note = '-- a' OR \"b -- c\" = $$--$$ /* -- d */ AND 1"
+        );
+        assert_eq!(
+            without_line_comments("a = 1 -- x\nAND b = 2"),
+            "a = 1  AND b = 2"
+        );
+        assert_eq!(
+            without_line_comments("city = 'İzmir' -- ş"),
+            "city = 'İzmir'  "
+        );
+        assert_eq!(without_line_comments("note = E'a\\"), "note = E'a\\");
     }
 }

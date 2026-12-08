@@ -20,8 +20,9 @@
 use crate::settings::settings_folder;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use tauri::utils::config::WindowConfig;
 use tauri::window::Color;
-use tauri::{AppHandle, Webview, WebviewWindowBuilder};
+use tauri::{AppHandle, LogicalSize, Webview, WebviewWindowBuilder};
 
 const FILE_NAME: &str = "preferences.json";
 // The zoom the page may ask (its steps are in settings-dialog.js)
@@ -122,15 +123,29 @@ fn page_script(preferences: &Preferences) -> String {
     format!("window.OZDEN_DB_PREFERENCES = {json};")
 }
 
+/// The smallest window for a size of text: the one of tauri.conf.json, grown with the zoom (None: it has none).
+// WHY: a zoom makes the page narrower in CSS px (a window of 820 px at 125 % gives it 656), and the bar under the rows
+// of a table (the changes, Save, the pages) no more fits: its buttons were squeezed and the count of the rows cut
+fn min_size(config: &WindowConfig, zoom: f64) -> Option<LogicalSize<f64>> {
+    let scale = zoom.max(NO_ZOOM);
+    Some(LogicalSize::new(
+        config.min_width? * scale,
+        config.min_height? * scale,
+    ))
+}
+
 /// The window of tauri.conf.json ("create": false there), made here so its page gets the choices first
 pub fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
     let preferences = read(app);
     let Some(config) = app.config().app.windows.first().cloned() else {
         return Ok(());
     };
-    let builder = WebviewWindowBuilder::from_config(app, &config)?
+    let mut builder = WebviewWindowBuilder::from_config(app, &config)?
         .initialization_script(page_script(&preferences))
         .theme(preferences.theme.window_theme());
+    if let Some(size) = min_size(&config, preferences.zoom) {
+        builder = builder.min_inner_size(size.width, size.height);
+    }
     let window = with_title_bar_color(builder, preferences.theme).build()?;
     // WHY only another size: the zoom of WebKit needs macOS 11, and a window of 100 % needs none
     if preferences.zoom != NO_ZOOM {
@@ -162,7 +177,8 @@ fn with_title_bar_color<'a>(
     builder
 }
 
-/// Keeps the choices and gives the window its new size of text at once (the theme waits for the next start)
+/// Keeps the choices and gives the window its new size of text at once, and the smallest size it needs (the theme waits
+/// for the next start)
 #[tauri::command]
 pub fn save_preferences(
     app: AppHandle,
@@ -179,12 +195,40 @@ pub fn save_preferences(
     write(&app, &preferences)?;
     webview
         .set_zoom(preferences.zoom)
-        .map_err(|error| format!("The size of the text is not changed: {error}"))
+        .map_err(|error| format!("The size of the text is not changed: {error}"))?;
+    let Some(size) = app
+        .config()
+        .app
+        .windows
+        .first()
+        .and_then(|config| min_size(config, preferences.zoom))
+    else {
+        return Ok(());
+    };
+    // WHY: a window narrower than the new smallest size grows to it
+    webview
+        .window()
+        .set_min_size(Some(size))
+        .map_err(|error| format!("The smallest size of the window is not changed: {error}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_smallest_window_grows_with_the_text() {
+        let config = WindowConfig {
+            min_width: Some(820.0),
+            min_height: Some(480.0),
+            ..WindowConfig::default()
+        };
+        let at = |zoom| min_size(&config, zoom).map(|size| (size.width, size.height));
+        assert_eq!(at(NO_ZOOM), Some((820.0, 480.0)));
+        assert_eq!(at(1.25), Some((1025.0, 600.0)));
+        assert_eq!(at(0.5), Some((820.0, 480.0)));
+        assert_eq!(min_size(&WindowConfig::default(), 1.25), None);
+    }
 
     #[test]
     fn a_file_that_can_not_be_read_gives_the_defaults() {

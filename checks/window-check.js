@@ -604,11 +604,18 @@ WindowCheck.run = async function () {
 
     // A NARROW TAB (the narrowest window, a change not saved): Open as SQL, Add row, Import and Export become icons
     const whereWidth = view.txtWhere.elem.offsetWidth;
-    view.box.width = 600;
+    view.box.width = 589; // the tab of the narrowest window (820 px)
     await WindowCheck.until(function () { return view.isNarrow == 1; }, "the narrow tab");
     const namedButtons = [view.btnOpenSql, view.btnAddRow, view.btnShowSql, view.btnImport, view.btnExport];
     const iconsShown = namedButtons.every(function (button) { return button.labelText === "" && !button.label && button.tooltip && button.elem.offsetWidth == button.elem.offsetHeight; });
     WindowCheck.expect(iconsShown, "a narrow tab shows Open as SQL, Add row, Show SQL, Import and Export as icons (square, their names in a bubble)");
+    // WHY a change: its group is the widest part of the footer
+    TableTab.setCell(view, 2, 1, "Narrow");
+    const footerElem = view.footer.elem;
+    const pageElem = view.lblPage.elem;
+    const isFooterWhole = footerElem.scrollWidth <= footerElem.clientWidth && pageElem.scrollWidth <= pageElem.clientWidth && view.btnLast.elem.offsetWidth == view.btnLast.elem.offsetHeight;
+    WindowCheck.expect(isFooterWhole, "a narrow tab with a change keeps the footer whole: " + pageElem.textContent + ", the last arrow " + view.btnLast.elem.offsetWidth + " px");
+    TableTab.discardChanges(view);
     view.box.width = "100%";
     await WindowCheck.until(function () { return view.isNarrow == 0; }, "the tab wide again");
     const namesBack = namedButtons.map(function (button) { return button.label ? button.label.elem.textContent : ""; }).join(", ");
@@ -1162,7 +1169,8 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(many, function () { return TableTab.onMenuClick(many, "filterByValue"); });
     await WindowCheck.until(function () { return many.filter != "" && !many.isLoading(); }, "the rows of the value");
     WindowCheck.expect(filterItem && filterItem.enabled && many.filter == "\"id\" = 5" && many.txtWhere.value == many.filter && pageOfMany() == "1–1 of 1", "Filter by this value: " + many.filter + ", " + pageOfMany());
-    await WindowCheck.reload(many, function () { return TableTab.applyFilter(many, "id > 300"); });
+    // a line comment at the end of the condition goes (it would hide " AND" and the value)
+    await WindowCheck.reload(many, function () { return TableTab.applyFilter(many, "id > 300 -- the later ones"); });
     many.menuCell = { rowIndex: 0, columnIndex: manyId };
     TableTab.onMenuClick(many, "filterByValue");
     await WindowCheck.until(function () { return many.filter.includes("AND") && !many.isLoading(); }, "the value after the condition");

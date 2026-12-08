@@ -1136,7 +1136,14 @@ impl Driver for PostgresDriver {
     }
 
     fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String> {
-        value_filter(filter, column, value, quote, row_filter)
+        value_filter(
+            filter,
+            column,
+            value,
+            quote,
+            row_filter,
+            crate::pg_sql::without_line_comments,
+        )
     }
 
     async fn database_foreign_keys(&self, database: &str) -> DbResult<Vec<crate::ForeignKey>> {
