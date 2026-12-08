@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Bismillah
      The MSIX package of Ozden DB for the Microsoft Store (tools/make-msix.ps1 packs it, .github/workflows/msix.yml
-     makes and tries it). Identity: the values Partner Center gives the reserved name (Product identity); "NotReserved"
-     until then, and make-msix.ps1 makes only a test package with it. {VERSION}: the version of the release, x.y.z.0.
+     makes and tries it). Identity: the values Partner Center gave the reserved name (Product management > Product
+     identity, Store ID 9PLJ5MVM6JXT). {VERSION}: the version of the release, x.y.z.0.
      WHY runFullTrust: Ozden DB is a desktop program (its own window, files, the Credential Manager, the SSH agent),
      not a sandboxed app; the Store accepts it for a packaged desktop program. -->
 <Package
@@ -11,11 +11,11 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap rescap">
 
-  <Identity Name="NotReserved.OzdenDB" Publisher="CN=NotReserved" Version="{VERSION}" ProcessorArchitecture="x64" />
+  <Identity Name="25867BugraOzden.OzdenDB" Publisher="CN=E1077FEB-267E-4D80-AB2E-C9F27A28FD0E" Version="{VERSION}" ProcessorArchitecture="x64" />
 
   <Properties>
     <DisplayName>Ozden DB</DisplayName>
-    <PublisherDisplayName>NotReserved</PublisherDisplayName>
+    <PublisherDisplayName>Bugra Ozden</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 

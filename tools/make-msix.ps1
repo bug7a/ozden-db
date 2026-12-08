@@ -2,7 +2,8 @@
 #
 # make-msix.ps1 - Ozden DB
 # The MSIX package of the Microsoft Store: ozden-db.exe of a release, msix\AppxManifest.xml (its identity is the one
-# Partner Center gave the name) and the pictures of msix\Assets (tools/make-msix-icons.sh). The Store signs the package
+# Partner Center gave the name), the pictures of msix\Assets (tools/make-msix-icons.sh), LICENSE and
+# THIRD-PARTY-NOTICES.txt (tools/make-notices.py). The Store signs the package
 # itself: no certificate is needed for it. Needs the Windows SDK (makeappx.exe, makepri.exe).
 #
 #     powershell -ExecutionPolicy Bypass -File tools\make-msix.ps1 -Exe <ozden-db.exe> -Version 0.4.1 -Out <file.msix>
@@ -65,6 +66,10 @@ function Invoke-Tool([string]$Tool, [string[]]$Arguments) {
 try {
     Copy-Item $Exe (Join-Path $Layout "ozden-db.exe")
     Copy-Item (Join-Path $Project "msix\Assets") (Join-Path $Layout "Assets") -Recurse
+    # WHY: MIT, BSD and Apache ask for their notices in every copy of the program (tools/make-notices.py)
+    Copy-Item (Join-Path $Project "LICENSE") (Join-Path $Layout "LICENSE.txt")
+    Copy-Item (Join-Path $Project "NOTICE") (Join-Path $Layout "NOTICE.txt")
+    Copy-Item (Join-Path $Project "THIRD-PARTY-NOTICES.txt") (Join-Path $Layout "THIRD-PARTY-NOTICES.txt")
     [System.IO.File]::WriteAllText((Join-Path $Layout "AppxManifest.xml"), $Manifest, (New-Object System.Text.UTF8Encoding $false))
 
     # WHY resources.pri: Windows finds the picture of each scale and size by it (Assets\Square44x44Logo.scale-200.png...)

@@ -114,6 +114,12 @@ core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is no
 checks/window-check.js   the page played in its real window
 tools/test-mysql.sh      the test server (test-mysql.ps1 on Windows); tools/sample-shop.sql its data
 tools/test-postgres.sh   the test server of PostgreSQL (test-postgres.ps1 on Windows); tools/sample-shop-postgres.sql its data
+msix/                    the MSIX package of the Microsoft Store (Store ID 9PLJ5MVM6JXT): AppxManifest.xml with the
+                         identity of Partner Center, Assets/ (made by tools/make-msix-icons.sh from app-icon.svg);
+                         tools/make-msix.ps1 packs it (Windows SDK), .github/workflows/msix.yml makes it from a release
+PRIVACY.md               the privacy policy (the Store links to it): what the app keeps and where it connects
+THIRD-PARTY-NOTICES.txt  the licenses of the crates and parts in the app, made by tools/make-notices.py (run it again
+                         when Cargo.lock changes); it goes into the MSIX
 tools/test-sqlite.sh     a SQLite file to try the app by hand (.test-sqlite/shop.sqlite; test-sqlite.ps1 on Windows), the
                          shop of tools/sample-shop-sqlite.sql made by core/examples/sample_sqlite.rs (the SQLite of the app)
 ```
@@ -243,3 +249,11 @@ pushed, and `tests.yml` runs on every push to `main` (Linux with the window chec
 `build.yml`, which makes a draft release: a tag only when the person asks. Before the person publishes it,
 `gh workflow run try-deb.yml -f from=vX.Y.Z` (or the number of a run of `build.yml`) installs its `.deb` on a clean Ubuntu 24.04 and 22.04 (x86_64: the Linux
 machine of the Mac is arm64) and starts it on a virtual screen: it must still run after 15 s.
+
+**The Microsoft Store** (Partner Center of the author, the product "Ozden DB", an MSIX app): after a release is
+published, `gh workflow run msix.yml -f from=vX.Y.Z` installs its setup on a clean Windows, packs the same
+`ozden-db.exe` into the MSIX of the Store (the artifact `msix-store`; the Store signs it) and tries a copy signed by a
+test certificate of the runner: installed, started, the App Certification Kit (its optional "Blocked executables"
+fails: Rust and the opener can start a process, so no Windows in S mode). The person uploads the package and presses
+Submit in Partner Center; a new version of the package is a new submission there. When `PRIVACY.md` changes, the
+Store's privacy policy points at it already (its address on GitHub).
