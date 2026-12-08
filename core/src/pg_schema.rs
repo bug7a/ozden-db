@@ -1064,6 +1064,7 @@ mod tests {
             comment: String::new(),
             collation: String::new(),
             kind: "text".to_string(),
+            choices: Vec::new(),
         }
     }
 

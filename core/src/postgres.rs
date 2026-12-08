@@ -483,6 +483,8 @@ pub(crate) struct PgColumn {
     /// A collation that is not the one of its type ("" when it is)
     pub(crate) collation: String,
     pub(crate) kind: String,
+    /// The labels of an ENUM type (or of a domain over one), in their order; empty for other types
+    pub(crate) choices: Vec<String>,
 }
 
 impl PgColumn {
@@ -507,7 +509,9 @@ pub(crate) async fn read_columns(client: &Client, oid: u32) -> DbResult<Vec<PgCo
                     CASE WHEN a.attcollation <> 0 AND a.attcollation <> t.typcollation \
                          THEN (SELECT quote_ident(cn.nspname) || '.' || quote_ident(co.collname) FROM pg_collation co \
                                JOIN pg_namespace cn ON cn.oid = co.collnamespace WHERE co.oid = a.attcollation) \
-                         ELSE '' END \
+                         ELSE '' END, \
+                    ARRAY(SELECT e.enumlabel::text FROM pg_enum e \
+                          WHERE e.enumtypid = COALESCE(b.oid, t.oid) ORDER BY e.enumsortorder) \
              FROM pg_attribute a \
              JOIN pg_type t ON t.oid = a.atttypid \
              LEFT JOIN pg_type b ON t.typtype = 'd' AND b.oid = t.typbasetype \
@@ -533,6 +537,7 @@ pub(crate) async fn read_columns(client: &Client, oid: u32) -> DbResult<Vec<PgCo
                 comment: row.get(8),
                 collation: row.get(9),
                 kind: kind_of_type(&base_type, &category).to_string(),
+                choices: row.get(10),
             }
         })
         .collect())
@@ -588,6 +593,7 @@ pub(crate) async fn read_table_info(
                 .clone()
                 .filter(|_| column.generated.is_empty()),
             is_auto: column.is_auto(),
+            choices: column.choices.clone(),
         })
         .collect();
     let reason = read_only_reason(&relation.kind, &key, &columns);
@@ -913,6 +919,7 @@ fn column_of_result(name: &str, type_of: Option<&Type>) -> ColumnInfo {
         is_nullable: true,
         default_value: None,
         is_auto: false,
+        choices: Vec::new(),
     }
 }
 

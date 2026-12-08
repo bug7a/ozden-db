@@ -309,6 +309,7 @@ mod tests {
             is_nullable: true,
             default_value: None,
             is_auto: false,
+            choices: Vec::new(),
         }
     }
 

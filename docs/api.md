@@ -40,9 +40,11 @@ Ssh             { host, port, user, keyFile, useAgent }
 Settings        { kind, host, port, user, file, database, useTls, ssh }     (a Connection without id, name, keepPassword)
 TreeNode        { name, kind: "database" | "table" | "view", hasChildren }
 Column          { name, kind: "number" | "text" | "date" | "json" | "binary", typeName, isKey, isNullable,
-                  defaultValue, isAuto }
+                  defaultValue, isAuto, choices }
                   typeName: as the server names it ("int unsigned", "decimal(12,2)"); defaultValue: null = none
                   (a column of a query result has none); isAuto: the server gives the value (AUTO_INCREMENT)
+                  choices: the values of an ENUM in their order (MySQL: its type, PostgreSQL: pg_enum); left
+                  out for the other columns
 Cell            null | "text" | { binary: <count of bytes>, hex: "<the first bytes>" }
 TableInfo       { database, table, kind: "table" | "view", columns: [Column], key: [column names],
                   canEdit, readOnlyReason, engine, isTransactional, foreignKeys: [ForeignKey],

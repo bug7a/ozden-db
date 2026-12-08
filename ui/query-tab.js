@@ -644,7 +644,9 @@ QueryTab.showResultTable = function (view, result) {
             styleName: STYLE_NAME,
             style: { box: { border: 0, round: 0 } },
             paintCell: function (cell, value, row, self) { QueryTab.paintCell(result, cell, row, self); },
-            onCopy: function () { TableTab.sayCopied(); },
+            onCopy: function (self, text) {
+                TableTab.rememberCopy(text, self, function (rowIndex, columnIndex) { return result.rows[rowIndex][columnIndex]; });
+            },
             onRowDoubleClick: function (self, row, column) {
                 if (column) QueryTab.openValue(view, row.id, self.columns.indexOf(column));
             },

@@ -172,7 +172,7 @@ Of the component: `Tooltip.show(target, text, look, side = "top", content = null
 
 ## TextField
 
-`comp/text-field.js` v26.11
+`comp/text-field.js` v26.12
 
 Params:
 
@@ -193,7 +193,7 @@ Params:
 - `titleText: "INPUT NAME"`
 - `placeholder: "input value"`
 - `value: ""`
-- `maxLength: 30`
+- `maxLength: 30`: 0: no limit (as TextAreaField)
 - `showDescription: 0`
 - `descriptionText: ""`
 - `allowHtml: 0`: 1: titleText, descriptionText and unitText are HTML (only for your own texts)
@@ -349,6 +349,38 @@ Params:
 Functions: `open(startText = "")`, `close()`, `toggle()`, `isOpen()`, `setValue(value, silent = 0)`, `getValue()`, `getSelectedOptions()`, `setOptions(options, silent = 1)`, `clear(silent = 0)`, `setEnabled(enabled)`, `setPlaceholder(text)`, `focus()`, `setFullHeightList(value)`
 
 Style packages: `light`, `dark`, `classic`, `ozden`, `ozdenDark`, `minimal`, `minimalDark`
+
+## DatePicker
+
+`comp/date-picker.js` v26.11
+
+Params:
+
+- `key: "0"`
+- `width: 220`: Field width (not used if inline: 1)
+- `height: 44`: Field height (not used if inline: 1)
+- `date: null`: Date, "YYYY-MM-DD" or null
+- `minDate: null`: Date, "YYYY-MM-DD" or null
+- `maxDate: null`: Date, "YYYY-MM-DD" or null
+- `format: "DD.MM.YYYY"`: Tokens: YYYY, MMMM, MMM, MM, M, DD, D, dddd, ddd
+- `language: "en"`: "en", "tr"
+- `firstDayOfWeek: 1`: 0: Sunday, 1: Monday
+- `placeholder: ""`: Empty: uses the language text
+- `inline: 0`: 1: Calendar is always visible, no field.
+- `scale: null`: Multiplies every size. null: basic.uiScale (1, or 1 / page.zoom on a fitted page). (Only at create time)
+- `enabled: 1`
+- `closeOnSelect: 1`
+- `showTodayButton: 1`
+- `showClearButton: 1`
+- `onChange: function (self)`: self.date (Date or null), self.value ("YYYY-MM-DD"), self.dateText
+- `onOpen: function (self)`
+- `onClose: function (self)`
+- `styleName: "light"`: "light" ("classic": its old name), "dark", "minimal", "minimalDark" or a name added to DatePicker.styles
+- `style: { field, fieldHover, fieldFocus, fieldText, placeholder, icon, panel, title, arrow, weekDay, day, today, selectedDay, disabledDay, footerButton, divider, disabled }`: Light style package (default)
+
+Functions: `setDate(date, silent = 0)`, `getDate()`, `open()`, `close()`, `toggle()`, `isOpen()`, `setEnabled(enabled)`, `setMinDate(date)`, `setMaxDate(date)`, `refresh()`
+
+Style packages: `light`, `dark`, `classic`, `minimal`, `minimalDark`
 
 ## Dialog
 

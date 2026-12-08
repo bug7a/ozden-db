@@ -41,6 +41,8 @@ ui/index.html            the page: the scripts in order (basic.js, components.mi
 ui/backend.js            the ONLY file that calls Rust (Backend.call); in a browser it gets the answers of sample.js
 ui/sample.js             the sample answers (a copy of tools/sample-shop.sql in small): the page without Rust
 ui/app.js                the window: the tool bar, the tree, the tabs, the status bar, the shortcut keys (start())
+ui/cell-values.js        what a column takes: a text written into a cell checked by the type of its column
+                         (whole numbers and their range, decimals, dates, times, the length of a varchar)
 ui/table-tab.js          the rows of a table: pages, WHERE, sorting, editing a cell, new and deleted rows, Save
                          (asked first when ON DELETE CASCADE... changes other tables), Rows / Structure (its foreign
                          keys), a link to the rows of a foreign key (the menu of a cell), Import, Export, Open as

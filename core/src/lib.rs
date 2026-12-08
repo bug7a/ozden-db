@@ -147,6 +147,9 @@ pub struct ColumnInfo {
     pub default_value: Option<String>,
     /// The server gives the value of a new row (AUTO_INCREMENT)
     pub is_auto: bool,
+    /// The values an ENUM column takes, in its order (empty: any value of its type)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
 }
 
 /// A value of a cell. WHY a text for every number and date: the server writes it, so a BIGINT over 2^53 or a DECIMAL

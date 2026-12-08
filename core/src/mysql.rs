@@ -292,6 +292,34 @@ pub(crate) fn quote(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 
+/// The values of "enum('new','it''s')" as the server writes them in COLUMN_TYPE: ["new", "it's"] (a quote in a
+/// value is written twice)
+pub(crate) fn enum_values(column_type: &str) -> Vec<String> {
+    let Some(start) = column_type.find('(') else {
+        return Vec::new();
+    };
+    let mut values = Vec::new();
+    let mut letters = column_type[start + 1..].chars().peekable();
+    while let Some(letter) = letters.next() {
+        if letter != '\'' {
+            continue;
+        }
+        let mut value = String::new();
+        while let Some(inner) = letters.next() {
+            if inner != '\'' {
+                value.push(inner);
+            } else if letters.peek() == Some(&'\'') {
+                value.push('\'');
+                letters.next();
+            } else {
+                break;
+            }
+        }
+        values.push(value);
+    }
+    values
+}
+
 fn kind_of_type(data_type: &str) -> &'static str {
     let data_type = data_type.to_lowercase();
     if NUMBER_TYPES.contains(&data_type.as_str()) {
@@ -349,6 +377,7 @@ fn column_of_result(column: &Column) -> ColumnInfo {
         is_nullable: true,
         default_value: None,
         is_auto: false,
+        choices: Vec::new(),
     }
 }
 
@@ -1008,6 +1037,11 @@ impl Driver for MySqlDriver {
                     } else {
                         kind_of_type(&data_type).to_string()
                     },
+                    choices: if data_type.eq_ignore_ascii_case("enum") {
+                        enum_values(&column_type)
+                    } else {
+                        Vec::new()
+                    },
                     name,
                     type_name: column_type,
                     is_nullable: nullable == "YES",
@@ -1463,6 +1497,16 @@ impl Driver for MySqlDriver {
 mod tests {
     use super::*;
 
+    #[test]
+    fn enum_values_are_read_with_their_quotes_and_commas() {
+        assert_eq!(
+            enum_values("enum('new','it''s','a,b','')"),
+            vec!["new", "it's", "a,b", ""]
+        );
+        assert_eq!(enum_values("enum('(x)')"), vec!["(x)"]);
+        assert!(enum_values("int").is_empty());
+    }
+
     fn customers() -> TableInfo {
         let column = |name: &str, kind: &str, is_key: bool, is_nullable: bool| ColumnInfo {
             name: name.to_string(),
@@ -1472,6 +1516,7 @@ mod tests {
             is_nullable,
             default_value: None,
             is_auto: is_key,
+            choices: Vec::new(),
         };
         TableInfo {
             database: "shop".to_string(),

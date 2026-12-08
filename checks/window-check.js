@@ -286,6 +286,7 @@ WindowCheck.run = async function () {
 
     // A TABLE: the first page, the values as the server wrote them
     const view = await WindowCheck.openTable("customers");
+    const columnOf = function (name) { return view.info.columns.findIndex(function (column) { return column.name == name; }); };
     WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT && view.rows.length == TABLE_PAGE_SIZE, "customers: " + view.total + " rows, a page of " + view.rows.length);
     WindowCheck.expect(view.lblPage.elem.textContent == "1–" + TABLE_PAGE_SIZE + " of 1,284", "the footer: " + view.lblPage.elem.textContent);
     // The last page and the first one (a page turn keeps the count: no COUNT again)
@@ -409,6 +410,96 @@ WindowCheck.run = async function () {
     tableArea.scrollLeft = 0;
     WindowCheck.expect(wrongFields.length == 0 && view.getChangeCount() == 0, "the field of a cell stays in the table at its edges and the window does not move aside: " + wrongFields.join(", "));
 
+    // A TYPED CELL takes only what its column takes (CellValues): letters in a decimal, a day that is not there, an
+    // empty NOT NULL date stay in the field with its warning dot; a text the column takes is kept; the arrows count a
+    // whole number (a bigint unsigned past 2^53 too); an empty number of a NULL column is NULL
+    const typeIn = function (columnName, text, key = "Enter") {
+        TableTab.startEdit(view, 2, columnOf(columnName));
+        if (!view.editor) return "no field";
+        view.editor.textElem.value = text;
+        view.editor.textElem.dispatchEvent(new Event("input", { bubbles: true }));
+        pressInCell(key);
+        const result = view.editor ? "open " + view.editor.field.status : "closed";
+        if (view.editor) TableTab.finishEdit(view, 0);
+        return result;
+    };
+    const refusedTexts = [typeIn("balance", "12a"), typeIn("balance", "1,5"), typeIn("balance", "12345678901.5"), typeIn("created_at", "2026-02-30 10:00:00"), typeIn("created_at", ""), typeIn("external_id", "-1")];
+    // (an empty field of a NOT NULL date shows the mark of a required value: status 1)
+    const isEachRefused = refusedTexts.every(function (result, index) { return result == ((index == 4) ? "open 1" : "open 2"); });
+    WindowCheck.expect(isEachRefused && view.getChangeCount() == 0, "a typed cell keeps a text its column does not take in the field, with its warning: " + refusedTexts.join(", "));
+    const kept = [typeIn("balance", " 12.5 "), typeIn("external_id", ""), typeIn("created_at", "2026-02-28 10:00:00")];
+    const keptValues = [TableTab.getCellValue(view, 2, columnOf("balance")), TableTab.getCellValue(view, 2, columnOf("external_id")), TableTab.getCellValue(view, 2, columnOf("created_at"))];
+    WindowCheck.expect(kept.join() == "closed,closed,closed" && JSON.stringify(keptValues) == '["12.5",null,"2026-02-28 10:00:00"]', "a text the column takes is kept (the spaces around a number go, an empty number is NULL): " + JSON.stringify(keptValues));
+    TableTab.discardChanges(view);
+    TableTab.startEdit(view, 2, columnOf("external_id"));
+    view.editor.textElem.value = "9007199254740993";
+    pressInCell("ArrowUp");
+    const stepped = view.editor.textElem.value;
+    const align = getComputedStyle(view.editor.textElem).textAlign;
+    pressInCell("Escape");
+    WindowCheck.expect(stepped == "9007199254740994" && align == "right" && view.getChangeCount() == 0, "↑ counts a whole number by one (no rounding past 2^53: " + stepped + "), a number is written at the right (" + align + ")");
+
+    // PASTE into the selected cell (Cmd / Ctrl + V: the paste event of the browser): a text of the clipboard is checked
+    // as a text written; the NULL Ozden DB copied stays NULL (its text is "NULL"), and the menu pastes it too
+    const pasteInCell = function (columnName, text) {
+        view.dataTable.selectCell(2, view.dataTable.columns[columnOf(columnName)].key);
+        view.dataTable.elem.focus();
+        const data = new DataTransfer();
+        data.setData("text/plain", text);
+        view.dataTable.elem.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+        return TableTab.getCellValue(view, 2, columnOf(columnName));
+    };
+    const balanceBefore = TableTab.getCellValue(view, 2, columnOf("balance"));
+    const pastedLetters = pasteInCell("balance", "12a");
+    const pastedNumber = pasteInCell("balance", " 42.5 ");
+    TableTab.copied = { text: "NULL", value: null };
+    const pastedNull = pasteInCell("email", "NULL");
+    const cityOfRow = TableTab.getCellValue(view, 2, columnOf("city"));
+    const pastedNullText = pasteInCell("city", "NULL");
+    TableTab.discardChanges(view);
+    TableTab.openCellMenu(view, 2, columnOf("external_id"), 300, 300);
+    const pasteItem = view.menu.items.find(function (item) { return item.key == "paste"; });
+    view.menu.close();
+    view.menuCell = { rowIndex: 2, columnIndex: columnOf("external_id") };
+    TableTab.onMenuClick(view, "paste");
+    const pastedByMenu = TableTab.getCellValue(view, 2, columnOf("external_id"));
+    TableTab.discardChanges(view);
+    TableTab.copied = null;
+    WindowCheck.expect(pastedLetters == balanceBefore && pastedNumber == "42.5" && pastedNull === null && pastedNullText == cityOfRow && pasteItem && pasteItem.text == "Paste NULL" && pastedByMenu === null && view.getChangeCount() == 0, "paste: letters do not go into a decimal (" + pastedLetters + "), a number does (" + pastedNumber + "), the NULL Ozden DB copied stays NULL (the keys and the menu: " + (pasteItem ? pasteItem.text : "no item") + "), not in a NOT NULL column");
+
+    // A CELL OF YES / NO (tinyint(1)) is chosen from a list (SelectBox): a value chosen is kept, Escape keeps the cell
+    TableTab.startEdit(view, 2, columnOf("is_active"));
+    const choiceField = view.editor ? view.editor.field : null;
+    const choiceLabels = (choiceField && choiceField.options) ? choiceField.options.map(function (option) { return option.label; }).join("/") : "no list";
+    const activeBefore = TableTab.getCellValue(view, 2, columnOf("is_active"));
+    const otherActive = (activeBefore == "1") ? "0" : "1";
+    if (choiceField) {
+        choiceField.setValue(otherActive);
+        choiceField.close();
+    }
+    await WindowCheck.until(function () { return view.editor == null; }, "the list of a cell closes after a choice");
+    const activeChosen = TableTab.getCellValue(view, 2, columnOf("is_active"));
+    TableTab.discardChanges(view);
+    TableTab.startEdit(view, 2, columnOf("is_active"));
+    if (view.editor) view.editor.field.close();
+    await WindowCheck.until(function () { return view.editor == null; }, "the list of a cell closes with no choice");
+    WindowCheck.expect(choiceLabels == "1 (true)/0 (false)" && activeChosen == otherActive && view.getChangeCount() == 0, "a yes / no cell is chosen from a list (" + choiceLabels + "): the value chosen is kept (" + activeChosen + "), a list closed with no choice changes nothing");
+
+    // THE CALENDAR OF A DATE (DatePicker, by its button or Alt+↓): a day chosen changes only the date of the text (its
+    // time stays), the field keeps the focus, Enter keeps it
+    TableTab.startEdit(view, 2, columnOf("created_at"));
+    const dateEditor = view.editor;
+    const timeOfCell = dateEditor ? dateEditor.textElem.value.slice(10) : "";
+    if (dateEditor && dateEditor.calendarButton) dateEditor.calendarButton.elem.click();
+    const isCalendarOpen = Boolean(dateEditor && dateEditor.calendar);
+    if (isCalendarOpen) dateEditor.calendar.setDate("2026-02-14");
+    const textAfterDay = dateEditor ? dateEditor.textElem.value : "";
+    const isFieldFocused = Boolean(dateEditor) && document.activeElement == dateEditor.textElem && !dateEditor.calendar;
+    if (view.editor) pressInCell("Enter");
+    const dateKept = TableTab.getCellValue(view, 2, columnOf("created_at"));
+    TableTab.discardChanges(view);
+    WindowCheck.expect(isCalendarOpen && textAfterDay == "2026-02-14" + timeOfCell && isFieldFocused && dateKept == textAfterDay, "a day of the calendar changes only the date (" + textAfterDay + "), the field keeps the focus, Enter keeps it");
+
     // THE VALUE WINDOW OF A JSON CELL: its levels on lines, its numbers as the server wrote them (9007199254740993 is
     // not a number of JavaScript); a text that is not JSON is not applied; Apply makes a change, Save writes it
     const preferencesIndex = view.info.columns.findIndex(function (column) { return column.name == "preferences"; });
@@ -467,7 +558,6 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
 
     // A NEW ROW, SAVED WITH THE DEFAULTS, THEN DELETED
-    const columnOf = function (name) { return view.info.columns.findIndex(function (column) { return column.name == name; }); };
     const newIndex = TableTab.addRow(view);
     await WindowCheck.until(function () { return view.editor != null; }, "the field over the first cell a new row needs");
     WindowCheck.expect(view.editor.columnIndex == columnOf("name"), "a new row opens its first required cell: " + view.info.columns[view.editor.columnIndex].name);

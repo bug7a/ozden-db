@@ -114,6 +114,18 @@ async fn it_knows_which_tables_can_be_changed() {
     let view = driver.table_info("shop", "recent_orders").await.unwrap();
     assert!(!view.can_edit && view.kind == "view");
     assert!(driver.table_info("shop", "nothing").await.is_err());
+    // An ENUM column says its values, in their order (the list of a cell); other columns none
+    let orders = driver.table_info("shop", "orders").await.unwrap();
+    let status = orders
+        .columns
+        .iter()
+        .find(|column| column.name == "status")
+        .unwrap();
+    assert_eq!(status.choices, vec!["new", "paid", "sent", "cancelled"]);
+    assert!(customers
+        .columns
+        .iter()
+        .all(|column| column.choices.is_empty()));
     driver.close().await;
 }
 

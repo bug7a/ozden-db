@@ -450,6 +450,7 @@ pub(crate) fn read_table_info(
             is_key: row.key_place > 0,
             kind: kind_of_type(&row.type_name).to_string(),
             is_auto: (row.key_place > 0 && is_rowid_key) || row.hidden >= 2,
+            choices: Vec::new(),
             default_value: row.default_value.as_deref().map(default_text),
             name: row.name,
             type_name: row.type_name,
@@ -490,6 +491,7 @@ fn rowid_column(name: &str) -> ColumnInfo {
         is_nullable: false,
         default_value: None,
         is_auto: true,
+        choices: Vec::new(),
     }
 }
 
@@ -753,6 +755,7 @@ fn column_of_result(
         is_nullable: true,
         default_value: None,
         is_auto: false,
+        choices: Vec::new(),
     }
 }
 

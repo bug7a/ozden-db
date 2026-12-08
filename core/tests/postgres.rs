@@ -212,6 +212,23 @@ async fn a_value_reaches_the_page_as_the_server_writes_it() {
     assert_eq!(page.info.key, vec!["id"]);
     assert!(page.info.can_edit);
     assert!(page.info.columns[0].is_auto);
+    assert!(page
+        .info
+        .columns
+        .iter()
+        .all(|column| column.choices.is_empty()));
+    // An ENUM type says its labels, in their order (the list of a cell)
+    let orders = driver
+        .table_page(&request("public", "orders", "id = 1"))
+        .await
+        .unwrap();
+    let status = orders
+        .info
+        .columns
+        .iter()
+        .find(|column| column.name == "status")
+        .unwrap();
+    assert_eq!(status.choices, vec!["new", "paid", "sent", "cancelled"]);
     let row = &page.rows[0];
     assert_eq!(row[0], text("60"));
     assert_eq!(row[4], text("2026-01-17 01:00:00"));

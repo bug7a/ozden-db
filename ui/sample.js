@@ -319,7 +319,10 @@ Sample.changeSchema = function (name, change) {
 // *** THE TABLES: a column is [name, kind, typeName, isNullable, defaultValue, isAuto]
 
 Sample.column = function (name, kind, typeName, isNullable = 0, defaultValue = null, isAuto = 0) {
-    return { name: name, kind: kind, typeName: typeName, isKey: false, isNullable: Boolean(isNullable), defaultValue: defaultValue, isAuto: Boolean(isAuto) };
+    const column = { name: name, kind: kind, typeName: typeName, isKey: false, isNullable: Boolean(isNullable), defaultValue: defaultValue, isAuto: Boolean(isAuto) };
+    // (as Rust reads them from the type of an ENUM: the values of the sample have no quote or comma in them)
+    if (typeName.startsWith("enum(")) column.choices = typeName.slice(5, -1).split(",").map(function (text) { return text.slice(1, -1); });
+    return column;
 };
 
 Sample.makeCustomer = function (n) {
