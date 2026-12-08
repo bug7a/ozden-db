@@ -4,7 +4,8 @@
 // THE CHOICES OF SETTINGS (ui/settings-dialog.js): the theme of the window and the size of its text, in
 // preferences.json of the folder of the settings (next to connections.json).
 // - The page gets them before its own scripts (an initialization script of the window): the theme is chosen before
-//   anything is drawn, so a change of the theme is taken when the app starts again.
+//   anything is drawn, so a change of the theme is taken when the app starts again. The window takes its look too:
+//   the title bar dark in a dark theme, and on macOS in the color of a colored theme (Night blue, Warm brown).
 // - The size of the text is the zoom of the webview, as the ⌘+ of a browser: every part of the window grows together
 //   and the places of the mouse stay right (page.zoom of basic.js is a CSS transform: the places would need a fix in
 //   every component). It changes at once.
@@ -19,6 +20,7 @@
 use crate::settings::settings_folder;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use tauri::window::Color;
 use tauri::{AppHandle, Webview, WebviewWindowBuilder};
 
 const FILE_NAME: &str = "preferences.json";
@@ -28,13 +30,39 @@ const MAX_ZOOM: f64 = 2.0;
 const NO_ZOOM: f64 = 1.0;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub enum Theme {
     /// The look of the system when the app starts
     #[default]
     System,
     Light,
     Dark,
+    /// Dark on a night blue ground, with meaningful colors (app.js: COLORED_THEMES)
+    NightBlue,
+    /// Dark on a warm brown ground, with meaningful colors
+    WarmBrown,
+}
+
+impl Theme {
+    /// The look of the parts the system draws (the title bar, a menu): None follows the system
+    fn window_theme(self) -> Option<tauri::Theme> {
+        match self {
+            Theme::System => None,
+            Theme::Light => Some(tauri::Theme::Light),
+            Theme::Dark | Theme::NightBlue | Theme::WarmBrown => Some(tauri::Theme::Dark),
+        }
+    }
+
+    /// The title bar of a colored theme: a tone lighter than its ground (the side of the page is a tone darker)
+    // WHY: only macOS colors its title bar (with_title_bar_color)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn title_bar_color(self) -> Option<Color> {
+        match self {
+            Theme::NightBlue => Some(Color(0x1E, 0x24, 0x33, 0xFF)),
+            Theme::WarmBrown => Some(Color(0x2A, 0x24, 0x1C, 0xFF)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -100,14 +128,38 @@ pub fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
     let Some(config) = app.config().app.windows.first().cloned() else {
         return Ok(());
     };
-    let window = WebviewWindowBuilder::from_config(app, &config)?
+    let builder = WebviewWindowBuilder::from_config(app, &config)?
         .initialization_script(page_script(&preferences))
-        .build()?;
+        .theme(preferences.theme.window_theme());
+    let window = with_title_bar_color(builder, preferences.theme).build()?;
     // WHY only another size: the zoom of WebKit needs macOS 11, and a window of 100 % needs none
     if preferences.zoom != NO_ZOOM {
         window.set_zoom(preferences.zoom)?;
     }
     Ok(())
+}
+
+/// macOS: the title bar of a colored theme in its color (a transparent title bar shows the color of the window).
+/// WHY not on Windows and Linux: their title bar is drawn by the system, dark in a dark theme
+#[cfg(target_os = "macos")]
+fn with_title_bar_color<'a>(
+    builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+    theme: Theme,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    let Some(color) = theme.title_bar_color() else {
+        return builder;
+    };
+    builder
+        .title_bar_style(tauri::TitleBarStyle::Transparent)
+        .background_color(color)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn with_title_bar_color<'a>(
+    builder: WebviewWindowBuilder<'a, tauri::Wry, AppHandle>,
+    _theme: Theme,
+) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    builder
 }
 
 /// Keeps the choices and gives the window its new size of text at once (the theme waits for the next start)
@@ -149,6 +201,23 @@ mod tests {
                 theme: Theme::Dark,
                 zoom: NO_ZOOM
             }
+        );
+    }
+
+    #[test]
+    fn the_colored_themes_are_read_and_make_a_dark_window() {
+        assert_eq!(
+            from_text(r#"{ "theme": "nightBlue", "zoom": 1.1 }"#).theme,
+            Theme::NightBlue
+        );
+        assert_eq!(
+            from_text(r#"{ "theme": "warmBrown" }"#).theme,
+            Theme::WarmBrown
+        );
+        assert_eq!(Theme::WarmBrown.window_theme(), Some(tauri::Theme::Dark));
+        assert_eq!(Theme::System.window_theme(), None);
+        assert!(
+            Theme::NightBlue.title_bar_color().is_some() && Theme::Dark.title_bar_color().is_none()
         );
     }
 

@@ -6,8 +6,9 @@ settings-dialog.js - Ozden DB v0.4
 
 SETTINGS (the button of the tool bar, ⌘, / Ctrl+,): the theme of the window and the size of its text. Rust keeps them
 (preferences.rs, preferences.json next to connections.json).
-- The theme: System (the look of the system when the app starts), Light or Dark. It is taken when the app starts
-  again: the window is drawn once in its theme (app.js: STYLE_NAME, COLORS).
+- The theme: System (the look of the system when the app starts), Light, Dark, or a dark one with meaningful colors on
+  a colored ground: Night blue or Warm brown. It is taken when the app starts again: the window is drawn once in its
+  theme (app.js: STYLE_NAME, COLORS).
 - The size of the text: 100 %, 110 % or 125 %, at once. It is the zoom of the webview (as the ⌘+ of a browser): every
   part grows together. ⌘+ / ⌘− / ⌘0 change it without the dialog (app.js: onShortcutKey). In a browser the page has
   no zoom of its own: the browser's ⌘+ does it.
@@ -28,6 +29,8 @@ const THEMES = [
     { value: "system", label: "System" },
     { value: "light", label: "Light" },
     { value: "dark", label: "Dark" },
+    { value: "nightBlue", label: "Night blue" },
+    { value: "warmBrown", label: "Warm brown" },
 ];
 const TEXT_SIZES = [
     { value: 1, label: "100%" },

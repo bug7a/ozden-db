@@ -81,8 +81,9 @@ The details are in [Your data](#your-data).
   `INSERT` statements; a table also with its `CREATE TABLE` first (and its indexes), to make it again elsewhere. A query is run again for it, read only, so all its rows are written and nothing can change.
 - **Tabs**: the open tables (with their condition and the widths of their columns) and SQL tabs (with their text)
   come back when you open the connection again.
-- **Settings**: the theme (System, Light or Dark) and the size of the text (100%, 110% or 125%: the whole window
-  grows, as the zoom of a browser).
+- **Settings**: the theme (System, Light, Dark, or Night blue and Warm brown: dark on a colored ground, a number,
+  a date, JSON, the key and a database each in a color of its own) and the size of the text (100%, 110% or 125%: the
+  whole window grows, as the zoom of a browser).
 - **Keys**: ⌘R or F5 refresh, ⌘S save, ⌘T a new query, ⌘, Settings, ⌘+ / ⌘− / ⌘0 the size of the text (Ctrl on
   Windows and Linux).
 

@@ -360,12 +360,14 @@ SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql
 | `save_preferences` | `preferences: Preferences` | `null`; the zoom of the window changes at once |
 
 ```text
-Preferences     { theme: "system" | "light" | "dark", zoom }   zoom: 1 is 100 % (0.5 to 2; the page offers 1, 1.1, 1.25)
+Preferences     { theme: "system" | "light" | "dark" | "nightBlue" | "warmBrown", zoom }   zoom: 1 is 100 % (0.5 to 2; the page offers 1, 1.1, 1.25)
 ```
 
 - `preferences.json` in the folder of the settings. The page does not ask for it: Rust makes the window itself
   (`"create": false` in `tauri.conf.json`) and gives it `window.OZDEN_DB_PREFERENCES` before the scripts of the page,
-  so the theme is chosen before anything is drawn; a new theme is taken when the app starts again.
+  so the theme is chosen before anything is drawn; a new theme is taken when the app starts again. The window takes
+  its look from it too: the parts the system draws are dark in a dark theme (`nightBlue` and `warmBrown` are dark), and
+  on macOS the title bar of `nightBlue` / `warmBrown` is in its color (a transparent title bar).
 - The size of the text is the zoom of the webview (as the ⌘+ of a browser), not `page.zoom` of basic.js (a CSS
   transform: the places of the mouse would need a fix in every component).
 

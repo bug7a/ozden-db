@@ -4,8 +4,9 @@
 
 app.js - Ozden DB v0.4
 
-THE WINDOW OF THE APP: a small editor of MySQL, PostgreSQL and SQLite databases, in the minimal theme of OzdenUI (light or dark, as the
-system is when the app starts). The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
+THE WINDOW OF THE APP: a small editor of MySQL, PostgreSQL and SQLite databases, in the minimal theme of OzdenUI: light or
+dark (as the system is when the app starts, or as Settings says), or one of the two dark themes with meaningful colors,
+Night blue and Warm brown. The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
 - The tool bar: the connection (a list of the saved ones), a new one, its settings, refresh, a new query; Run.
 - The side: a filter and the tree of the databases and their tables (the tables are asked when a database opens).
 - The main part: the tabs of the open tables (table-tab.js) and of the queries (query-tab.js).
@@ -32,21 +33,24 @@ SPDX-License-Identifier: Apache-2.0
 // (preferences.rs), so the theme is known before anything is drawn; a browser has none.
 const PREFERENCES_AT_START = Object.assign({ theme: "system", zoom: 1 }, window.OZDEN_DB_PREFERENCES);
 
-// ?dark / ?light: a page in a browser can be drawn in the other theme
-const isDarkTheme = function () {
+// The themes of Settings ("system" is light or dark). The last two are dark, on a colored ground, with a color where
+// it says something (_designs/ozden-db.htm of OzdenUI: colorDark, colorWarm).
+const THEME_NAMES = ["light", "dark", "nightBlue", "warmBrown"];
+
+// ?dark / ?light / ?nightBlue / ?warmBrown: a page in a browser can be drawn in another theme
+const chooseTheme = function () {
     const params = new URLSearchParams(location.search);
-    if (params.has("dark")) return true;
-    if (params.has("light")) return false;
-    if (PREFERENCES_AT_START.theme != "system") return PREFERENCES_AT_START.theme == "dark";
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const asked = THEME_NAMES.find(function (name) { return params.has(name); });
+    if (asked) return asked;
+    if (THEME_NAMES.includes(PREFERENCES_AT_START.theme)) return PREFERENCES_AT_START.theme;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 };
 
 const PLATFORM = navigator.platform || "";
 const IS_MAC = PLATFORM.startsWith("Mac");
 const IS_WINDOWS = PLATFORM.startsWith("Win");
-const IS_DARK = isDarkTheme();
-const STYLE_NAME = IS_DARK ? "minimalDark" : "minimal";
-const INK_TONE = IS_DARK ? "inkDark" : "ink";
+const THEME = chooseTheme();
+const IS_DARK = (THEME != "light");
 
 const LIGHT_COLORS = {
     ground: "#FFFFFF",
@@ -84,7 +88,51 @@ const DARK_COLORS = {
     deleted: "rgba(255, 159, 147, 0.13)",
     keyword: "#D7A2E8",
 };
-const COLORS = IS_DARK ? DARK_COLORS : LIGHT_COLORS;
+
+// The two colored themes: the colors of the dark one on another ground, the side a tone darker, a blue accent (the
+// selected row and tab, the main button, a field while typing) and the colors of meaning. Every text and color reads
+// on their grounds (4.65:1 at least). The title bar of macOS takes its own color from Rust (preferences.rs).
+const ACCENT = { light: "#2A78D6", dark: "#7AB8FF" }; // the light one is not drawn: MinimalAccent asks for it
+const MEANING_COLORS = {
+    number: "#F0B56A", // a number in the grid (the color of a number in the code)
+    date: "#6FC6CD", // a date or a time
+    json: "#F2A2C8", // a JSON value
+    key: "#E5C07B", // the key of the primary key in the head of the grid
+    database: "#C3A6FF", // a database (a schema of PostgreSQL) in the tree
+};
+const COLORED_THEMES = {
+    nightBlue: { packageName: "minimalNightBlue", ground: "#161B27", sideGround: "#121722" },
+    warmBrown: { packageName: "minimalWarmBrown", ground: "#201B15", sideGround: "#1A1611" },
+};
+
+const makeColoredTheme = function (colored) {
+    return Object.assign({}, DARK_COLORS, {
+        ground: colored.ground,
+        sideGround: colored.sideGround,
+        ink: ACCENT.dark,
+        meaning: MEANING_COLORS,
+    });
+};
+
+const COLORED = COLORED_THEMES[THEME] || null;
+// WHY here: the packages of MinimalAccent are made from the components loaded before this file (components.min.js)
+const COLORED_LOOK = COLORED ? MinimalAccent.addPackages(COLORED.packageName, ACCENT.light, ACCENT.dark, COLORED.ground) : null;
+const STYLE_NAME = COLORED_LOOK ? COLORED_LOOK.dark : (IS_DARK ? "minimalDark" : "minimal");
+const INK_TONE = COLORED_LOOK ? COLORED_LOOK.dark : (IS_DARK ? "inkDark" : "ink");
+const COLORS = COLORED ? makeColoredTheme(COLORED) : (IS_DARK ? DARK_COLORS : LIGHT_COLORS);
+
+// The color that says what a thing is (a number, a date, JSON, the key, a database): the colored themes only; the
+// others draw it in otherColor
+const getMeaningColor = function (kind, otherColor) {
+    if (!COLORS.meaning || !COLORS.meaning[kind]) return otherColor;
+    return COLORS.meaning[kind];
+};
+
+// "#E5C07B" -> "#1A3F84" (a color as the filter invert(1) gives it back)
+const invertColor = function (color) {
+    const value = parseInt(color.slice(1), 16);
+    return "#" + (0xFFFFFF - value).toString(16).padStart(6, "0").toUpperCase();
+};
 
 const SIZE = { control: 28, text: 13, small: 12, line: 1, dot: 7, iconSize: 14 };
 const LINE = SIZE.line + "px solid " + COLORS.line;
@@ -373,7 +421,7 @@ const clearHistory = async function () {
 const createSide = function () {
 
     // GROUP: Side
-    VGroup({ width: "100%", height: "100%", align: "left top", gap: SIDE.gap, padding: SIDE.padding });
+    VGroup({ width: "100%", height: "100%", align: "left top", gap: SIDE.gap, padding: SIDE.padding, color: COLORS.sideGround || "transparent" });
 
         App.txtFilter = SearchInput({ width: "100%", styleName: STYLE_NAME, placeholder: "Filter tables", clearOnEscape: 1, onChange: function () { fillTree(); } });
 
@@ -420,7 +468,7 @@ const makeDatabaseNode = function (database, filterText) {
     const node = {
         key: databaseKey(database),
         text: database,
-        iconFile: lineIcon("database", COLORS.icon),
+        iconFile: lineIcon("database", getMeaningColor("database", COLORS.icon)),
         hasChildren: 1,
         expanded: App.expanded.has(database) ? 1 : 0,
         data: { kind: "database", database: database },

@@ -690,10 +690,12 @@ QueryTab.makeColumn = function (column, index) {
     };
 };
 
-// NULL and a binary value are faint (NULL also italic). WHY the value of the result: the cell shows its text
+// NULL and a binary value are faint (NULL also italic); the colored themes give a value the color of its kind. WHY
+// the value of the result: the cell shows its text
 QueryTab.paintCell = function (result, cell, row, dataTable) {
-    const value = result.rows[row.id][dataTable.columns.indexOf(cell.column)];
+    const columnIndex = dataTable.columns.indexOf(cell.column);
+    const value = result.rows[row.id][columnIndex];
     const isFaint = (value === null || typeof value == "object");
-    cell.label.textColor = isFaint ? COLORS.faintText : COLORS.text;
+    cell.label.textColor = isFaint ? COLORS.faintText : getMeaningColor(result.columns[columnIndex].kind, COLORS.text);
     cell.label.italic = (value === null) ? 1 : 0;
 };

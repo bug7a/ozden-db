@@ -384,8 +384,15 @@ TableTab.makeColumn = function (column, width) {
         minWidth: COLUMN_MIN_WIDTH,
         sortable: 1,
         resizable: 1,
-        iconFile: column.isKey ? lineIcon("key", COLORS.icon) : "",
+        iconFile: column.isKey ? lineIcon("key", TableTab.keyIconColor()) : "",
     };
+};
+
+// The color of the key in the head of the grid. WHY the opposite on a dark window: the dark packages of DataTable turn
+// the icons of its head over (filter: invert), so the key comes out in the color it says
+TableTab.keyIconColor = function () {
+    const color = getMeaningColor("key", COLORS.icon);
+    return IS_DARK ? invertColor(color) : color;
 };
 
 // *** THE STRUCTURE
@@ -913,9 +920,16 @@ TableTab.paintCell = function (view, cell, row, dataTable) {
     const isTaken = (value === null || value === undefined);
     const isFaint = isTaken || typeof value == "object" || isDeleted;
     cell.color = TableTab.getCellColor(view, rowIndex, columnIndex, isAdded, isDeleted);
-    cell.label.textColor = TableTab.isMissing(view, rowIndex, columnIndex) ? COLORS.danger : (isFaint ? COLORS.faintText : COLORS.text);
+    cell.label.textColor = TableTab.getTextColor(view, rowIndex, columnIndex, isFaint);
     cell.label.italic = isTaken ? 1 : 0;
     cell.label.css = { textDecoration: isDeleted ? "line-through" : "none" };
+};
+
+// A value that is missing is red, a faint one faint; the others say their kind in the colored themes (a number, a date)
+TableTab.getTextColor = function (view, rowIndex, columnIndex, isFaint) {
+    if (TableTab.isMissing(view, rowIndex, columnIndex)) return COLORS.danger;
+    if (isFaint) return COLORS.faintText;
+    return getMeaningColor(view.info.columns[columnIndex].kind, COLORS.text);
 };
 
 TableTab.getCellColor = function (view, rowIndex, columnIndex, isAdded, isDeleted) {

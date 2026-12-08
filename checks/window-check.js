@@ -1324,7 +1324,14 @@ WindowCheck.run = async function () {
     SettingsDialog.selTextSize.setValue(1.25);
     await WindowCheck.until(function () { return isZoomedTo(1.25); }, "the window at 125%");
     WindowCheck.expect(App.preferences.zoom == 1.25, "Settings: 125% zooms the window at once (" + widthAt100 + " CSS px -> " + window.innerWidth + ")");
-    SettingsDialog.selTheme.setValue("dark");
+    // (the two colored themes: Rust keeps them, an unknown name would be refused)
+    const themeNames = THEMES.map(function (theme) { return theme.value; });
+    let coloredThemeError = "";
+    for (const name of ["nightBlue", "warmBrown"]) {
+        await Backend.savePreferences(Object.assign({}, App.preferences, { theme: name })).catch(function (error) { coloredThemeError += String(error); });
+    }
+    WindowCheck.expect(themeNames.includes("nightBlue") && themeNames.includes("warmBrown") && coloredThemeError == "", "Settings: Night blue and Warm brown are in the list and kept by Rust " + coloredThemeError);
+    SettingsDialog.selTheme.setValue("warmBrown");
     const isNoteShown = SettingsDialog.lblThemeNote.elem.offsetWidth > 0;
     SettingsDialog.selTheme.setValue("system");
     WindowCheck.expect(isNoteShown && SettingsDialog.lblThemeNote.elem.offsetWidth == 0, "Settings: a new theme says it comes at the next start (and the note goes when it is chosen back)");
