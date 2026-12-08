@@ -12,7 +12,8 @@ system is when the app starts). The draft of its look: _designs/ozden-db.htm of 
 - The status bar: the connection at the left, the numbers of the shown tab at the right.
 The page never calls Rust itself: backend.js does (docs/api.md). The dialogs of a connection: connection-dialog.js.
 
-KEYS: ⌘↵ (Ctrl+Enter) runs the query, ⌘S (Ctrl+S) saves the changed cells, ⌘T (Ctrl+T) a new query, F5 (⌘R) refresh.
+KEYS: ⌘↵ (Ctrl+Enter) runs the query, ⌘S (Ctrl+S) saves the changed cells, ⌘T (Ctrl+T) a new query, F5 (⌘R) refresh,
+⌘, (Ctrl+,) Settings, ⌘+ / ⌘− / ⌘0 the size of the text.
 
 Started Date: December 2026
 Webpage: https://bug7a.github.io/
@@ -27,11 +28,16 @@ SPDX-License-Identifier: Apache-2.0
 
 // *** THE LOOK (the tokens of _designs/minimal-theme.htm; the app's own at the end)
 
+// The choices of Settings (settings-dialog.js) when the app started. Rust gives them before the scripts of the page
+// (preferences.rs), so the theme is known before anything is drawn; a browser has none.
+const PREFERENCES_AT_START = Object.assign({ theme: "system", zoom: 1 }, window.OZDEN_DB_PREFERENCES);
+
 // ?dark / ?light: a page in a browser can be drawn in the other theme
 const isDarkTheme = function () {
     const params = new URLSearchParams(location.search);
     if (params.has("dark")) return true;
     if (params.has("light")) return false;
+    if (PREFERENCES_AT_START.theme != "system") return PREFERENCES_AT_START.theme == "dark";
     return window.matchMedia("(prefers-color-scheme: dark)").matches;
 };
 
@@ -118,6 +124,7 @@ const ICON_PATHS = {
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5v.01"/>',
     external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"/><path d="M3.5 3.5v5h5"/><path d="M12 7.5V12l3 2"/>',
+    settings: '<path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
 };
 const BUTTON_ICON_COLOR = "#1F1F1F";
 
@@ -130,6 +137,7 @@ const lineIcon = function (name, color = BUTTON_ICON_COLOR, strokeWidth = 2) {
 // *** THE STATE OF THE APP
 
 const App = {
+    preferences: Object.assign({}, PREFERENCES_AT_START), // the choices of Settings now (the theme waits for the next start)
     connections: [], // the saved connections (Backend.listConnections)
     open: null, // the open connection: { connection, handle, serverVersion }
     openNumber: 0, // the newest openConnection: an older one that comes late is dropped
@@ -213,6 +221,7 @@ const createToolBar = function () {
 
         App.btnRun = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Run  " + MOD_KEY_NAME + "↵", iconFile: lineIcon("play"), onClick: runActiveQuery });
         App.btnStop = SmartButton({ styleName: STYLE_NAME, labelText: "Stop", iconFile: lineIcon("stop"), visible: 0, onClick: stopActiveQuery });
+        App.btnSettings = createIconButton("settings", "Settings (" + MOD_KEY_NAME + ",)", function () { SettingsDialog.open(); });
         App.btnAbout = createIconButton("info", "About Ozden DB", function () { AboutDialog.open(); });
 
     endGroup();
@@ -1144,6 +1153,16 @@ const onShortcutKey = function (event) {
         return;
     }
     if (!isModKey(event)) return;
+    if (event.key == ",") {
+        event.preventDefault();
+        SettingsDialog.open();
+        return;
+    }
+    // WHY only in the app: a browser zooms the page by itself with the same keys
+    if (Backend.isInApp() && SettingsDialog.changeTextSizeByKey(event.key)) {
+        event.preventDefault();
+        return;
+    }
     if (event.key == "Enter" && tab && tab.kind == "query") {
         event.preventDefault();
         event.stopPropagation();

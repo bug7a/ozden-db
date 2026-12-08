@@ -829,6 +829,11 @@ Sample.commands = {
         return Sample.later(null);
     },
 
+    // WHY nothing more: a browser has no zoom of the app (settings-dialog.js says its own ⌘+ does it)
+    save_preferences: function () {
+        return Sample.later(null);
+    },
+
     // No file is written in a browser: the answer is the count of the rows an export would write
     export_table: function (args) {
         const request = args.request;

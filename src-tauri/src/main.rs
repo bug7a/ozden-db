@@ -22,6 +22,7 @@ mod history;
 // WHY the window check too: it presses the Quit of the menu on every system
 #[cfg(any(target_os = "macos", feature = "window-check"))]
 mod menu;
+mod preferences;
 mod settings;
 mod tabs;
 
@@ -70,8 +71,11 @@ fn main() {
             history::add_history,
             history::clear_history,
             tabs::load_tabs,
-            tabs::save_tabs
-        ]);
+            tabs::save_tabs,
+            preferences::save_preferences
+        ])
+        // The window is made here, not by tauri.conf.json: its page gets the choices of Settings before its scripts
+        .setup(|app| Ok(preferences::open_main_window(app.handle())?));
 
     // macOS: the menu of the app, its Quit (⌘Q) asks the page first, as the close button of the window (menu.rs)
     #[cfg(target_os = "macos")]

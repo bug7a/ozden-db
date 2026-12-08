@@ -90,6 +90,12 @@ Backend.openLink = function (url) {
     return window.__TAURI__.opener.openUrl(url);
 };
 
+// The choices of Settings: { theme: "system" | "light" | "dark", zoom } (zoom 1 is 100 %). Rust keeps them and gives the
+// window its zoom at once; the theme is taken at the next start (preferences.rs).
+Backend.savePreferences = function (preferences) {
+    return Backend.call("save_preferences", { preferences: preferences });
+};
+
 // isClosing(): a Promise of true when the window may close (false keeps it open). WHY closed on an error: a page that
 // fails must never keep its window open for ever.
 Backend.onWindowClose = function (isClosing) {

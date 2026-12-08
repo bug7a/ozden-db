@@ -1305,6 +1305,34 @@ WindowCheck.run = async function () {
     WindowCheck.expect(Boolean(aiRow) && aiRow.textBox.isLonger == 1 && aiRow.textBox.label.elem.textContent == aiRow.item.text, "About: Claude Code is named; a text longer than its row is a ScrollingText that holds the whole text");
     WindowCheck.pressDialogButton("Close");
 
+    // SETTINGS: Rust gives the page its choices before its scripts (the defaults: the folder of the check is new). The
+    // size of the text is the zoom of the window: the page gets fewer CSS px at once; ⌘− and ⌘0 change it too. A new
+    // theme waits for the next start and says so. The choices go back to the defaults at the end.
+    const given = window.OZDEN_DB_PREFERENCES;
+    WindowCheck.expect(Boolean(given) && given.theme == "system" && given.zoom == 1, "Settings: the page got the choices before its scripts: " + JSON.stringify(given));
+    const widthAt100 = window.innerWidth;
+    const zoomKey = function (key) {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: key, metaKey: IS_MAC, ctrlKey: !IS_MAC, bubbles: true }));
+    };
+    const isZoomedTo = function (zoom) {
+        return Math.abs(widthAt100 / window.innerWidth - zoom) < 0.02;
+    };
+    SettingsDialog.open();
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Text size"); }, "the Settings dialog");
+    SettingsDialog.selTextSize.setValue(1.25);
+    await WindowCheck.until(function () { return isZoomedTo(1.25); }, "the window at 125%");
+    WindowCheck.expect(App.preferences.zoom == 1.25, "Settings: 125% zooms the window at once (" + widthAt100 + " CSS px -> " + window.innerWidth + ")");
+    SettingsDialog.selTheme.setValue("dark");
+    const isNoteShown = SettingsDialog.lblThemeNote.elem.offsetWidth > 0;
+    SettingsDialog.selTheme.setValue("system");
+    WindowCheck.expect(isNoteShown && SettingsDialog.lblThemeNote.elem.offsetWidth == 0, "Settings: a new theme says it comes at the next start (and the note goes when it is chosen back)");
+    WindowCheck.pressDialogButton("Close");
+    zoomKey("-");
+    await WindowCheck.until(function () { return isZoomedTo(1.1); }, "the window at 110% after " + MOD_KEY_NAME + "−");
+    zoomKey("0");
+    await WindowCheck.until(function () { return window.innerWidth == widthAt100; }, "the window at 100% after " + MOD_KEY_NAME + "0");
+    WindowCheck.expect(App.preferences.zoom == 1 && App.preferences.theme == "system", "Settings: " + MOD_KEY_NAME + "− and " + MOD_KEY_NAME + "0 change the size of the text without the dialog");
+
     // THE KEPT PASSWORDS, with Backend.saveConnection held in the page (the check never writes the store of the
     // system). The box checked after a connection was saved without its password: Save asks it first, and never keeps
     // an empty one without a word; a password given in this run is kept without a question. A kept password the server

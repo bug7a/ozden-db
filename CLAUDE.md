@@ -51,6 +51,8 @@ ui/connection-dialog.js  the dialog of a connection (its SSH server too) and the
 ui/import-dialog.js      a CSV file into a table: the first rows, the delimiter, the column of each value
 ui/value-dialog.js       the whole value of a cell in a window: read (a view, a result) or written (a JSON value,
                          indented letter by letter: no JSON.parse, so no number is rounded); Show SQL uses it too
+ui/settings-dialog.js    Settings (the button of the tool bar, ⌘,): the theme (taken at the next start) and the size of
+                         the text (the zoom of the webview, at once; ⌘+ / ⌘− / ⌘0 too); Rust keeps them (preferences.rs)
 ui/about-dialog.js       About (the ⓘ of the tool bar): the version, what the app is made with, the author and
                          Claude Code; a row opens its address in the browser (Backend.openLink, opener: only the
                          allowed addresses), a long text slides under the mouse (ScrollingText)
@@ -91,8 +93,9 @@ core/src/ssh_test_server.rs  an SSH server and an SSH agent (Unix) for the tests
 src-tauri/src/           main.rs (the commands in generate_handler!), connections.rs (the open connections and
                          their commands, export), settings.rs (connections.json, the passwords, known_hosts),
                          history.rs (history.json), tabs.rs (tabs.json: the open tabs of each connection),
-                         menu.rs (macOS: the menu of the app, its Quit asks the page first), check.rs (the window
-                         check)
+                         menu.rs (macOS: the menu of the app, its Quit asks the page first), preferences.rs
+                         (preferences.json: the choices of Settings; it makes the window, so its page gets them
+                         before its scripts), check.rs (the window check)
 src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
 core/tests/mysql.rs      the driver on the test server (common/: what the test files share)
 core/tests/schema.rs     the changes of the structure; a column written again changes nothing
