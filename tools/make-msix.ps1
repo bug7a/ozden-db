@@ -70,6 +70,11 @@ try {
     # WHY resources.pri: Windows finds the picture of each scale and size by it (Assets\Square44x44Logo.scale-200.png...)
     $PriConfig = Join-Path $Work "priconfig.xml"
     Invoke-Tool $MakePri @("createconfig", "/cf", $PriConfig, "/dq", "en-US", "/pv", "10.0.0", "/o")
+    # WHY without <packaging>: it puts the pictures of 200 % in a file of their own (resources.scale-200.pri) for a
+    # bundle of packages; one package reads only resources.pri, and the sharp pictures would never be used
+    $Config = [xml](Get-Content $PriConfig -Raw)
+    foreach ($node in @($Config.SelectNodes("//packaging"))) { [void]$node.ParentNode.RemoveChild($node) }
+    $Config.Save($PriConfig)
     Invoke-Tool $MakePri @("new", "/pr", $Layout, "/cf", $PriConfig, "/mn", (Join-Path $Layout "AppxManifest.xml"), "/of", (Join-Path $Layout "resources.pri"), "/o")
 
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutPath) | Out-Null
