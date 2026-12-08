@@ -39,6 +39,7 @@ WindowCheck.STOP_LIMIT = 4000; // ms: a stopped query of 5 s ends before it
 WindowCheck.LATE_OPEN_MS = 2000; // ms: a connection that opens slowly (its answer is held in the page)
 WindowCheck.CUSTOMER_COUNT = 1284; // tools/sample-shop.sql
 WindowCheck.IZMIR_COUNT = 129;
+WindowCheck.MIN_WINDOW_WIDTH = 820; // px: minWidth of src-tauri/tauri.conf.json (at 100%)
 WindowCheck.CITY_COUNT = 10;
 WindowCheck.lines = [];
 WindowCheck.failed = 0;
@@ -602,7 +603,11 @@ WindowCheck.run = async function () {
     WindowCheck.expect(isWhereKept && view.total == WindowCheck.IZMIR_COUNT, "WHERE: after Cancel (Enter, then Escape) the field shows the condition of the rows: " + whereAfterEnter + " / " + view.txtWhere.value);
     TableTab.discardChanges(view);
 
-    // A NARROW TAB (the narrowest window, a change not saved): Open as SQL, Add row, Import and Export become icons
+    // A NARROW TAB (the narrowest window, a change not saved): Open as SQL, Add row, Import and Export become icons.
+    // WHY a wide tab of its own: the window of a runner may be smaller than 1100 px (its tab already narrow)
+    const wideTabWidth = BUTTON_ICONS_WIDTH + 100;
+    view.box.width = wideTabWidth;
+    await WindowCheck.until(function () { return view.isNarrow == 0; }, "the wide tab");
     const whereWidth = view.txtWhere.elem.offsetWidth;
     view.box.width = 589; // the tab of the narrowest window (820 px)
     await WindowCheck.until(function () { return view.isNarrow == 1; }, "the narrow tab");
@@ -616,11 +621,12 @@ WindowCheck.run = async function () {
     const isFooterWhole = footerElem.scrollWidth <= footerElem.clientWidth && pageElem.scrollWidth <= pageElem.clientWidth && view.btnLast.elem.offsetWidth == view.btnLast.elem.offsetHeight;
     WindowCheck.expect(isFooterWhole, "a narrow tab with a change keeps the footer whole: " + pageElem.textContent + ", the last arrow " + view.btnLast.elem.offsetWidth + " px");
     TableTab.discardChanges(view);
-    view.box.width = "100%";
+    view.box.width = wideTabWidth;
     await WindowCheck.until(function () { return view.isNarrow == 0; }, "the tab wide again");
     const namesBack = namedButtons.map(function (button) { return button.label ? button.label.elem.textContent : ""; }).join(", ");
     const isWhereBack = (view.txtWhere.elem.offsetWidth == whereWidth);
     WindowCheck.expect(namesBack == "Open as SQL, Add row, Show SQL, Import, Export" && namedButtons.every(function (button) { return !button.tooltip; }) && isWhereBack, "a wide tab shows their names again: " + namesBack);
+    view.box.width = "100%";
 
     // EXPORT, into the folder of the check (WHY not through the button: the save dialog waits for a person)
     const request = TableTab.makeRequest(view);
@@ -1323,11 +1329,14 @@ WindowCheck.run = async function () {
     const given = window.OZDEN_DB_PREFERENCES;
     WindowCheck.expect(Boolean(given) && given.theme == "system" && given.zoom == 1, "Settings: the page got the choices before its scripts: " + JSON.stringify(given));
     const widthAt100 = window.innerWidth;
+    // WHY: a window narrower than the smallest one times the zoom grows to it (and stays so at 100%)
+    let windowWidth = widthAt100;
     const zoomKey = function (key) {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: key, metaKey: IS_MAC, ctrlKey: !IS_MAC, bubbles: true }));
     };
     const isZoomedTo = function (zoom) {
-        return Math.abs(widthAt100 / window.innerWidth - zoom) < 0.02;
+        windowWidth = Math.max(windowWidth, WindowCheck.MIN_WINDOW_WIDTH * zoom);
+        return Math.abs(windowWidth / window.innerWidth - zoom) < 0.02;
     };
     SettingsDialog.open();
     await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Text size"); }, "the Settings dialog");
@@ -1349,7 +1358,7 @@ WindowCheck.run = async function () {
     zoomKey("-");
     await WindowCheck.until(function () { return isZoomedTo(1.1); }, "the window at 110% after " + MOD_KEY_NAME + "−");
     zoomKey("0");
-    await WindowCheck.until(function () { return window.innerWidth == widthAt100; }, "the window at 100% after " + MOD_KEY_NAME + "0");
+    await WindowCheck.until(function () { return isZoomedTo(1); }, "the window at 100% after " + MOD_KEY_NAME + "0");
     WindowCheck.expect(App.preferences.zoom == 1 && App.preferences.theme == "system", "Settings: " + MOD_KEY_NAME + "− and " + MOD_KEY_NAME + "0 change the size of the text without the dialog");
 
     // THE KEPT PASSWORDS, with Backend.saveConnection held in the page (the check never writes the store of the
