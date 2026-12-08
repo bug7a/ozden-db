@@ -96,6 +96,11 @@ Backend.savePreferences = function (preferences) {
     return Backend.call("save_preferences", { preferences: preferences });
 };
 
+// The connection open now ("": none): it opens again at the next start (window.OZDEN_DB_PREFERENCES.openConnection)
+Backend.rememberOpenConnection = function (connectionId) {
+    return Backend.call("remember_open_connection", { connectionId: connectionId });
+};
+
 // isClosing(): a Promise of true when the window may close (false keeps it open). WHY closed on an error: a page that
 // fails must never keep its window open for ever.
 Backend.onWindowClose = function (isClosing) {
