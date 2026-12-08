@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bismillah
+     The MSIX package of Ozden DB for the Microsoft Store (tools/make-msix.ps1 packs it, .github/workflows/msix.yml
+     makes and tries it). Identity: the values Partner Center gives the reserved name (Product identity); "NotReserved"
+     until then, and make-msix.ps1 makes only a test package with it. {VERSION}: the version of the release, x.y.z.0.
+     WHY runFullTrust: Ozden DB is a desktop program (its own window, files, the Credential Manager, the SSH agent),
+     not a sandboxed app; the Store accepts it for a packaged desktop program. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+
+  <Identity Name="NotReserved.OzdenDB" Publisher="CN=NotReserved" Version="{VERSION}" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Ozden DB</DisplayName>
+    <PublisherDisplayName>NotReserved</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="OzdenDB" Executable="ozden-db.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Ozden DB"
+        Description="An editor of MySQL, PostgreSQL and SQLite databases in a small, quiet window"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

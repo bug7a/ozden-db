@@ -1,0 +1,134 @@
+# Bismillah
+#
+# msix.yml - Ozden DB
+# THE MSIX PACKAGE OF THE MICROSOFT STORE, made from a release and tried on a clean Windows. The program is the one of
+# the release, byte for byte: its setup is installed (/S) and ozden-db.exe is taken from where it went. The package of
+# the Store (not signed: the Store signs it) is kept with the run, to be uploaded in Partner Center; it is made once
+# msix/AppxManifest.xml has the identity Partner Center gave. A copy signed by a test certificate made on the runner
+# is installed, started (it must still run after 15 s; a picture of the screen is kept) and checked by the App
+# Certification Kit of the Windows SDK, the checks the Store runs.
+#     gh workflow run msix.yml -f from=v0.4.1          (a release, a draft too)
+#
+# Started Date: December 2026
+# Webpage: https://bug7a.github.io/
+#
+# Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+# Licensed under the Apache License, Version 2.0
+# SPDX-License-Identifier: Apache-2.0
+
+name: MSIX for the Store
+
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "The tag of a release (Ex: v0.4.1)"
+        required: true
+
+# WHY write: a draft release is seen only with it (nothing is written)
+permissions:
+  contents: write
+
+jobs:
+  msix:
+    name: MSIX
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TEST_PUBLISHER: "CN=Ozden DB Test"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The program of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ inputs.from }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release download $env:FROM --repo $env:REPO --pattern "*_x64-setup.exe" --dir setup
+          $setup = Get-ChildItem setup\*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList "/S" -Wait
+          $exe = Join-Path $env:LOCALAPPDATA "Ozden DB\ozden-db.exe"
+          if (-not (Test-Path $exe)) { throw "The setup put no ozden-db.exe in $exe" }
+          New-Item -ItemType Directory program | Out-Null
+          Copy-Item $exe program\ozden-db.exe
+          $version = $env:FROM.TrimStart("v")
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "ozden-db.exe $((Get-Item program\ozden-db.exe).VersionInfo.ProductVersion), $((Get-Item program\ozden-db.exe).Length) bytes"
+
+      - name: The package of the Store
+        run: |
+          if (Select-String -Path msix\AppxManifest.xml -Pattern "NotReserved" -Quiet) {
+            "msix\AppxManifest.xml has no identity of Partner Center yet: only the test package is made"
+            exit 0
+          }
+          tools\make-msix.ps1 -Exe program\ozden-db.exe -Version $env:VERSION -Out "store\OzdenDB_$($env:VERSION).0_x64.msix"
+
+      - name: A test package, signed and installed
+        run: |
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $env:TEST_PUBLISHER -CertStoreLocation Cert:\CurrentUser\My
+          tools\make-msix.ps1 -Exe program\ozden-db.exe -Version $env:VERSION -Out test\OzdenDB-test.msix -TestPublisher $env:TEST_PUBLISHER
+          $kits = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+          $signtool = Get-ChildItem $kits -Recurse -Filter signtool.exe | Where-Object { $_.FullName -like "*\x64\*" } | Sort-Object FullName | Select-Object -Last 1
+          & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint /s My test\OzdenDB-test.msix
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+          # WHY TrustedPeople of the machine: Windows installs a package only when it trusts its signer (this runner only)
+          Export-Certificate -Cert $cert -FilePath test-cert.cer | Out-Null
+          Import-Certificate -FilePath test-cert.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          Add-AppxPackage test\OzdenDB-test.msix
+          $package = Get-AppxPackage | Where-Object { $_.Name -like "*OzdenDB" } | Select-Object -First 1
+          if (-not $package) { throw "The package is not installed" }
+          $package | Format-List Name, Version, Publisher, InstallLocation, PackageFamilyName
+          "PACKAGE_FAMILY=$($package.PackageFamilyName)" >> $env:GITHUB_ENV
+
+      - name: It starts and keeps running
+        run: |
+          Start-Process "shell:AppsFolder\$($env:PACKAGE_FAMILY)!OzdenDB"
+          Start-Sleep -Seconds 15
+          $running = Get-Process ozden-db -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $running) { throw "Ozden DB is not running 15 s after its start" }
+          $running | Format-List Id, Path, MainWindowTitle
+          if ($running.Path -notlike "*\WindowsApps\*") { throw "The ozden-db.exe that runs is not the one of the package: $($running.Path)" }
+          try {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $picture = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $picture.Save((Join-Path $pwd "test\screen.png"))
+          } catch {
+            "No picture of the screen: $_"
+          }
+          Stop-Process -Id $running.Id
+
+      - name: The App Certification Kit
+        run: |
+          $appcert = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\App Certification Kit\appcert.exe"
+          if (-not (Test-Path $appcert)) { "The App Certification Kit is not on this runner"; exit 0 }
+          & $appcert reset | Out-Null
+          & $appcert test -appxpackagepath (Resolve-Path test\OzdenDB-test.msix).Path -reportoutputpath (Join-Path $pwd "test\wack.xml")
+          [xml]$report = Get-Content test\wack.xml
+          "The result: $($report.REPORT.OVERALL_RESULT)"
+          foreach ($test in $report.SelectNodes("//TEST")) {
+            "$($test.RESULT.InnerText.Trim())  $($test.NAME)"
+          }
+          if ($report.REPORT.OVERALL_RESULT -eq "FAIL") { exit 1 }
+
+      - name: The package of the Store, kept with the run
+        if: hashFiles('store/*.msix') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: msix-store
+          path: store/*.msix
+
+      - name: The test package, its picture and its report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: msix-try
+          path: |
+            test/screen.png
+            test/wack.xml
+          if-no-files-found: ignore
