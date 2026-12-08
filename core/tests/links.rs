@@ -66,8 +66,12 @@ async fn the_links_of_the_sample_tables() {
 async fn the_keys_of_a_database_and_the_select_of_a_page() {
     let driver = open().await;
     let keys = driver.database_foreign_keys("shop").await.unwrap();
+    // WHY sorted here: the server orders them by the collation of its information_schema (MariaDB puts orders before
+    // order_items), and the order is no part of what the page needs
+    let mut names = names_of(&keys);
+    names.sort();
     assert_eq!(
-        names_of(&keys),
+        names,
         vec!["items_order", "items_product", "orders_customer"]
     );
     let key = keys

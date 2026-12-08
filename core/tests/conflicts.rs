@@ -31,6 +31,15 @@ const SAMPLE_TABLES: &[&str] = &[
 const ROWS_SAVED: u64 = 40;
 const ZERO_DATE: &str = "0000-00-00";
 
+/// The hard table in the collation the server knows: MariaDB has no utf8mb4_0900_ai_ci (10.11), its uca1400_ai_ci is
+/// the same kind (Unicode, no case, no accents)
+fn hard_table(server_version: &str) -> String {
+    if server_version.to_lowercase().contains("mariadb") {
+        return HARD_TABLE.replace("utf8mb4_0900_ai_ci", "utf8mb4_uca1400_ai_ci");
+    }
+    HARD_TABLE.to_string()
+}
+
 /// A table of the values that are hard to compare: a float, a JSON, a time with a fraction, a collation of its own,
 /// the zero dates of an old table (written out of a strict mode)...
 const HARD_TABLE: &str = "CREATE TABLE same_values (
@@ -161,7 +170,10 @@ async fn a_cell_saved_with_the_value_read_meets_no_conflict() {
     }
     let made = run_safely(
         driver.as_ref(),
-        &format!("DROP TABLE IF EXISTS same_values; {HARD_TABLE}"),
+        &format!(
+            "DROP TABLE IF EXISTS same_values; {}",
+            hard_table(&driver.server_version())
+        ),
     )
     .await;
     assert_eq!(made.error, None, "the hard table");
