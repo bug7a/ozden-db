@@ -15,7 +15,7 @@ name: Servers
 
 on:
   push:
-    branches: [main]
+    branches: [main, other-servers]
     # WHY: a change of the texts can not break the app
     paths-ignore: ["docs/**", "**.md"]
   workflow_dispatch:
