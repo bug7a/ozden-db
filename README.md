@@ -141,6 +141,10 @@ Download the file of your system from [the latest release](https://github.com/bu
 5 MB): macOS the `.dmg` (`aarch64`: Apple Silicon, `x64`: Intel), Windows the `-setup.exe` or the `.msi`, Linux the
 `.deb`, the `.rpm` or the `.AppImage`.
 
+To try it without a server, a release has `sample-shop.sqlite` too (from the release after v0.4.1): a small shop
+(customers, products, orders and the links between them) in a SQLite file. Open it with a double-click, or with
+**+** → **SQLite** → **Choose...** in the app.
+
 To build it from the source:
 
 1. [Rust](https://rustup.rs/) 1.90 or newer, and the Tauri CLI: `cargo install tauri-cli --version "^2"`.

@@ -383,6 +383,12 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      açık olana verir. Her yerden gelebilen dosya için SQLite `trusted_schema` kapalı, `DEFENSIVE` açık (test:
      `writable_schema` reddedilir, trigger ve view çalışır). Gerçek çift tık elle denenmedi (pencere kontrolü
      yolu sayfaya verir); MSIX bildirimi değişti, Store'daki ilk gönderim eskisiyle.
+   - **Örnek veri tabanı sürümün eki** (Buğra'nın seçtiği): depoya bir .sqlite konmadı (açıp değiştiren herkesin
+     deposu "değişti" görünür, her güncelleme geçmişe 500 KB ekler, SQL ile dosya ayrılır). `build.yml`'ın `sample`
+     işi `tools/sample-shop-sqlite.sql`'den uygulamanın SQLite'ıyla `sample-shop.sqlite`'ı yapar ve taslağa koyar
+     ("Run workflow"da çalışmanın eki olarak kalır). README'de "Getting it"te, sürüm notunda bir satır. v0.4.1'den
+     sonraki ilk sürümde gelir; o zaman sitenin indirme bölümüne de bir bağlantı (js-components
+     `__projects/webpage-ozden-db`).
 
 ## Daha sonra
 

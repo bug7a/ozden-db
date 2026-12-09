@@ -2,7 +2,8 @@
 #
 # build.yml - Ozden DB v0.1
 # A tag builds the app for every system: push a tag that is the version of src-tauri/Cargo.toml (0.1.0 -> v0.1.0),
-# and GitHub makes a draft release with the installers of macOS (Apple Silicon and Intel), Windows and Linux.
+# and GitHub makes a draft release with the installers of macOS (Apple Silicon and Intel), Windows and Linux, and a
+# sample database to try the app with (sample-shop.sqlite).
 # Look at the draft on the Releases page of the repository, then publish it.
 #     git tag v0.1.0
 #     git push origin v0.1.0
@@ -52,10 +53,46 @@ jobs:
         id: draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BODY: "Download the file of your system below. macOS: the .dmg (aarch64: Apple Silicon, x64: Intel). Windows: the -setup.exe or the .msi. Linux: the .AppImage, the .deb or the .rpm."
+          BODY: "Download the file of your system below. macOS: the .dmg (aarch64: Apple Silicon, x64: Intel). Windows: the -setup.exe or the .msi. Linux: the .AppImage, the .deb or the .rpm. To try the app without a server: sample-shop.sqlite, a small shop (customers, products, orders) in a SQLite file; open it with Ozden DB."
         run: |
           id="$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$GITHUB_REF_NAME" -f name="$GITHUB_REF_NAME" -f body="$BODY" -F draft=true -F prerelease=false --jq .id)"
           echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  # A database to try the app with, beside the installers: the shop of the tests (tools/sample-shop-sqlite.sql), made
+  # by the SQLite of the app (core/examples/sample_sqlite.rs, as ./tools/test-sqlite.sh make): no copy kept by hand
+  sample:
+    name: The sample database
+    needs: release
+    if: always() && (needs.release.result == 'success' || needs.release.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: The shop in a SQLite file
+        run: |
+          cargo run --quiet -p ozden-db-core --example sample_sqlite
+          mv .test-sqlite/shop.sqlite sample-shop.sqlite
+          ls -l sample-shop.sqlite
+
+      - name: Into the draft
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.release.outputs.id }}
+        run: |
+          curl --fail-with-body -sS -o /dev/null -X POST -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/octet-stream" --data-binary @sample-shop.sqlite \
+            "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=sample-shop.sqlite"
+
+      - name: Kept with the run
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        uses: actions/upload-artifact@v7
+        with:
+          name: sample-shop
+          path: sample-shop.sqlite
 
   build:
     name: ${{ matrix.name }}
