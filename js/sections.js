@@ -357,15 +357,27 @@ Site.createDownloads = function () {
     Site.endSection();
 };
 
-// GROUP: the files of a system (the first one is the main button) and what the system asks the first time
+// GROUP: the files of a system (the first one is the main button; on Windows the Store is) and what the system asks
+//     the first time
 Site.createSystemPanel = function (system) {
+    const hasStore = (system == "windows");
     const panel = VGroup({ width: "100%", height: "auto", align: "left top", gap: 16, clipContent: 0 });
         HGroup({ width: "100%", height: "auto", align: "left center", gap: 10, wrap: 1, clipContent: 0 });
-            SITE_CONFIG.downloads[system].forEach(function (file, index) { Site.createFileButton(file, index == 0); });
+            if (hasStore) Site.createStoreButton();
+            SITE_CONFIG.downloads[system].forEach(function (file, index) { Site.createFileButton(file, index == 0 && !hasStore); });
         endGroup();
         Site.createParagraph(TX.download.notes[system], SITE_TYPE.small);
     endGroup();
     return panel;
+};
+
+Site.createStoreButton = function () {
+    return Site.createLargeButton({
+        tone: INK_TONE,
+        labelText: TX.download.store,
+        iconFile: siteIcon("external"),
+        onClick: function () { Site.openURL(SITE_CONFIG.storeURL); },
+    });
 };
 
 Site.createFileButton = function (file, isMain) {
