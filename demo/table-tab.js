@@ -11,7 +11,8 @@ A TAB OF A TABLE: the rows of a table, a page of TABLE_PAGE_SIZE at a time, aske
 - The grid: the arrows and Tab go from cell to cell (Enter / F2 write the selected cell); Shift and ⌘ / Ctrl select
   more rows (⌘A all of them), Delete marks them; ⌘C copies the rows as TSV (one row: its cell); the edge of a title
   changes the width of its column (kept with the tab).
-- A table with no primary key, a view and a binary column are read only (the footer says why).
+- A table with no primary key and a view are read only (the footer says why). A cell of bytes takes a file (Load from a
+  file, kept by the app until Save) or NULL; Save to a file writes its whole value, a picture is shown in its window.
 The values come as the server wrote them (texts): a BIGINT or a DECIMAL is never rounded by JavaScript.
 
 Started Date: December 2026
@@ -46,6 +47,15 @@ const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8, narrowGap: 4 }; // 
 // ("1–500 of 1" and smaller arrows)
 const BUTTON_ICONS_WIDTH = 860;
 const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
+const NULL_CHOICE = "\u0000NULL"; // the value of NULL in the list of a cell (no value of a column has it)
+const CALENDAR_GAP = 4; // px between the field of a date and its calendar
+const SCREEN_EDGE = 8; // px: the calendar keeps this far from the edge of the window
+const EDIT_WARNING_MS = 6000;
+const LINK_LIST_LIMIT = 50; // the rows of the list of a foreign key (a search finds the others)
+const LINK_SEARCH_WAIT_MS = 200; // ms after the last letter typed in the list of a foreign key
+const LINK_LABEL_LENGTH = 60; // the letters of the column that names a row, in that list
+const LABEL_COLUMN_NAMES = ["name", "title", "label", "full_name", "fullname", "username", "email", "code"];
+const NEEDS_VALUE_TEXT = "The column needs a value (it takes no NULL)."; // ms: why a text of a cell is not kept, in the status bar
 const CELL_AREA = { minWidth: 360, height: 120 }; // px: the field of a value of more lines (about 6 lines)
 const LINK_VALUE_LENGTH = 24; // the letters of a value in the menu item of a link
 const BUSY_NOTE_MS = 3000; // ms: the note that the cells wait for a Save or for the rows
@@ -355,7 +365,9 @@ TableTab.createDataTable = function (view) {
             style: { box: { border: 0, round: 0 } },
             paintCell: function (cell, value, row, self) { TableTab.paintCell(view, cell, row, self); },
             onSort: function (self) { TableTab.onSort(view, self); },
-            onCopy: function () { TableTab.sayCopied(); },
+            onCopy: function (self, text) {
+                TableTab.rememberCopy(text, self, function (rowIndex, columnIndex) { return TableTab.getCellValue(view, rowIndex, columnIndex); });
+            },
             onColumnResize: function (self, column) {
                 view.columnWidths[column.key] = Math.round(column.width);
                 rememberTabs();
@@ -374,6 +386,10 @@ TableTab.createDataTable = function (view) {
     view.dataTable.selectedColumn = view.dataTable.columns[TableTab.findOwnColumn(view)] || null;
     view.dataTable.listenTo(view.dataTable.elem, "wheel", function () { TableTab.finishEdit(view, 1); });
     view.dataTable.listenTo(view.dataTable.elem, "keydown", function (self, event) { TableTab.onTableKey(view, event); });
+    // WHY the document: with no text selected the browser sends the paste to the body (WebKit) or to the element in
+    // focus (Chromium); beforepaste stopped says WebKit that the page takes a paste where nothing is editable
+    view.dataTable.listenTo(document, "beforepaste", function (self, event) { if (TableTab.takesPaste(view)) event.preventDefault(); });
+    view.dataTable.listenTo(document, "paste", function (self, event) { TableTab.onPasteEvent(view, event); });
 };
 
 // width: the width a drag gave it (undefined: the width of its kind)
@@ -863,6 +879,7 @@ TableTab.paintFooter = function (view) {
 // A value as the table shows it: NULL, the first bytes of a binary value, or the text
 TableTab.toShownText = function (value) {
     if (value === null) return "NULL";
+    if (typeof value == "object" && value.file) return "File " + value.name + " (" + formatCount(value.binary) + " bytes)";
     if (typeof value == "object") {
         const isCut = (value.hex.length / 2 < value.binary);
         return "0x" + value.hex + (isCut ? "…" : "") + " (" + formatCount(value.binary) + " bytes)";
@@ -947,14 +964,89 @@ TableTab.getCellColor = function (view, rowIndex, columnIndex, isAdded, isDelete
 
 // Why a cell can not be written ("": it can)
 TableTab.whyNotEditable = function (view, rowIndex, columnIndex) {
-    if (!view.info.canEdit) return view.info.readOnlyReason;
-    if (view.deleted.has(rowIndex)) return "The row is deleted at Save: keep it to change it.";
-    if (view.info.columns[columnIndex].kind == "binary") return "A binary value is not written here.";
+    const rowReason = TableTab.whyRowNotEditable(view, rowIndex);
+    if (rowReason) return rowReason;
+    if (view.info.columns[columnIndex].kind == "binary") return "A binary value is written from a file: Load from a file in the menu of the cell.";
     // WHY: the field gives every line break as "\n"; mixed ones would change without a word, even when nothing is written
     if (TableTab.findLineBreak(TableTab.getCellValue(view, rowIndex, columnIndex)) === null) return "A value with mixed line breaks is changed in an SQL tab.";
     return "";
 };
 
+
+// Why no cell of a row can be written ("": they can; a cell of bytes takes a file or NULL)
+TableTab.whyRowNotEditable = function (view, rowIndex) {
+    if (!view.info.canEdit) return view.info.readOnlyReason;
+    if (view.deleted.has(rowIndex)) return "The row is deleted at Save: keep it to change it.";
+    return "";
+};
+
+// *** A CELL OF BYTES: a file goes into it (the app keeps the file until the Save), its value goes to a file, a
+// picture is shown in the window of the value
+
+// The cell as the app finds it to read its whole value: { key, column, bytesStart }; null when it can not be found
+// (a new row, a table with no key, a cell changed on the page, a value that is not bytes)
+TableTab.findCellRequest = function (view, rowIndex, columnIndex) {
+    if (rowIndex >= view.serverRowCount || !view.info.key.length) return null;
+    if (TableTab.isChanged(view, rowIndex, columnIndex)) return null;
+    const value = view.rows[rowIndex][columnIndex];
+    if (value === null || typeof value != "object") return null;
+    const key = view.info.key.map(function (name) {
+        const keyIndex = view.info.columns.findIndex(function (column) { return column.name == name; });
+        return view.rows[rowIndex][keyIndex];
+    });
+    if (key.some(function (part) { return typeof part != "string"; })) return null;
+    return { key: key, column: view.info.columns[columnIndex].name, bytesStart: { binary: value.binary, hex: value.hex } };
+};
+
+// The rows of the page are the ones a file was chosen for (a file chosen while they were read again is not put
+// into another row)
+TableTab.isSameLoad = function (view, handle, loadNumber) {
+    return isOpenHandle(handle) && view.loadNumber == loadNumber && !TableTab.isBusy(view);
+};
+
+// The open dialog of the system, then the file into the cell (as a change: Save writes it)
+TableTab.loadFile = async function (view, rowIndex, columnIndex) {
+    const handle = App.open.handle;
+    const loadNumber = view.loadNumber;
+    let chosen = null;
+    try {
+        const path = await Backend.chooseCellFile();
+        if (!path) return;
+        chosen = await Backend.keepCellFile(path);
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    if (!TableTab.isSameLoad(view, handle, loadNumber) || !view.rows[rowIndex]) {
+        setStatus("Not loaded: the rows were read again or saved while the file was chosen", "warn", EDIT_WARNING_MS);
+        return;
+    }
+    TableTab.setCell(view, rowIndex, columnIndex, { binary: chosen.binary, hex: chosen.hex, file: chosen.token, name: chosen.name });
+    setStatus("The file " + chosen.name + " goes into the cell at Save", "", EDIT_WARNING_MS);
+};
+
+// The whole value of the cell into a file the person chooses
+TableTab.saveFile = async function (view, rowIndex, columnIndex) {
+    const handle = App.open.handle;
+    const cell = TableTab.findCellRequest(view, rowIndex, columnIndex);
+    if (!cell) return;
+    const fileName = view.table + "-" + cell.column + TableTab.findFileEnding(view.rows[rowIndex][columnIndex]);
+    try {
+        const path = await Backend.chooseCellSavePath(fileName);
+        if (!path) return;
+        const size = await Backend.saveCellFile(handle, view.database, view.table, cell, path);
+        setStatus("Saved " + formatCount(size) + " bytes to the file", "success", EDIT_WARNING_MS);
+    } catch (error) {
+        showError(error);
+    }
+};
+
+// ".png" for a value whose first bytes say a picture of that type; else ".bin"
+TableTab.findFileEnding = function (value) {
+    const type = ValueDialog.findPictureType(value);
+    if (!type) return ".bin";
+    return "." + type.split("/")[1].replace("jpeg", "jpg");
+};
 
 // *** WRITING A CELL: a field over it, on the page
 
@@ -986,30 +1078,111 @@ TableTab.startEdit = function (view, rowIndex, columnIndex) {
     // (null: the row is not made, out of the view)
     const row = view.dataTable.getRow(rowIndex);
     if (!row) return;
-    const rect = row.cells[columnIndex].elem.getBoundingClientRect();
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
     const lineBreak = TableTab.findLineBreak(value);
-    const tableRight = view.dataTable.elem.getBoundingClientRect().right;
     const minWidth = lineBreak ? CELL_AREA.minWidth : CELL_EDITOR_MIN_WIDTH;
-    const place = { left: rect.left, top: rect.top, width: Math.max(rect.width, Math.min(minWidth, tableRight - rect.left)), height: rect.height };
+    const place = TableTab.findEditorPlace(view, row.cells[columnIndex].elem.getBoundingClientRect(), minWidth);
 
+    const link = lineBreak ? null : TableTab.findLinkOfColumn(view, columnIndex);
+    if (link) {
+        TableTab.openLinkField(view, place, rowIndex, columnIndex, link);
+        return;
+    }
+    const choices = lineBreak ? [] : TableTab.findChoices(view, rowIndex, columnIndex);
+    if (choices.length) {
+        TableTab.openChoiceField(view, place, rowIndex, columnIndex, choices);
+        return;
+    }
     const editor = lineBreak ? TableTab.createAreaField(place, value) : TableTab.createLineField(view, place, rowIndex, columnIndex);
-    Object.assign(editor, { rowIndex: rowIndex, columnIndex: columnIndex, lineBreak: lineBreak });
+    Object.assign(editor, { view: view, rowIndex: rowIndex, columnIndex: columnIndex, lineBreak: lineBreak });
     view.editor = editor;
+    TableTab.listenToEditor(view, editor);
+    // WHY preventScroll: a field that reaches the edge of the window would scroll the whole page aside (page never
+    // scrolls, so it stayed there until the field was gone)
+    editor.textElem.focus({ preventScroll: true });
+    editor.textElem.select();
 
+};
+
+// The place of a field over a cell (rect: of the cell): the whole cell at least, wider when there is room; moved
+// inside the table when the cell is cut by its edge (WHY: a field out of the window scrolled the whole page aside)
+TableTab.findEditorPlace = function (view, rect, minWidth) {
+    const tableRect = view.dataTable.elem.getBoundingClientRect();
+    const wanted = Math.max(rect.width, Math.min(minWidth, tableRect.right - rect.left));
+    const width = Math.min(wanted, tableRect.width);
+    const left = Math.max(tableRect.left, Math.min(rect.left, tableRect.right - width));
+    return { left: left, top: rect.top, width: width, height: rect.height };
+};
+
+// Enter keeps the text when its column takes it (else the field stays, with why), Escape leaves the cell as it was,
+// the arrows change a whole number by one; leaving the field keeps a text the column takes
+TableTab.listenToEditor = function (view, editor) {
+    const column = view.info.columns[editor.columnIndex];
+    const isWholeNumber = (CellValues.readType(column, TableTab.connectionKind()).form == "integer");
     editor.field.listenTo(editor.textElem, "keydown", function (self, event) {
         // WHY: in a value of more lines Shift+Enter writes a line break; Enter keeps the text in both fields
-        if (lineBreak && event.key == "Enter" && event.shiftKey) return;
+        if (editor.lineBreak && event.key == "Enter" && event.shiftKey) return;
+        if (editor.calendarButton && event.altKey && event.key == "ArrowDown") {
+            event.preventDefault();
+            TableTab.toggleCalendar(editor, 1);
+            return;
+        }
+        if (isWholeNumber && (event.key == "ArrowUp" || event.key == "ArrowDown")) {
+            event.preventDefault();
+            TableTab.stepNumber(editor, (event.key == "ArrowUp") ? 1 : -1);
+            return;
+        }
         if (event.key != "Enter" && event.key != "Escape") return;
         event.preventDefault();
+        if (event.key == "Enter" && !TableTab.canKeepEdit(view, editor)) return;
         TableTab.finishEdit(view, (event.key == "Enter") ? 1 : 0);
         // WHY: the keys go on in the rows (an arrow to the next row, Enter to write it)
         view.dataTable.elem.focus({ preventScroll: true });
     });
-    editor.field.listenTo(editor.textElem, "focusout", function () { TableTab.finishEdit(view, 1); });
-    editor.textElem.focus();
-    editor.textElem.select();
+    const onFocusOut = function (self, event) {
+        // WHY: a part of the field (its calendar) takes the focus for a while
+        if (TableTab.isInEditor(editor, event.relatedTarget)) return;
+        TableTab.finishEdit(view, 1);
+    };
+    editor.field.listenTo(editor.textElem, "focusout", onFocusOut);
+    editor.field.listenTo(document, "focusout", function (self, event) {
+        if (editor.calendar && editor.calendar.elem.contains(event.target)) onFocusOut(self, event);
+    });
+};
 
+// elem is the field, or a part of it (its button, its calendar)
+TableTab.isInEditor = function (editor, elem) {
+    if (!elem) return false;
+    if (editor.field.elem.contains(elem)) return true;
+    return (editor.parts || []).some(function (part) { return part.elem.contains(elem); });
+};
+
+TableTab.stepNumber = function (editor, step) {
+    // (an empty field counts from 0)
+    const stepped = CellValues.stepInteger(editor.textElem.value.trim() || "0", step);
+    if (stepped === null) return;
+    editor.textElem.value = stepped;
+    editor.textElem.dispatchEvent(new Event("input", { bubbles: true }));
+};
+
+// true when the text of the field can be kept; else the field shows why (its warning dot, and the status bar)
+TableTab.canKeepEdit = function (view, editor) {
+    const read = TableTab.readEditor(view, editor);
+    if (!read.reason) return true;
+    // WHY two ways: the field shows no warning on an empty text (its mark of a required value says it)
+    if (editor.field.required && editor.textElem.value == "") {
+        editor.field.checkIfInputIsRequiredAndEmpty();
+    } else {
+        editor.field.setWarningText(read.reason);
+        editor.field.showWarningIfNotValid(0);
+    }
+    setStatus(read.reason, "warn", EDIT_WARNING_MS);
+    return false;
+};
+
+// The kind of the open connection ("mysql", "postgres", "sqlite")
+TableTab.connectionKind = function () {
+    return App.open ? App.open.connection.kind : "";
 };
 
 // The whole value of a cell in a window (value-dialog.js): written when the cell can be, else read with why not
@@ -1031,9 +1204,15 @@ TableTab.openValue = function (view, rowIndex, columnIndex) {
         TableTab.setCell(view, rowIndex, columnIndex, lineBreak ? text.split("\n").join(lineBreak) : text);
         return "";
     };
+    const cell = TableTab.findCellRequest(view, rowIndex, columnIndex);
+    const loadPicture = function () {
+        return Backend.cellPicture(handle, view.database, view.table, cell);
+    };
+    const canShowPicture = Boolean(cell) && Boolean(ValueDialog.findPictureType(value));
     ValueDialog.open({
         titleText: view.table + " · " + column.name,
         value: (value === undefined) ? null : value,
+        loadPicture: canShowPicture ? loadPicture : null,
         isJson: (column.kind == "json"),
         note: reason,
         placeholder: TableTab.getShownText(view, rowIndex, columnIndex), // (NULL, required, DEFAULT...)
@@ -1041,28 +1220,293 @@ TableTab.openValue = function (view, rowIndex, columnIndex) {
     });
 };
 
-// The field of a value of one line, as high as its cell: { field, textElem }
+// TEXTFIELD: The field of a value of one line, as high as its cell, with nothing around it (no title): its warning
+// dot says why a text is not kept (CellValues). A number is written at the right, as in its cell. { field, textElem }
 TableTab.createLineField = function (view, place, rowIndex, columnIndex) {
+    const column = view.info.columns[columnIndex];
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
     const isEmpty = (value === null || value === undefined);
-    const input = createIn(page, function () {
-        return Input({
+    const hasCalendar = TableTab.hasCalendar(column);
+    const field = createIn(page, function () {
+        return TextField({
+            left: place.left,
+            top: place.top,
+            // WHY a cell high: the button of the calendar is as wide as it is high, next to the field
+            width: hasCalendar ? place.width - place.height : place.width,
+            styleName: STYLE_NAME,
+            titleText: "",
+            titlePosition: "above",
+            placeholder: isEmpty ? TableTab.getShownText(view, rowIndex, columnIndex) : "",
+            // WHY only a number or a date: an empty text is a value, an empty number is NULL (readTypedValue)
+            // (not over a value a new row takes: empty, it is the default of the column)
+            required: (TableTab.needsValue(column) && value !== undefined) ? 1 : 0,
+            requiredText: NEEDS_VALUE_TEXT,
+            maxLength: 0,
+            // WHY a ground: minimal is transparent (a field on its page), and this one lies over the cells
+            backgroundColor: COLORS.ground,
+            focusBackgroundColor: COLORS.ground,
+            value: isEmpty ? "" : value,
+        });
+    });
+    field.input.textAlign = (column.kind == "number") ? "right" : "left";
+    // WHY: a value of a table is data, not prose: no lines under its words
+    field.input.inputElement.spellcheck = false;
+    const editor = { field: field, textElem: field.input.inputElement, parts: [] };
+    if (hasCalendar) TableTab.addCalendarButton(editor, place);
+    return editor;
+};
+
+// A number or a date of a NOT NULL column: an empty field is no value
+TableTab.needsValue = function (column) {
+    return !column.isNullable && (column.kind == "number" || column.kind == "date");
+};
+
+// A date or a date with its time (not a time alone, a year or a span): a day is chosen from a calendar
+TableTab.hasCalendar = function (column) {
+    const form = CellValues.readType(column, TableTab.connectionKind()).form;
+    return form == "date" || form == "datetime";
+};
+
+// SMARTBUTTON: the button of the calendar, right of the field. WHY no focus of its own: the field keeps the text and
+// the keys while the calendar is open (a day chosen goes into the field)
+TableTab.addCalendarButton = function (editor, place) {
+    const button = createIn(page, function () {
+        return SmartButton({
+            left: place.left + place.width - place.height,
+            top: place.top,
+            width: place.height,
+            height: place.height,
+            styleName: STYLE_NAME,
+            labelText: "",
+            iconFile: lineIcon("calendar"),
+            // WHY a ground: the button lies over the cells, as the field
+            style: { box: { color: COLORS.ground }, hover: { color: COLORS.ground } },
+            ariaLabel: "Choose a day (Alt+↓)",
+            onClick: function () { TableTab.toggleCalendar(editor); },
+        });
+    });
+    button.on("mousedown", function (self, event) { event.preventDefault(); });
+    editor.calendarButton = button;
+    editor.parts.push(button);
+};
+
+// DATEPICKER: the calendar of a field of a date, under it (above it when there is no room). A day chosen changes only
+// the date of the text (its time stays); Enter keeps it, as a text written
+TableTab.toggleCalendar = function (editor, withKeys = 0) {
+    if (editor.calendar) {
+        TableTab.closeCalendar(editor);
+        return;
+    }
+    const text = editor.textElem.value;
+    const calendar = createIn(page, function () {
+        return DatePicker({
+            left: 0,
+            top: 0,
+            inline: 1,
+            date: CellValues.readDatePart(text) || null,
+            showClearButton: 0,
+            styleName: STYLE_NAME,
+            onChange: function (self) { TableTab.putChosenDay(editor, self.value); },
+        });
+    });
+    editor.calendar = calendar;
+    editor.parts.push(calendar);
+    TableTab.placeCalendar(editor);
+    calendar.panel.on("keydown", function (self, event) {
+        if (event.key != "Escape") return;
+        event.preventDefault();
+        TableTab.closeCalendar(editor);
+    });
+    if (withKeys) calendar.panel.elem.focus({ preventScroll: true });
+};
+
+TableTab.placeCalendar = function (editor) {
+    const fieldRect = editor.field.elem.getBoundingClientRect();
+    const right = editor.calendarButton.elem.getBoundingClientRect().right;
+    const width = editor.calendar.elem.offsetWidth;
+    const height = editor.calendar.elem.offsetHeight;
+    const below = fieldRect.bottom + CALENDAR_GAP;
+    const hasRoomBelow = (below + height <= page.height - SCREEN_EDGE);
+    editor.calendar.top = withPageZoom(hasRoomBelow ? below : fieldRect.top - CALENDAR_GAP - height);
+    editor.calendar.left = withPageZoom(Math.max(SCREEN_EDGE, right - width));
+};
+
+TableTab.closeCalendar = function (editor) {
+    const calendar = editor.calendar;
+    if (!calendar) return;
+    editor.calendar = null;
+    editor.parts = editor.parts.filter(function (part) { return part !== calendar; });
+    const hadFocus = calendar.elem.contains(document.activeElement);
+    calendar.remove();
+    if (hadFocus) editor.textElem.focus({ preventScroll: true });
+};
+
+// day: "YYYY-MM-DD"
+TableTab.putChosenDay = function (editor, day) {
+    if (!day) return;
+    const column = editor.view.info.columns[editor.columnIndex];
+    const type = CellValues.readType(column, TableTab.connectionKind());
+    editor.textElem.value = CellValues.putDate(editor.textElem.value, day, type);
+    editor.textElem.dispatchEvent(new Event("input", { bubbles: true }));
+    TableTab.closeCalendar(editor);
+    editor.textElem.focus({ preventScroll: true });
+};
+
+// The values a cell is chosen from ([{ value, label }]: an ENUM, a yes / no, with NULL when the column takes it); []
+// when it is written. WHY [] for a yes / no that holds another number (a tinyint(1) may keep 5): a list would hide it.
+TableTab.findChoices = function (view, rowIndex, columnIndex) {
+    const column = view.info.columns[columnIndex];
+    const choices = CellValues.readChoices(column, TableTab.connectionKind());
+    if (!choices.length) return [];
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const isListed = (value === null || value === undefined) || choices.some(function (choice) { return choice.value === value; });
+    if (!isListed && !(column.choices || []).length) return [];
+    if (column.isNullable) choices.push({ value: NULL_CHOICE, label: "NULL" });
+    return choices;
+};
+
+// SELECTBOX: A list of the values of the column over the cell, open at once: a value chosen is kept, Escape or a click
+// out of it leaves the cell as it was. (The field goes with the list: it is a cell, not a form.)
+TableTab.openChoiceField = function (view, place, rowIndex, columnIndex, choices) {
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const editor = { kind: "choice", rowIndex: rowIndex, columnIndex: columnIndex, lineBreak: "", chosen: undefined };
+    editor.field = createIn(page, function () {
+        return SelectBox({
             left: place.left,
             top: place.top,
             width: place.width,
             height: place.height,
-            value: isEmpty ? "" : value,
-            placeholder: isEmpty ? TableTab.getShownText(view, rowIndex, columnIndex) : "",
-            fontSize: SIZE.text,
-            textColor: COLORS.text,
-            color: COLORS.ground,
-            border: SIZE.line,
-            borderColor: COLORS.ink,
-            round: 2,
-            padding: [9, 0],
+            styleName: STYLE_NAME,
+            // WHY a ground: the field lies over the cells
+            style: { field: { color: COLORS.ground } },
+            options: choices,
+            value: (value === null) ? NULL_CHOICE : value,
+            ariaLabel: view.info.columns[columnIndex].name,
+            onChange: function (self) { editor.chosen = self.value; },
+            // WHY after: a choice closes the list first, then says onChange
+            onClose: function () { view.box.after(0, function () { TableTab.finishChoice(view, editor); }); },
         });
     });
-    return { field: input, textElem: input.inputElement };
+    view.editor = editor;
+    editor.field.open();
+};
+
+// The foreign key of one column a cell is in (its value points at a row of another table), or null
+TableTab.findLinkOfColumn = function (view, columnIndex) {
+    const name = view.info.columns[columnIndex].name;
+    const keys = view.info.foreignKeys || [];
+    return keys.find(function (key) { return key.columns.length == 1 && key.columns[0] == name; }) || null;
+};
+
+// SELECTBOX: the rows a foreign key can point at, found by the server while a person types (onSearch): the value of
+// their key, and a column that names them (name, title...) under it. A row chosen is kept, as in the list of an ENUM.
+TableTab.openLinkField = function (view, place, rowIndex, columnIndex, link) {
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    const editor = { kind: "choice", rowIndex: rowIndex, columnIndex: columnIndex, lineBreak: "", chosen: undefined };
+    editor.search = { link: link, labelColumn: "", count: 0, timer: null };
+    editor.field = createIn(page, function () {
+        return SelectBox({
+            left: place.left,
+            top: place.top,
+            width: place.width,
+            height: place.height,
+            styleName: STYLE_NAME,
+            style: { field: { color: COLORS.ground } },
+            options: TableTab.makeLinkOptions(view, editor, []),
+            value: (value === null) ? NULL_CHOICE : value,
+            searchPlaceholder: "Search " + link.referencedTable + "...",
+            emptyText: "No rows",
+            ariaLabel: view.info.columns[columnIndex].name,
+            onSearch: function (self, text) { TableTab.waitAndSearchRows(view, editor, text); },
+            onChange: function (self) { editor.chosen = self.value; },
+            onClose: function () { view.box.after(0, function () { TableTab.finishChoice(view, editor); }); },
+        });
+    });
+    view.editor = editor;
+    editor.field.open();
+};
+
+// WHY a wait: a person types a few letters in a row; the server is asked once, after them (the first list at once)
+TableTab.waitAndSearchRows = function (view, editor, text) {
+    const wait = editor.search.count ? LINK_SEARCH_WAIT_MS : 0;
+    editor.search.timer = waitAndRun(editor.search.timer, function () { TableTab.searchLinkedRows(view, editor, text); }, wait);
+};
+
+// The first rows of the other table that hold the text (in their key, or in the column that names them)
+TableTab.searchLinkedRows = async function (view, editor, text) {
+    const search = editor.search;
+    const count = ++search.count;
+    const handle = App.open.handle;
+    const keyColumn = search.link.referencedColumns[0];
+    const columns = search.labelColumn ? [keyColumn, search.labelColumn] : [keyColumn];
+    let page = null;
+    try {
+        const filter = await Backend.searchFilter(handle, columns, text);
+        page = await Backend.tablePage(handle, {
+            database: search.link.referencedDatabase,
+            table: search.link.referencedTable,
+            filter: filter,
+            orderBy: search.labelColumn,
+            descending: false,
+            offset: 0,
+            limit: LINK_LIST_LIMIT,
+            knownTotal: null,
+            cancelKey: "",
+            skipCount: true,
+        });
+    } catch (error) {
+        setStatus(String(error), "warn", EDIT_WARNING_MS);
+        return;
+    }
+    // (a newer search, or the list closed while the server answered)
+    if (view.editor !== editor || count != search.count) return;
+    const isFirstPage = !search.labelColumn;
+    if (isFirstPage) search.labelColumn = TableTab.findLabelColumn(page.info, keyColumn);
+    editor.field.setOptions(TableTab.makeLinkOptions(view, editor, TableTab.readLinkedRows(page, keyColumn, search.labelColumn), text));
+};
+
+// The column that names a row: a text column with a name a person reads (name, title...), else the first text
+// column; "" when there is none (the list shows the key alone)
+TableTab.findLabelColumn = function (info, keyColumn) {
+    const texts = info.columns.filter(function (column) { return column.kind == "text" && column.name != keyColumn; });
+    const named = texts.find(function (column) { return LABEL_COLUMN_NAMES.includes(column.name.toLowerCase()); });
+    const column = named || texts[0];
+    return column ? column.name : "";
+};
+
+// [{ key, label }] of the rows of a page (a key of bytes can not be chosen)
+TableTab.readLinkedRows = function (page, keyColumn, labelColumn) {
+    const keyIndex = page.info.columns.findIndex(function (column) { return column.name == keyColumn; });
+    const labelIndex = page.info.columns.findIndex(function (column) { return column.name == labelColumn; });
+    return page.rows.filter(function (row) {
+        return typeof row[keyIndex] == "string";
+    }).map(function (row) {
+        return { key: row[keyIndex], label: (labelIndex == -1) ? "" : TableTab.shortenLabel(row[labelIndex]) };
+    });
+};
+
+TableTab.shortenLabel = function (value) {
+    const text = String(TableTab.toShownText(value)).split(/\s+/).join(" ");
+    return (text.length <= LINK_LABEL_LENGTH) ? text : text.slice(0, LINK_LABEL_LENGTH - 1) + "…";
+};
+
+// The options of the list: the rows found, the value of the cell first when no text was searched (it may be past the
+// first rows), NULL last when the column takes it
+TableTab.makeLinkOptions = function (view, editor, rows, text = "") {
+    const value = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
+    const options = rows.map(function (row) { return { value: row.key, label: row.key, description: row.label }; });
+    const isValueListed = options.some(function (option) { return option.value === value; });
+    if (typeof value == "string" && !isValueListed && !text.trim()) options.unshift({ value: value, label: value });
+    if (view.info.columns[editor.columnIndex].isNullable) options.push({ value: NULL_CHOICE, label: "NULL" });
+    return options;
+};
+
+TableTab.finishChoice = function (view, editor) {
+    if (view.editor !== editor) return;
+    const hadFocus = editor.field.elem.contains(document.activeElement) || document.activeElement == document.body;
+    TableTab.finishEdit(view, 1);
+    // WHY: the keys go on in the rows (as after Enter in a field)
+    if (hadFocus) view.dataTable.elem.focus({ preventScroll: true });
 };
 
 // TEXTAREAFIELD: The field of a value of more lines, with nothing around it (no title, no count, no minimum, no limit:
@@ -1105,20 +1549,53 @@ TableTab.findLineBreak = function (value) {
     return null;
 };
 
-// isKept: 1 keeps the text as a change of the cell, 0 leaves the cell as it was
+// isKept: 1 keeps the text as a change of the cell (when its column takes it: else the status says why), 0 leaves the
+// cell as it was
 TableTab.finishEdit = function (view, isKept) {
     const editor = view.editor;
     if (!editor) return;
     view.editor = null;
+    const read = TableTab.readEditor(view, editor);
+    (editor.parts || []).forEach(function (part) { part.remove(); });
+    editor.field.remove();
+    if (!isKept || read.isSame) return;
+    if (read.reason) {
+        setStatus("Not kept: " + read.reason, "warn", EDIT_WARNING_MS);
+        return;
+    }
+    TableTab.setCell(view, editor.rowIndex, editor.columnIndex, read.value);
+};
+
+// The text of a field as the value of its cell: { isSame, value, reason } (reason: why the column does not take it)
+TableTab.readEditor = function (view, editor) {
+    if (editor.kind == "choice") return TableTab.readChoice(view, editor);
     // WHY: a <textarea> gives its lines with "\n" only; a value of "\r\n" keeps its own (opened and closed: no change)
     const typed = editor.textElem.value;
     const text = editor.lineBreak ? typed.split("\n").join(editor.lineBreak) : typed;
     const old = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
-    const wasEmpty = (old === null || old === undefined);
-    editor.field.remove();
     // WHY: an empty field over a NULL (or a value a new row takes) keeps it (NULL is set with the menu)
-    if (!isKept || (wasEmpty && text == "")) return;
-    TableTab.setCell(view, editor.rowIndex, editor.columnIndex, text);
+    if ((old === null || old === undefined) && text == "") return { isSame: true, value: old, reason: "" };
+    return Object.assign({ isSame: false }, TableTab.readTypedValue(view, editor.columnIndex, text));
+};
+
+TableTab.readChoice = function (view, editor) {
+    const old = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
+    const value = (editor.chosen === NULL_CHOICE) ? null : editor.chosen;
+    const isSame = (editor.chosen === undefined) || (value === old);
+    return { isSame: isSame, value: isSame ? old : value, reason: "" };
+};
+
+// A text written or pasted into a cell as its value: { value, reason }. The spaces around a number or a date go; an
+// empty one is NULL (a text column keeps an empty text)
+TableTab.readTypedValue = function (view, columnIndex, text) {
+    const column = view.info.columns[columnIndex];
+    const clean = CellValues.cleanText(column, text);
+    const isTyped = (column.kind == "number" || column.kind == "date");
+    if (clean == "" && isTyped) {
+        return { value: null, reason: column.isNullable ? "" : NEEDS_VALUE_TEXT };
+    }
+    if (clean == "") return { value: "", reason: "" };
+    return { value: clean, reason: CellValues.check(column, clean, TableTab.connectionKind()) };
 };
 
 // A new value of a cell (null: NULL). The value the server sent takes the change away.
@@ -1255,6 +1732,9 @@ TableTab.findMenuRows = function (view, rowIndex) {
     return selected.includes(rowIndex) ? selected : [rowIndex];
 };
 
+// The last value of one cell copied: { text (what the clipboard got), value (a text, null or bytes) }, or null
+TableTab.copied = null;
+
 TableTab.sayCopied = function () {
     setStatus("Copied", "success", 2000);
 };
@@ -1271,20 +1751,25 @@ TableTab.makeEdits = function (view) {
     const keyOf = function (rowIndex) {
         return keyIndexes.map(function (columnIndex) { return view.rows[rowIndex][columnIndex]; });
     };
+    // A file chosen for a cell goes as its token (the app keeps its bytes)
     const valuesOf = function (rowIndex) {
         const edits = view.changes.get(rowIndex) || new Map();
-        return Array.from(edits, function (edit) { return { column: edit[0], value: edit[1] }; });
-    };
-    // Every cell as the grid read it: Rust picks the ones it compares. WHY no bytes: Rust does not compare them (the
-    // page has only their first bytes)
-    const readValuesOf = function (rowIndex) {
-        const read = [];
-        view.info.columns.forEach(function (column, columnIndex) {
-            const value = view.rows[rowIndex][columnIndex];
-            if (value !== null && typeof value == "object") return;
-            read.push({ column: column.name, value: value });
+        return Array.from(edits, function (edit) {
+            const value = edit[1];
+            if (value !== null && typeof value == "object") return { column: edit[0], value: null, file: value.file };
+            return { column: edit[0], value: value };
         });
-        return read;
+    };
+    // Every cell as the grid read it: Rust picks the ones it compares. Bytes by their size and first bytes, all the
+    // page has of them
+    const readValuesOf = function (rowIndex) {
+        return view.info.columns.map(function (column, columnIndex) {
+            const value = view.rows[rowIndex][columnIndex];
+            if (value !== null && typeof value == "object") {
+                return { column: column.name, value: null, bytesStart: { binary: value.binary, hex: value.hex } };
+            }
+            return { column: column.name, value: value };
+        });
     };
     const edits = { updates: [], inserts: [], deletes: [], deletedOld: [] };
     view.changes.forEach(function (cells, rowIndex) {
@@ -1459,6 +1944,7 @@ TableTab.createCellMenu = function (view) {
 // The items of the menu of a cell (what it can do with this cell and its row)
 TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
     const canEdit = !TableTab.whyNotEditable(view, rowIndex, columnIndex);
+    const canWriteRow = !TableTab.whyRowNotEditable(view, rowIndex);
     const canEditRows = Boolean(view.info.canEdit);
     const column = view.info.columns[columnIndex];
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
@@ -1469,15 +1955,23 @@ TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
     const items = [
         { key: "edit", text: "Edit", enabled: canEdit },
         { key: "openValue", text: canEdit ? "Open the value…" : "Show the whole value…" },
-        { key: "null", text: "Set to NULL", enabled: canEdit && column.isNullable && value !== null },
+        { key: "null", text: "Set to NULL", enabled: canWriteRow && column.isNullable && value !== null },
         { key: "revert", text: "Undo the change", enabled: TableTab.isChanged(view, rowIndex, columnIndex) },
         "-",
+    ];
+    if (column.kind == "binary") {
+        items.push({ key: "loadFile", text: "Load from a file…", enabled: canWriteRow && CellValues.takesFile(column) });
+        items.push({ key: "saveFile", text: "Save to a file…", enabled: Boolean(TableTab.findCellRequest(view, rowIndex, columnIndex)) });
+        items.push("-");
+    }
+    items.push(
         { key: "copy", text: "Copy the value" },
+        { key: "paste", text: TableTab.describePaste(), enabled: canEdit && TableTab.copied != null },
         { key: "copyRows", text: "Copy " + rowsText },
         { key: "copyRowsWithNames", text: "Copy " + rowsText + " with the column names" },
         "-",
-        { key: "filterByValue", text: "Filter by this value", enabled: TableTab.canFilterByValue(view, rowIndex, columnIndex) },
-    ];
+        { key: "filterByValue", text: "Filter by this value", enabled: TableTab.canFilterByValue(view, rowIndex, columnIndex) }
+    );
     if (view.menuLinks.length) items.push("-");
     view.menuLinks.forEach(function (link, index) {
         items.push({ key: "link" + index, text: link.text, enabled: link.canOpen });
@@ -1553,8 +2047,11 @@ TableTab.onMenuClick = function (view, key) {
     if (key == "edit") TableTab.startEdit(view, cell.rowIndex, cell.columnIndex);
     if (key == "openValue") TableTab.openValue(view, cell.rowIndex, cell.columnIndex);
     if (key == "null") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, null);
+    if (key == "loadFile") TableTab.loadFile(view, cell.rowIndex, cell.columnIndex);
+    if (key == "saveFile") TableTab.saveFile(view, cell.rowIndex, cell.columnIndex);
     if (key == "revert") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, view.rows[cell.rowIndex][cell.columnIndex]);
     if (key == "copy") TableTab.copyValue(view, cell);
+    if (key == "paste" && TableTab.copied) TableTab.pasteInto(view, cell.rowIndex, cell.columnIndex, { value: TableTab.copied.value });
     if (key == "copyRows" || key == "copyRowsWithNames") TableTab.copyRows(view, cell.rowIndex, (key == "copyRowsWithNames") ? 1 : 0);
     if (key == "addRow") TableTab.addRow(view);
     if (key == "deleteRow") TableTab.toggleDeleteRows(view, TableTab.findMenuRows(view, cell.rowIndex));
@@ -1589,9 +2086,89 @@ TableTab.filterByValue = async function (view, cell) {
 TableTab.copyValue = function (view, cell) {
     const value = TableTab.getCellValue(view, cell.rowIndex, cell.columnIndex);
     const text = (typeof value == "object" && value !== null) ? "0x" + value.hex : TableTab.getShownText(view, cell.rowIndex, cell.columnIndex);
-    navigator.clipboard.writeText(text).then(TableTab.sayCopied, function (error) {
+    navigator.clipboard.writeText(text).then(function () {
+        TableTab.copied = { text: text, value: (value === undefined) ? null : value };
+        TableTab.sayCopied();
+    }, function (error) {
         showError(error);
     });
+};
+
+// The text of one cell went to the clipboard (Cmd / Ctrl + C on a grid): its value is kept for Paste; rows are not
+// (valueAt(rowIndex, columnIndex): the value of a cell of that grid)
+TableTab.rememberCopy = function (text, dataTable, valueAt) {
+    const selected = dataTable.getSelectedIds();
+    const columnIndex = dataTable.columns.indexOf(dataTable.selectedColumn);
+    const isOneCell = (selected.length == 1 && columnIndex != -1);
+    const value = isOneCell ? valueAt(selected[0], columnIndex) : undefined;
+    TableTab.copied = isOneCell ? { text: text, value: (value === undefined) ? null : value } : null;
+    TableTab.sayCopied();
+};
+
+// *** PASTE: the value of one cell Ozden DB copied (the menu, or Cmd / Ctrl + V while the clipboard still holds its
+// text: a NULL stays NULL), or a text of the clipboard; checked by the column it goes into, as a text written in it
+
+// "Paste "Ankara"", "Paste NULL"; "Paste" when no value of one cell was copied
+TableTab.describePaste = function () {
+    if (!TableTab.copied) return "Paste";
+    if (TableTab.copied.value === null) return "Paste NULL";
+    return "Paste \"" + TableTab.shortenValue(TableTab.copied.value) + "\"";
+};
+
+// The rows of this tab are in focus, with no field over a cell
+TableTab.takesPaste = function (view) {
+    return Boolean(view.dataTable) && !view.editor && document.activeElement == view.dataTable.elem;
+};
+
+TableTab.onPasteEvent = function (view, event) {
+    if (!TableTab.takesPaste(view) || !event.clipboardData) return;
+    event.preventDefault();
+    const rowIndex = view.dataTable.getSelectedId();
+    if (rowIndex === null) return;
+    const text = event.clipboardData.getData("text/plain");
+    const copied = TableTab.copied;
+    const pasted = (copied && copied.text == text) ? { value: copied.value } : { text: text };
+    TableTab.pasteInto(view, rowIndex, TableTab.findSelectedColumn(view), pasted);
+};
+
+// pasted: { value } (a value of a cell: a text, null or bytes) or { text } (the clipboard: read as a text written)
+TableTab.pasteInto = function (view, rowIndex, columnIndex, pasted) {
+    if (!view.rows[rowIndex] || TableTab.refuseWhileBusy(view)) return;
+    const reason = TableTab.whyNotEditable(view, rowIndex, columnIndex);
+    const read = reason ? { reason: reason } : TableTab.readPasted(view, columnIndex, pasted);
+    if (read.reason) {
+        setStatus("Not pasted: " + read.reason, "warn", EDIT_WARNING_MS);
+        return;
+    }
+    TableTab.setCell(view, rowIndex, columnIndex, read.value);
+};
+
+// { value, reason }: what a paste writes into a column, or why it does not
+TableTab.readPasted = function (view, columnIndex, pasted) {
+    const column = view.info.columns[columnIndex];
+    const isTyped = (column.kind == "number" || column.kind == "date");
+    if ("text" in pasted) {
+        // WHY: a tab is a line of a spreadsheet or rows of a grid, not one value
+        if (pasted.text.includes("\t")) return { reason: "The clipboard holds more than one value (a tab between them): a paste writes one cell." };
+        // WHY: "NULL" is what a NULL cell copies, and a number or a date can not be that text
+        if (isTyped && pasted.text.trim().toUpperCase() == "NULL") return TableTab.readPasted(view, columnIndex, { value: null });
+        return TableTab.readPastedText(view, columnIndex, pasted.text);
+    }
+    const value = pasted.value;
+    if (value === null) return column.isNullable ? { value: null } : { reason: "The column takes no NULL." };
+    if (typeof value == "object") return { reason: "Bytes are not written into a cell by a paste." };
+    return TableTab.readPastedText(view, columnIndex, value);
+};
+
+TableTab.readPastedText = function (view, columnIndex, text) {
+    const column = view.info.columns[columnIndex];
+    if (column.kind == "json") {
+        const fault = ValueDialog.findJsonFault(text);
+        return fault ? { reason: fault } : { value: text };
+    }
+    // WHY: a value of more lines keeps its line breaks, but they must be of one kind (whyNotEditable)
+    if (TableTab.findLineBreak(text) === null) return { reason: "A value with mixed line breaks is written in an SQL tab." };
+    return TableTab.readTypedValue(view, columnIndex, text);
 };
 
 // The rows of the menu as TSV (a spreadsheet takes them), with the column names in the first line or not

@@ -174,6 +174,7 @@ const ICON_PATHS = {
     external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     history: '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"/><path d="M3.5 3.5v5h5"/><path d="M12 7.5V12l3 2"/>',
     settings: '<path d="M4 7h8M16 7h4M4 17h4M12 17h8"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+    calendar: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
 };
 const BUTTON_ICON_COLOR = "#1F1F1F";
 
@@ -203,6 +204,7 @@ const App = {
     tabsTimer: null, // the waiting write of the open tabs (rememberTabs)
     isRestoringTabs: false, // the tabs of the connection come back: they are not written while they are made
     isClosingTabs: false, // the connection closes: its tabs were written before they close
+    openedFiles: Promise.resolve(), // the files opened from the system, one after the other (startConnections)
 };
 
 // *** START
@@ -232,7 +234,7 @@ const start = function () {
     window.addEventListener("keydown", onShortcutKey, true);
     Backend.onWindowClose(onWindowClose);
     paintConnectionState();
-    loadConnections(PREFERENCES_AT_START.openConnection);
+    startConnections();
 
 };
 
@@ -672,7 +674,11 @@ const createFirstStart = function () {
             icon.load(lineIcon("database", COLORS.icon, 1.5));
             Label({ text: "Connect to a database", fontSize: 14, fontFamily: "opensans-bold", textColor: COLORS.text });
             Label({ width: EMPTY.textWidth, text: "The connections are kept on this computer, the passwords in " + getPasswordStoreName() + ".", fontSize: SIZE.text, textColor: COLORS.softText, textAlign: "center", lineHeight: "1.45", css: { maxWidth: "90%" } });
-            SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "New connection", iconFile: lineIcon("plus"), onClick: function () { ConnectionDialog.open(null); } });
+            // GROUP: A connection of the person, or the sample database to look around first
+            HGroup({ width: "auto", height: "auto", align: "center center", gap: EMPTY.gap, clipContent: 0 });
+                SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "New connection", iconFile: lineIcon("plus"), onClick: function () { ConnectionDialog.open(null); } });
+                createQuietButton("Try a sample", "database", App.openSampleDatabase);
+            endGroup();
 
         endGroup();
 
@@ -967,6 +973,82 @@ const loadConnections = async function (chosenId = "") {
     // chosenId: a connection just saved, or at the start the one that was open when the app was closed. WHY no other
     // (not even the only saved one): it may be a server of production that the person did not mean to open now
     if (chosenId && findConnection(chosenId)) App.selConnection.setValue(chosenId);
+};
+
+// *** SQLITE FILES OPENED FROM THE SYSTEM (a double-click in Finder or Explorer, Open With > Ozden DB): Rust keeps
+// their paths until the page takes them. One after the other (App.openedFiles): a file that comes while the list of
+// the connections is read waits for it, so it never makes a second connection of the same file.
+
+const OPENED_FILE_NOTE_MS = 5000;
+
+// The connections of the start: a file the app was opened with, else the one that was open when it was closed
+const startConnections = function () {
+    Backend.onFilesOpened(function () {
+        App.openedFiles = App.openedFiles.then(takeOpenedFiles).then(openOpenedFiles);
+    });
+    App.openedFiles = takeOpenedFiles().then(async function (paths) {
+        await loadConnections(paths.length ? "" : PREFERENCES_AT_START.openConnection);
+        await openOpenedFiles(paths);
+    });
+};
+
+const takeOpenedFiles = async function () {
+    try {
+        return await Backend.takeOpenedFiles();
+    } catch (error) {
+        showError(error);
+        return [];
+    }
+};
+
+// The last of the files opened (one connection is open at a time): the saved connection of the same file, else a new
+// one named after the file (saved, so it is in the list the next time). The open connection is asked about first.
+const openOpenedFiles = async function (paths) {
+    const path = paths[paths.length - 1];
+    if (!path) return;
+    await openFileConnection(path, path.split(/[\\/]/).pop());
+};
+
+// The sample database (a shop in a SQLite file of the app): its saved connection, else a new one, and opened
+App.openSampleDatabase = async function () {
+    let path = "";
+    try {
+        path = await Backend.sampleSqliteFile();
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    await openFileConnection(path, ConnectionDialog.SAMPLE_NAME);
+};
+
+// A SQLite file opened: the saved connection of the same file, else a new one named name
+const openFileConnection = async function (path, name) {
+    let connection = App.connections.find(function (item) {
+        return ConnectionDialog.usesFile(item) && isSamePath(item.file, path);
+    });
+    if (!connection) {
+        const made = { id: "", name: name, kind: "sqlite", host: "", port: 0, user: "", file: path, database: "", useTls: false, keepPassword: false, ssh: null };
+        try {
+            connection = await Backend.saveConnection(made, null, null);
+        } catch (error) {
+            showError(error);
+            return;
+        }
+        await loadConnections();
+    }
+    if (App.open && App.open.connection.id == connection.id) return;
+    const isOpened = await openConnection(connection);
+    fillConnectionList();
+    if (isOpened) setStatus("Opened " + connection.file, "success", OPENED_FILE_NOTE_MS);
+};
+
+// WHY: a path of Windows takes both slashes and does not count the case of a letter
+const isSamePath = function (first, second) {
+    const normal = function (path) {
+        const text = String(path).split("\\").join("/");
+        return /^[a-z]:\//i.test(text) ? text.toLowerCase() : text;
+    };
+    return normal(first) == normal(second);
 };
 
 // WHY: the connection open when the app is closed opens again at the next start ("": none is open)

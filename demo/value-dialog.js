@@ -22,7 +22,16 @@ SPDX-License-Identifier: Apache-2.0
 "use strict";
 
 // WHY wider for code: its lines do not wrap (an UPDATE of many columns is one line)
-const VALUE_WINDOW = { width: 680, codeWidth: 860, editorHeight: 320 };
+const VALUE_WINDOW = { width: 680, codeWidth: 860, editorHeight: 320, pictureHeight: 240, bytesHeight: 72 };
+// The first bytes of the pictures the window shows (as their hex in a value of bytes), and their type
+const PICTURE_STARTS = [
+    { start: "89504E470D0A1A0A", type: "image/png" },
+    { start: "FFD8FF", type: "image/jpeg" },
+    { start: "474946383", type: "image/gif" },
+    { start: "424D", type: "image/bmp" },
+];
+// WHY apart: a WebP is "RIFF", the size of the file, then "WEBP"
+const WEBP_START = { riff: "52494646", webp: "57454250", type: "image/webp" };
 const JSON_INDENT = "  ";
 // WHY: a number of JavaScript is exact up to it; a longer one typed in the table would be saved rounded
 const SAFE_NUMBER_LIMIT = Number.MAX_SAFE_INTEGER;
@@ -31,7 +40,9 @@ const TABLE_NEEDS_TEXT = "A table holds a list or an object of JSON: write one i
 const ValueDialog = {};
 ValueDialog.current = null; // the open window: { dialog, field, shownText }
 
-// params: { titleText, value (a text, null: NULL, or { binary, hex }), isJson, language ("sql": statements, in the
+// params: { titleText, fieldName (what a screen reader says of the text; "The value of <titleText>" by default),
+// value (a text, null: NULL, or { binary, hex }, also with { file, name }: a file chosen for the cell), loadPicture
+// (a value of bytes that is a picture: a function whose promise gives its whole value, an ArrayBuffer), isJson, language ("sql": statements, in the
 // colors of the SQL tab), note (why it is only read; ""), placeholder (what an empty value is: "NULL" by default), onApply(text): the
 // new text when it was changed, its answer "" or why it was not written (none: the value is only read), actionText + onAction(): a button that closes the
 // window and does what the text was shown for (Save) }
@@ -39,7 +50,7 @@ ValueDialog.open = function (params) {
     const isWritable = (typeof params.onApply == "function");
     const shownText = ValueDialog.makeShownText(params.value, params.isJson);
     // view: "text" or "table"; table: the JsonEditor (made at the first look), tableText: the text it was made from
-    const state = { dialog: null, field: null, shownText: shownText, view: "text", table: null, tableText: "" };
+    const state = { dialog: null, field: null, shownText: shownText, view: "text", table: null, tableText: "", pictureUrl: "", isClosed: false };
     const hasTableView = Boolean(params.isJson) && isWritable && typeof JsonEditor == "function";
     const buttons = [{ key: "copy", text: "Copy", type: "secondary", align: "left", onClick: function (dialog) { return ValueDialog.copy(dialog, state); } }];
     if (isWritable) {
@@ -59,18 +70,23 @@ ValueDialog.open = function (params) {
         content: function () {
             const placeholder = (params.value === null) ? (params.placeholder || "NULL") : "";
             const language = params.isJson ? "json" : (params.language || "");
-            const fieldName = params.language ? params.titleText : "The value of " + params.titleText;
+            const fieldName = params.fieldName || (params.language ? params.titleText : "The value of " + params.titleText);
             if (hasTableView) ValueDialog.createViewTabs(state);
+            if (params.loadPicture) ValueDialog.createPicture(state, params.value);
+            const textHeight = params.loadPicture ? VALUE_WINDOW.bytesHeight : VALUE_WINDOW.editorHeight;
             if (language) state.field = ValueDialog.createCodeField(shownText, placeholder, isWritable, fieldName, language);
-            else state.field = ValueDialog.createTextField(shownText, placeholder, isWritable, fieldName);
+            else state.field = ValueDialog.createTextField(shownText, placeholder, isWritable, fieldName, textHeight);
             if (hasTableView) state.tableHolder = Box({ width: "100%", height: VALUE_WINDOW.editorHeight, color: "transparent", visible: 0 });
         },
         buttons: buttons,
         onClose: function () {
+            state.isClosed = true;
+            if (state.pictureUrl) URL.revokeObjectURL(state.pictureUrl);
             if (ValueDialog.current == state) ValueDialog.current = null;
         },
     });
     ValueDialog.current = state;
+    if (params.loadPicture) ValueDialog.showPicture(state, params.value, params.loadPicture);
     if (isWritable) state.field.focus();
     return state;
 };
@@ -217,10 +233,10 @@ ValueDialog.getText = function (state) {
 };
 
 // A text (or the hex of bytes): its long lines wrap, so all of it is read. { getText, focus, editor }
-ValueDialog.createTextField = function (text, placeholder, isWritable, fieldName) {
+ValueDialog.createTextField = function (text, placeholder, isWritable, fieldName, height = VALUE_WINDOW.editorHeight) {
     const editor = TextAreaField({
         width: "100%",
-        height: VALUE_WINDOW.editorHeight,
+        height: height,
         styleName: STYLE_NAME,
         titleText: "",
         titlePosition: "above",
@@ -254,10 +270,56 @@ ValueDialog.isCutBytes = function (value) {
     return Boolean(value) && typeof value == "object" && value.hex.length / 2 < value.binary;
 };
 
-// "The first 16 of 2,048 bytes..." for a binary value the page has only the start of; else ""
+// The type of a picture ("image/png"...) from the first bytes of a value of bytes; "" when it is not one the window shows
+// WHY not SVG: it is a text that may hold scripts, not bytes of a picture
+ValueDialog.findPictureType = function (value) {
+    if (!value || typeof value != "object") return "";
+    const hex = value.hex.toUpperCase();
+    const found = PICTURE_STARTS.find(function (picture) { return hex.startsWith(picture.start); });
+    if (found) return found.type;
+    const isWebp = hex.startsWith(WEBP_START.riff) && hex.slice(16, 24) == WEBP_START.webp;
+    return isWebp ? WEBP_START.type : "";
+};
+
+// The place of the picture, with a line that says it is read (showPicture puts the picture into it)
+ValueDialog.createPicture = function (state, value) {
+    state.pictureBox = startBox(0, 0, "100%", VALUE_WINDOW.pictureHeight, { color: "transparent", border: 1, borderColor: COLORS.line, round: 4 });
+    state.lblPicture = Label({ left: 0, top: 0, width: "100%", height: "100%", text: "Reading the picture…", textColor: COLORS.faintText, textAlign: "center", css: { display: "flex", alignItems: "center", justifyContent: "center", padding: "0 16px" } });
+    state.icnPicture = Icon({ left: 0, top: 0, width: "100%", height: "100%", visible: 0 });
+    state.icnPicture.imageFit = "contain";
+    state.icnPicture.alt = "The picture of the value (" + formatCount(value.binary) + " bytes)";
+    endBox();
+};
+
+// Reads the whole value and shows it as a picture (a window closed before it comes shows nothing)
+ValueDialog.showPicture = async function (state, value, loadPicture) {
+    let bytes = null;
+    try {
+        bytes = await loadPicture();
+    } catch (error) {
+        if (!state.isClosed) state.lblPicture.plainText = "The picture could not be read: " + error;
+        return;
+    }
+    if (state.isClosed) return;
+    state.pictureUrl = URL.createObjectURL(new Blob([bytes], { type: ValueDialog.findPictureType(value) }));
+    state.icnPicture.onLoad(function () {
+        state.lblPicture.visible = 0;
+        state.icnPicture.visible = 1;
+    });
+    state.icnPicture.on("error", function () {
+        state.lblPicture.text = "The bytes are not a picture the window can show.";
+    });
+    state.icnPicture.load(state.pictureUrl);
+};
+
+// "The first 16 of 2,048 bytes..." for a binary value the page has only the start of; a file chosen for the cell by
+// its name; else ""
 ValueDialog.describeBytes = function (value) {
+    if (value && typeof value == "object" && value.file) {
+        return "The file " + value.name + " (" + formatCount(value.binary) + " bytes): Save writes it into the cell.";
+    }
     if (!ValueDialog.isCutBytes(value)) return "";
-    return "The first " + formatCount(value.hex.length / 2) + " of " + formatCount(value.binary) + " bytes: the window reads no more of a binary value (an export writes all of it).";
+    return "The first " + formatCount(value.hex.length / 2) + " of " + formatCount(value.binary) + " bytes in hex: Save to a file in the menu of the cell writes all of them.";
 };
 
 ValueDialog.copy = function (dialog, state) {

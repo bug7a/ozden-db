@@ -349,6 +349,7 @@ Site.createDownloads = function () {
                     Site.createSystemPanel(system);
                 Site.downloadPages.endPage();
             });
+            Site.createTextLink(TX.download.sample, SITE_CONFIG.releasesURL + "/download/v" + SITE_CONFIG.version + "/sample-shop.sqlite");
             Site.createTextLink(TX.download.allVersions, SITE_CONFIG.releasesURL);
         endGroup();
 

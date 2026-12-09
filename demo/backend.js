@@ -90,6 +90,11 @@ Backend.openLink = function (url) {
     return window.__TAURI__.opener.openUrl(url);
 };
 
+// The text of THIRD-PARTY-NOTICES.txt, a resource of the package: the open source parts of the app and their licenses
+Backend.thirdPartyNotices = function () {
+    return Backend.call("third_party_notices");
+};
+
 // The choices of Settings: { theme: "system" | "light" | "dark", zoom } (zoom 1 is 100 %). Rust keeps them and gives the
 // window its zoom at once; the theme is taken at the next start (preferences.rs).
 Backend.savePreferences = function (preferences) {
@@ -121,7 +126,8 @@ Backend.treeChildren = function (handle, path) {
     return Backend.call("tree_children", { handle: handle, path: path });
 };
 
-// request: { database, table, filter, orderBy, descending, offset, limit }. The answer: { info, rows, total, offset, millis }
+// request: { database, table, filter, orderBy, descending, offset, limit, knownTotal, cancelKey, skipCount }. The
+// answer: { info, rows, total, offset, millis } (skipCount: total is the rows read, no COUNT)
 Backend.tablePage = function (handle, request) {
     return Backend.call("table_page", { handle: handle, request: request });
 };
@@ -158,6 +164,12 @@ Backend.rowFilter = function (handle, columns, values) {
 // filter (the condition of the rows shown); Rust writes it
 Backend.valueFilter = function (handle, filter, column, value) {
     return Backend.call("value_filter", { handle: handle, filter: filter, column: column, value: value });
+};
+
+// The condition of the rows whose columns hold text (a part of a value of one of them; "": every row): the list of the
+// rows a foreign key can point at; Rust writes it (the % and _ of the text are letters)
+Backend.searchFilter = function (handle, columns, text) {
+    return Backend.call("search_filter", { handle: handle, columns: columns, text: text });
 };
 
 // edits: { updates: [{ key: [values of info.key], values: [{ column, value }], old: [{ column, value }] }],
@@ -291,6 +303,57 @@ Backend.chooseNewSqliteFile = function () {
 // Makes a new empty database file (a file that is there is never written over)
 Backend.newSqliteFile = function (path) {
     return Backend.call("new_sqlite_file", { path: path });
+};
+
+// The path of the sample database (a shop in a SQLite file of the app), made the first time; later the same file
+Backend.sampleSqliteFile = function () {
+    return Backend.call("sample_sqlite_file");
+};
+
+// *** SQLITE FILES OPENED FROM THE SYSTEM (a double-click in Finder or Explorer, Open With > Ozden DB)
+
+// The paths of the files opened since the page asked last, the oldest first: at the start, and after onFilesOpened
+Backend.takeOpenedFiles = function () {
+    return Backend.call("take_opened_files");
+};
+
+// fn() when a file is opened from the system while the app runs (takeOpenedFiles then gives it)
+Backend.onFilesOpened = function (fn) {
+    if (!Backend.isInApp()) return;
+    window.__TAURI__.event.listen("files-opened", function () { fn(); });
+};
+
+// *** A CELL OF BYTES. cell: { key: [the values of the key of its row], column, bytesStart: { binary, hex } }: the
+// size and the first bytes the page shows, which must still be the ones of the cell (else the command fails)
+
+// The open dialog of the system for a file to write into a cell. The answer: its path, null when the person closed
+// the dialog
+Backend.chooseCellFile = function () {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/photo.png");
+    return window.__TAURI__.dialog.open({ multiple: false, directory: false });
+};
+
+// Reads the file and keeps it in the app until the Save (the page never holds its bytes). The answer: { token, name,
+// binary, hex }: the size and the first bytes, as a value of bytes; the token goes into the edits of the Save as the
+// file of the cell ({ column, value: null, file: token })
+Backend.keepCellFile = function (path) {
+    return Backend.call("keep_cell_file", { path: path });
+};
+
+// The save dialog of the system for the value of a cell. The answer: the path, null when the person closed the dialog
+Backend.chooseCellSavePath = function (fileName) {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/" + fileName);
+    return window.__TAURI__.dialog.save({ defaultPath: fileName });
+};
+
+// Writes the whole value of the cell to the file at path. The answer: its size
+Backend.saveCellFile = function (handle, database, table, cell, path) {
+    return Backend.call("save_cell_file", { handle: handle, database: database, table: table, cell: cell, path: path });
+};
+
+// The whole value of the cell as an ArrayBuffer, to be shown as a picture (at most 16 MB)
+Backend.cellPicture = function (handle, database, table, cell) {
+    return Backend.call("cell_picture", { handle: handle, database: database, table: table, cell: cell });
 };
 
 // The save dialog of the system. The answer: the path the person chose, null when they closed the dialog
