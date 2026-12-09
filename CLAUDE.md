@@ -59,7 +59,9 @@ ui/about-dialog.js       About (the ⓘ of the tool bar): the version, what the 
                          Claude Code; a row opens its address in the browser (Backend.openLink, opener: only the
                          allowed addresses), a long text slides under the mouse (ScrollingText); Licenses shows
                          THIRD-PARTY-NOTICES.txt of the package in the value window (notices.rs, no network)
-ui/images/logo.png       the logo (the icons of the app: src-tauri/icons/, made by cargo tauri icon)
+ui/images/logo.png       the logo (its source: src-tauri/app-icon.png, 1024 px, the only source of every icon: the icons of
+                         the app in src-tauri/icons/ by cargo tauri icon, msix/Assets/ by tools/make-msix-icons.sh;
+                         the paper boat of basic.js is never an icon of Ozden DB)
 ui/schema-dialog.js      the changes of the structure: a column, an index, a new table, a new name, a drop; each
                          dialog shows the statement Rust wrote (schema_sql) before it runs; a type is a free field
                          with the list of the common types of the kind beside it
@@ -119,7 +121,7 @@ checks/window-check.js   the page played in its real window
 tools/test-mysql.sh      the test server (test-mysql.ps1 on Windows); tools/sample-shop.sql its data
 tools/test-postgres.sh   the test server of PostgreSQL (test-postgres.ps1 on Windows); tools/sample-shop-postgres.sql its data
 msix/                    the MSIX package of the Microsoft Store (Store ID 9PLJ5MVM6JXT): AppxManifest.xml with the
-                         identity of Partner Center, Assets/ (made by tools/make-msix-icons.sh from app-icon.svg);
+                         identity of Partner Center, Assets/ (made by tools/make-msix-icons.sh from app-icon.png);
                          tools/make-msix.ps1 packs it (Windows SDK), .github/workflows/msix.yml makes it from a release
 PRIVACY.md               the privacy policy (the Store links to it): what the app keeps and where it connects
 THIRD-PARTY-NOTICES.txt  the licenses of the crates and parts in the app, made by tools/make-notices.py (run it again

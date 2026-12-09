@@ -2,8 +2,8 @@
 # Bismillah
 #
 # make-msix-icons.sh - Ozden DB
-# The pictures of the MSIX package of the Microsoft Store (msix/Assets/), made from src-tauri/app-icon.svg: Chrome
-# draws the SVG, ImageMagick makes each size. Run it again when the icon changes (on a Mac; CHROME=<path> elsewhere).
+# The pictures of the MSIX package of the Microsoft Store (msix/Assets/), made from src-tauri/app-icon.png (the logo
+# of the app, 1024 px) with ImageMagick. Run it again when the logo changes.
 #
 #     tools/make-msix-icons.sh
 #
@@ -21,16 +21,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CHROME="${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
 OUT="msix/Assets"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-"$CHROME" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 \
-    --default-background-color=00000000 --window-size=1024,1024 \
-    --screenshot="$WORK/full.png" "file://$PWD/src-tauri/app-icon.svg" 2> /dev/null
+cp src-tauri/app-icon.png "$WORK/full.png"
 
-# WHY a tighter square for the small icons: the SVG keeps the room of the macOS icon grid (100 px of 1024 on each
+# WHY a tighter square for the small icons: the logo keeps the room of the macOS icon grid (100 px of 1024 on each
 # side); Windows draws its small icons without such room, so at 16 px the mark would be 13 px
 magick "$WORK/full.png" -crop 864x864+80+80 +repage "$WORK/tight.png"
 
