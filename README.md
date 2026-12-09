@@ -141,6 +141,9 @@ Download the file of your system from [the latest release](https://github.com/bu
 5 MB): macOS the `.dmg` (`aarch64`: Apple Silicon, `x64`: Intel), Windows the `-setup.exe` or the `.msi`, Linux the
 `.deb`, the `.rpm` or the `.AppImage`.
 
+On Windows it is in the [Microsoft Store](https://apps.microsoft.com/detail/9PLJ5MVM6JXT) too: installed from there, it
+needs no SmartScreen step and updates by itself.
+
 To try it without a server, press **Try a sample** on the first screen (or **Sample shop** in the dialog of a SQLite
 connection; since v0.4.2): the app makes a small shop (customers, products, orders and the links
 between them) in a SQLite file of its own and opens it. The same file is beside the installers of a release too
@@ -163,7 +166,7 @@ cargo tauri build    # the installer of this system, in target/release/bundle/
 
 - **macOS**: "Ozden DB can't be opened": open System Settings → Privacy & Security, and press **Open Anyway** under
   the message about Ozden DB.
-- **Windows**: SmartScreen says "Windows protected your PC": press **More info**, then **Run anyway**.
+- **Windows** (a file of a release, not the Store): SmartScreen says "Windows protected your PC": press **More info**, then **Run anyway**.
 - **Linux**: the AppImage needs the right to run: `chmod +x Ozden*.AppImage`.
 
 ## Made with
