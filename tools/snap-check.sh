@@ -28,6 +28,8 @@ SCREEN=":99"
 WAIT_SECONDS=20
 SECOND_START_SECONDS=30
 WINDOW_CHECK_SECONDS=900
+INSTALL_TRIES=3
+INSTALL_RETRY_SECONDS=20
 # The permissions a person connects by hand; network, network-bind, home and the desktop ones connect by themselves
 MANUAL_PLUGS="password-manager-service ssh-keys removable-media"
 
@@ -38,7 +40,14 @@ remember() {
 }
 
 install_snap() {
-    sudo snap install --dangerous "$1"
+    # WHY tries: the store, which gives the GNOME runtime, sometimes does not answer in time (HTTP 408)
+    local try
+    for try in $(seq "$INSTALL_TRIES"); do
+        if sudo snap install --dangerous "$1"; then break; fi
+        if [ "$try" = "$INSTALL_TRIES" ]; then exit 1; fi
+        echo "The install failed ($try of $INSTALL_TRIES); again in $INSTALL_RETRY_SECONDS s"
+        sleep "$INSTALL_RETRY_SECONDS"
+    done
     for plug in $MANUAL_PLUGS; do
         sudo snap connect "$SNAP_NAME:$plug"
     done
