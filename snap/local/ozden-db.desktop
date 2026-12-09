@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ozden DB
+Comment=A small editor of MySQL, PostgreSQL and SQLite databases
+Exec=ozden-db %F
+Icon=${SNAP}/meta/gui/icon.png
+Terminal=false
+Categories=Development;Database;
+Keywords=database;sql;mysql;postgresql;sqlite;
+MimeType=application/vnd.sqlite3;
+StartupWMClass=ozden-db

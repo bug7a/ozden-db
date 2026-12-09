@@ -130,6 +130,8 @@ tools/test-sqlite.sh     a SQLite file to try the app by hand (.test-sqlite/shop
 tools/sample-database.sql  the sample database of the app (Try a sample; built in by core/src/sqlite.rs) and of a
                          release (build.yml, core/examples/sample_database.rs): what a user sees first, so no test
                          tables in it (they are in sample-shop-sqlite.sql)
+snap/                    the snap of the Snap Store: snapcraft.yaml (built from the code, amd64 and arm64), local/ its
+                         desktop file; .github/workflows/snap.yml builds and tries it with tools/snap-check.sh
 ```
 
 ## Running and checking
@@ -269,3 +271,12 @@ test certificate of the runner: installed, started, the App Certification Kit (i
 fails: Rust and the opener can start a process, so no Windows in S mode). The person uploads the package and presses
 Submit in Partner Center; a new version of the package is a new submission there. When `PRIVACY.md` changes, the
 Store's privacy policy points at it already (its address on GitHub).
+
+**The Snap Store** (the App Center of Ubuntu; the snap `ozden-db`): `snap/snapcraft.yaml` builds the app from the code
+(amd64 and arm64, against the WebKitGTK of Ubuntu; at run time GTK and WebKitGTK come from the GNOME runtime of the
+store: the snap is about 5 MB). `gh workflow run snap.yml --ref vX.Y.Z` builds both, installs each on a clean Ubuntu
+24.04 with its permissions (`tools/snap-check.sh`), starts it (still running after 20 s; a second start with a file
+gives it to the open app and ends) and runs the window check inside the snap (amd64); the snaps are its artifacts.
+The person uploads them (`snapcraft upload --release=stable`). password-manager-service, ssh-keys and
+removable-media are connected by the person until the store connects them by itself. Not Flathub: its rules refuse
+an app and a manifest made with AI (plan.md, 2026-12-09).

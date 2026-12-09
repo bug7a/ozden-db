@@ -1,0 +1,110 @@
+# Bismillah
+#
+# snapcraft.yaml - Ozden DB
+# THE SNAP OF THE SNAP STORE (the App Center of Ubuntu), built from the code by snapcraft, for amd64 and arm64. The
+# window takes GTK and WebKitGTK from the GNOME runtime of the store (the gnome extension: its content snap and its
+# layouts), so the snap holds only the app and its license files. It is built and tried by .github/workflows/snap.yml;
+# its files are uploaded to the store by hand (snapcraft upload --release=stable ozden-db_X.Y.Z_amd64.snap).
+#     snapcraft            (on Ubuntu 24.04: in LXD, or snapcraft --destructive-mode)
+#
+# Started Date: December 2026
+# Webpage: https://bug7a.github.io/
+#
+# Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+# Licensed under the Apache License, Version 2.0
+# SPDX-License-Identifier: Apache-2.0
+
+name: ozden-db
+title: Ozden DB
+base: core24
+# The version of src-tauri/Cargo.toml (override-pull)
+adopt-info: ozden-db
+summary: A small editor of MySQL, PostgreSQL and SQLite databases
+description: |
+  Ozden DB is a small, free editor of MySQL, PostgreSQL and SQLite databases, with defaults that keep your data safe.
+
+  - Connections: a MySQL or PostgreSQL server (with TLS, or through an SSH tunnel), or a SQLite file. A password
+    stays in the password store of your system or is asked each time: never in a file.
+  - The rows of a table: 500 a page, a WHERE condition, sorting by a column. Edit a cell, add a row, mark one to
+    delete: Save writes every change in one transaction, and a cell another session changed after you read it stops
+    the Save.
+  - SQL: an editor that offers your tables, your columns and the functions of your database as you type. History,
+    and a transaction that stays with its tab.
+  - Structure, foreign keys, CSV import, CSV and SQL export.
+  - Try a sample: a small shop in a SQLite file, no server needed.
+
+  Three permissions are given once, in the App Center (Ozden DB, Permissions) or in a terminal:
+  - Passwords in the password store: snap connect ozden-db:password-manager-service
+  - SSH key files in ~/.ssh: snap connect ozden-db:ssh-keys
+  - Files on a USB drive: snap connect ozden-db:removable-media
+license: Apache-2.0
+website: https://bug7a.github.io/ozden-db/
+source-code: https://github.com/bug7a/ozden-db
+issues: https://github.com/bug7a/ozden-db/issues
+contact: https://github.com/bug7a/ozden-db/issues
+icon: src-tauri/icons/128x128@2x.png
+grade: stable
+confinement: strict
+
+platforms:
+  amd64:
+  arm64:
+
+# WHY: tauri-plugin-single-instance owns this name on the session bus (the identifier of tauri.conf.json); a second
+# start gives its files to the open app through it and ends. Without it the snap could not own the name.
+slots:
+  single-instance:
+    interface: dbus
+    bus: session
+    name: io.github.bug7a.ozden-db.SingleInstance
+
+apps:
+  ozden-db:
+    command: usr/bin/ozden-db
+    extensions: [gnome]
+    desktop: usr/share/applications/ozden-db.desktop
+    common-id: io.github.bug7a.ozden-db
+    slots: [single-instance]
+    plugs:
+      # The servers
+      - network
+      # The SSH tunnel listens on a port of 127.0.0.1
+      - network-bind
+      # A SQLite file, a CSV file, an export in the home folder (not its hidden folders)
+      - home
+      # The same on a USB drive (connected by the person)
+      - removable-media
+      # The passwords: the Secret Service (connected by the person, until the store connects it by itself)
+      - password-manager-service
+      # A key file in ~/.ssh (connected by the person)
+      - ssh-keys
+
+parts:
+  ozden-db:
+    plugin: nil
+    source: .
+    build-snaps: [rustup]
+    # WHY these: the app is built as the .deb is, against the WebKitGTK of Ubuntu (override-build); libdbus-1-dev: the
+    # app links libdbus-1 (its runtime is in core24)
+    build-packages: [build-essential, pkg-config, libwebkit2gtk-4.1-dev, libdbus-1-dev]
+    override-pull: |
+      craftctl default
+      craftctl set version="$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+    # WHY tauri/custom-protocol: what `cargo tauri build` adds, the page from the files built into the app (not a dev
+    # server). WHY usr/lib/Ozden DB: Tauri looks for the resources (the license files of About) in ../lib/<productName>
+    # next to the program, as in the .deb.
+    # WHY unset: the gnome extension points the build at its SDK (PATH, PKG_CONFIG_PATH, LD_LIBRARY_PATH with its own
+    # libc), which rustup and cargo can not run with; at run time the app takes the same libraries from the GNOME runtime
+    override-build: |
+      unset LD_LIBRARY_PATH PKG_CONFIG_PATH
+      PATH="$(echo "$PATH" | tr ':' '\n' | grep -v '^/snap/gnome-' | paste -sd ':')"
+      export PATH
+      rustup toolchain install stable --profile minimal
+      rustup default stable
+      cargo build --release --locked -p ozden-db --features tauri/custom-protocol
+      install -Dm755 target/release/ozden-db "$CRAFT_PART_INSTALL/usr/bin/ozden-db"
+      resources="$CRAFT_PART_INSTALL/usr/lib/Ozden DB"
+      install -Dm644 LICENSE "$resources/LICENSE.txt"
+      install -Dm644 NOTICE "$resources/NOTICE.txt"
+      install -Dm644 THIRD-PARTY-NOTICES.txt "$resources/THIRD-PARTY-NOTICES.txt"
+      install -Dm644 snap/local/ozden-db.desktop "$CRAFT_PART_INSTALL/usr/share/applications/ozden-db.desktop"

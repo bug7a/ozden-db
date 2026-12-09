@@ -1,0 +1,157 @@
+# Bismillah
+#
+# snap.yml - Ozden DB
+# THE SNAP OF THE SNAP STORE (snap/snapcraft.yaml), built from the code of the commit for amd64 and arm64 and tried on
+# a clean Ubuntu 24.04 of each, as the store would give it: installed with its GNOME runtime (from the store) and its
+# permissions connected, started on a virtual screen (it must still run after 20 s; a picture of the screen is kept)
+# and started a second time with a SQLite file (it must give the file to the open app and end). The window check runs
+# inside the snap too (a build with --features window-check, amd64): its confinement with the test servers on 3307
+# and 5433, the SSH tunnel, the Secret Service, the SQLite files. The denials of AppArmor are printed. The snaps are
+# kept with the run, to be uploaded to the store by hand:
+#     gh workflow run snap.yml                   (the code of main)
+#     gh workflow run snap.yml --ref v0.4.2      (the code of a release)
+#     snapcraft upload --release=stable ozden-db_0.4.2_amd64.snap
+#
+# Started Date: December 2026
+# Webpage: https://bug7a.github.io/
+#
+# Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
+# Licensed under the Apache License, Version 2.0
+# SPDX-License-Identifier: Apache-2.0
+
+name: Snap
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  OZDEN_DB_TEST_MYSQL: 127.0.0.1:3307
+  OZDEN_DB_TEST_POSTGRES: 127.0.0.1:5433
+  # WHY: the runners have no graphics card; WebKitGTK draws the page without it
+  WEBKIT_DISABLE_DMABUF_RENDERER: 1
+  LIBGL_ALWAYS_SOFTWARE: 1
+
+jobs:
+
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: snapcore/action-build@v1
+        id: snap
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: snap-${{ matrix.arch }}
+          path: ${{ steps.snap.outputs.snap }}
+
+  try:
+    name: Try ${{ matrix.arch }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: snap-${{ matrix.arch }}
+          path: snap-file
+
+      - name: Install it with its permissions
+        run: ./tools/snap-check.sh install snap-file/*.snap
+
+      - name: A screen, a session bus, a password store
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb gnome-keyring x11-apps imagemagick
+          ./tools/snap-check.sh session
+
+      - name: It starts, keeps running, and a second start goes to it
+        run: ./tools/snap-check.sh start
+
+      - name: The denials of AppArmor
+        if: always()
+        run: ./tools/snap-check.sh denials
+
+      - name: The log and the screen
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: try-${{ matrix.arch }}
+          path: |
+            app.log
+            second.log
+            screen.png
+
+  window-check:
+    name: The window check in the snap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+        ports: ["3307:3306"]
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1" --health-interval 5s --health-timeout 5s --health-retries 30
+      postgres:
+        image: postgres:18
+        env:
+          # WHY trust: a server of tests, only for this run (as the one of tools/test-postgres.sh)
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5433:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: A build with the window check
+        run: |
+          sed -i 's|--features tauri/custom-protocol$|--features tauri/custom-protocol,window-check|' snap/snapcraft.yaml
+          grep -q "custom-protocol,window-check" snap/snapcraft.yaml
+
+      - uses: snapcore/action-build@v1
+        id: snap
+
+      - name: Install it with its permissions
+        run: ./tools/snap-check.sh install ${{ steps.snap.outputs.snap }}
+
+      - name: A screen, a session bus, a password store, the client of MySQL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb gnome-keyring mysql-client
+          ./tools/snap-check.sh session
+
+      - name: The sample data
+        run: mysql -h 127.0.0.1 -P 3307 -u root --default-character-set=utf8mb4 < tools/sample-shop.sql
+
+      # WHY the psql of the container: the client of the runner is older than the server
+      - name: The sample data of PostgreSQL
+        run: >
+          docker exec -i -e PGOPTIONS="-c client_min_messages=warning" ${{ job.services.postgres.id }}
+          psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres < tools/sample-shop-postgres.sql
+
+      - name: The window check
+        run: ./tools/snap-check.sh window-check
+
+      - name: The denials of AppArmor
+        if: always()
+        run: ./tools/snap-check.sh denials
