@@ -185,8 +185,8 @@ pub fn create_file(path: &str) -> DbResult<()> {
         .map_err(describe)
 }
 
-/// The sample database of the app: the shop of the tests (customers, products, orders), as a SQLite file
-const SAMPLE_SQL: &str = include_str!("../../tools/sample-shop-sqlite.sql");
+/// The sample database of the app: a small shop (customers, products, orders), as a SQLite file
+const SAMPLE_SQL: &str = include_str!("../../tools/sample-database.sql");
 const PART_ENDING: &str = ".part";
 
 /// The sample database in a new file (the sample of the app, and of a release); a file that is there is never written

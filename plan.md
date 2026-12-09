@@ -394,8 +394,11 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      (`sample_sqlite_file`) dükkânı uygulamanın veri klasörüne `sample-shop.sqlite` olarak bir kez yapar (SQL
      uygulamanın içinde, yaklaşık 6 KB; `.part` dosyasıyla, yarım dosya kalmaz), sonra aynı dosya; sayfa "Sample shop"
      adlı bağlantıyla açar. Testler: çekirdekte dosya tam ve üzerine yazılmaz, pencere kontrolünde açılır ve ikinci
-     basış yeni bağlantı yapmaz. Not: dükkân testlerin dükkânı, `odd "name` ve anahtarsız `log_lines` gibi deneme
-     tabloları da içinde.
+     basış yeni bağlantı yapmaz.
+   - **Temiz örnek** (Buğra'nın seçtiği 1A): örnek artık testlerin dükkânı değil, `tools/sample-database.sql`: 600
+     müşteri (24'ünün fotoğrafı: küçük PNG'ler), 40 ürün, 1.200 sipariş, 2.400 kalem, `order_totals` view'u;
+     `odd "name`, `log_lines`, 2^53'ü aşan sayı yok. Sürümün `sample-shop.sqlite`'ı da bu (`sample_database`
+     örneği); `./tools/test-sqlite.sh make` testlerin dükkânını yapmaya devam eder.
 
 ## Daha sonra
 

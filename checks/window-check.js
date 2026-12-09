@@ -38,6 +38,7 @@ WindowCheck.WAIT_STEP = 50; // ms
 WindowCheck.STOP_LIMIT = 4000; // ms: a stopped query of 5 s ends before it
 WindowCheck.LATE_OPEN_MS = 2000; // ms: a connection that opens slowly (its answer is held in the page)
 WindowCheck.CUSTOMER_COUNT = 1284; // tools/sample-shop.sql
+WindowCheck.SAMPLE_CUSTOMER_COUNT = 600; // tools/sample-database.sql (Try a sample)
 WindowCheck.IZMIR_COUNT = 129;
 WindowCheck.MIN_WINDOW_WIDTH = 820; // px: minWidth of src-tauri/tauri.conf.json (at 100%)
 WindowCheck.CITY_COUNT = 10;
@@ -1449,10 +1450,10 @@ WindowCheck.run = async function () {
     WindowCheck.expect(isSamePath(App.open.connection.file, sampleFile) && App.connections.length == countBeforeSample + 1, "the sample: its file in the folder of the data of the app, a connection of its own: " + App.open.connection.file);
     await WindowCheck.until(function () { return App.databases.length > 0 && App.tablesOf.has(getDefaultDatabase()); }, "the tables of the sample");
     const sampleTables = (App.tablesOf.get(getDefaultDatabase()) || []).map(function (item) { return item.name; }).join(", ");
-    WindowCheck.expect(["customers", "products", "orders", "order_items"].every(function (name) { return sampleTables.split(", ").includes(name); }), "the sample has the tables of the shop: " + sampleTables);
+    WindowCheck.expect(sampleTables == "customers, order_items, order_totals, orders, products", "the sample has the tables of the shop and no test table: " + sampleTables);
     const sampleTab = openTableTab(getDefaultDatabase(), "customers");
     await WindowCheck.until(function () { return Boolean(sampleTab.view.info) || sampleTab.view.lblError.visible == 1; }, "the rows of the customers of the sample");
-    WindowCheck.expect(sampleTab.view.total == WindowCheck.CUSTOMER_COUNT && sampleTab.view.info.canEdit, "the sample: " + sampleTab.view.total + " customers, written in the grid");
+    WindowCheck.expect(sampleTab.view.total == WindowCheck.SAMPLE_CUSTOMER_COUNT && sampleTab.view.info.canEdit, "the sample: " + sampleTab.view.total + " customers, written in the grid");
     const sampleId = App.open.connection.id;
     App.selConnection.setValue(fileSaved.id);
     await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id); }, "the file of the check open before the sample again");

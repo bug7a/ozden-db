@@ -747,8 +747,8 @@ async fn a_file_is_written_into_a_cell_of_bytes_and_read_back_whole() {
     );
 }
 
-/// The sample database of the app (Try a sample): the whole shop, its links whole, never written over a file that is
-/// there, and no part file left
+/// The sample database of the app (Try a sample): the whole shop, its links whole, no test table, never written over a
+/// file that is there, and no part file left
 #[test]
 fn the_sample_database_is_made_whole_and_never_over_a_file() {
     let file = new_file();
@@ -760,8 +760,13 @@ fn the_sample_database_is_made_whole_and_never_over_a_file() {
         count("SELECT count(*) FROM products"),
         count("SELECT count(*) FROM orders"),
     );
-    assert_eq!(rows, (1284, 40, 3000));
+    assert_eq!(rows, (600, 40, 1200));
     assert_eq!(count("SELECT count(*) FROM pragma_foreign_key_check"), 0);
+    let tables = count("SELECT count(*) FROM sqlite_master WHERE type IN ('table', 'view')");
+    assert_eq!(
+        tables, 5,
+        "customers, products, orders, order_items, order_totals"
+    );
     drop(db);
     let mut part = file.as_os_str().to_owned();
     part.push(".part");

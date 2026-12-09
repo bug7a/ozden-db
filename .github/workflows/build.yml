@@ -58,8 +58,8 @@ jobs:
           id="$(gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$GITHUB_REF_NAME" -f name="$GITHUB_REF_NAME" -f body="$BODY" -F draft=true -F prerelease=false --jq .id)"
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
-  # A database to try the app with, beside the installers: the shop of the tests (tools/sample-shop-sqlite.sql), made
-  # by the SQLite of the app (core/examples/sample_sqlite.rs, as ./tools/test-sqlite.sh make): no copy kept by hand
+  # A database to try the app with, beside the installers: the sample of the app (tools/sample-database.sql, as Try a
+  # sample makes it), made by the SQLite of the app (core/examples/sample_database.rs): no copy kept by hand
   sample:
     name: The sample database
     needs: release
@@ -73,8 +73,7 @@ jobs:
 
       - name: The shop in a SQLite file
         run: |
-          cargo run --quiet -p ozden-db-core --example sample_sqlite
-          mv .test-sqlite/shop.sqlite sample-shop.sqlite
+          cargo run --quiet -p ozden-db-core --example sample_database -- sample-shop.sqlite
           ls -l sample-shop.sqlite
 
       - name: Into the draft

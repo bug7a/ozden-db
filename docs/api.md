@@ -131,7 +131,7 @@ QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, not
 | `delete_connection` | `id` | `null` (its kept secrets and its history are forgotten too) |
 | `test_connection` | `settings`, `password`, `sshSecret`, `id`, `acceptedHostKey` | the version of the server (`"8.4.3"`; SQLite: the version of its library, `"3.50.2"`) |
 | `new_sqlite_file` | `path` | `null`: an empty SQLite database at `path` (a file that is there already is an error: it is never written over) |
-| `sample_sqlite_file` | none | the path of the sample database: `sample-shop.sqlite` in the folder of the data of the app (`OZDEN_DB_CONFIG_DIR` too), made the first time from `tools/sample-shop-sqlite.sql` (built into the app: about 6 KB); later the same file, with what the person changed in it. The page opens it with a connection named `Sample shop` (**Try a sample** on the first screen, **Sample shop** in the dialog of a SQLite connection) |
+| `sample_sqlite_file` | none | the path of the sample database: `sample-shop.sqlite` in the folder of the data of the app (`OZDEN_DB_CONFIG_DIR` too), made the first time from `tools/sample-database.sql` (a small shop without the test tables, built into the app: about 7 KB); later the same file, with what the person changed in it. The page opens it with a connection named `Sample shop` (**Try a sample** on the first screen, **Sample shop** in the dialog of a SQLite connection) |
 
 - The list is `connections.json` in the folder of the settings of the app (`OZDEN_DB_CONFIG_DIR` puts it elsewhere).
   **A password is never in that file**: when `keepPassword` is true it is in the store of the system (the Keychain of
