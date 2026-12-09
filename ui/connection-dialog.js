@@ -33,6 +33,8 @@ SPDX-License-Identifier: Apache-2.0
 const ConnectionDialog = {};
 
 ConnectionDialog.WIDTH = 400;
+// The name of the connection of the sample database (a shop in a SQLite file of the app)
+ConnectionDialog.SAMPLE_NAME = "Sample shop";
 ConnectionDialog.PASSWORD_WIDTH = 340;
 ConnectionDialog.PORT_WIDTH = 90;
 ConnectionDialog.ROW_GAP = 8;
@@ -190,14 +192,18 @@ ConnectionDialog.createFileFields = function (fields, data) {
             btnNew.shrink = 0;
         endGroup();
 
-        // LABEL: What a file connection is
-        Label({
-            width: "100%",
-            text: "The database is this file of this computer: no server and no password.",
-            fontSize: SIZE.small,
-            textColor: COLORS.softText,
-            css: { whiteSpace: "normal" },
-        });
+        // GROUP: What a file connection is, and the sample database to try the app with
+        HGroup({ width: "100%", height: "auto", align: "left center", gap: ConnectionDialog.ROW_GAP, clipContent: 0 });
+            Label({
+                width: "auto",
+                text: "The database is this file of this computer: no server and no password.",
+                fontSize: SIZE.small,
+                textColor: COLORS.softText,
+                css: { whiteSpace: "normal", flex: "1 1 0", minWidth: "0px" },
+            });
+            const btnSample = createQuietButton("Sample shop", "", function () { ConnectionDialog.useSampleFile(fields); });
+            btnSample.shrink = 0;
+        endGroup();
 
     endGroup();
 
@@ -251,6 +257,19 @@ ConnectionDialog.makeDatabaseFile = async function (fields) {
         await Backend.newSqliteFile(path);
         ConnectionDialog.setFile(fields, path);
         if (fields.dialog) fields.dialog.setStatus("A new empty database. Save the connection, then add its tables.", "success");
+    } catch (error) {
+        if (fields.dialog) fields.dialog.setStatus(String(error), "error");
+        else showError(error);
+    }
+};
+
+// The sample database (a shop in a SQLite file of the app) as the file of this connection
+ConnectionDialog.useSampleFile = async function (fields) {
+    try {
+        const path = await Backend.sampleSqliteFile();
+        if (!fields.name.getValue().trim()) fields.name.setValue(ConnectionDialog.SAMPLE_NAME);
+        ConnectionDialog.setFile(fields, path);
+        if (fields.dialog) fields.dialog.setStatus("The sample database of the app: a shop (customers, products, orders). Save the connection to open it.", "success");
     } catch (error) {
         if (fields.dialog) fields.dialog.setStatus(String(error), "error");
         else showError(error);

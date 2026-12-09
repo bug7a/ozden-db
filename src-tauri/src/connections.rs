@@ -115,6 +115,27 @@ pub fn new_sqlite_file(path: String) -> Result<(), String> {
     ozden_db_core::create_sqlite_file(&path)
 }
 
+const SAMPLE_FILE_NAME: &str = "sample-shop.sqlite";
+
+/// The path of the sample database (a shop in a SQLite file, in the folder of the data of the app), made the first
+/// time; later it is the same file, with what the person changed in it
+#[tauri::command]
+pub async fn sample_sqlite_file(app: AppHandle) -> Result<String, String> {
+    let folder = settings::data_folder(&app)?;
+    // WHY a thread of its own: the rows of the sample take a moment to write, the window keeps moving
+    tauri::async_runtime::spawn_blocking(move || {
+        fs::create_dir_all(&folder)
+            .map_err(|error| format!("{} is not made: {error}", folder.display()))?;
+        let file = folder.join(SAMPLE_FILE_NAME);
+        if !file.exists() {
+            ozden_db_core::create_sample_sqlite_file(&file)?;
+        }
+        Ok(file.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|error| format!("The sample database is not made: {error}"))?
+}
+
 /// Opens a connection and closes it: the version of the server, or the error. id: the kept secrets of a saved
 /// connection when none are given ("": a new connection).
 #[tauri::command]

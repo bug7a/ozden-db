@@ -1439,6 +1439,29 @@ WindowCheck.run = async function () {
     App.selConnection.setValue(fileSaved.id);
     await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id); }, "the file of the check open again");
 
+    // THE SAMPLE DATABASE (Try a sample on the first screen): Rust makes the shop in the folder of the data of the app
+    // (here the folder of the check), a connection named Sample shop opens it; a second press uses the same file and
+    // the same connection
+    const sampleFile = CHECK.sqliteFile.replace(/check\.sqlite$/, "sample-shop.sqlite");
+    const countBeforeSample = App.connections.length;
+    await App.openSampleDatabase();
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.name == ConnectionDialog.SAMPLE_NAME); }, "the sample database opens");
+    WindowCheck.expect(isSamePath(App.open.connection.file, sampleFile) && App.connections.length == countBeforeSample + 1, "the sample: its file in the folder of the data of the app, a connection of its own: " + App.open.connection.file);
+    await WindowCheck.until(function () { return App.databases.length > 0 && App.tablesOf.has(getDefaultDatabase()); }, "the tables of the sample");
+    const sampleTables = (App.tablesOf.get(getDefaultDatabase()) || []).map(function (item) { return item.name; }).join(", ");
+    WindowCheck.expect(["customers", "products", "orders", "order_items"].every(function (name) { return sampleTables.split(", ").includes(name); }), "the sample has the tables of the shop: " + sampleTables);
+    const sampleTab = openTableTab(getDefaultDatabase(), "customers");
+    await WindowCheck.until(function () { return Boolean(sampleTab.view.info) || sampleTab.view.lblError.visible == 1; }, "the rows of the customers of the sample");
+    WindowCheck.expect(sampleTab.view.total == WindowCheck.CUSTOMER_COUNT && sampleTab.view.info.canEdit, "the sample: " + sampleTab.view.total + " customers, written in the grid");
+    const sampleId = App.open.connection.id;
+    App.selConnection.setValue(fileSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id); }, "the file of the check open before the sample again");
+    await App.openSampleDatabase();
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == sampleId); }, "the sample opens again");
+    WindowCheck.expect(App.connections.length == countBeforeSample + 1, "the sample again: the same connection, no new one");
+    App.selConnection.setValue(fileSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id); }, "the file of the check open again after the sample");
+
     // POSTGRESQL: a connection to the database shop of the test server saved and opened; the tree shows its schemas
     // and opens public; the values as the server wrote them; a cell saved and put back; the every-row ask; a session;
     // the structure; the same server through the SSH server of the check

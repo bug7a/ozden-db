@@ -53,6 +53,17 @@ pub fn settings_folder(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("The folder of the settings is not found: {error}"))
 }
 
+/// The folder of the files the app makes itself (the sample database); OZDEN_DB_CONFIG_DIR too, so a check never
+/// writes into the folders of the person
+pub fn data_folder(app: &AppHandle) -> Result<PathBuf, String> {
+    if let Ok(folder) = std::env::var("OZDEN_DB_CONFIG_DIR") {
+        return Ok(PathBuf::from(folder));
+    }
+    app.path()
+        .app_data_dir()
+        .map_err(|error| format!("The folder of the data of the app is not found: {error}"))
+}
+
 /// The keys of the SSH servers the person accepted in the app (the format of ~/.ssh/known_hosts, which is only read)
 pub fn known_hosts_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(settings_folder(app)?.join(KNOWN_HOSTS_NAME))

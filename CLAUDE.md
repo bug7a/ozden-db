@@ -127,6 +127,8 @@ THIRD-PARTY-NOTICES.txt  the licenses of the crates and parts in the app, made b
                          (bundle.resources of tauri.conf.json) and of the MSIX; About > Licenses shows it
 tools/test-sqlite.sh     a SQLite file to try the app by hand (.test-sqlite/shop.sqlite; test-sqlite.ps1 on Windows), the
                          shop of tools/sample-shop-sqlite.sql made by core/examples/sample_sqlite.rs (the SQLite of the app)
+tools/sample-shop-sqlite.sql  also the sample database of the app (Try a sample; built in by core/src/sqlite.rs) and of
+                         a release (build.yml): a change of it changes what a user sees first
 ```
 
 ## Running and checking

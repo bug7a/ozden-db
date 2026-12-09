@@ -305,6 +305,11 @@ Backend.newSqliteFile = function (path) {
     return Backend.call("new_sqlite_file", { path: path });
 };
 
+// The path of the sample database (a shop in a SQLite file of the app), made the first time; later the same file
+Backend.sampleSqliteFile = function () {
+    return Backend.call("sample_sqlite_file");
+};
+
 // *** SQLITE FILES OPENED FROM THE SYSTEM (a double-click in Finder or Explorer, Open With > Ozden DB)
 
 // The paths of the files opened since the page asked last, the oldest first: at the start, and after onFilesOpened

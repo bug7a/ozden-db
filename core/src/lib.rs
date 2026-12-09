@@ -40,7 +40,9 @@ use std::io::{BufRead, Write};
 pub use export::{structure_text, ExportFormat, ExportWriter, SqlDialect, SqlNames};
 pub use import::{preview as csv_preview, CsvImport, CsvOptions, CsvPreview, PREVIEW_ROWS};
 pub use sql::{check_condition, is_one_statement, one_statement};
-pub use sqlite::create_file as create_sqlite_file;
+pub use sqlite::{
+    create_file as create_sqlite_file, create_sample_file as create_sample_sqlite_file,
+};
 pub use tunnel::{SshTrust, Tunnel, UNKNOWN_HOST_KEY};
 
 /// The kinds of database the app can open (ConnectionSettings::kind)

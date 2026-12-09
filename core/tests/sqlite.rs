@@ -747,6 +747,29 @@ async fn a_file_is_written_into_a_cell_of_bytes_and_read_back_whole() {
     );
 }
 
+/// The sample database of the app (Try a sample): the whole shop, its links whole, never written over a file that is
+/// there, and no part file left
+#[test]
+fn the_sample_database_is_made_whole_and_never_over_a_file() {
+    let file = new_file();
+    ozden_db_core::create_sample_sqlite_file(&file).unwrap();
+    let db = rusqlite::Connection::open(&file).unwrap();
+    let count = |sql: &str| -> i64 { db.query_row(sql, [], |row| row.get(0)).unwrap() };
+    let rows = (
+        count("SELECT count(*) FROM customers"),
+        count("SELECT count(*) FROM products"),
+        count("SELECT count(*) FROM orders"),
+    );
+    assert_eq!(rows, (1284, 40, 3000));
+    assert_eq!(count("SELECT count(*) FROM pragma_foreign_key_check"), 0);
+    drop(db);
+    let mut part = file.as_os_str().to_owned();
+    part.push(".part");
+    assert!(!PathBuf::from(part).exists(), "a part file is left");
+    let again = ozden_db_core::create_sample_sqlite_file(&file).unwrap_err();
+    assert!(again.contains("already"), "{again}");
+}
+
 // WHY: a file may come from anybody (a double-click on a file from a mail)
 #[tokio::test]
 async fn a_file_from_anybody_can_not_break_itself_or_run_unsafe_functions() {

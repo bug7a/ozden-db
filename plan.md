@@ -389,6 +389,13 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      ("Run workflow"da çalışmanın eki olarak kalır). README'de "Getting it"te, sürüm notunda bir satır. v0.4.1'den
      sonraki ilk sürümde gelir; o zaman sitenin indirme bölümüne de bir bağlantı (js-components
      `__projects/webpage-ozden-db`).
+   - **Örnek veri tabanı uygulamanın içinde** (Buğra'nın seçtiği 1A; sürüm eki de kalır): ilk ekranda "New
+     connection"ın yanında **Try a sample**, SQLite bağlantısının penceresinde **Sample shop**. Rust
+     (`sample_sqlite_file`) dükkânı uygulamanın veri klasörüne `sample-shop.sqlite` olarak bir kez yapar (SQL
+     uygulamanın içinde, yaklaşık 6 KB; `.part` dosyasıyla, yarım dosya kalmaz), sonra aynı dosya; sayfa "Sample shop"
+     adlı bağlantıyla açar. Testler: çekirdekte dosya tam ve üzerine yazılmaz, pencere kontrolünde açılır ve ikinci
+     basış yeni bağlantı yapmaz. Not: dükkân testlerin dükkânı, `odd "name` ve anahtarsız `log_lines` gibi deneme
+     tabloları da içinde.
 
 ## Daha sonra
 

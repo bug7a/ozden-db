@@ -16,18 +16,14 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
-// WHY no path from outside: it deletes the file it makes again, so it never deletes a SQLite file of the person
 const FOLDER: &str = ".test-sqlite";
 const FILE_NAME: &str = "shop.sqlite";
-const SAMPLE: &str = "tools/sample-shop-sqlite.sql";
-// The files SQLite keeps beside a database while it is open
 const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 fn main() -> Result<(), Box<dyn Error>> {
     let project = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or("the folder of the project")?;
-    let sql = fs::read_to_string(project.join(SAMPLE))?;
     let folder = project.join(FOLDER);
     fs::create_dir_all(&folder)?;
     let file = folder.join(FILE_NAME);
@@ -43,8 +39,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             })?;
         }
     }
-    let connection = rusqlite::Connection::open(&file)?;
-    connection.execute_batch(&sql)?;
+    // WHY the function of the app: the sample of the app and of a release is the same file
+    ozden_db_core::create_sample_sqlite_file(&file)?;
     println!("{}", file.display());
     Ok(())
 }

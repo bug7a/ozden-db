@@ -62,6 +62,7 @@ fn main() {
             settings::delete_connection,
             connections::test_connection,
             connections::new_sqlite_file,
+            connections::sample_sqlite_file,
             connections::open_connection,
             connections::close_connection,
             connections::tree_children,

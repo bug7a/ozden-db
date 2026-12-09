@@ -674,7 +674,11 @@ const createFirstStart = function () {
             icon.load(lineIcon("database", COLORS.icon, 1.5));
             Label({ text: "Connect to a database", fontSize: 14, fontFamily: "opensans-bold", textColor: COLORS.text });
             Label({ width: EMPTY.textWidth, text: "The connections are kept on this computer, the passwords in " + getPasswordStoreName() + ".", fontSize: SIZE.text, textColor: COLORS.softText, textAlign: "center", lineHeight: "1.45", css: { maxWidth: "90%" } });
-            SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "New connection", iconFile: lineIcon("plus"), onClick: function () { ConnectionDialog.open(null); } });
+            // GROUP: A connection of the person, or the sample database to look around first
+            HGroup({ width: "auto", height: "auto", align: "center center", gap: EMPTY.gap, clipContent: 0 });
+                SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "New connection", iconFile: lineIcon("plus"), onClick: function () { ConnectionDialog.open(null); } });
+                createQuietButton("Try a sample", "database", App.openSampleDatabase);
+            endGroup();
 
         endGroup();
 
@@ -1002,11 +1006,27 @@ const takeOpenedFiles = async function () {
 const openOpenedFiles = async function (paths) {
     const path = paths[paths.length - 1];
     if (!path) return;
+    await openFileConnection(path, path.split(/[\\/]/).pop());
+};
+
+// The sample database (a shop in a SQLite file of the app): its saved connection, else a new one, and opened
+App.openSampleDatabase = async function () {
+    let path = "";
+    try {
+        path = await Backend.sampleSqliteFile();
+    } catch (error) {
+        showError(error);
+        return;
+    }
+    await openFileConnection(path, ConnectionDialog.SAMPLE_NAME);
+};
+
+// A SQLite file opened: the saved connection of the same file, else a new one named name
+const openFileConnection = async function (path, name) {
     let connection = App.connections.find(function (item) {
         return ConnectionDialog.usesFile(item) && isSamePath(item.file, path);
     });
     if (!connection) {
-        const name = path.split(/[\\/]/).pop();
         const made = { id: "", name: name, kind: "sqlite", host: "", port: 0, user: "", file: path, database: "", useTls: false, keepPassword: false, ssh: null };
         try {
             connection = await Backend.saveConnection(made, null, null);

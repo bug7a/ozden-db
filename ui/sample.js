@@ -639,6 +639,10 @@ Sample.commands = {
         return Sample.later(null);
     },
 
+    sample_sqlite_file: function () {
+        return Sample.later("/sample/sample-shop.sqlite");
+    },
+
     open_connection: function (args) {
         const connection = Sample.connections.find(function (item) { return item.id == args.id; });
         Sample.kind = connection ? connection.kind : "mysql";

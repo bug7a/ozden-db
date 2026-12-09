@@ -39,6 +39,7 @@ use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Batch, Connection, ErrorCode, InterruptHandle, OpenFlags, Statement};
 use std::collections::HashMap;
+use std::fs;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -182,6 +183,42 @@ pub fn create_file(path: &str) -> DbResult<()> {
     // WHY a write: an empty file is a database to SQLite, but the other programs know a database by its first page
     conn.execute_batch("PRAGMA user_version = 1; PRAGMA user_version = 0; VACUUM")
         .map_err(describe)
+}
+
+/// The sample database of the app: the shop of the tests (customers, products, orders), as a SQLite file
+const SAMPLE_SQL: &str = include_str!("../../tools/sample-shop-sqlite.sql");
+const PART_ENDING: &str = ".part";
+
+/// The sample database in a new file (the sample of the app, and of a release); a file that is there is never written
+/// over
+pub fn create_sample_file(file: &Path) -> DbResult<()> {
+    if file.exists() {
+        return Err(format!("There is a file {} already.", file.display()));
+    }
+    let mut part_name = file.as_os_str().to_owned();
+    part_name.push(PART_ENDING);
+    let part = PathBuf::from(part_name);
+    // WHY a part file: a sample stopped halfway is never left under the name of the sample
+    remove_file_if_there(&part)?;
+    if let Err(error) = write_sample(&part) {
+        let _ = fs::remove_file(&part);
+        return Err(error);
+    }
+    fs::rename(&part, file).map_err(|error| format!("The sample database is not written: {error}"))
+}
+
+// WHY a function of its own: the connection is closed when it ends, before the file gets its name (Windows does not
+// rename a file that is open)
+fn write_sample(file: &Path) -> DbResult<()> {
+    let conn = Connection::open(file).map_err(describe)?;
+    conn.execute_batch(SAMPLE_SQL).map_err(describe)
+}
+
+fn remove_file_if_there(file: &Path) -> DbResult<()> {
+    if !file.exists() {
+        return Ok(());
+    }
+    fs::remove_file(file).map_err(|error| format!("{} is not deleted: {error}", file.display()))
 }
 
 async fn blocking<T: Send + 'static>(
