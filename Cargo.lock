@@ -3422,7 +3422,7 @@ dependencies = [
 
 [[package]]
 name = "ozden-db"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "keyring",
  "ozden-db-core",
@@ -3438,7 +3438,7 @@ dependencies = [
 
 [[package]]
 name = "ozden-db-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "async-trait",
  "bytes",

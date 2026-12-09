@@ -142,7 +142,7 @@ Download the file of your system from [the latest release](https://github.com/bu
 `.deb`, the `.rpm` or the `.AppImage`.
 
 To try it without a server, press **Try a sample** on the first screen (or **Sample shop** in the dialog of a SQLite
-connection; from the release after v0.4.1): the app makes a small shop (customers, products, orders and the links
+connection; since v0.4.2): the app makes a small shop (customers, products, orders and the links
 between them) in a SQLite file of its own and opens it. The same file is beside the installers of a release too
 (`sample-shop.sqlite`), to look at without installing.
 
