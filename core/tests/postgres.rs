@@ -83,6 +83,16 @@ async fn test_schema(schema: &str, sql: &str) -> Box<dyn Driver> {
     driver
 }
 
+/// 18 for "18.1"; 0 for a version it can not read
+fn major_version(driver: &dyn Driver) -> u32 {
+    driver
+        .server_version()
+        .split('.')
+        .next()
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(0)
+}
+
 fn request(schema: &str, table: &str, filter: &str) -> PageRequest {
     PageRequest {
         database: schema.to_string(),
@@ -182,13 +192,11 @@ fn names_of(nodes: &[ozden_db_core::TreeNode]) -> Vec<String> {
 async fn the_tree_shows_the_schemas_and_their_tables() {
     let driver = open("shop").await;
     // WHY not one version: the test server is PostgreSQL 18, the one of the Windows runner of GitHub is older
-    let major: u32 = driver
-        .server_version()
-        .split('.')
-        .next()
-        .and_then(|part| part.parse().ok())
-        .unwrap_or(0);
-    assert!(major >= 13, "{}", driver.server_version());
+    assert!(
+        major_version(driver.as_ref()) >= 13,
+        "{}",
+        driver.server_version()
+    );
     let schemas = driver.children(&[]).await.unwrap();
     assert_eq!(names_of(&schemas), vec!["billing", "public"]);
     assert!(schemas
@@ -2281,8 +2289,7 @@ async fn a_value_its_column_would_round_stops_the_import() {
     let schema = "t_round";
     let driver = test_schema(
         schema,
-        "CREATE TABLE amounts (id integer PRIMARY KEY, amount numeric(8,2), seen timestamp(0)); \
-         CREATE TABLE totals (id integer PRIMARY KEY, total numeric(2,-3))",
+        "CREATE TABLE amounts (id integer PRIMARY KEY, amount numeric(8,2), seen timestamp(0))",
     )
     .await;
     let import = CsvImport {
@@ -2323,7 +2330,24 @@ async fn a_value_its_column_would_round_stops_the_import() {
         driver.import_csv(&import, &mut file.as_bytes()).await,
         Ok(1)
     );
-    // a negative scale rounds the whole part: numeric(2,-3) keeps 12000 and makes 12500 13000
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT amount::text FROM amounts").await,
+        text("12.50")
+    );
+    // a negative scale rounds the whole part: numeric(2,-3) keeps 12000 and makes 12500 13000 (PostgreSQL 15 on;
+    // the server of the CI matrix is 14)
+    if major_version(driver.as_ref()) < 15 {
+        return;
+    }
+    let made = driver
+        .run_query(
+            schema,
+            "CREATE TABLE totals (id integer PRIMARY KEY, total numeric(2,-3))",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
     let totals = CsvImport {
         table: "totals".to_string(),
         columns: vec![Some("id".to_string()), Some("total".to_string())],
@@ -2344,10 +2368,6 @@ async fn a_value_its_column_would_round_stops_the_import() {
             .import_csv(&totals, &mut "id,total\n1,12000\n".as_bytes())
             .await,
         Ok(1)
-    );
-    assert_eq!(
-        first_value(driver.as_ref(), schema, "SELECT amount::text FROM amounts").await,
-        text("12.50")
     );
 }
 
