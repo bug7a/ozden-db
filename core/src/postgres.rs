@@ -20,6 +20,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::export::export_columns;
 use crate::grid::{
     binary_cell, checked_cell, known_total, make_order, make_where, order_column, page_sql_text,
     read_only_reason, value_filter, Running, NOT_ALONE_TEXT,
@@ -29,8 +30,8 @@ use crate::pg_save::{
     cell_select, import_rows, make_statements, params_of, save_sql, write_statements,
 };
 use crate::pg_schema::{
-    read_database_foreign_keys, read_foreign_keys, read_structure, row_filter, run_change,
-    statements_of,
+    read_database_foreign_keys, read_foreign_keys, read_numbers_sql, read_own_sequences,
+    read_structure, row_filter, run_change, statements_of, OwnSequence,
 };
 use crate::pg_sql::{check_condition, one_statement, split_statements};
 use crate::sql::first_word;
@@ -617,6 +618,7 @@ pub(crate) async fn read_table_info(
                 .clone()
                 .filter(|_| column.generated.is_empty()),
             is_auto: column.is_auto(),
+            is_generated: !column.generated.is_empty(),
             choices: column.choices.clone(),
         })
         .collect();
@@ -641,16 +643,20 @@ fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
 }
 
 /// "SELECT "a"::text AS "value_0", ... FROM "schema"."table" WHERE (...) ORDER BY ...": every value as its text.
+/// columns: the ones of info that are read
 // WHY a name of its own for each value: a value keeps the name of its column ("id"::text is named id), and ORDER BY
 // "id" would then sort the texts of the result (1, 10, 100, 1000, 2...), not the column of the table
-fn make_select_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
+fn make_select_sql(
+    request: &PageRequest,
+    info: &TableInfo,
+    read: &[ColumnInfo],
+) -> DbResult<String> {
     let names: HashSet<&str> = info
         .columns
         .iter()
         .map(|column| column.name.as_str())
         .collect();
-    let columns: Vec<String> = info
-        .columns
+    let columns: Vec<String> = read
         .iter()
         .enumerate()
         .map(|(place, column)| {
@@ -720,7 +726,7 @@ async fn read_page(
     let limit = request.limit.min(PAGE_LIMIT_MAX);
     let sql = format!(
         "{} LIMIT {limit} OFFSET {}",
-        make_select_sql(request, &info)?,
+        make_select_sql(request, &info, &info.columns)?,
         request.offset
     );
     // WHY query, not simple_query: the extended protocol runs one statement, whatever the condition holds
@@ -971,6 +977,7 @@ fn column_of_result(name: &str, type_of: Option<&Type>) -> ColumnInfo {
         is_nullable: true,
         default_value: None,
         is_auto: false,
+        is_generated: false,
         choices: Vec::new(),
     }
 }
@@ -1071,12 +1078,13 @@ async fn write_cursor(
 }
 
 /// Runs select in a read-only transaction through a cursor (declared with the extended protocol: one statement) and
-/// writes its rows
+/// writes its rows, then the next numbers of sequences (the ones of the table the file makes; [] for none)
 async fn export_select(
     conn: &Conn,
     select: &str,
     columns: &[ColumnInfo],
-    names: SqlNames,
+    mut names: SqlNames,
+    sequences: &[OwnSequence],
     format: ExportFormat,
     out: &mut (dyn Write + Send),
 ) -> DbResult<u64> {
@@ -1092,10 +1100,13 @@ async fn export_select(
         )
         .await
         .map_err(describe);
-    let written = match declared {
-        Ok(_) => write_cursor(conn, columns, names, format, out).await,
-        Err(error) => Err(error),
-    };
+    let written = async {
+        declared?;
+        // WHY after the cursor: a number given while the file is written is then never below the rows it has
+        names.after_rows = read_numbers_sql(&conn.client, &names.table, sequences).await?;
+        write_cursor(conn, columns, names, format, out).await
+    }
+    .await;
     let _ = conn.client.batch_execute("ROLLBACK").await;
     written
 }
@@ -1438,16 +1449,25 @@ impl Driver for PostgresDriver {
         check_condition(&request.filter)?;
         let conn = open_conn(&self.pool.target).await?;
         let info = read_table_info(&conn.client, &request.database, &request.table).await?;
-        let select = make_select_sql(request, &info)?;
+        let columns = export_columns(&info, format);
+        let select = make_select_sql(request, &info, &columns)?;
+        let relation = find_relation(&conn.client, &request.database, &request.table).await?;
+        let mut sequences = read_own_sequences(&conn.client, relation.oid).await?;
+        let overrides_identity = sequences.iter().any(OwnSequence::is_always);
+        // WHY none for the rows alone: they go into a table that is there, and its numbers may be further on
+        if format != ExportFormat::SqlWithStructure {
+            sequences.clear();
+        }
         let names = SqlNames {
             table: table_name(&info),
-            columns: quoted_names(&info.columns),
+            columns: quoted_names(&columns),
             source: table_name(&info),
             dialect: SqlDialect::Postgres,
+            overrides_identity,
             structure: self.export_structure(request, format).await?,
             after_rows: String::new(),
         };
-        export_select(&conn, &select, &info.columns, names, format, out).await
+        export_select(&conn, &select, &columns, names, &sequences, format, out).await
     }
 
     async fn import_csv(
@@ -1481,10 +1501,11 @@ impl Driver for PostgresDriver {
             columns: quoted_names(&columns),
             source: "a query".to_string(),
             dialect: SqlDialect::Postgres,
+            overrides_identity: false,
             structure: String::new(),
             after_rows: String::new(),
         };
-        export_select(&conn, statement, &columns, names, format, out).await
+        export_select(&conn, statement, &columns, names, &[], format, out).await
     }
 
     async fn cancel_query(&self, session: &str) -> DbResult<bool> {

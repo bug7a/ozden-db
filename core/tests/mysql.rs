@@ -619,6 +619,46 @@ async fn an_export_with_its_structure_starts_with_its_create_table() {
 }
 
 #[tokio::test]
+async fn an_sql_file_leaves_the_generated_columns_to_the_server() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "generated_holder", "InnoDB").await;
+    let made = run_safely(
+        driver.as_ref(),
+        "DROP TABLE IF EXISTS areas; CREATE TABLE areas (id INT PRIMARY KEY, x INT, \
+         y INT GENERATED ALWAYS AS (x * 2) STORED, z INT AS (x * 3), made DATETIME DEFAULT CURRENT_TIMESTAMP); \
+         INSERT INTO areas (id, x, made) VALUES (1, 5, '2026-01-02 03:04:05'), (2, 7, NULL)",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let mut request = page("areas", "", 0, 10);
+    request.database = SAFETY_DATABASE.to_string();
+    let mut out: Vec<u8> = Vec::new();
+    driver
+        .export_table(&request, ExportFormat::SqlWithStructure, &mut out)
+        .await
+        .unwrap();
+    let sql = String::from_utf8(out).unwrap();
+    assert!(
+        sql.contains(
+            "INSERT INTO `areas` (`id`, `x`, `made`) VALUES\n(1, 5, '2026-01-02 03:04:05'),"
+        ),
+        "{sql}"
+    );
+    let before = driver.table_page(&request).await.unwrap().rows;
+    let back = run_safely(driver.as_ref(), &format!("DROP TABLE areas; {sql}")).await;
+    assert_eq!(back.error, None, "{sql}");
+    let after = driver.table_page(&request).await.unwrap().rows;
+    assert_eq!(after, before);
+    assert_eq!(text(&after[1][2]), "14");
+    run_safely(
+        driver.as_ref(),
+        "DROP TABLE areas; DROP TABLE generated_holder",
+    )
+    .await;
+    driver.close().await;
+}
+
+#[tokio::test]
 async fn show_sql_writes_the_values_of_a_save_in_its_statements() {
     let driver = open().await;
     let edits = TableEdits {

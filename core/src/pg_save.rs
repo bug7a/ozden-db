@@ -544,6 +544,7 @@ mod tests {
             is_nullable: true,
             default_value: None,
             is_auto: false,
+            is_generated: false,
             choices: Vec::new(),
         }
     }

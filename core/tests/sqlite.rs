@@ -1500,6 +1500,82 @@ async fn an_export_with_its_structure_makes_the_table_in_a_new_file() {
     );
 }
 
+/// The SQL file of a table with its structure
+async fn sql_file_of(driver: &dyn Driver, table: &str) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    driver
+        .export_table(
+            &request(table, ""),
+            ExportFormat::SqlWithStructure,
+            &mut out,
+        )
+        .await
+        .unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[tokio::test]
+async fn an_sql_file_keeps_the_type_of_each_value() {
+    let driver = file_of(
+        "CREATE TABLE mixed (id INTEGER PRIMARY KEY, payload, raw BLOB, label TEXT);
+         INSERT INTO mixed (id, payload, raw, label) VALUES
+            (1, X'4142', X'4142', 'AB'), (2, 'AB', 'AB', X'4142'), (3, 42, 42, 42), (4, '42', '42', '42'),
+            (5, 3.0, 3.0, 3.0), (6, 1e20, 1e20, '1e20'), (7, 9e999, -9e999, NULL), (8, NULL, NULL, 'it''s'),
+            (9, CAST(X'FF41' AS TEXT), CAST(X'004100' AS TEXT), CAST(X'FF' AS TEXT)), (10, X'', '', ''),
+            (11, -9223372036854775808, 9223372036854775807, 0.1);",
+    )
+    .await;
+    let sql = sql_file_of(driver.as_ref(), "mixed").await;
+    let other = file_of(&sql).await;
+    let kept = "SELECT group_concat(id || ' ' || typeof(payload) || ' ' || typeof(raw) || ' ' \
+                || quote(raw) || ' ' || typeof(label) || ' ' || hex(label) || ' ' || quote(CAST(payload AS BLOB)), \
+                char(10)) FROM (SELECT * FROM mixed ORDER BY id)";
+    assert_eq!(
+        first_value(other.as_ref(), kept).await,
+        first_value(driver.as_ref(), kept).await,
+        "{sql}"
+    );
+}
+
+#[tokio::test]
+async fn an_sql_file_leaves_the_generated_columns_to_sqlite() {
+    let driver = file_of(
+        "CREATE TABLE areas (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER GENERATED ALWAYS AS (x * 2) STORED,
+            z INTEGER AS (x * 3));
+         INSERT INTO areas (id, x) VALUES (1, 5), (2, 7);",
+    )
+    .await;
+    let sql = sql_file_of(driver.as_ref(), "areas").await;
+    assert!(
+        sql.contains("INSERT INTO \"areas\" (\"id\", \"x\") VALUES\n(1, 5),\n(2, 7);"),
+        "{sql}"
+    );
+    let other = file_of(&sql).await;
+    let found = rows(other.as_ref(), "areas", "").await;
+    assert_eq!(found, rows(driver.as_ref(), "areas", "").await);
+    assert_eq!(found[1], [text("2"), text("7"), text("14"), text("21")]);
+    // a CSV file is read by people and other programs: it keeps them; the order of the page may be one of them
+    let mut csv: Vec<u8> = Vec::new();
+    let mut by_generated = request("areas", "");
+    by_generated.order_by = "y".to_string();
+    by_generated.descending = true;
+    driver
+        .export_table(&by_generated, ExportFormat::Csv, &mut csv)
+        .await
+        .unwrap();
+    assert!(String::from_utf8(csv)
+        .unwrap()
+        .ends_with("id,x,y,z\r\n2,7,14,21\r\n1,5,10,15\r\n"));
+    let mut sorted: Vec<u8> = Vec::new();
+    driver
+        .export_table(&by_generated, ExportFormat::Sql, &mut sorted)
+        .await
+        .unwrap();
+    assert!(String::from_utf8(sorted)
+        .unwrap()
+        .ends_with("(2, 7),\n(1, 5);\n"));
+}
+
 #[tokio::test]
 async fn show_sql_is_what_save_runs() {
     let driver = shop().await;

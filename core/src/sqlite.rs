@@ -16,6 +16,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::export::{export_columns, StoredValue};
 use crate::grid::{
     binary_cell, known_total, make_order, make_where, order_column, page_sql_text,
     read_only_reason, value_filter, NOT_ALONE_TEXT, STOPPED_TEXT,
@@ -330,13 +331,14 @@ fn to_cell(value: ValueRef) -> CellValue {
     }
 }
 
-/// The bytes of a value as an export writes them
-fn bytes_of(value: ValueRef) -> Option<Vec<u8>> {
+/// A value as an export writes it
+fn stored_value(value: ValueRef<'_>) -> StoredValue<'_> {
     match value {
-        ValueRef::Null => None,
-        ValueRef::Integer(number) => Some(number.to_string().into_bytes()),
-        ValueRef::Real(number) => Some(real_text(number).into_bytes()),
-        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => Some(bytes.to_vec()),
+        ValueRef::Null => StoredValue::Null,
+        ValueRef::Integer(number) => StoredValue::Number(number.to_string()),
+        ValueRef::Real(number) => StoredValue::Number(real_text(number)),
+        ValueRef::Text(bytes) => StoredValue::Text(bytes),
+        ValueRef::Blob(bytes) => StoredValue::Blob(bytes),
     }
 }
 
@@ -551,6 +553,7 @@ pub(crate) fn read_table_info(
             is_key: row.key_place > 0,
             kind: kind_of_type(&row.type_name).to_string(),
             is_auto: (row.key_place > 0 && is_rowid_key) || row.hidden >= 2,
+            is_generated: row.hidden >= 2,
             choices: Vec::new(),
             default_value: row.default_value.as_deref().map(default_text),
             name: row.name,
@@ -592,6 +595,7 @@ fn rowid_column(name: &str) -> ColumnInfo {
         is_nullable: false,
         default_value: None,
         is_auto: true,
+        is_generated: false,
         choices: Vec::new(),
     }
 }
@@ -600,11 +604,16 @@ fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
     columns.iter().map(|column| quote(&column.name)).collect()
 }
 
-/// "SELECT "a", "b" FROM "main"."table" WHERE (...) ORDER BY ...": all the rows of the condition (an export)
-fn make_select_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
+/// "SELECT "a", "b" FROM "main"."table" WHERE (...) ORDER BY ...": all the rows of the condition (an export).
+/// columns: the ones of info that are read
+fn make_select_sql(
+    request: &PageRequest,
+    info: &TableInfo,
+    columns: &[ColumnInfo],
+) -> DbResult<String> {
     let mut sql = format!(
         "SELECT {} FROM {}{}",
-        quoted_names(&info.columns).join(", "),
+        quoted_names(columns).join(", "),
         table_name(info),
         make_where(&request.filter)
     );
@@ -622,7 +631,7 @@ fn read_page(conn: &Connection, request: &PageRequest) -> DbResult<TablePage> {
     let info = read_table_info(conn, schema_of(&request.database), &request.table)?;
     let started = Instant::now();
     let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
-    let mut sql = make_select_sql(request, &info)?;
+    let mut sql = make_select_sql(request, &info, &info.columns)?;
     sql.push_str(&format!(" LIMIT {limit} OFFSET {}", request.offset));
     let mut statement = conn.prepare(&sql).map_err(describe)?;
     let count = statement.column_count();
@@ -856,6 +865,7 @@ fn column_of_result(
         is_nullable: true,
         default_value: None,
         is_auto: false,
+        is_generated: false,
         choices: Vec::new(),
     }
 }
@@ -932,12 +942,11 @@ fn export_rows(
     let mut writer = ExportWriter::start(out, format, columns, names)?;
     let mut found = statement.raw_query();
     while let Some(row) = found.next().map_err(describe)? {
-        let values: Vec<Option<Vec<u8>>> = (0..count)
-            .map(|place| row.get_ref(place).map(bytes_of))
+        let values: Vec<StoredValue> = (0..count)
+            .map(|place| row.get_ref(place).map(stored_value))
             .collect::<Result<_, _>>()
             .map_err(describe)?;
-        let cells: Vec<Option<&[u8]>> = values.iter().map(|value| value.as_deref()).collect();
-        writer.write_row(&cells)?;
+        writer.write_stored_row(&values)?;
     }
     writer.finish()
 }
@@ -986,6 +995,7 @@ fn export_statement(
         columns: quoted_names(&columns),
         source: "a query".to_string(),
         dialect: SqlDialect::Sqlite,
+        overrides_identity: false,
         structure: String::new(),
         after_rows: String::new(),
     };
@@ -1250,17 +1260,19 @@ impl Driver for SqliteDriver {
         in_place(|| {
             let conn = open(&self.file)?;
             let info = read_table_info(&conn, schema_of(&request.database), &request.table)?;
-            let sql = make_select_sql(request, &info)?;
+            let columns = export_columns(&info, format);
+            let sql = make_select_sql(request, &info, &columns)?;
             let names = SqlNames {
                 table: quote(&info.table),
-                columns: quoted_names(&info.columns),
+                columns: quoted_names(&columns),
                 source: table_name(&info),
                 dialect: SqlDialect::Sqlite,
+                overrides_identity: false,
                 structure,
                 after_rows,
             };
             let mut statement = conn.prepare(&sql).map_err(describe)?;
-            export_rows(&mut statement, &info.columns, names, format, out)
+            export_rows(&mut statement, &columns, names, format, out)
         })
     }
 

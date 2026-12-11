@@ -149,6 +149,9 @@ pub struct ColumnInfo {
     pub default_value: Option<String>,
     /// The server gives the value of a new row (AUTO_INCREMENT)
     pub is_auto: bool,
+    /// A generated column of a table: the server works its value out, and refuses one that is given
+    #[serde(skip)]
+    pub is_generated: bool,
     /// The values an ENUM column takes, in its order (empty: any value of its type)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,

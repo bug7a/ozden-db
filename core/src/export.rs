@@ -12,7 +12,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{ColumnInfo, DbResult, TableStructure};
+use crate::{ColumnInfo, DbResult, TableInfo, TableStructure};
 use std::io::Write;
 
 // WHY the mark: Excel reads a CSV file as UTF-8 only when it starts with it (without it "İzmir" is broken)
@@ -85,6 +85,36 @@ pub enum SqlDialect {
     Postgres,
 }
 
+/// The columns of a table an export writes: all of them, but the generated ones in an SQL file
+// WHY: the server works their values out again, and refuses an INSERT that gives them one
+pub fn export_columns(info: &TableInfo, format: ExportFormat) -> Vec<ColumnInfo> {
+    let keeps_all = format == ExportFormat::Csv || info.kind != "table";
+    info.columns
+        .iter()
+        .filter(|column| keeps_all || !column.is_generated)
+        .cloned()
+        .collect()
+}
+
+/// A value as SQLite keeps it: a cell has a type of its own there, whatever the type of its column says
+pub enum StoredValue<'a> {
+    Null,
+    /// An INTEGER or a REAL, as its text
+    Number(String),
+    Text(&'a [u8]),
+    Blob(&'a [u8]),
+}
+
+impl StoredValue<'_> {
+    fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Null => None,
+            Self::Number(text) => Some(text.as_bytes()),
+            Self::Text(bytes) | Self::Blob(bytes) => Some(bytes),
+        }
+    }
+}
+
 /// The names an export writes into an SQL file, quoted by the driver (`name` in MySQL, "name" in SQLite and PostgreSQL)
 pub struct SqlNames {
     /// The table of the INSERT statements
@@ -93,9 +123,13 @@ pub struct SqlNames {
     /// The comment at the top (Ex: "`shop`.`customers`")
     pub source: String,
     pub dialect: SqlDialect,
+    /// PostgreSQL: one of the columns is GENERATED ALWAYS AS IDENTITY, which takes a given value only from an INSERT
+    /// that says so
+    pub overrides_identity: bool,
     /// The statements that make the table, written before its rows (structure_text(); "": none)
     pub structure: String,
-    /// The statements written after its rows (the triggers of a SQLite table; "": none)
+    /// The statements written after its rows (the triggers of a SQLite table, the next numbers of the columns of a
+    /// PostgreSQL table; "": none)
     pub after_rows: String,
 }
 
@@ -152,9 +186,34 @@ impl<'a> ExportWriter<'a> {
     pub fn write_row(&mut self, values: &[Option<&[u8]>]) -> DbResult<()> {
         let line = match self.format {
             ExportFormat::Csv => self.csv_line(values),
-            ExportFormat::Sql | ExportFormat::SqlWithStructure => self.sql_line(values),
+            ExportFormat::Sql | ExportFormat::SqlWithStructure => {
+                let cells = values
+                    .iter()
+                    .zip(self.kinds.iter())
+                    .map(|(value, kind)| sql_value(*value, kind, self.names.dialect))
+                    .collect();
+                self.sql_line(cells)
+            }
         };
-        self.write_text(&line)?;
+        self.write_line(&line)
+    }
+
+    /// write_row of SQLite: an SQL file gives each value back with the type it has
+    pub fn write_stored_row(&mut self, values: &[StoredValue]) -> DbResult<()> {
+        let line = match self.format {
+            ExportFormat::Csv => {
+                let bytes: Vec<Option<&[u8]>> = values.iter().map(StoredValue::bytes).collect();
+                self.csv_line(&bytes)
+            }
+            ExportFormat::Sql | ExportFormat::SqlWithStructure => {
+                self.sql_line(values.iter().map(sqlite_value).collect())
+            }
+        };
+        self.write_line(&line)
+    }
+
+    fn write_line(&mut self, line: &str) -> DbResult<()> {
+        self.write_text(line)?;
         self.rows += 1;
         Ok(())
     }
@@ -181,20 +240,21 @@ impl<'a> ExportWriter<'a> {
         cells.join(",") + CSV_LINE_END
     }
 
-    fn sql_line(&self, values: &[Option<&[u8]>]) -> String {
-        let cells: Vec<String> = values
-            .iter()
-            .zip(self.kinds.iter())
-            .map(|(value, kind)| sql_value(*value, kind, self.names.dialect))
-            .collect();
+    /// cells: the values of the row as the file writes them
+    fn sql_line(&self, cells: Vec<String>) -> String {
         let row = format!("({})", cells.join(", "));
         let is_first_of_statement = (self.rows as usize).is_multiple_of(ROWS_PER_INSERT);
         if !is_first_of_statement {
             return format!(",\n{row}");
         }
         let end_of_last = if self.rows == 0 { "\n" } else { ";\n\n" };
+        let overriding = if self.names.overrides_identity {
+            " OVERRIDING SYSTEM VALUE"
+        } else {
+            ""
+        };
         format!(
-            "{end_of_last}INSERT INTO {} ({}) VALUES\n{row}",
+            "{end_of_last}INSERT INTO {} ({}){overriding} VALUES\n{row}",
             self.names.table,
             self.names.columns.join(", ")
         )
@@ -238,15 +298,31 @@ fn sql_value(value: Option<&[u8]>, kind: &str, dialect: SqlDialect) -> String {
     };
     match text_of(bytes, kind) {
         Some(text) if kind == "number" && is_plain_number(text) => text.to_string(),
-        // WHY the hex of a text with a NUL: SQLite ends the statement at a NUL in it
-        Some(text) if dialect == SqlDialect::Sqlite && text.contains('\0') => {
-            format!("CAST(X'{}' AS TEXT)", hex(bytes))
-        }
-        Some(text) if dialect == SqlDialect::Sqlite => format!("'{}'", text.replace('\'', "''")),
+        Some(_) if dialect == SqlDialect::Sqlite => sqlite_text(bytes),
         Some(text) if dialect == SqlDialect::Postgres => postgres_text(text),
         Some(text) => format!("'{}'", sql_text(text)),
         None if dialect == SqlDialect::Postgres => format!("decode('{}', 'hex')", hex(bytes)),
         None => format!("X'{}'", hex(bytes)),
+    }
+}
+
+/// A value SQLite reads back with the same type and the same bytes
+fn sqlite_value(value: &StoredValue) -> String {
+    match value {
+        StoredValue::Null => "NULL".to_string(),
+        // WHY 9e999: SQLite has no word for an infinite REAL, and reads a number that is too big as one
+        StoredValue::Number(text) => text.replace("inf", "9e999"),
+        StoredValue::Text(bytes) => sqlite_text(bytes),
+        StoredValue::Blob(bytes) => format!("X'{}'", hex(bytes)),
+    }
+}
+
+// WHY the hex of a text with a NUL or with bytes that are not UTF-8: SQLite ends the statement at a NUL in it, and
+// the file is UTF-8
+fn sqlite_text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) if !text.contains('\0') => format!("'{}'", text.replace('\'', "''")),
+        _ => format!("CAST(X'{}' AS TEXT)", hex(bytes)),
     }
 }
 
@@ -309,6 +385,7 @@ mod tests {
             is_nullable: true,
             default_value: None,
             is_auto: false,
+            is_generated: false,
             choices: Vec::new(),
         }
     }
@@ -324,6 +401,7 @@ mod tests {
             columns: vec!["`id`".into(), "`name, full`".into(), "`photo`".into()],
             source: "`shop`.`people`".to_string(),
             dialect: SqlDialect::MySql,
+            overrides_identity: false,
             structure: String::new(),
             after_rows: String::new(),
         };
@@ -378,17 +456,18 @@ mod tests {
 
     #[test]
     fn an_sql_file_of_sqlite_writes_its_texts_as_sqlite_reads_them() {
-        let sqlite = SqlDialect::Sqlite;
+        use StoredValue::{Blob, Null, Number, Text};
         assert_eq!(
-            sql_value(Some("it's \\ a\nline".as_bytes()), "text", sqlite),
+            sqlite_value(&Text("it's \\ a\nline".as_bytes())),
             "'it''s \\ a\nline'"
         );
-        assert_eq!(
-            sql_value(Some(b"a\0b"), "text", sqlite),
-            "CAST(X'610062' AS TEXT)"
-        );
-        assert_eq!(sql_value(Some(b"42"), "number", sqlite), "42");
-        assert_eq!(sql_value(Some(&[0x00, 0xFF]), "binary", sqlite), "X'00FF'");
+        assert_eq!(sqlite_value(&Text(b"a\0b")), "CAST(X'610062' AS TEXT)");
+        assert_eq!(sqlite_value(&Text(b"\xFFa")), "CAST(X'FF61' AS TEXT)");
+        assert_eq!(sqlite_value(&Text(b"42")), "'42'");
+        assert_eq!(sqlite_value(&Number("42".to_string())), "42");
+        assert_eq!(sqlite_value(&Number("-inf".to_string())), "-9e999");
+        assert_eq!(sqlite_value(&Blob(b"AB")), "X'4142'");
+        assert_eq!(sqlite_value(&Null), "NULL");
     }
 
     #[test]

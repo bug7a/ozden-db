@@ -322,16 +322,165 @@ fn relation_word(relation: &Relation) -> &'static str {
     }
 }
 
+/// A sequence that lives with a column of a table: the numbers of an identity or of a serial
+pub(crate) struct OwnSequence {
+    /// The column, and its identity ("a" always, "d" by default, "": a serial)
+    column: String,
+    identity: String,
+    schema: String,
+    name: String,
+    /// "smallint", "integer" or "bigint"
+    type_name: String,
+    start: i64,
+    increment: i64,
+    min: i64,
+    max: i64,
+    cache: i64,
+    is_cycle: bool,
+    /// The user of the connection may read its number
+    can_read: bool,
+}
+
+impl OwnSequence {
+    pub(crate) fn is_always(&self) -> bool {
+        self.identity == "a"
+    }
+
+    fn target(&self) -> String {
+        format!("{}.{}", quote(&self.schema), quote(&self.name))
+    }
+
+    /// The options that are not the ones PostgreSQL gives by itself ("": none). Ex: "INCREMENT BY 10 START WITH 100"
+    fn options(&self) -> String {
+        let (type_min, type_max) = match self.type_name.as_str() {
+            "smallint" => (i64::from(i16::MIN), i64::from(i16::MAX)),
+            "integer" => (i64::from(i32::MIN), i64::from(i32::MAX)),
+            _ => (i64::MIN, i64::MAX),
+        };
+        let goes_down = self.increment < 0;
+        let (min, max) = if goes_down {
+            (type_min, -1)
+        } else {
+            (1, type_max)
+        };
+        let start = if goes_down { self.max } else { self.min };
+        let numbers = [
+            ("INCREMENT BY", self.increment, 1),
+            ("MINVALUE", self.min, min),
+            ("MAXVALUE", self.max, max),
+            ("START WITH", self.start, start),
+            ("CACHE", self.cache, 1),
+        ];
+        let mut options: Vec<String> = numbers
+            .iter()
+            .filter(|(_, value, usual)| value != usual)
+            .map(|(word, value, _)| format!("{word} {value}"))
+            .collect();
+        if self.is_cycle {
+            options.push("CYCLE".to_string());
+        }
+        options.join(" ")
+    }
+}
+
+/// The sequences that live with the columns of a table (dropped with it), in the order of the columns
+pub(crate) async fn read_own_sequences(client: &Client, oid: u32) -> DbResult<Vec<OwnSequence>> {
+    let rows = client
+        .query(
+            "SELECT a.attname::text, a.attidentity::text, n.nspname::text, s.relname::text, \
+                    format_type(q.seqtypid, NULL), q.seqstart, q.seqincrement, q.seqmin, q.seqmax, q.seqcache, \
+                    q.seqcycle, has_sequence_privilege(s.oid, 'SELECT') \
+             FROM pg_depend d \
+             JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S' \
+             JOIN pg_namespace n ON n.oid = s.relnamespace \
+             JOIN pg_sequence q ON q.seqrelid = s.oid \
+             JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid \
+             WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass AND d.refobjid = $1 \
+                   AND d.deptype IN ('a', 'i') \
+             ORDER BY a.attnum, s.relname",
+            &[&oid],
+        )
+        .await
+        .map_err(describe)?;
+    Ok(rows
+        .iter()
+        .map(|row| OwnSequence {
+            column: row.get(0),
+            identity: row.get(1),
+            schema: row.get(2),
+            name: row.get(3),
+            type_name: row.get(4),
+            start: row.get(5),
+            increment: row.get(6),
+            min: row.get(7),
+            max: row.get(8),
+            cache: row.get(9),
+            is_cycle: row.get(10),
+            can_read: row.get(11),
+        })
+        .collect())
+}
+
+/// The statements that set the next numbers of the columns of target ("": it has none), for the end of an export: a
+/// new row of the copy then gets the number it would get here, not one of a row the file has
+pub(crate) async fn read_numbers_sql(
+    client: &Client,
+    target: &str,
+    sequences: &[OwnSequence],
+) -> DbResult<String> {
+    let mut text = String::new();
+    for sequence in sequences {
+        if !sequence.can_read {
+            text.push_str(&format!("{};\n", next_number_sql(target, &sequence.column)));
+            continue;
+        }
+        let row = client
+            .query_one(
+                &format!("SELECT last_value, is_called FROM {}", sequence.target()),
+                &[],
+            )
+            .await
+            .map_err(describe)?;
+        let (last_value, is_called): (i64, bool) = (row.get(0), row.get(1));
+        text.push_str(&format!(
+            "SELECT setval(pg_get_serial_sequence({}, {}), {last_value}, {is_called});\n",
+            literal_of(target),
+            literal_of(&sequence.column)
+        ));
+    }
+    Ok(text)
+}
+
+/// "(INCREMENT BY 10 START WITH 100)" after the words of an identity ("": the options PostgreSQL gives by itself)
+fn identity_options(column: &PgColumn, sequences: &[OwnSequence]) -> String {
+    let options = sequences
+        .iter()
+        .find(|sequence| sequence.column == column.name && !sequence.identity.is_empty())
+        .map(OwnSequence::options)
+        .unwrap_or_default();
+    if options.is_empty() {
+        return options;
+    }
+    format!(" ({options})")
+}
+
 /// A column as CREATE TABLE writes it
-fn column_line(column: &PgColumn) -> String {
+fn column_line(column: &PgColumn, sequences: &[OwnSequence]) -> String {
     let mut line = format!("{} {}", quote(&column.name), column.type_name);
     if !column.collation.is_empty() {
         line.push_str(&format!(" COLLATE {}", column.collation));
     }
     let expression = column.default_expr.as_deref().unwrap_or_default();
     match (column.identity.as_str(), column.generated.as_str()) {
-        ("a", _) => line.push_str(" GENERATED ALWAYS AS IDENTITY"),
-        ("d", _) => line.push_str(" GENERATED BY DEFAULT AS IDENTITY"),
+        ("a" | "d", _) => {
+            let when = if column.identity == "a" {
+                "ALWAYS"
+            } else {
+                "BY DEFAULT"
+            };
+            let options = identity_options(column, sequences);
+            line.push_str(&format!(" GENERATED {when} AS IDENTITY{options}"));
+        }
         (_, "s") => line.push_str(&format!(" GENERATED ALWAYS AS ({expression}) STORED")),
         (_, "v") => line.push_str(&format!(" GENERATED ALWAYS AS ({expression}) VIRTUAL")),
         _ => {}
@@ -364,7 +513,11 @@ async fn read_create_sql(
         let definition = definition.trim_end().trim_end_matches(';');
         return Ok(format!("CREATE {word} {target} AS\n{definition};"));
     }
-    let mut lines: Vec<String> = columns.iter().map(column_line).collect();
+    let sequences = read_own_sequences(client, relation.oid).await?;
+    let mut lines: Vec<String> = columns
+        .iter()
+        .map(|column| column_line(column, &sequences))
+        .collect();
     // WHY not contype 'n': PostgreSQL 18 keeps NOT NULL as a constraint too, and the column already says it
     let constraints = client
         .query(
@@ -390,7 +543,27 @@ async fn read_create_sql(
         create.push_str(&format!(" PARTITION BY {key}"));
     }
     create.push(';');
-    let mut parts = vec![create];
+    // WHY the sequence of a serial before the table: its default names it (the one of an identity is made with it)
+    let mut parts = Vec::new();
+    let serials = sequences.iter().filter(|item| item.identity.is_empty());
+    let mut owners = Vec::new();
+    for sequence in serials {
+        let name = sequence.target();
+        let mut made = format!("CREATE SEQUENCE {name} AS {}", sequence.type_name);
+        let options = sequence.options();
+        if !options.is_empty() {
+            made.push_str(&format!(" {options}"));
+        }
+        parts.push(made + ";");
+        owners.push(format!(
+            "ALTER SEQUENCE {name} OWNED BY {target}.{};",
+            quote(&sequence.column)
+        ));
+    }
+    parts.push(create);
+    if !owners.is_empty() {
+        parts.push(owners.join("\n"));
+    }
     // WHY without the indexes of the constraints: the constraints above make them
     let indexes = client
         .query(

@@ -12,6 +12,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::export::export_columns;
 use crate::grid::{
     binary_cell, cell_sql, changed_text, check_editable, checked_cell, describe_row, fill_marks,
     known_total, make_order, make_where, order_column, page_sql_text, read_only_reason,
@@ -378,6 +379,7 @@ fn column_of_result(column: &Column) -> ColumnInfo {
         is_nullable: true,
         default_value: None,
         is_auto: false,
+        is_generated: false,
         choices: Vec::new(),
     }
 }
@@ -578,7 +580,7 @@ fn row_to_cells(row: mysql_async::Row, is_binary: &[bool]) -> Vec<CellValue> {
 
 /// "SELECT `a`, `b` FROM `db`.`table` WHERE (...) ORDER BY ... LIMIT ... OFFSET ..."
 fn make_page_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
-    let mut sql = make_select_sql(request, info)?;
+    let mut sql = make_select_sql(request, info, &info.columns)?;
     let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
     sql.push_str(&format!(" LIMIT {limit} OFFSET {}", request.offset));
     Ok(sql)
@@ -615,17 +617,29 @@ async fn read_page_rows(
     Ok((rows, counted.unwrap_or(0)))
 }
 
-/// "SELECT `a`, `b` FROM `db`.`table` WHERE (...) ORDER BY ...": all the rows of the condition (an export)
-fn make_select_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
+/// "SELECT `a`, `b` FROM `db`.`table` WHERE (...) ORDER BY ...": all the rows of the condition (an export).
+/// columns: the ones of info that are read
+fn make_select_sql(
+    request: &PageRequest,
+    info: &TableInfo,
+    columns: &[ColumnInfo],
+) -> DbResult<String> {
     let mut sql = format!(
         "SELECT {} FROM {}.{}{}",
-        quoted_names(&info.columns).join(", "),
+        quoted_names(columns).join(", "),
         quote(&info.database),
         quote(&info.table),
         make_where(&request.filter)
     );
     sql.push_str(&make_order(request, info, |column| quote(&column.name)));
     Ok(sql)
+}
+
+/// EXTRA of a generated column: "VIRTUAL GENERATED", "STORED GENERATED" ("DEFAULT_GENERATED" is a default that is an
+/// expression)
+fn is_generated(extra: &str) -> bool {
+    let words = extra.to_uppercase();
+    words.contains("VIRTUAL GENERATED") || words.contains("STORED GENERATED")
 }
 
 fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
@@ -675,6 +689,7 @@ async fn export_result(
         columns: quoted_names(&infos),
         source: "a query".to_string(),
         dialect: SqlDialect::MySql,
+        overrides_identity: false,
         structure: String::new(),
         after_rows: String::new(),
     };
@@ -1107,6 +1122,7 @@ impl Driver for MySqlDriver {
                     is_nullable: nullable == "YES",
                     default_value,
                     is_auto: extra.to_lowercase().contains("auto_increment"),
+                    is_generated: is_generated(&extra),
                 },
             )
             .collect();
@@ -1507,18 +1523,20 @@ impl Driver for MySqlDriver {
     ) -> DbResult<u64> {
         check_condition(&request.filter)?;
         let info = self.table_info(&request.database, &request.table).await?;
-        let sql = make_select_sql(request, &info)?;
+        let columns = export_columns(&info, format);
+        let sql = make_select_sql(request, &info, &columns)?;
         let names = SqlNames {
             table: quote(&info.table),
-            columns: quoted_names(&info.columns),
+            columns: quoted_names(&columns),
             source: format!("{}.{}", quote(&info.database), quote(&info.table)),
             dialect: SqlDialect::MySql,
+            overrides_identity: false,
             structure: self.export_structure(request, format).await?,
             after_rows: String::new(),
         };
         let mut conn = get_conn(&self.pool).await?;
         let mut result = conn.query_iter(sql).await.map_err(describe)?;
-        let mut writer = ExportWriter::start(out, format, &info.columns, names)?;
+        let mut writer = ExportWriter::start(out, format, &columns, names)?;
         write_rows(&mut result, &mut writer).await?;
         writer.finish()
     }
@@ -1608,6 +1626,7 @@ mod tests {
             is_nullable,
             default_value: None,
             is_auto: is_key,
+            is_generated: false,
             choices: Vec::new(),
         };
         TableInfo {
