@@ -2235,7 +2235,8 @@ async fn a_value_its_column_would_round_stops_the_import() {
     let schema = "t_round";
     let driver = test_schema(
         schema,
-        "CREATE TABLE amounts (id integer PRIMARY KEY, amount numeric(8,2), seen timestamp(0))",
+        "CREATE TABLE amounts (id integer PRIMARY KEY, amount numeric(8,2), seen timestamp(0)); \
+         CREATE TABLE totals (id integer PRIMARY KEY, total numeric(2,-3))",
     )
     .await;
     let import = CsvImport {
@@ -2274,6 +2275,28 @@ async fn a_value_its_column_would_round_stops_the_import() {
     let file = "id,amount,seen\n1,12.500,2026-01-01 10:00:00.000\n";
     assert_eq!(
         driver.import_csv(&import, &mut file.as_bytes()).await,
+        Ok(1)
+    );
+    // a negative scale rounds the whole part: numeric(2,-3) keeps 12000 and makes 12500 13000
+    let totals = CsvImport {
+        table: "totals".to_string(),
+        columns: vec![Some("id".to_string()), Some("total".to_string())],
+        ..import.clone()
+    };
+    let error = driver
+        .import_csv(&totals, &mut "id,total\n1,12000\n2,12500\n".as_bytes())
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with(
+            "Line 3: 12500 of \"total\" would be rounded (numeric(2,-3) keeps multiples of 1000)"
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        driver
+            .import_csv(&totals, &mut "id,total\n1,12000\n".as_bytes())
+            .await,
         Ok(1)
     );
     assert_eq!(

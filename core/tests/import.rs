@@ -223,6 +223,11 @@ async fn a_value_its_column_would_round_stops_the_import() {
             "id,amount,seen\n1,1,2026-01-01 10:00:00\n2,1,2026-01-01 10:00:00.6\n",
             "2026-01-01 10:00:00.6",
         ),
+        // a time of digits only: MySQL takes it as 2026-12-11 12:34:57
+        (
+            "id,amount,seen\n1,1,20261211123456\n2,1,20261211123456.600\n",
+            "20261211123456.600",
+        ),
     ] {
         let error = import_text(driver.as_ref(), &import, file)
             .await

@@ -351,11 +351,12 @@ pub(crate) fn changed_values_text(
 }
 
 /// The digits after the dot a type keeps of a longer value it rounds with no error (in a strict sql_mode too): of a
-/// number (DECIMAL(8,2): 2, INT: 0) or of the seconds of a time (DATETIME: 0, DATETIME(3): 3)
+/// number (DECIMAL(8,2): 2, INT: 0; a negative scale of PostgreSQL rounds the whole part: numeric(2,-3): -3) or of the
+/// seconds of a time (DATETIME: 0, DATETIME(3): 3)
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum KeptDigits {
-    Number(usize),
-    Seconds(usize),
+    Number(i64),
+    Seconds(i64),
 }
 
 /// The digits a column of type_name keeps (None: it rounds nothing; or a value that does not fit is an error of the
@@ -364,7 +365,7 @@ pub(crate) enum KeptDigits {
 pub(crate) fn kept_digits(type_name: &str, is_postgres: bool) -> Option<KeptDigits> {
     let lower = type_name.trim().to_lowercase();
     let base_end = lower.find(['(', ' ']).unwrap_or(lower.len());
-    let numbers: Vec<usize> = match (lower.find('('), lower.find(')')) {
+    let numbers: Vec<i64> = match (lower.find('('), lower.find(')')) {
         (Some(open), Some(close)) if open < close => lower[open + 1..close]
             .split(',')
             .filter_map(|number| number.trim().parse().ok())
@@ -405,6 +406,10 @@ pub(crate) fn rounded_reason(text: &str, kept: KeptDigits, type_name: &str) -> O
     Some(match (kept, limit) {
         (KeptDigits::Number(_), 0) => format!("{type_name} keeps whole numbers"),
         (KeptDigits::Seconds(_), 0) => format!("{type_name} keeps whole seconds"),
+        (KeptDigits::Number(_), ..=-1) => format!(
+            "{type_name} keeps multiples of 1{}",
+            "0".repeat(limit.unsigned_abs() as usize)
+        ),
         (KeptDigits::Number(_), _) => {
             format!("{type_name} keeps {limit} digits after the dot")
         }
@@ -412,8 +417,9 @@ pub(crate) fn rounded_reason(text: &str, kept: KeptDigits, type_name: &str) -> O
     })
 }
 
-/// The digits after the dot a plain number needs ("12.50": 1, "1.25e1": 1, "1200e-2": 0); None: it is no plain number
-fn digits_after_dot(text: &str) -> Option<usize> {
+/// The place of the last digit a plain number needs, as digits after the dot ("12.50": 1, "1.25e1": 1, "1200e-2": 0,
+/// "12500": -2: two zeros at the end of its whole part; zero: none at all); None: it is no plain number
+fn digits_after_dot(text: &str) -> Option<i64> {
     let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
     let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
         Some(place) => (
@@ -431,29 +437,45 @@ fn digits_after_dot(text: &str) -> Option<usize> {
     let digits = format!("{whole}{fraction}");
     let significant = digits.trim_end_matches('0');
     if significant.trim_start_matches('0').is_empty() {
-        return Some(0);
+        return Some(i64::MIN);
     }
     let zeros = (digits.len() - significant.len()) as i64;
     let power = exponent
         .saturating_sub(fraction.len() as i64)
         .saturating_add(zeros);
-    Some(usize::try_from(power.saturating_neg()).unwrap_or(0))
+    Some(power.saturating_neg())
 }
 
-/// The digits of a second a time needs ("10:00:00.600": 1); None: it has no part of a second
-fn digits_of_second(text: &str) -> Option<usize> {
+/// The digits of a second a time needs ("10:00:00.600": 1); None: it has no part of a second. WHY two forms: the
+/// seconds after a colon ("10:00:00.6") and a time of digits only, which both servers take too ("20261211123456.6",
+/// "20261211 123456.6", "123456.6" and "56.6" in a TIME): its dot is the last one, after digits that begin the text,
+/// its time (after a space or a T) or a sign
+fn digits_of_second(text: &str) -> Option<i64> {
     let bytes = text.as_bytes();
-    let dot = (3..bytes.len()).find(|&place| {
+    let after_colon = (3..bytes.len()).find(|&place| {
         bytes[place] == b'.'
             && bytes[place - 3] == b':'
             && bytes[place - 2].is_ascii_digit()
             && bytes[place - 1].is_ascii_digit()
+    });
+    let dot = after_colon.or_else(|| {
+        let last = text.rfind('.')?;
+        let start = text[..last]
+            .trim_end_matches(|letter: char| letter.is_ascii_digit())
+            .len();
+        let is_begin = match text[..start].chars().last() {
+            None => true,
+            Some(' ' | 'T' | 't') => true,
+            Some('-' | '+') => start == 1,
+            Some(_) => false,
+        };
+        (last - start >= 2 && is_begin).then_some(last)
     })?;
     let fraction: String = text[dot + 1..]
         .chars()
         .take_while(char::is_ascii_digit)
         .collect();
-    Some(fraction.trim_end_matches('0').len())
+    Some(fraction.trim_end_matches('0').len() as i64)
 }
 
 /// Refuses a default its type would round: DECIMAL(8,2) DEFAULT 12.345 is 12.35 in a new row, with no error
@@ -805,6 +827,15 @@ mod rounding_tests {
             ("12.5", "numeric(8)", true),
             ("2026-01-01 10:00:00.6", "datetime", false),
             ("10:00:00.1234", "time(3)", false),
+            ("20261211123456.600", "datetime", false),
+            ("261211123456.6", "timestamp(0)", false),
+            ("2026-12-11T12:34:56.6", "datetime", false),
+            ("123456.6", "time", false),
+            ("-56.6", "time", false),
+            ("20261211 123456.6", "timestamp(0)", true),
+            ("20261211T123456.6", "timestamp(0)", true),
+            ("12500", "numeric(2,-3)", true),
+            ("12000.5", "numeric(5, -3)", true),
             (
                 "2026-01-01 10:00:00.6",
                 "timestamp(0) without time zone",
@@ -825,6 +856,10 @@ mod rounding_tests {
             reason("12.345", "decimal(8,2)", false).unwrap(),
             "decimal(8,2) keeps 2 digits after the dot"
         );
+        assert_eq!(
+            reason("12500", "numeric(2,-3)", true).unwrap(),
+            "numeric(2,-3) keeps multiples of 1000"
+        );
     }
 
     #[test]
@@ -842,6 +877,13 @@ mod rounding_tests {
             ("12.5", "double", false),
             ("2026-01-01 10:00:00.500", "datetime(1)", false),
             ("2026-01-01 10:00:00", "datetime", false),
+            ("20261211123456.000", "datetime", false),
+            ("20261211123456.5", "datetime(1)", false),
+            ("2026.12.11", "datetime", false),
+            ("12000", "numeric(2,-3)", true),
+            ("0", "numeric(2,-3)", true),
+            ("-13e3", "numeric(2,-3)", true),
+            ("1200", "numeric(4,-2)", true),
             (
                 "2026-01-01 10:00:00.123456+03:00",
                 "timestamp with time zone",
