@@ -7,7 +7,7 @@
 # tools/test-postgres.sh, port 5433, the data of tools/sample-shop-postgres.sql):
 # - Linux: MySQL 8.4 and PostgreSQL 18 in containers of GitHub, filled with the sample data; everything runs.
 # - macOS: MySQL 8.4 and PostgreSQL 18 of Homebrew, started by the two scripts; everything runs. The window check
-#   runs once more after a failure (WebKit on a VM without a graphics card: see its step).
+#   runs up to three times (WebKit on a VM without a graphics card: see its step).
 # - Windows: no MySQL (GitHub gives no container there); the PostgreSQL of the runner (an older version, its service
 #   off) started on port 5433 by tools/test-postgres.ps1: the tests of the code, of SQLite (a file), of PostgreSQL and
 #   of the project; the window of Windows is tried by hand.
@@ -134,17 +134,23 @@ jobs:
       - name: The tests
         run: cargo test --workspace
 
-      # WHY once more after a failure: on the macOS VM of GitHub (no graphics card) WebKit sometimes stops (its display
-      # refresh and its scrolling thread wait for each other, the answer of a command never reaches the page: plan.md),
-      # about one run in four; the app on a real Mac does not. A real mistake fails twice. The data of shop is loaded
-      # again first: the check changes rows and puts them back, a stop in the middle leaves them changed
+      # WHY up to three times: on the macOS VM of GitHub (no graphics card) WebKit sometimes stops (its display refresh
+      # and its scrolling thread wait for each other, the answer of a command never reaches the page: plan.md), about
+      # one run in four, and now and then twice in a row; the app on a real Mac does not. A real mistake fails every
+      # time. The data of shop (MySQL and PostgreSQL) is loaded again before a new try: the check changes rows and puts
+      # them back, a stop in the middle leaves them changed
       - name: The window check
         working-directory: src-tauri
         run: |
-          if cargo run --features window-check; then exit 0; fi
-          echo "::warning title=Window check::It failed once (its FAIL and STACK lines are above); it runs again with the sample data loaded again"
-          ../tools/test-mysql.sh seed
-          cargo run --features window-check
+          for try in 1 2 3; do
+            if [ "$try" -gt 1 ]; then
+              echo "::warning title=Window check::Try $((try - 1)) failed (its FAIL and STACK lines are above); it runs again with the sample data loaded again"
+              ../tools/test-mysql.sh seed
+              ../tools/test-postgres.sh seed
+            fi
+            if cargo run --features window-check; then exit 0; fi
+          done
+          exit 1
 
   windows:
     name: Windows

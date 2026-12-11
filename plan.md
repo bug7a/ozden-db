@@ -342,8 +342,8 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      Bizim kodumuz değil, veritabanı değil, IPC'nin postMessage'a geçmesi de değil (f7ce0f3'ün satırı hiç görünmedi).
      Yalnız ekran kartı olmayan bir macOS sanal makinesi gösteriyor; uygulama gerçek Mac'te sağlam. Tanı satırları
      (`TIMES`, `STACK`, `IPC`) pencere kontrolünde kalıyor. Kural CLAUDE.md'de ("No animation without end").
-     `tests.yml`: macOS pencere kontrolü düşerse örnek veri yeniden yüklenip bir kez daha koşar (uyarıyla); gerçek
-     bir hata iki kez düşer.
+     `tests.yml`: macOS pencere kontrolü düşerse örnek veri (MySQL ve PostgreSQL) yeniden yüklenip en çok üç kez koşar
+     (uyarıyla; 2026-12-11'de iki deneme üst üste düştü, üçüncü koşu geçti); gerçek bir hata her seferinde düşer.
    - **SQLite deneme dosyası** (2026-12-08, Buğra'nın seçtiği 1A): `./tools/test-sqlite.sh make` (Windows'ta
      `tools\test-sqlite.ps1 make`) `.test-sqlite/shop.sqlite`'ı yeniden yapar: test sunucularının dükkânı, aynı satırlar
      (`tools/sample-shop-sqlite.sql`, SQLite'ın türleriyle: NUMERIC, JSON, BLOB, DATETIME, izin verilen kelimeler için
