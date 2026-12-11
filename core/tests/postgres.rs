@@ -913,6 +913,83 @@ async fn stop_ends_a_long_query() {
 }
 
 #[tokio::test]
+async fn a_stop_while_the_table_is_locked_changes_nothing() {
+    let schema = "t_stop_locked";
+    let driver: Arc<dyn Driver> = Arc::from(
+        test_schema(
+            schema,
+            "CREATE TABLE waits (id int PRIMARY KEY, n int); INSERT INTO waits VALUES (1, 10)",
+        )
+        .await,
+    );
+    let locked = driver
+        .run_in_session(
+            "holder",
+            schema,
+            "BEGIN; ALTER TABLE waits ADD COLUMN note text",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(locked.in_transaction, "{:?}", locked.error);
+    let running = {
+        let driver = driver.clone();
+        tokio::spawn(async move {
+            driver
+                .run_in_session(
+                    "waiter",
+                    schema,
+                    "UPDATE waits SET n = 20 WHERE id = 1",
+                    false,
+                )
+                .await
+        })
+    };
+    let waiting = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%{}%'",
+        "UPDATE waits"
+    );
+    let mut is_waiting = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if first_value(driver.as_ref(), schema, &waiting).await == text("1") {
+            is_waiting = true;
+            break;
+        }
+    }
+    assert!(is_waiting, "the statement waits for the lock");
+    let stopped = driver.cancel_query("waiter").await.unwrap();
+    driver
+        .run_in_session("holder", schema, "ROLLBACK", false)
+        .await
+        .unwrap();
+    let run = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT n FROM waits").await,
+        text("10"),
+        "the statement ran after its Stop"
+    );
+    assert!(stopped);
+    assert!(run.error.unwrap().contains("stopped"));
+    // the session of the tab goes on
+    let after = driver
+        .run_in_session(
+            "waiter",
+            schema,
+            "UPDATE waits SET n = 30 WHERE id = 1",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(after.error, None);
+    assert!(!after.in_transaction);
+}
+
+#[tokio::test]
 async fn stop_ends_a_long_page() {
     // its first rows come at once, the count of its rows takes long
     let driver: Arc<dyn Driver> = Arc::from(

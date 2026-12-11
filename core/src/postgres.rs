@@ -232,13 +232,22 @@ impl PostgresDriver {
         allow_every_row: bool,
     ) -> QueryRun {
         let mut run = QueryRun::default();
+        // WHY from here: a Stop must end the run also while the plan of a statement waits for a lock
+        self.running.start(session, conn.client.cancel_token());
         set_search_path(conn, schema).await;
         let statements = split_statements(sql);
         let is_alone = statements.len() == 1;
         let last_place = statements.len().saturating_sub(1);
         let started = Instant::now();
         for (place, statement) in statements.into_iter().enumerate() {
-            if !allow_every_row && may_change_every_row(conn, statement).await {
+            let is_stopped = self.running.check(session).is_err();
+            let is_asked =
+                !is_stopped && !allow_every_row && may_change_every_row(conn, statement).await;
+            if let Err(stopped) = self.running.check(session) {
+                run.error = Some(stopped);
+                break;
+            }
+            if is_asked {
                 run.every_row = is_alone;
                 run.error = Some(if is_alone {
                     EVERY_ROW_TEXT.to_string()
@@ -249,9 +258,7 @@ impl PostgresDriver {
             }
             let saves_nothing = is_failed_commit(conn, statement).await;
             conn.take_notices();
-            self.running.start(session, conn.client.cancel_token());
             let result = run_statement(conn, statement).await;
-            self.running.end(session);
             run.warnings = conn.take_notices();
             match result {
                 Ok(mut result) => {
@@ -275,8 +282,59 @@ impl PostgresDriver {
                 }
             }
         }
+        self.running.end(session);
         run.millis = started.elapsed().as_millis() as u64;
         run
+    }
+
+    /// run_in_session on its session, opened first when it is not (or was lost)
+    async fn run_in_slot(
+        &self,
+        held: &mut Session,
+        session: &str,
+        database: &str,
+        sql: &str,
+        allow_every_row: bool,
+    ) -> DbResult<QueryRun> {
+        let is_lost = held
+            .conn
+            .as_ref()
+            .is_some_and(|conn| conn.client.is_closed());
+        if is_lost {
+            held.conn = None;
+            if std::mem::take(&mut held.in_transaction) {
+                return Ok(QueryRun {
+                    error: Some(LOST_TEXT.to_string()),
+                    ..QueryRun::default()
+                });
+            }
+        }
+        if held.conn.is_none() {
+            match open_conn(&self.pool.target).await {
+                Ok(conn) => held.conn = Some(conn),
+                Err(error) => {
+                    return Ok(QueryRun {
+                        error: Some(error),
+                        ..QueryRun::default()
+                    })
+                }
+            }
+        }
+        let Some(conn) = held.conn.as_ref() else {
+            return Err("The session of this tab could not be opened.".to_string());
+        };
+        let mut run = self
+            .run_on(conn, session, database, sql, allow_every_row)
+            .await;
+        if conn.client.is_closed() {
+            run.notice = Some(LOST_IN_RUN_TEXT.to_string());
+            held.conn = None;
+            held.in_transaction = false;
+            return Ok(run);
+        }
+        held.in_transaction = is_in_transaction(&conn.client).await;
+        run.in_transaction = held.in_transaction;
+        Ok(run)
     }
 
     fn cancel_tls(&self) -> Option<NamedTls> {
@@ -821,7 +879,12 @@ enum TransactionState {
 /// Whether a transaction is open on the connection. WHY a savepoint: PostgreSQL makes one only in a transaction, and
 /// says so; None: the connection did not answer.
 async fn transaction_state(client: &Client) -> Option<TransactionState> {
-    match client.batch_execute("SAVEPOINT ozden_db_probe").await {
+    let mut made = client.batch_execute("SAVEPOINT ozden_db_probe").await;
+    // WHY asked again: a Stop that reaches the server after its statement ended stops this one
+    if made.as_ref().err().and_then(|error| error.code()) == Some(&SqlState::QUERY_CANCELED) {
+        made = client.batch_execute("SAVEPOINT ozden_db_probe").await;
+    }
+    match made {
         Ok(()) => {
             let _ = client
                 .batch_execute("RELEASE SAVEPOINT ozden_db_probe")
@@ -1359,45 +1422,12 @@ impl Driver for PostgresDriver {
     ) -> DbResult<QueryRun> {
         let slot = self.slot(session);
         let mut held = slot.lock().await;
-        let is_lost = held
-            .conn
-            .as_ref()
-            .is_some_and(|conn| conn.client.is_closed());
-        if is_lost {
-            held.conn = None;
-            if std::mem::take(&mut held.in_transaction) {
-                return Ok(QueryRun {
-                    error: Some(LOST_TEXT.to_string()),
-                    ..QueryRun::default()
-                });
-            }
-        }
-        if held.conn.is_none() {
-            match open_conn(&self.pool.target).await {
-                Ok(conn) => held.conn = Some(conn),
-                Err(error) => {
-                    return Ok(QueryRun {
-                        error: Some(error),
-                        ..QueryRun::default()
-                    })
-                }
-            }
-        }
-        let Some(conn) = held.conn.as_ref() else {
-            return Err("The session of this tab could not be opened.".to_string());
-        };
-        let mut run = self
-            .run_on(conn, session, database, sql, allow_every_row)
+        self.running.wait(session);
+        let run = self
+            .run_in_slot(&mut held, session, database, sql, allow_every_row)
             .await;
-        if conn.client.is_closed() {
-            run.notice = Some(LOST_IN_RUN_TEXT.to_string());
-            held.conn = None;
-            held.in_transaction = false;
-            return Ok(run);
-        }
-        held.in_transaction = is_in_transaction(&conn.client).await;
-        run.in_transaction = held.in_transaction;
-        Ok(run)
+        self.running.end(session);
+        run
     }
 
     async fn close_session(&self, session: &str) {
@@ -1509,8 +1539,11 @@ impl Driver for PostgresDriver {
     }
 
     async fn cancel_query(&self, session: &str) -> DbResult<bool> {
-        let Some(token) = self.running.stop(session) else {
-            return Ok(false);
+        let token = match self.running.stop(session) {
+            None => return Ok(false),
+            // (its connection is not open yet: the run sees the mark)
+            Some(None) => return Ok(true),
+            Some(Some(token)) => token,
         };
         let cancelled = match self.cancel_tls() {
             Some(tls) => token.cancel_query(tls).await,

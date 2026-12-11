@@ -26,7 +26,6 @@ const QUERY_MIN_HEIGHT = 60;
 const RESULT_MIN_HEIGHT = 80;
 const RESULT_HEAD = { height: 32, padding: [10, 0], gap: 8 };
 const RESULT_COLUMN_WIDTHS = { number: 110, date: 160 };
-const QUERY_STOP_ATTEMPTS = 20;
 const QUERY_STOP_WAIT = 100; // ms between two asks to stop
 
 // The functions the editor offers for each kind of database (after the tables and the columns; the keywords come from
@@ -396,10 +395,11 @@ QueryTab.askEveryRow = async function (view, sql) {
     QueryTab.run(view, true, sql);
 };
 
-// WHY again: a Stop that comes before the query reached the server finds nothing to stop (cancel_query: false)
+// WHY again, until the run ends: a Stop that comes before the run began in Rust finds nothing to stop (cancel_query:
+// false), and the run must not go on after it
 QueryTab.stop = async function (view) {
-    for (let attempt = 0; attempt < QUERY_STOP_ATTEMPTS; attempt++) {
-        if (!view.isRunning || !App.open) return;
+    const runNumber = view.runNumber;
+    while (view.isRunning && view.runNumber == runNumber && App.open) {
         let isStopped = false;
         try {
             isStopped = await Backend.cancelQuery(App.open.handle, view.sessionId);

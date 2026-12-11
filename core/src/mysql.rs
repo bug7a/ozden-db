@@ -199,12 +199,15 @@ impl MySqlDriver {
         allow_every_row: bool,
     ) -> QueryRun {
         let mut run = empty_run();
-        if let Err(error) = prepare_run(conn, database, allow_every_row).await {
+        self.running_queries.start(session, conn.id());
+        let prepared = prepare_run(conn, database, allow_every_row).await;
+        // WHY here: a Stop may have come while the connection was opened
+        if let Err(error) = self.running_queries.check(session).and(prepared) {
+            self.running_queries.end(session);
             run.error = Some(error);
             return run;
         }
         let started = Instant::now();
-        self.running_queries.start(session, conn.id());
         let (results, error) = read_results(conn, sql).await;
         self.running_queries.end(session);
         run.millis = started.elapsed().as_millis() as u64;
@@ -1519,7 +1522,9 @@ impl Driver for MySqlDriver {
     ) -> DbResult<QueryRun> {
         let slot = self.sessions.slot(session);
         let mut held = slot.lock().await;
+        self.running_queries.wait(session);
         if let Err(lost) = make_ready(&mut held, &self.opts, CONNECT_TIMEOUT).await {
+            self.running_queries.end(session);
             let mut run = empty_run();
             run.error = Some(lost);
             return Ok(run);
@@ -1620,8 +1625,11 @@ impl Driver for MySqlDriver {
     }
 
     async fn cancel_query(&self, session: &str) -> DbResult<bool> {
-        let Some(connection_id) = self.running_queries.stop(session) else {
-            return Ok(false);
+        let connection_id = match self.running_queries.stop(session) {
+            None => return Ok(false),
+            // (its connection is not open yet: the run sees the mark)
+            Some(None) => return Ok(true),
+            Some(Some(id)) => id,
         };
         let mut conn = get_conn(&self.pool).await?;
         conn.query_drop(format!("KILL QUERY {connection_id}"))

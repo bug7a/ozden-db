@@ -24,9 +24,15 @@ const EXAMPLE_MAX_CHARS: usize = 40;
 
 /// The queries that run now, by session or by the cancel key of a page, each with what stops it on the server (the
 /// connection id of MySQL, the cancel token of PostgreSQL) and whether Stop has come for it. WHY the mark: a cancel
-/// of the server that comes between two statements of a page (its rows, then their count) finds nothing running,
-/// and the next statement would run to its end; a page asks check() before each of its statements
-pub(crate) struct Running<T>(Mutex<HashMap<String, (T, bool)>>);
+/// of the server that comes between two statements (the rows of a page and their count, the plan of an UPDATE and
+/// the UPDATE) finds nothing running, and the next statement would run to its end; check() is asked before each one
+pub(crate) struct Running<T>(Mutex<HashMap<String, RunningQuery<T>>>);
+
+struct RunningQuery<T> {
+    /// None: its connection is not open yet (wait())
+    stopper: Option<T>,
+    is_stopped: bool,
+}
 
 impl<T: Clone> Default for Running<T> {
     fn default() -> Self {
@@ -36,32 +42,52 @@ impl<T: Clone> Default for Running<T> {
 
 impl<T: Clone> Running<T> {
     // WHY into_inner: a panic in another thread must not stop every later Stop
-    fn map(&self) -> MutexGuard<'_, HashMap<String, (T, bool)>> {
+    fn map(&self) -> MutexGuard<'_, HashMap<String, RunningQuery<T>>> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// A run whose connection is not open yet. WHY it is here already: a lost connection takes seconds to open again,
+    /// and the run must not go on after a Stop that comes then
+    pub(crate) fn wait(&self, key: &str) {
+        let waiting = RunningQuery {
+            stopper: None,
+            is_stopped: false,
+        };
+        self.map().insert(key.to_string(), waiting);
+    }
+
+    /// The query of key runs, or may from now on; a Stop that came since its wait() stays
     pub(crate) fn start(&self, key: &str, stopper: T) {
-        self.map().insert(key.to_string(), (stopper, false));
+        let mut map = self.map();
+        let is_stopped = map
+            .get(key)
+            .is_some_and(|query| query.stopper.is_none() && query.is_stopped);
+        let started = RunningQuery {
+            stopper: Some(stopper),
+            is_stopped,
+        };
+        map.insert(key.to_string(), started);
     }
 
     pub(crate) fn end(&self, key: &str) {
         self.map().remove(key);
     }
 
-    /// Marks the query of key stopped; what stops it on the server (None: nothing runs under key)
-    pub(crate) fn stop(&self, key: &str) -> Option<T> {
+    /// Marks the query of key stopped; what stops it on the server (Some(None): it has no connection yet, the mark is
+    /// enough). None: nothing runs under key
+    pub(crate) fn stop(&self, key: &str) -> Option<Option<T>> {
         let mut map = self.map();
-        let (stopper, is_stopped) = map.get_mut(key)?;
-        *is_stopped = true;
-        Some(stopper.clone())
+        let query = map.get_mut(key)?;
+        query.is_stopped = true;
+        Some(query.stopper.clone())
     }
 
     /// The error of a query whose Stop has come (Ok: none came, or nothing runs under key)
     pub(crate) fn check(&self, key: &str) -> DbResult<()> {
         match self.map().get(key) {
-            Some((_, true)) => Err(STOPPED_TEXT.to_string()),
+            Some(query) if query.is_stopped => Err(STOPPED_TEXT.to_string()),
             _ => Ok(()),
         }
     }
@@ -73,7 +99,7 @@ impl<T: Clone> Running<T> {
     pub(crate) fn stoppers(&self) -> Vec<T> {
         self.map()
             .values()
-            .map(|(stopper, _)| stopper.clone())
+            .filter_map(|query| query.stopper.clone())
             .collect()
     }
 }
@@ -623,7 +649,7 @@ mod running_tests {
         assert_eq!(running.stop("page-1"), None);
         running.start("page-1", 7);
         assert_eq!(running.check("page-1"), Ok(()));
-        assert_eq!(running.stop("page-1"), Some(7));
+        assert_eq!(running.stop("page-1"), Some(Some(7)));
         assert_eq!(running.check("page-1"), Err(STOPPED_TEXT.to_string()));
         assert_eq!(running.check("page-2"), Ok(()));
         running.end("page-1");
@@ -631,5 +657,24 @@ mod running_tests {
         running.start("page-1", 8);
         assert_eq!(running.check("page-1"), Ok(()));
         assert_eq!(running.stoppers(), vec![8]);
+    }
+
+    #[test]
+    fn a_stop_that_comes_before_the_connection_is_open_stays() {
+        let running: Running<u32> = Running::default();
+        running.wait("tab-1");
+        assert_eq!(running.check("tab-1"), Ok(()));
+        assert_eq!(
+            running.stop("tab-1"),
+            Some(None),
+            "nothing on the server yet"
+        );
+        running.start("tab-1", 7);
+        assert_eq!(running.check("tab-1"), Err(STOPPED_TEXT.to_string()));
+        running.end("tab-1");
+        // the next run of the tab is another one
+        running.wait("tab-1");
+        running.start("tab-1", 7);
+        assert_eq!(running.check("tab-1"), Ok(()));
     }
 }
