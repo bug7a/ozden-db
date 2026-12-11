@@ -34,8 +34,9 @@ use crate::pg_schema::{
     read_database_foreign_keys, read_foreign_keys, read_numbers_sql, read_own_sequences,
     read_structure, row_filter, run_change, statements_of, OwnSequence,
 };
-use crate::pg_sql::{check_condition, one_statement, split_statements};
-use crate::sql::first_word;
+use crate::pg_sql::{
+    analyzed_statement, check_condition, first_word, one_statement, split_statements,
+};
 use crate::tunnel::Tunnel;
 use crate::{
     CellRequest, CellValue, ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver,
@@ -1000,7 +1001,9 @@ async fn is_failed_commit(conn: &Conn, statement: &str) -> bool {
 /// true: an UPDATE or a DELETE (or a WITH that holds one) reads its whole table to find its rows. Its plan is asked
 /// with the scans of a whole table turned off, in a transaction (or a savepoint) that is taken back at once.
 async fn may_change_every_row(conn: &Conn, statement: &str) -> bool {
-    let word = first_word(statement).to_uppercase();
+    // WHY: EXPLAIN ANALYZE runs the statement it plans
+    let statement = analyzed_statement(statement).unwrap_or(statement);
+    let word = first_word(statement);
     if !FINDING_WORDS.contains(&word.as_str()) {
         return false;
     }

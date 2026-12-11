@@ -611,6 +611,62 @@ async fn a_save_is_all_or_nothing_and_waits_for_a_held_row_only_a_while() {
     );
 }
 
+/// A function of SQL with its body (BEGIN ATOMIC ...; END) is one statement, a line of a comment ends at a "\r" too,
+/// and a COMMIT after a comment in another one is still found
+#[tokio::test]
+async fn the_statements_are_read_as_postgresql_reads_them() {
+    let schema = "t_statements";
+    let driver = test_schema(schema, "CREATE TABLE batch (id integer PRIMARY KEY)").await;
+    let made = driver
+        .run_query(
+            schema,
+            "CREATE FUNCTION two() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT CASE WHEN true THEN 2 END; END; \
+             SELECT two()",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
+    assert_eq!(made.results.len(), 2);
+    assert_eq!(made.results[1].rows[0][0], text("2"));
+    let lines = driver
+        .run_query(schema, "SELECT 1; -- a note\rSELECT 2;\rSELECT 3", false)
+        .await
+        .unwrap();
+    assert_eq!(lines.results.len(), 3, "{lines:?}");
+    let failed = driver
+        .run_in_session(
+            "tab",
+            schema,
+            "BEGIN; INSERT INTO batch VALUES (1); SELECT bogus",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(failed.error.is_some() && failed.in_transaction);
+    let committed = driver
+        .run_in_session(
+            "tab",
+            schema,
+            "/* a /* b */ c */ COMMIT; INSERT INTO batch VALUES (2)",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(
+        committed
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.starts_with("COMMIT saved nothing")),
+        "{committed:?}"
+    );
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT count(*) FROM batch").await,
+        text("0")
+    );
+    driver.close_session("tab").await;
+}
+
 #[tokio::test]
 async fn a_change_of_every_row_is_asked_first() {
     let driver = test_schema(
@@ -637,6 +693,19 @@ async fn a_change_of_every_row_is_asked_first() {
         .await
         .unwrap();
     assert!(commented.every_row, "{commented:?}");
+    // a comment in another one, and EXPLAIN ANALYZE (it runs the statement it plans), hide nothing either
+    for hidden in [
+        "/* a /* b; */ c */ DELETE FROM big",
+        "EXPLAIN ANALYZE DELETE FROM big",
+        "explain (buffers, analyze) update big set n = 0",
+    ] {
+        let asked = driver.run_query(schema, hidden, false).await.unwrap();
+        assert!(asked.every_row, "{hidden}: {asked:?}");
+    }
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT count(*) FROM big").await,
+        text("2000")
+    );
     let with = driver
         .run_query(
             schema,
