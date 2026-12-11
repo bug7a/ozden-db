@@ -1588,6 +1588,110 @@ WindowCheck.run = async function () {
     App.selConnection.setValue(fileSaved.id);
     await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id); }, "the file of the check open again after the sample");
 
+    // A CONNECTION CHANGED OR DELETED WHILE IT OPENS: the answer of its old settings comes after the save (here after
+    // the list of the connections too) and is closed; a changed one opens with its new settings, a deleted one not at all
+    const realOpenOfFile = Backend.openConnection;
+    let heldOpen = null;
+    const holdOpenOf = function (heldId) {
+        heldOpen = { answer: null, release: null };
+        const held = heldOpen;
+        Backend.openConnection = function (id, password, sshSecret, acceptedHostKey) {
+            const opened = realOpenOfFile(id, password, sshSecret, acceptedHostKey);
+            if (id != heldId || held.release) return opened;
+            return opened.then(function (answer) {
+                return new Promise(function (resolve) { held.release = function () { held.answer = answer; resolve(answer); }; });
+            });
+        };
+    };
+    const realListConnections = Backend.listConnections;
+    let releaseList = null;
+    Backend.listConnections = function () {
+        Backend.listConnections = realListConnections;
+        return new Promise(function (resolve) { releaseList = resolve; }).then(realListConnections);
+    };
+    holdOpenOf(openedConnection.id);
+    App.selConnection.setValue(openedConnection.id);
+    await WindowCheck.until(function () { return Boolean(heldOpen.release); }, "the opened file asked to Rust, its answer held");
+    const renamed = await Backend.saveConnection(Object.assign({}, openedConnection, { name: "opened again" }), null, null);
+    const savedWhileOpening = onConnectionSaved(renamed);
+    await WindowCheck.until(function () { return Boolean(releaseList); }, "the list of the connections asked");
+    heldOpen.release();
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    releaseList();
+    await savedWhileOpening;
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.name == "opened again"); }, "the changed connection opens with its new settings");
+    const oldSettingsError = await WindowCheck.errorOf(Backend.treeChildren(heldOpen.answer.handle, []));
+    WindowCheck.expect(App.open.handle != heldOpen.answer.handle && oldSettingsError.startsWith("The connection is closed"), "a connection changed while it opens: it opens with its new settings, the answer of the old ones is closed");
+    App.selConnection.setValue(fileSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id); }, "the file of the check open before the delete");
+    holdOpenOf(openedConnection.id);
+    App.selConnection.setValue(openedConnection.id);
+    await WindowCheck.until(function () { return Boolean(heldOpen.release); }, "the opened file asked to Rust again");
+    await Backend.deleteConnection(openedConnection.id);
+    await onConnectionDeleted(openedConnection.id);
+    heldOpen.release();
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    Backend.openConnection = realOpenOfFile;
+    const deletedError = await WindowCheck.errorOf(Backend.treeChildren(heldOpen.answer.handle, []));
+    WindowCheck.expect(!App.open && !findConnection(openedConnection.id) && deletedError.startsWith("The connection is closed"), "a connection deleted while it opens does not open: " + (App.open ? App.open.connection.name : "none open"));
+
+    // A CONNECTION CHOSEN WHILE A CHANGED ONE CLOSES (an SSH tunnel takes its time): the chosen one stays open
+    App.selConnection.setValue(fileSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id); }, "the file of the check open before its save");
+    const realCloseConnection = Backend.closeConnection;
+    let releaseClose = null;
+    Backend.closeConnection = function (handle) {
+        Backend.closeConnection = realCloseConnection;
+        return new Promise(function (resolve) { releaseClose = resolve; }).then(function () { return realCloseConnection(handle); });
+    };
+    const savedWhileOpen = onConnectionSaved(fileSaved);
+    await WindowCheck.until(function () { return Boolean(releaseClose); }, "the close of the changed connection held");
+    App.selConnection.setValue(sampleId);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == sampleId); }, "the sample chosen while the file closes");
+    releaseClose();
+    await savedWhileOpen;
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    const openAfterSave = App.open ? App.open.connection : null;
+    WindowCheck.expect(Boolean(openAfterSave) && openAfterSave.id == sampleId && App.selConnection.value == sampleId, "a connection chosen while a changed one closes stays open: " + (openAfterSave ? openAfterSave.name : "none open"));
+
+    // THE TABS OF A CONNECTION LEFT BEFORE THEY CAME are kept; a write of them that fails asks before the connection
+    // closes, and a no keeps it open with the text
+    App.selConnection.setValue(fileSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id); }, "the file of the check open for its tabs");
+    closeAllTabs();
+    openQueryTab("main").view.editor.setValue("SELECT 77;");
+    rememberTabs();
+    App.selConnection.setValue(sampleId);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == sampleId); }, "the sample open, the file of the check closed with its tab");
+    const realLoadTabs = Backend.loadTabs;
+    let releaseTabs = null;
+    Backend.loadTabs = function (connectionId) {
+        Backend.loadTabs = realLoadTabs;
+        return new Promise(function (resolve) { releaseTabs = resolve; }).then(function () { return realLoadTabs(connectionId); });
+    };
+    App.selConnection.setValue(fileSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id && releaseTabs); }, "the file of the check open, its tabs held");
+    App.selConnection.setValue(sampleId);
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    releaseTabs();
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == sampleId); }, "the sample open before the tabs of the file came");
+    const keptTabs = await Backend.loadTabs(fileSaved.id);
+    WindowCheck.expect(keptTabs.tabs.length == 1 && keptTabs.tabs[0].sql == "SELECT 77;", "Tabs: a connection left before its tabs came keeps them: " + JSON.stringify(keptTabs.tabs.map(function (tab) { return tab.sql; })));
+    App.selConnection.setValue(fileSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id) && App.tabs.length == 1; }, "the file of the check open with its tab");
+    const realSaveTabsOfFile = Backend.saveTabs;
+    Backend.saveTabs = function () { return Promise.reject("No space left on device (os error 28)"); };
+    App.tabs[0].view.editor.setValue("SELECT 'kept';");
+    rememberTabs();
+    App.selConnection.setValue(sampleId);
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("lost with the connection"); }, "the question of the tabs not written before the connection closes");
+    WindowCheck.pressDialogButton("Cancel");
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    Backend.saveTabs = realSaveTabsOfFile;
+    const isFileKept = Boolean(App.open && App.open.connection.id == fileSaved.id) && App.selConnection.value == fileSaved.id;
+    WindowCheck.expect(isFileKept && App.tabs.length == 1 && App.tabs[0].view.editor.getValue() == "SELECT 'kept';" && App.hasTabsToWrite, "Tabs: a write that fails asks before the connection closes, and a no keeps it open with the text");
+    closeAllTabs();
+
     // POSTGRESQL: a connection to the database shop of the test server saved and opened; the tree shows its schemas
     // and opens public; the values as the server wrote them; a cell saved and put back; the every-row ask; a session;
     // the structure; the same server through the SSH server of the check
