@@ -578,13 +578,15 @@ fn kind_of_type(type_name: &str, category: &str) -> &'static str {
     }
 }
 
+/// The columns of the primary key. WHY indnkeyatts: the columns of PRIMARY KEY (...) INCLUDE (...) come after them in
+/// the index, they are not of the key (and may be NULL)
 pub(crate) async fn read_primary_key(client: &Client, oid: u32) -> DbResult<Vec<String>> {
     let rows = client
         .query(
             "SELECT a.attname::text FROM pg_index i \
              CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, place) \
              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
-             WHERE i.indrelid = $1 AND i.indisprimary ORDER BY k.place",
+             WHERE i.indrelid = $1 AND i.indisprimary AND k.place <= i.indnkeyatts ORDER BY k.place",
             &[&oid],
         )
         .await

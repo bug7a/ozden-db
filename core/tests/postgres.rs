@@ -1586,6 +1586,31 @@ async fn an_import_writes_every_row_or_none() {
 }
 
 #[tokio::test]
+async fn the_columns_a_key_only_includes_are_not_the_key() {
+    let schema = "t_include";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE notes (id integer, note text, PRIMARY KEY (id) INCLUDE (note)); \
+         INSERT INTO notes VALUES (1, NULL), (2, 'two')",
+    )
+    .await;
+    let info = driver.table_info(schema, "notes").await.unwrap();
+    assert_eq!(info.key, vec!["id"]);
+    let keys: Vec<bool> = info.columns.iter().map(|column| column.is_key).collect();
+    assert_eq!(keys, vec![true, false]);
+    for (id, old) in [("1", None), ("2", Some("two"))] {
+        let edits = change(
+            &[id],
+            vec![edit("note", Some("new"))],
+            vec![edit("note", old)],
+        );
+        assert_eq!(driver.save_changes(schema, "notes", &edits).await, Ok(1));
+    }
+    let found = rows(driver.as_ref(), schema, "notes", "note = 'new'").await;
+    assert_eq!(found.len(), 2);
+}
+
+#[tokio::test]
 async fn a_page_is_ordered_by_a_column_of_any_type() {
     // json, xml and the geometric types have no order of their own: the page orders them by their text
     let driver = test_schema(
