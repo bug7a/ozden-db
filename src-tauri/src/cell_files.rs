@@ -13,6 +13,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::connections::OpenConnections;
+use crate::settings::write_whole;
 use ozden_db_core::{CellEdit, CellRequest, TableEdits};
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -170,19 +171,9 @@ pub async fn save_cell_file(
         .get(handle)?
         .cell_bytes(&database, &table, &cell)
         .await?;
-    write_whole(&path, &bytes)?;
+    write_whole(Path::new(&path), &bytes)
+        .map_err(|error| format!("The file could not be written: {error}"))?;
     Ok(bytes.len() as u64)
-}
-
-/// Writes bytes to a file. WHY a ".part" file first: a write cut in the middle (a full disk) must not leave half a
-/// file that looks whole, and must not delete the file it was to replace
-fn write_whole(path: &str, bytes: &[u8]) -> Result<(), String> {
-    let part_path = format!("{path}.part");
-    let written = fs::write(&part_path, bytes).and_then(|()| fs::rename(&part_path, path));
-    written.map_err(|error| {
-        let _ = fs::remove_file(&part_path);
-        format!("The file could not be written: {error}")
-    })
 }
 
 /// The whole value of a cell of bytes as an ArrayBuffer of the page, to be shown as a picture (the page knows a

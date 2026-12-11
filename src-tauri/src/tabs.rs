@@ -14,7 +14,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::history::may_hold_password;
-use crate::settings::settings_folder;
+use crate::settings::{settings_folder, write_whole};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -81,7 +81,7 @@ fn write_file(app: &AppHandle, file: &TabsFile) -> Result<(), String> {
     fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     let path = folder.join(FILE_NAME);
     let text = serde_json::to_string_pretty(file).map_err(|error| error.to_string())?;
-    fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
+    write_whole(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn is_kept(tab: &SavedTab) -> bool {

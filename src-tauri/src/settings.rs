@@ -18,7 +18,8 @@
 use ozden_db_core::{ConnectionSettings, SshSettings, KINDS};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
@@ -28,6 +29,9 @@ const KNOWN_HOSTS_NAME: &str = "known_hosts";
 const SSH_SECRET_SUFFIX: &str = ":ssh";
 // The name of the passwords of the app in the store of the system
 const KEYCHAIN_SERVICE: &str = "io.github.bug7a.ozden-db";
+
+// WHY a lock: two connections saved at once would both read the list, and the second would write over the first
+static FILE_LOCK: Mutex<()> = Mutex::new(());
 
 /// A connection in the list of the app
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -87,7 +91,41 @@ fn write_list(app: &AppHandle, list: &[SavedConnection]) -> Result<(), String> {
     fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     let path = folder.join(FILE_NAME);
     let text = serde_json::to_string_pretty(list).map_err(|error| error.to_string())?;
-    fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
+    write_whole(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Writes bytes to a file, all or nothing. WHY a ".part" file first: a write cut in the middle (a full disk) must not
+/// leave half a file that looks whole, and must not delete the file it was to replace
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut part_name = path.as_os_str().to_owned();
+    part_name.push(".part");
+    let part = PathBuf::from(part_name);
+    let written = fs::write(&part, bytes).and_then(|()| fs::rename(&part, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    written
+}
+
+/// Reads the list, changes it and writes it again
+fn change_list(
+    app: &AppHandle,
+    change: impl FnOnce(&mut Vec<SavedConnection>),
+) -> Result<(), String> {
+    let _lock = FILE_LOCK
+        .lock()
+        .map_err(|_| "The connections are locked.".to_string())?;
+    let mut list = read_list(app)?;
+    change(&mut list);
+    write_list(app, &list)
+}
+
+/// true: the passwords of the connection are in the store of the system
+fn keeps_password(app: &AppHandle, id: &str) -> Result<bool, String> {
+    let list = read_list(app)?;
+    Ok(list
+        .iter()
+        .any(|connection| connection.id == id && connection.keep_password))
 }
 
 fn new_id() -> String {
@@ -185,7 +223,6 @@ pub fn save_connection(
     ssh_secret: Option<String>,
 ) -> Result<SavedConnection, String> {
     check_connection(&connection)?;
-    let mut list = read_list(&app)?;
     let mut saved = connection;
     if saved.id.is_empty() {
         saved.id = new_id();
@@ -195,41 +232,124 @@ pub fn save_connection(
         saved.keep_password = false;
         saved.settings.ssh = None;
     }
-    let ssh_name = ssh_entry_name(&saved.id);
+    let had_kept = keeps_password(&app, &saved.id)?;
+    change_secrets(&saved, had_kept, password, ssh_secret)?;
+    change_list(&app, |list| {
+        match list.iter_mut().find(|connection| connection.id == saved.id) {
+            Some(old) => *old = saved.clone(),
+            None => list.push(saved.clone()),
+        }
+    })?;
+    Ok(saved)
+}
+
+/// Puts the secrets of a saved connection into the store of the system, or takes them out of it. had_kept: they were
+/// kept before this change.
+// WHY the store is not asked when nothing is or was kept: a Linux without a Secret Service has none, and not even a
+// SQLite file could be opened there
+fn change_secrets(
+    saved: &SavedConnection,
+    had_kept: bool,
+    password: Option<String>,
+    ssh_secret: Option<String>,
+) -> Result<(), String> {
     if !saved.keep_password {
-        forget_password(&saved.id)?;
-        forget_password(&ssh_name)?;
+        return forget_secrets(&saved.id, had_kept);
     }
+    let ssh_name = ssh_entry_name(&saved.id);
     // WHY: no SSH server, or the SSH agent, has no secret to keep (a key file chosen before may have kept one)
     let has_ssh_secret = saved
         .settings
         .ssh
         .as_ref()
         .is_some_and(SshSettings::needs_secret);
-    if !has_ssh_secret {
+    if had_kept && !has_ssh_secret {
         forget_password(&ssh_name)?;
     }
-    if let (true, Some(password)) = (saved.keep_password, &password) {
+    if let Some(password) = &password {
         keep_password(&saved.id, password)?;
     }
-    if let (true, true, Some(secret)) = (saved.keep_password, has_ssh_secret, &ssh_secret) {
+    if let (true, Some(secret)) = (has_ssh_secret, &ssh_secret) {
         keep_password(&ssh_name, secret)?;
     }
-    match list.iter_mut().find(|connection| connection.id == saved.id) {
-        Some(old) => *old = saved.clone(),
-        None => list.push(saved.clone()),
+    Ok(())
+}
+
+/// Takes the secrets of a connection out of the store, when they were kept there
+fn forget_secrets(id: &str, had_kept: bool) -> Result<(), String> {
+    if !had_kept {
+        return Ok(());
     }
-    write_list(&app, &list)?;
-    Ok(saved)
+    let ssh_secret = forget_password(&ssh_entry_name(id));
+    forget_password(id).and(ssh_secret)
 }
 
 #[tauri::command(async)]
 pub fn delete_connection(app: AppHandle, id: String) -> Result<(), String> {
-    let mut list = read_list(&app)?;
-    list.retain(|connection| connection.id != id);
-    write_list(&app, &list)?;
-    crate::tabs::forget_tabs(&app, &id)?;
-    crate::history::clear_history(app, id.clone())?;
-    forget_password(&ssh_entry_name(&id))?;
-    forget_password(&id)
+    let had_kept = keeps_password(&app, &id)?;
+    change_list(&app, |list| list.retain(|connection| connection.id != id))?;
+    // WHY each one, and the error after them: a history that can not be read must not leave the passwords behind
+    let secrets = forget_secrets(&id, had_kept);
+    let tabs = crate::tabs::forget_tabs(&app, &id);
+    let history = crate::history::clear_history(app, id);
+    secrets.and(tabs).and(history)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keyring::credential::{Credential, CredentialBuilderApi};
+
+    /// A computer without a store of passwords (Linux with no Secret Service running)
+    struct NoStore;
+
+    impl CredentialBuilderApi for NoStore {
+        fn build(&self, _: Option<&str>, _: &str, _: &str) -> keyring::Result<Box<Credential>> {
+            Err(keyring::Error::NoStorageAccess("no store runs".into()))
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    fn connection(kind: &str, keep_password: bool) -> SavedConnection {
+        let text = format!(
+            r#"{{ "id": "c1", "name": "shop", "kind": "{kind}", "host": "127.0.0.1", "port": 3307, "user": "root",
+                 "file": "/tmp/shop.sqlite", "database": "", "useTls": false, "keepPassword": {keep_password} }}"#
+        );
+        serde_json::from_str(&text).expect("a connection")
+    }
+
+    #[test]
+    fn a_connection_that_keeps_no_password_needs_no_store() {
+        keyring::set_default_credential_builder(Box::new(NoStore));
+        assert_eq!(
+            change_secrets(&connection("sqlite", false), false, None, None),
+            Ok(())
+        );
+        assert_eq!(
+            change_secrets(&connection("mysql", false), false, None, None),
+            Ok(())
+        );
+        // a password to keep, or a kept one to take out, needs the store: the person is told
+        let secret = Some("secret".to_string());
+        assert!(change_secrets(&connection("mysql", true), false, secret, None).is_err());
+        assert!(change_secrets(&connection("mysql", false), true, None, None).is_err());
+    }
+
+    #[test]
+    fn a_write_that_fails_leaves_the_file_it_was_to_replace() {
+        let folder = std::env::temp_dir().join("ozden-db-write-whole-test");
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(FILE_NAME);
+        write_whole(&file, b"[1]").unwrap();
+        write_whole(&file, b"[1, 2]").unwrap();
+        // a folder of that name: the new file can not be written
+        fs::create_dir_all(folder.join("connections.json.part")).unwrap();
+        assert!(write_whole(&file, b"[1, 2, 3]").is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"[1, 2]");
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }
