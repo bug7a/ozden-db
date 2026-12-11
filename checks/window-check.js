@@ -455,6 +455,35 @@ WindowCheck.run = async function () {
     const keptValues = [TableTab.getCellValue(view, 2, columnOf("balance")), TableTab.getCellValue(view, 2, columnOf("external_id")), TableTab.getCellValue(view, 2, columnOf("created_at"))];
     WindowCheck.expect(kept.join() == "closed,closed,closed" && JSON.stringify(keptValues) == '["12.5",null,"2026-02-28 10:00:00"]', "a text the column takes is kept (the spaces around a number go, an empty number is NULL): " + JSON.stringify(keptValues));
     TableTab.discardChanges(view);
+
+    // THE VALUE WINDOW of a cell takes only what the cell takes (the server would save 12.345 as 12.35 with no error)
+    const applyInWindow = function (columnName, text) {
+        TableTab.openValue(view, 2, columnOf(columnName));
+        const valueWindow = ValueDialog.current;
+        if (!valueWindow) return "no window";
+        valueWindow.field.editor.textareaElem.value = text;
+        WindowCheck.pressDialogButton("Apply");
+        if (ValueDialog.current != valueWindow) return "closed";
+        const refused = "open: " + WindowCheck.dialogText();
+        WindowCheck.pressDialogButton("Cancel");
+        return refused;
+    };
+    const windowRefused = [applyInWindow("balance", "12.345"), applyInWindow("created_at", "2026-02-30 10:00:00")];
+    const isWindowRefused = windowRefused[0].includes("At most 2 digits after the dot") && windowRefused[1].includes("There is no such day");
+    const windowKept = applyInWindow("balance", " 12.5 ");
+    const windowValue = TableTab.getCellValue(view, 2, columnOf("balance"));
+    WindowCheck.expect(isWindowRefused && windowKept == "closed" && windowValue == "12.5" && view.getChangeCount() == 1, "the value window refuses a text the cell refuses, and keeps one it takes as the cell does (" + windowValue + "): " + windowRefused.join(" | ").replace(/\s+/g, " "));
+    TableTab.discardChanges(view);
+
+    // A ROW DELETED, THEN KEPT AGAIN: its changed cells come back (Save leaves them out while it is deleted)
+    TableTab.setCell(view, 2, columnOf("city"), "Kept (check)");
+    TableTab.toggleDelete(view, 2);
+    const deletedCount = view.getChangeCount();
+    const deletedEdits = TableTab.makeEdits(view);
+    TableTab.toggleDelete(view, 2);
+    const keptCity = TableTab.getCellValue(view, 2, columnOf("city"));
+    WindowCheck.expect(deletedCount == 1 && deletedEdits.updates.length == 0 && deletedEdits.deletes.length == 1 && view.getChangeCount() == 1 && keptCity == "Kept (check)", "a deleted row counts once and saves no change of its cells; kept again, its changed cell is back: " + keptCity);
+    TableTab.discardChanges(view);
     TableTab.startEdit(view, 2, columnOf("external_id"));
     view.editor.textElem.value = "9007199254740993";
     pressInCell("ArrowUp");

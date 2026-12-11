@@ -185,11 +185,11 @@ const TableTab = function (database, table, filter = "") {
     view.hasChanges = function () {
         return view.getChangeCount() > 0;
     };
-    // A changed cell, a new row and a deleted row count one each
+    // A changed cell, a new row and a deleted row count one each (the changed cells of a deleted row are not saved)
     view.getChangeCount = function () {
         let count = view.added.size + view.deleted.size;
         view.changes.forEach(function (edits, rowIndex) {
-            if (!view.added.has(rowIndex)) count += edits.size;
+            if (!view.added.has(rowIndex) && !view.deleted.has(rowIndex)) count += edits.size;
         });
         return count;
     };
@@ -1201,7 +1201,12 @@ TableTab.openValue = function (view, rowIndex, columnIndex) {
         // WHY: the row of rowIndex may be another one now
         if (view.loadNumber != loadNumber) return "The rows were read again: copy the text, close the window and open the cell again.";
         // WHY: the editor gives its lines with "\n" only; a value of "\r\n" keeps its own
-        TableTab.setCell(view, rowIndex, columnIndex, lineBreak ? text.split("\n").join(lineBreak) : text);
+        const written = lineBreak ? text.split("\n").join(lineBreak) : text;
+        // WHY the check of the cell: the window must not take what the cell refuses (12.345 in a DECIMAL(12,2): MySQL
+        // and PostgreSQL would save 12.35 with no error, SQLite would keep a date that is not one)
+        const read = TableTab.readPastedText(view, columnIndex, written);
+        if (read.reason) return read.reason;
+        TableTab.setCell(view, rowIndex, columnIndex, read.value);
         return "";
     };
     const cell = TableTab.findCellRequest(view, rowIndex, columnIndex);
@@ -1673,8 +1678,9 @@ TableTab.findFirstCellToWrite = function (view) {
 TableTab.toggleDelete = function (view, rowIndex) {
     if (!view.info || !view.info.canEdit || TableTab.refuseWhileBusy(view)) return;
     TableTab.finishEdit(view, 1);
-    view.changes.delete(rowIndex);
+    // WHY the changed cells of a row marked deleted stay: Keep brings them back (Save leaves them out meanwhile)
     if (view.added.has(rowIndex)) {
+        view.changes.delete(rowIndex);
         view.added.delete(rowIndex);
         view.dataTable.removeRow(rowIndex);
     } else if (view.deleted.has(rowIndex)) {
