@@ -80,7 +80,8 @@ core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one trans
 core/src/mysql_links.rs  the foreign keys of a table (both sides) and the condition of a linked row (row_filter)
 core/src/mysql_sessions.rs  the session of an SQL tab: its own connection, kept from one run to the next
 core/src/sqlite.rs       the SQLite driver (rusqlite, SQLite bundled in the app): the file, the tree, the pages, the
-                         runs (the every-row ask from EXPLAIN QUERY PLAN), the sessions, Stop (interrupt), export
+                         runs, the sessions, Stop (interrupt), export
+core/src/sqlite_plan.rs  the every-row ask of a run: does its plan find the table it changes by a key
 core/src/sqlite_save.rs  a Save (BEGIN IMMEDIATE, each statement exactly one row, the old-value check) and an import
 core/src/sqlite_schema.rs  the structure, the indexes, the foreign keys, row_filter and the changes of the structure
 core/src/postgres.rs     the PostgreSQL driver (tokio-postgres, TLS with rustls): one database a connection, its

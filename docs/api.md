@@ -139,6 +139,9 @@ QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, not
 - `password: null` keeps a kept password as it is (an edit that does not change it); `keepPassword: false` forgets it.
   `sshSecret` is the password of the SSH user, or the passphrase of the key file: kept with the same box, under
   `<id>:ssh` in the store of the system. With the SSH agent there is none (a kept one is forgotten at Save).
+  The store is asked only for a connection that keeps its passwords, or kept them before: a Linux without a Secret
+  Service opens a SQLite file, and asks the password of a server each time. The files of the settings are written as
+  `<name>.part` and moved at the end: a full disk leaves the old list whole.
 - `test_connection` opens a connection and closes it. `password: null` with the `id` of a saved connection uses its
   kept password (`sshSecret: null` its kept SSH secret); `id: ""` is a connection not saved yet.
 - **The key of an SSH server** is checked before anything is sent: it must be in `~/.ssh/known_hosts` (only read) or
@@ -173,7 +176,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `cancel_query` | `handle`, `session` (default `""`; or the `cancelKey` of a page) | `true`: the running query was asked to stop; `false`: none was running yet |
 | `close_query_session` | `handle`, `session` | nothing: the session ends, a transaction still open in it is taken back |
 | `export_table` | `handle`, `request: PageRequest`, `format`, `path` | the count of the rows written |
-| `export_query` | `handle`, `database`, `sql`, `format`, `path` | the count of the rows written |
+| `export_query` | `handle`, `session` (default `""`: no session), `database`, `sql`, `format`, `path` | the count of the rows written |
 | `preview_csv` | `path`, `delimiter` (`""`: found from the first line), `hasHeader` | `CsvPreview` |
 | `import_csv` | `handle`, `import: CsvImport`, `path` | the count of the rows written |
 | `keep_cell_file` | `path` | `{ token, name, binary, hex }`: the app reads the file (at most 64 MB) and keeps it until a Save writes it into a cell (`CellEdit.file`); the page gets its name, its size and the hex of its first 16 bytes, never its bytes |
@@ -184,7 +187,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   With an SSH server, the core opens a tunnel first (`core/src/tunnel.rs`): it listens on a free port of 127.0.0.1
   and sends each connection of the driver through the SSH session; it checks at once that the SSH server reaches
   the database server. TLS through a tunnel checks the certificate against the real host.
-- `table_page`: `filter` is **one expression**. A `;` outside a text, a name or a comment is refused before anything
+- `table_page` reads only the first 16 bytes of a column of files (BLOB, BINARY, VARBINARY, bytea) and its size, all
+  the grid shows: a page of 500 photos must not come whole. `filter` is **one expression**. A `;` outside a text, a name or a comment is refused before anything
   runs (`core/src/sql.rs`), so the field of the condition can never start another statement.
 - `row_filter` writes the condition a link of a foreign key opens a table with (`` `id` = '8' ``): the names quoted, a
   text in quotes (a quote written twice), a text with a backslash or a control character as the hex of its UTF-8
@@ -246,7 +250,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   connection or the window closes; whatever ends a session takes a transaction still open back, never commits it
   (on a lost connection the server does the same). A session the server closed (`wait_timeout`, a `KILL`, the network)
   is opened again by the next run without a word when no transaction was open; when one was, that run runs nothing
-  and its `error` says the transaction is lost (`core/tests/sessions.rs`).
+  and its `error` says the transaction is lost (`core/tests/sessions.rs`). It is said too when the session had its
+  `autocommit` off with nothing changed yet: the new session would save each statement at once.
   A run with no session (`session` `""`: the window check) takes a connection of the pool: a transaction it leaves
   open is taken back, and `notice` says so.
 - `export_table` writes every row of the condition of `request`, in its order (its `offset` and `limit` are not
@@ -261,8 +266,11 @@ closed or unknown gives the error "The connection is closed: open it again."
   in the middle leaves no half file.
 - `export_query` runs `sql` again, all its rows, not only the 1000 a run keeps. It must be **one statement that reads**
   (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, `VALUES`), and it runs in a read-only transaction, so it
-  can not change data (`"sqlWithStructure"` is refused: a result has no table of its own). It runs on a connection of the pool, not in the session of the tab: the page refuses it while
-  the tab has a transaction open (it would not see its changes).
+  can not change data (`"sqlWithStructure"` is refused: a result has no table of its own). It runs in the session of
+  the tab (`session`): a query that uses its variables, its `SET`s or its temporary tables would give other rows
+  elsewhere, and the file must have the rows of the screen. With a transaction open there it is refused (the one of
+  the export would end it), and a lost session is an error, not an empty file. A Run of the tab is not started until
+  its file is written (the page says so). `""`: a connection of its own.
 - `import_csv` reads the file row by row (`core/src/import.rs`, RFC 4180: an empty value without quotes is NULL, `""`
   an empty text, a value of a binary column `0x...` its bytes, as `export_table` writes them; only UTF-8 text; a blank
   line is skipped, but in a file of one column it is a row: a NULL) and
@@ -278,12 +286,13 @@ closed or unknown gives the error "The connection is closed: open it again."
   cancel key of the connection of that session. A page of a table is stopped the same way by its `cancelKey`: a
   newer page of the tab, its Stop and a closed tab stop the one still read (`TableTab.stopQuery`); the Stop of a page
   is also a mark its next statement looks at (MySQL and PostgreSQL: a cancel between its rows and their count would
-  find nothing running). **Its `false` is normal**: a Stop pressed right after Run
-  can come before the query reached the server. The page asks again every 100 ms while it waits for the answer, at
-  most 20 times (`QueryTab.stop` in `ui/query-tab.js`). The stopped query answers with its error ("Query execution was
-  interrupted").
+  find nothing running). A run has the same mark from its start: while its lost connection is opened again (the
+  answer is `true`, the run ends before its first statement) and while PostgreSQL asks the plan of an `UPDATE`, which
+  may wait for a lock. **Its `false` is normal**: a Stop pressed right after Run can come before the run began. The
+  page asks again every 100 ms until the run ends (`QueryTab.stop` in `ui/query-tab.js`). The stopped query answers
+  with its error ("Query execution was interrupted", "The query was stopped.").
 
-### SQLite (`core/src/sqlite.rs`, `sqlite_save.rs`, `sqlite_schema.rs`)
+### SQLite (`core/src/sqlite.rs`, `sqlite_plan.rs`, `sqlite_save.rs`, `sqlite_schema.rs`)
 
 The same commands and shapes; what is not the same as MySQL:
 
@@ -315,8 +324,9 @@ The same commands and shapes; what is not the same as MySQL:
   saved). A key of texts finds its row by its letters. The `old` check compares the value and its text (a column of
   texts: only the text; `IS` in a binary collation), so a `COLLATE NOCASE` column still sees a change of case.
 - **`run_query`** has no `sql_safe_updates`: Rust asks SQLite how it will run an `UPDATE` or a `DELETE`
-  (`EXPLAIN QUERY PLAN`); when it would read every row (no `SEARCH`), it stops before it runs with `everyRow`, as MySQL's
-  `Error 1175` does. A session is a connection of its own to the file, as in MySQL.
+  (`EXPLAIN QUERY PLAN`); when it would read every row of the table it changes (no `SEARCH` of that table: one of
+  another table of an `UPDATE ... FROM` does not count, `core/src/sqlite_plan.rs`), it stops before it runs with
+  `everyRow`, as MySQL's `Error 1175` does. A session is a connection of its own to the file, as in MySQL.
 - **The structure**: `addColumn` only at the end (`after: null`), not an auto column; `changeColumn` changes only the
   name (SQLite can not change a type, NULL or a default without a new table: the dialog says to write it in the SQL
   tab); `createTable` makes `"id" INTEGER PRIMARY KEY` (its rowid). `createSql` is the `CREATE` statements of the
@@ -402,7 +412,7 @@ SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql
 ```
 
 - `tabs.json` in the folder of the settings: the tabs of each connection, written when they change (the page waits
-  for the changes to rest) and when the connection closes; they come back when it opens again. A tab whose text may
+  for the changes to rest) and when the connection or the window closes; they come back when it opens again. A tab whose text may
   hold a password (the rule of the history, on the condition too) is not written, nor an SQL text over 200 000
   bytes, nor more than 40 tabs. Deleting a connection deletes its tabs.
 

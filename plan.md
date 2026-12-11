@@ -423,8 +423,8 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
        sorulmadan çalışıyordu (`first_word`).
      - *Bilerek yapılmadı*: SQL sekmesindeki bir sonucun SQL dosyası üretilen sütunları yazar (sonucun tablosu
        bilinmez; geri yüklerken açık bir hata verir). PostgreSQL'de ENUM gibi özel türler tablonun dosyasında yok.
-   - **Codex'in ikinci hata raporu** (2026-12-11, `hata-rapor-codex.md`'nin şimdiki hâli): yedi bulgunun yedisi de
-     gerçekti; her birinin eski kodda kırmızı olan bir testi var (yapıştırmanınki pencere kontrolünde).
+   - **Codex'in ikinci hata raporu** (2026-12-11, git geçmişinde: `git show 190f790:hata-rapor-codex.md`): yedi bulgunun
+     yedisi de gerçekti; her birinin eski kodda kırmızı olan bir testi var (yapıştırmanınki pencere kontrolünde).
      - *MySQL, yeni sütun türü*: sunucu katı modda da `12.345`'i `12.35` yapıyor, `DATE`'te saati atıyor, `CHAR`'da
        sondaki boşluğu siliyordu. `ALTER TABLE` geri alınamaz; değerler önce iki geçici tabloda yeni türe ve geri
        çevrilir, aynı dönmeyen varsa değişiklik durur (`mysql_type.rs`). Kuralları Rust'ta yazmak yerine sunucuya
@@ -446,6 +446,25 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
        oturumun `a` → `A` değişikliği görülmüyordu.
      - *Sonra, Buğra'nın seçtiği*: PostgreSQL'in tür denetimi de aynı sayıyı kabul eder (`10` → `numeric(10,2)`'de
        `10.00`); metinden sayıya geçiş reddediliyordu. `0012`, `1e3`, `+5` yine durur: sayı o harfleri geri vermez.
+   - **Codex'in üçüncü hata raporu** (2026-12-11, `hata-rapor-codex.md`'nin şimdiki hâli): yedi bulgunun yedisi de
+     gerçekti. Güvenlik kapsam dışıydı (OpenAI'ın süzgeci ilk koşuyu durdurdu); o bölüme ayrıca bakıldı.
+     - *SQLite, `UPDATE ... FROM`*: plandaki herhangi bir `SEARCH` yetiyordu; artık değişen tablonun kendisi anahtarla
+       bulunmalı. Adı ifadenin metninden okunur (`sqlite_plan.rs`), çünkü plan takma adı yazar. Görünümde eski kural.
+     - *Stop*: koşu baştan sona izlenir: bağlantı yeniden kurulurken (15 sn'ye kadar) ve PostgreSQL planı kilit
+       beklerken de. Sayfa 20 denemeden sonra sessizce vazgeçiyordu; artık koşu bitene kadar sorar.
+     - *MySQL, `autocommit = 0`*: kopan oturumun yerine açılan her ifadeyi hemen kaydeder; önce söylenir. Ayarı sessizce
+       yeniden kurmak seçilmedi: değişkenler ve geçici tablolar da gitti, kişi bunu bilmeli.
+     - *Sorgunun dışa aktarılması*: sekmenin oturumunda, salt okunur işlemde. Dosya yazılırken o sekmede Run beklemez,
+       durum çubuğu söyler; başka sekmede çalışılır.
+     - *Dosya sütunlu tablo*: sayfa ilk 16 baytı ve boyutu ister (120 fotoğraf × 2 MB: 247 MB geliyordu). Büyük
+       dosyaları dosyanın kendisine göre sıralamak MySQL'de yine "Out of sort memory" verir: sunucunun sınırı.
+     - *Pencere kapanışı*: sekmelerin bekleyen yazımı kapanmadan önce biter. *Yabancı anahtar listesi*: ilk liste
+       gelmeden yazılan ad, adlar sütunu öğrenilince yeniden aranır.
+     - *Güvenlik bölümünde bulunan*: SQL dosyasının başındaki yorumlara adlar olduğu gibi yazılıyordu; adında satır
+       sonu olan bir tablo dosyaya komut katabiliyordu (mysqldump'taki CVE-2016-5483'ün aynısı).
+     - *Yanında bulunan*: parola saklamayan bir bağlantı da parola deposuna gidiyordu; deposu olmayan bir Linux'ta
+       hiçbir bağlantı, SQLite dosyası bile açılamıyordu. Ayar dosyaları artık bütün olarak yazılır (`.part`).
+     - SSH anahtar denetimi, TLS, parolalar, sayfaya yazılan metinler ve SQL alıntılama okundu: sorun bulunmadı.
 
 ## Daha sonra
 

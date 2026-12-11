@@ -1,66 +1,66 @@
 # Ozden DB hata raporu
 
-2026-12-11 · Sürüm `0.4.2` · İncelenen commit `e48aac1`
+2026-12-11 · Sürüm `0.4.2` · İncelenen commit `27e446a`
 
-Yedi hata doğrulandı. Beşi yanlış satıra yazma, yanlış değer kaydetme ya da satır kaybıyla sonuçlanıyor. Diğer ikisi PostgreSQL çıktısının geri yüklenmesini ve SQL sonuçlarının sayısal sıralamasını bozuyor.
+Üçü P0, dördü P1 olmak üzere yedi hata doğrulandı. En ciddi bulgular SQLite’ta tüm tabloya onaysız yazılması, PostgreSQL’de Stop’a basıldıktan sonra güncellemenin çalışması ve MySQL’de yeniden bağlantının sonraki yazmayı otomatik kaydetmesi.
 
-**Durum (11 Aralık 2026):** yedisi de doğrulandı ve düzeltildi; her birinin eski kodda kırmızı olan bir testi var. Ne yapıldığı: [plan.md](plan.md), "Codex'in ikinci hata raporu". Aşağıdaki satır numaraları incelenen commit'e aittir.
+**Durum (11 Aralık 2026):** yedisi de doğrulandı ve düzeltildi. Sürücüdeki beşinin eski kodda kırmızı olan bir testi var, sayfadaki ikisi pencere kontrolünde. Ne yapıldığı: [plan.md](plan.md), "Codex'in üçüncü hata raporu". Aşağıdaki satır numaraları incelenen commit'e aittir.
 
 ## P0 — İlk düzeltilmesi gerekenler
 
-### 1. MySQL · Sütun türü değiştirilince ondalık değerler sessizce yuvarlanıyor
+### 1. SQLite · UPDATE FROM tüm hedef satırları onaysız değiştiriyor
 
-- **Nasıl oluşur** — Structure ekranında `12.345` içeren bir `DECIMAL(8,3)` sütununun türünü `DECIMAL(8,2)` yap ve Change'e bas.
-- **Doğrulama** — MySQL 3307'de `table_structure` ile sütun tanımını aldım, türünü değiştirip `change_schema` çağırdım. Çağrı `Ok(())` döndü ve sonraki okumada `12.35` saklanmıştı.
-- **Neden** — Sürücü katı SQL modunda doğrudan `ALTER TABLE` çalıştırıyor. MySQL bu yuvarlamayı hata saymadığı için sonuç başarılı geliyor ve arayüz değişikliğin tamamlandığını bildiriyor. [mysql.rs, yapı değişikliği](core/src/mysql.rs#L1332) · [schema-dialog.js, Change sonucu](ui/schema-dialog.js#L136)
-- **Düzeltme** — Türü değiştirmeden önce mevcut değerlerin yeni ölçekte kayıpsız saklanacağını doğrula. Test, `12.345` için işlemin durduğunu ve hem eski türün hem değerin korunduğunu kontrol etmeli.
+- **Nasıl oluşur** — SQL sekmesinde fiyatları bir katsayıyla güncellemek için `UPDATE products SET price = price * factor FROM rates WHERE rates.id = 1` çalıştır. Koşul katsayıyı seçerken hedef tablonun tüm satırları güncellenir.
+- **Doğrulama** — Geçici SQLite dosyasında sorguyu ozden-db-core ile, onay verilmeden çalıştırdım. Plan `rates` için `SEARCH`, `products` için `SCAN` gösterdi. `everyRow` değeri `false` döndü ve fiyatlar 10, 20’den 20, 40’a çıktı.
+- **Neden** — Plan denetimi herhangi bir üst düzey SEARCH satırını yeterli sayıyor. Aranan tablonun UPDATE hedefi olup olmadığını denetlemiyor. [sqlite.rs, plan denetimi](core/src/sqlite.rs#L768) · [sqlite.rs, onay kararı](core/src/sqlite.rs#L739)
+- **Düzeltme** — Plan düğümünü güncellenen hedef tabloyla eşleştir. Test, yalnız kaynak tablo anahtarla aranıyorsa onay alınana kadar fiyatların aynı kaldığını, hedef satır anahtarla seçiliyorsa normal çalıştırmanın sürdüğünü doğrulamalı.
 
-### 2. SQLite · Kaydet, silinmiş satırın yerine başka bir satırı değiştiriyor
+### 2. PostgreSQL · Stop’a basıldıktan sonra bekleyen güncelleme yazılıyor
 
-- **Nasıl oluşur** — Türü belirtilmemiş birincil anahtarda sayı `5` ve metin `'5'` olan iki satır bulunsun. İkisinin de notu aynı olsun. Metin anahtarlı satır ızgarada açıkken başka bir bağlantı o satırı silsin. Izgaradan silinen satırın notunu düzenle ve kaydet.
-- **Doğrulama** — Geçici SQLite dosyasında ızgaraya gelen anahtarı `table_page` ile aldım. İkinci bağlantı metin anahtarlı satırı sildikten sonra `save_changes` bir satır kaydettiğini döndürdü. Sayı anahtarlı satırın notu değişmişti.
-- **Neden** — Okuma, iki anahtarı da aynı `"5"` metnine indiriyor. Kaydet bu metinden hem sayıyı hem metni üretip ikisini de anahtar olarak arıyor. Kalan satırın eski notu da eşleştiğinde tek satır denetimi geçiyor. [sqlite.rs, hücre dönüşümü](core/src/sqlite.rs#L321) · [sqlite.rs, anahtar adayları](core/src/sqlite.rs#L409) · [sqlite_save.rs, anahtarla satır bulma](core/src/sqlite_save.rs#L51)
-- **Düzeltme** — SQLite anahtarının saklama türünü ızgara ile sürücü arasında taşı ve yalnız o türde eşleşme ara. Test, hedef satır silinince kaydın hata verdiğini ve diğer satırın notunun aynı kaldığını kontrol etmeli.
+- **Nasıl oluşur** — Bir SQL sekmesinde `BEGIN` ardından `ALTER TABLE` çalıştırarak tablo kilidini tut. İkinci sekmede aynı tabloda anahtarla bir satırı güncelle, kilidi beklerken Stop’a bas ve ilk işlemi geri al.
+- **Doğrulama** — PostgreSQL 5433’te ozden-db-core ile pg_stat_activity üzerinden EXPLAIN’in kilit beklediğini gördüm. Arayüzdeki 20 iptal denemesini çekirdekte tekrarladım. Hepsi `false` döndü. Kilidi bırakınca UPDATE başarılı oldu ve değer 10’dan 20’ye çıktı.
+- **Neden** — Sürücü EXPLAIN’i iptal anahtarını kaydetmeden çalıştırıyor. Bu aşamada Stop çalışan sorgu bulamıyor. Arayüz denemeleri bitirince, plan yanıtını alan sürücü yazmaya devam ediyor. [postgres.rs, çalıştırma sırası](core/src/postgres.rs#L240) · [postgres.rs, iptal](core/src/postgres.rs#L1511) · [query-tab.js, Stop](ui/query-tab.js#L400)
+- **Düzeltme** — İptali Run’ın EXPLAIN dahil tüm aşamalarına uygula ve iptal edilen planın ardından asıl ifadeyi çalıştırma. Test, kilit beklerken Stop aldıktan sonra kilit bırakılsa bile satırın değişmediğini doğrulamalı.
 
-### 3. CSV · Tek sütunlu dosyada NULL satırları aktarımda kayboluyor
+### 3. MySQL · Yeniden bağlantıdan sonra Roll back eklenen satırı geri almıyor
 
-- **Nasıl oluşur** — Tek sütunlu `NULL`, `x`, `NULL` ve boş metin içeren bir sonucu CSV olarak dışa aktar. Dosyayı boş bir tabloya içe aktar.
-- **Doğrulama** — SQLite'ta sorgu sonucunu, MySQL 3307 ve PostgreSQL 5433'te tek sütunlu tabloyu `ozden-db-core` ile dışa aktarıp geri okudum. Üçü de dört satır dışa aktardı, iki satır içe aktardığını bildirdi. Yalnız `x` ve boş metin kaldı.
-- **Neden** — Yazıcı, tek başına duran NULL'u boş bir CSV satırı olarak yazıyor. Üç motorun ortak okuyucusu tek değeri NULL olan her satırı atlıyor. [export.rs, NULL yazımı](core/src/export.rs#L274) · [import.rs, satır atlama](core/src/import.rs#L123)
-- **Düzeltme** — Önizleme ve içe aktarmada tek sütunlu kaydın boş alanını NULL olarak koru. Test, baştaki ve aradaki NULL satırlarıyla tırnaklı boş metnin sırasını ve satır sayısını doğrulamalı.
-
-### 4. MySQL · Kaydet, başka bir bağlantının eklediği sondaki boşluğu görmüyor
-
-- **Nasıl oluşur** — Izgarada bir VARCHAR hücresi `A` iken başka bir bağlantı değeri `A ` yapsın. Izgarayı yenilemeden aynı hücreye `B` yaz ve kaydet.
-- **Doğrulama** — MySQL 3307'de iki bağlantı kullandım. İkinci bağlantının yazdığı sondaki boşluğu ızgara verisinde gördüm. İlk bağlantı eski `A` değeriyle `save_changes` çağırınca `Ok(1)` döndü ve `B` saklandı.
-- **Neden** — Eski değer denetimi boşluk doldurma kuralı olan `utf8mb4_bin` karşılaştırmasını kullanıyor. Bu karşılaştırma `A` ile `A ` değerini eşit sayıyor. [mysql.rs, eski metin karşılaştırması](core/src/mysql.rs#L767) · [mysql.rs, güncelleme koşulu](core/src/mysql.rs#L808)
-- **Düzeltme** — Metinleri ortak kodlamaya dönüştürüp bayt bayt karşılaştır. Test, yalnız sondaki boşluk değiştiğinde çakışma bildirildiğini ve ikinci bağlantının değerinin korunduğunu kontrol etmeli.
-
-### 5. Izgara · Dışarıdan kopyalanan “NULL” metni SQL NULL oluyor
-
-- **Nasıl oluşur** — Izgarada bir NULL hücresini kopyala. Başka bir uygulamadan dört harfli `NULL` metnini kopyala. Ozden DB'de NULL alabilen bir metin hücresine klavyeyle yapıştır ve kaydet.
-- **Doğrulama** — Node'da gerçek kopyalama, yapıştırma ve kaydetme isteği hazırlama işlevlerini çalıştırdım. Pano metni iki kopyalamada da `NULL` idi. Önceki kopya bellekteyken `makeEdits` değeri JSON `null` olarak, bellek temizken `"NULL"` olarak hazırladı.
-- **Neden** — Klavyeyle yapıştırma, pano metninin önceki Ozden DB kopyasına eşit olmasını aynı kopyalama işleminin sürdüğüne kanıt sayıyor. Önceki hücrenin türünü bu yanlış eşleşmeden alıyor. [table-tab.js, kopyalama](ui/table-tab.js#L2086) · [table-tab.js, pano eşleşmesi](ui/table-tab.js#L2123) · [table-tab.js, kayıt isteği](ui/table-tab.js#L1754)
-- **Düzeltme** — Hücre türünü yalnız panoda Ozden DB'ye ait tür bilgisi varsa geri yükle. Düz metni hedef sütunun kurallarıyla işle. Test, dışarıdan kopyalanan `NULL` metniyle ızgaradan kopyalanan SQL NULL'u ayırt etmeli.
+- **Nasıl oluşur** — Bir SQL sekmesinde `SET autocommit = 0` çalıştır. İlk yazmadan önce oturum zaman aşımına uğrasın. Aynı sekmede bir satır ekle ve `ROLLBACK` çalıştır.
+- **Doğrulama** — MySQL 3307’de ozden-db-core ile yalnız deneme oturumunun zaman aşımını iki saniyeye ayarladım. Sonraki Run sessizce yeni sunucu oturumunda çalıştı ve autocommit 0’dan 1’e döndü. `INSERT` ve `ROLLBACK` hata vermedi. Satırın tabloda kaldığını ikinci bağlantıdan doğruladım.
+- **Neden** — Sürücü yalnız açık işlem bayrağını saklıyor. Elle kayıt modu açık olsa bile henüz yazma yapılmadıysa bu bayrak kapalı. Yeniden bağlantı sunucunun varsayılan otomatik kayıt ayarıyla kuruluyor ve bekleyen ifade hemen çalışıyor. [mysql.rs, işlem bayrağı](core/src/mysql.rs#L483) · [mysql_sessions.rs, yeniden bağlantı](core/src/mysql_sessions.rs#L79) · [docs/api.md, SQL oturumu](docs/api.md#L241)
+- **Düzeltme** — Elle kayıt modunu oturum durumunda izle. Böyle bir oturum koparsa sıradaki komutu çalıştırmadan kullanıcıya bildir. Test, bağlantı koptuktan sonra gönderilen ilk INSERT’in otomatik kaydedilmediğini doğrulamalı.
 
 ## P1 — Sonraki sürümden önce düzeltilmesi gerekenler
 
-### 6. PostgreSQL · Bölümlenmiş tablonun SQL çıktısı geri yüklenemiyor
+### 4. MySQL · Ekranda satır gösteren sorgunun CSV dosyası boş çıkıyor
 
-- **Nasıl oluşur** — İçinde veri olan bölümlenmiş bir tabloyu aç. SQL with CREATE TABLE biçiminde dışa aktar ve dosyayı tablonun bulunmadığı bir şemada, çıktının beklediği adlarla çalıştır.
-- **Doğrulama** — PostgreSQL 5433'te bir aralık bölümü ve bir satırı olan tabloyu `export_table` ile dışa aktardım. Yalnız deneme tablosunu silip çıktıyı aynı şemada çalıştırdım. Tablo oluştu, satır `23514` ve “no partition of relation … found for row” hatasıyla reddedildi.
-- **Neden** — Çıktı üst tablo için `PARTITION BY` yazıyor ve alt bölümlerdeki satırları alıyor. Satırlar eklenmeden önce alt bölümleri oluşturan `PARTITION OF` ifadeleri üretilmiyor. [pg_schema.rs, bölüm anahtarı](core/src/pg_schema.rs#L536) · [postgres.rs, yapı ve satırların dışa aktarımı](core/src/postgres.rs#L1443)
-- **Düzeltme** — Satırlardan önce alt bölümleri sınırlarıyla birlikte oluştur. Test, dosyayı boş hedefe uygulayıp bölüm yapısını ve satırların geri geldiğini doğrulamalı.
+- **Nasıl oluşur** — SQL sekmesinde `SET @minimum_amount = 100` çalıştır. Ayrı bir Run’da `SELECT id, amount FROM orders WHERE amount >= @minimum_amount` sorgusunu çalıştır ve sonucu CSV olarak dışa aktar.
+- **Doğrulama** — MySQL 3307’de ozden-db-core ile sorguyu aynı sekme oturumunda çalıştırdım. Sonuçta tutarı 120 olan sipariş vardı. Aynı sorgunun `export_query` çağrısı başarıyla 0 döndü ve çıktıda yalnız sütun başlıkları vardı.
+- **Neden** — Export, sorguyu ayrı bir havuz bağlantısında yeniden çalıştırıyor. Orada oturum değişkeni NULL olduğu için hiçbir satır koşulu sağlamıyor. Arayüz dışa aktarımı başarılı gösteriyor. [query-tab.js, dışa aktarma](ui/query-tab.js#L587) · [mysql.rs, sorgunun yeniden çalıştırılması](core/src/mysql.rs#L1600) · [app.js, sonuç bildirimi](ui/app.js#L379)
+- **Düzeltme** — Sorguyu aynı oturum bağlamında salt okunur olarak yeniden çalıştır veya o bağlamın korunamadığını dosya yazmadan bildir. Test, oturum değişkenine dayanan sonucu dışa aktarırken ekranda bulunan satırın dosyaya geldiğini ya da açık bir hata verildiğini doğrulamalı.
 
-### 7. SQL sekmesi · Büyük tamsayılar yanlış sıralanıyor
+### 5. MySQL ve PostgreSQL · Ek dosya sütunu olan tablonun ızgarası tüm dosyaları belleğe alıyor
 
-- **Nasıl oluşur** — SQL sekmesinde `9007199254740993` ve `9007199254740992` değerlerini bu sırayla döndüren bir BIGINT sorgusu çalıştır. Sonuç sütununa artan sıralama uygula.
-- **Doğrulama** — Node'da `QueryTab.makeColumn` ile sütunu oluşturdum ve uygulamanın yüklediği DataTable karşılaştırıcısını iki sonuç metni üzerinde çalıştırdım. Artan sıralamada `9007199254740993` ilk sırada kaldı.
-- **Neden** — SQL sekmesi sütunu sayısal olarak işaretliyor. DataTable karşılaştırmadan önce `parseFloat` ile iki farklı metni aynı JavaScript sayısına yuvarlıyor. [query-tab.js, sonuç sütunu](ui/query-tab.js#L692) · [components.min.js, sıralama karşılaştırıcısı](ui/comp/components.min.js#L42)
-- **Düzeltme** — SQL sonuçlarındaki sayısal metinleri hassasiyet kaybı olmadan karşılaştır. Test, JavaScript'in kesin tamsayı sınırını aşan komşu değerlerin hem artan hem azalan sırada doğru yerleştiğini kontrol etmeli.
+- **Nasıl oluşur** — PDF veya resimleri BLOB ya da bytea sütununda tutan bir tabloyu Rows görünümünde aç. Izgara dosya başına 16 baytlık bir önizleme gösterse de bir sayfada 500 satıra kadar dosya okur.
+- **Doğrulama** — MySQL 3307 ve PostgreSQL 5433’te ozden-db-core üzerinden `table_page` çağrısıyla 24 adet 1 MiB değer okudum. Yanıt her dosyanın yalnız ilk 16 baytını içerdi. Rust ayırıcısında tepe bellek artışı MySQL’de 48,0 MiB, PostgreSQL’de 92,9 MiB oldu. Aynı büyüklükte dosyalarla dolu bir sayfada bu davranış bellek baskısı yaratıyor.
+- **Neden** — MySQL tam BLOB değerlerini, PostgreSQL ise bytea değerlerinin tam onaltılık metnini getiriyor. Sürücüler sayfayı bellekte topladıktan sonra önizlemeyi kesiyor. [table-tab.js, sayfa boyutu](ui/table-tab.js#L29) · [mysql.rs, sayfanın okunması](core/src/mysql.rs#L617) · [postgres.rs, metne dönüştürme](core/src/postgres.rs#L649) · [postgres.rs, sayfanın okunması](core/src/postgres.rs#L719)
+- **Düzeltme** — Izgara sorgusunda ikili sütundan yalnız bayt sayısını ve ilk 16 baytı getir. Test, aynı sayıda daha büyük dosya okunurken ızgaranın bellek tüketiminin dosya boyutuyla artmadığını ve hücreden dosyaya kaydetmenin tam içeriği verdiğini doğrulamalı.
+
+### 6. Pencere kapanışı · SQL taslağının son değişikliği kayboluyor
+
+- **Nasıl oluşur** — Açık işlem yokken SQL sekmesindeki sorguyu değiştir ve hemen pencereyi kapat. Uygulamayı yeniden açınca sekmenin eski metni gelir.
+- **Doğrulama** — Node’da gerçek sekme saklama ve pencere kapanış işlevlerini çalıştırdım. `SELECT 1` saklandıktan sonra metni `SELECT 2` yaptım. 800 ms’lik yazma hâlâ beklerken kapanışa izin verildi ve köprüye son metin gönderilmedi.
+- **Neden** — Editör değişikliklerini gecikmeli yazıyor. Bağlantıyı kapatma yolu bekleyen sekmeleri yazar, pencereyi kapatma yolu yalnız kaydedilmemiş hücreleri ve açık işlemleri denetler. [query-tab.js, editör değişikliği](ui/query-tab.js#L111) · [app.js, gecikmeli yazma](ui/app.js#L858) · [app.js, pencere kapanışı](ui/app.js#L1293) · [backend.js, kapanış köprüsü](ui/backend.js#L111)
+- **Düzeltme** — Onaylanan pencere kapanışında son sekme durumunun yazılmasını bekle. Test, gecikme süresi dolmadan pencere kapatıldığında ve yeniden açıldığında son SQL metninin geldiğini doğrulamalı.
+
+### 7. Yabancı anahtar listesi · Arama mevcut kaydı bulamıyor
+
+- **Nasıl oluşur** — Yabancı anahtar hücresinin listesini aç ve ilk yükleme bitmeden bir kayıt adı yaz. Eşleşen kayıt arama sonucunda görünmez.
+- **Doğrulama** — Node’da gerçek arama ve seçenek oluşturma işlevlerini, ilk liste yanıtını geciktiren bir Backend ile çalıştırdım. Ankara için ilk arama yalnız `id` sütununu kullandı ve boş liste gösterdi. Ad sütunu öğrenildikten sonra aynı arama 71 numaralı kaydı buldu.
+- **Neden** — İlk yanıt gelene kadar arama yalnız anahtar sütununu kullanıyor. Arama başladıysa ilk yanıt eski sayılıp atılıyor. Arama yanıtından ad sütunu öğrenilse bile aynı metinle yeniden arama yapılmıyor. [table-tab.js, arama sütunları](ui/table-tab.js#L1435) · [table-tab.js, geç yanıt ve ad sütunu](ui/table-tab.js#L1461)
+- **Düzeltme** — Aramayı ad sütunu bilindiğinde başlat veya ad sütunu öğrenildiği anda son aramayı yenile. Test, ilk liste beklerken yazılan adın tekrar yazmaya gerek kalmadan eşleşen kaydı gösterdiğini doğrulamalı.
 
 ## Doğrulama kapsamı
 
-Üç motorun gezinme, kayıt, SQL oturumu, yapı ve aktarım yolları incelendi. Tauri komutları, ayarlar, dosyalar, SSH güven denetimi ve arayüzdeki ızgara, sekme, kapanış ve geç yanıt akışları kaynak üzerinden izlendi. Bulgular `ozden-db-core` ve Node ile doğrulandı. Cargo çevrimdışı ve bu kopyanın `target/` diziniyle çalıştı. Sunucu denemeleri ayrı `codex_` veritabanı ve şemalarında, SQLite denemeleri geçici dosyalarda yapıldı.
+`core/src`, `src-tauri/src` ve `ui/` içindeki bağlantı düzenleme, yeniden bağlanma, gezinme, düzenleme, kaydetme, SQL oturumu ve geçmişi, dosya ve aktarım, yapı değişikliği ve kapanış akışlarını inceledim. Önceki iki raporu proje planındaki kararlarla karşılaştırdım.
 
-MariaDB, SSH, sistem parola deposu ve yerel pencere çalışma zamanında denenmedi. Tam test paketleri çalıştırılmadı.
+Sürücü denemelerini ozden-db-core üzerinden tek tek, Cargo’yu çevrimdışı ve bu kopyanın `target/` diziniyle kullanarak yaptım. SQLite için geçici dosyalar, MySQL 3307 için ayrı `codex_` veritabanları, PostgreSQL 5433 için ayrı `codex_` şemaları kullandım. İki arayüz bulgusunu Node’da doğruladım. Bellek ölçümü sürücü sürecindeki ayırmaları kapsadı. Yerel uygulama penceresi, MariaDB ve tam test paketleri çalıştırılmadı. Güvenlik incelemesi kapsam dışıydı.
