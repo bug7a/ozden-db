@@ -469,6 +469,33 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
        SET'ler, değişkenler ve geçici tablolar gitti. Hata değil, sorgu çalışır. `autocommit` kapalıysa eskisi gibi
        hiçbir şey çalışmadan söylenir. Yanında bulunan: ağ geç gelip ilk yeniden bağlanma başarısız olunca kopma
        unutuluyordu; `autocommit = 0` varken sonraki INSERT hemen kaydediliyor, ROLLBACK geri alamıyordu.
+  - **Codex'in dördüncü hata raporu** (2026-12-11, `hata-rapor-codex.md`'nin şimdiki hâli; üçüncüsü git geçmişinde:
+    `git show f483d3a:hata-rapor-codex.md`): kapsam geri alınamayan yazma yollarıydı (yapı değişikliği, CSV içe
+    aktarma, uygulamanın kendi dosyaları). On üç bulgunun on üçü de gerçekti; her biri test sunucusunda ya da geçici
+    bir SQLite dosyasında denendi.
+    - *SQLite*: `UNIQUE ON CONFLICT REPLACE` eski satırı ve ona bağlı satırları siliyordu; Save ve içe aktarma
+      `INSERT OR ABORT` / `UPDATE OR ABORT` yazar. `DROP TABLE` önce satırları sildiği için başka tablonun
+      `ON DELETE CASCADE`'i onları da siliyordu: satırı bağlı bir tablo silinmez (NO ACTION zaten durdurur). Bir
+      yabancı anahtarın kullandığı tek benzersiz indeks silinmez.
+    - *Yuvarlama*: MySQL (katı modda da) ve PostgreSQL `12.345`'i `DECIMAL(8,2)`'ye `12.35`, `12.5`'i INT'e `13`,
+      `10:00:00.6`'yı DATETIME'a `10:00:01` olarak hatasız yazar. İçe aktarma böyle bir değerde satırını söyleyip
+      durur; varsayılan değer de türüne sığmazsa reddedilir (ortak kural: `grid.rs` `kept_digits`). Codex yalnız
+      ondalığı bulmuştu; tam sayı ve saniye kesri yanında bulundu.
+    - *MySQL, JSON*: metinden JSON'a geçişte 16+ basamaklı ondalık DOUBLE'a yuvarlanıyordu. Sunucu uzun sayılı
+      satırları seçer, Rust her sayıyı DOUBLE'ın en kısa yazımıyla karşılaştırır: JavaScript'in yazdığı
+      `0.30000000000000004` geçer, `123456789.123456789` durur. Yalnız düzenli ifade çok yanlış alarm veriyordu.
+    - *MySQL*: içe aktarma oturumu `NO_AUTO_VALUE_ON_ZERO` (dosyadaki 0 kimliği korunur, mysqldump gibi).
+      Tetikleyicisi MyISAM'a yazan InnoDB tablosu: hata mesajı ve içe aktarma penceresi orada kalanı söyler
+      (`keptByTriggers`; tetikleyicinin metninde adı geçen tablolar, bir CALL'ın yazdığı görülmez).
+    - *PostgreSQL*: tür denetimi metinleri `COLLATE "C"` ile karşılaştırır (noktalamayı yok sayan ICU collation'da
+      `AB-` → `varchar(2)` kesiliyordu).
+    - *Dosyalar*: her yazma kendi `.part` dosyasını açar (`<dosya>.<pid>-<n>.part`, yalnız yoksa): Firefox'un
+      indirdiği `rows.csv.part` siliniyor, aynı hedefe iki dışa aktarma birbirine karışıyordu.
+    - *Sayfa*: içe aktarma başlığı önce aynı yazılan sütuna gider (`sku` / `SKU`); sekmeler yazılamazsa hata görünür
+      ve pencere kapanmadan sorar; yapı penceresi yalnız gösterdiği ifadenin değişikliğini çalıştırır (önizleme
+      gelmeden basılan düğme önce yenisini gösterir).
+    - *Aynı gün, `/hatabul` ile bulunan*: değer penceresi hücrenin reddettiğini (`12.345`) alıyordu; Delete'e basılan
+      değişmiş satır Keep ile eski değerine dönüyordu.
 
 ## Daha sonra
 

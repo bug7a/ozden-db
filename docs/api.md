@@ -47,9 +47,11 @@ Column          { name, kind: "number" | "text" | "date" | "json" | "binary", ty
                   out for the other columns
 Cell            null | "text" | { binary: <count of bytes>, hex: "<the first bytes>" }
 TableInfo       { database, table, kind: "table" | "view", columns: [Column], key: [column names],
-                  canEdit, readOnlyReason, engine, isTransactional, foreignKeys: [ForeignKey],
-                  referencedBy: [ForeignKey] } readOnlyReason: "" when canEdit
+                  canEdit, readOnlyReason, engine, isTransactional, keptByTriggers: [text],
+                  foreignKeys: [ForeignKey], referencedBy: [ForeignKey] } readOnlyReason: "" when canEdit
                   engine: "InnoDB", "MyISAM"... ("" for a view); isTransactional: a Save is all or nothing
+                  keptByTriggers (MySQL): the tables a trigger of it names that can not take changes back
+                  ("log_lines (MyISAM)"): what a failed Save or import made its triggers write there stays
                   foreignKeys: its columns that point at other rows; referencedBy: the keys that point at its rows
                   (a key of a table that points at its own rows is in both)
 ForeignKey      { name, database, table, columns, referencedDatabase, referencedTable, referencedColumns,
@@ -213,6 +215,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   would write 0 for `"abc"` in a number or cut a long text with only a warning; a Save refuses such a value.
   On a table that can not take changes back (`isTransactional` false: MyISAM, MEMORY...) each change is written at
   once: the page asks before a Save of more than one, and the error of a failed one tells how many stay written.
+  On a table whose triggers write into such a table (`keptByTriggers`) the error and Show SQL say that what they
+  wrote there stays.
   When `referencedBy` has a key whose `onDelete` (a deleted row) or `onUpdate` (a changed key column) is CASCADE, SET
   NULL or SET DEFAULT, the page says what the server will do to the rows of that table and asks before the Save.
 - `save_sql` checks the edits as `save_changes` does (a NULL its column can not take, a view, a table with no
@@ -234,8 +238,12 @@ closed or unknown gives the error "The connection is closed: open it again."
   changes some values with no error even then (`12.345` in a `DECIMAL(8,2)`, a time in a `DATE`, the spaces at the end
   of a text in a `CHAR`), so **a new type that may lose something is tried first** (`core/src/mysql_type.rs`): the
   values go into the new type and back in two temporary tables, and one that does not come back the same stops the
-  change. A text that is the same number (`12.5` in a `DECIMAL(8,2)`) is taken, `0012` in a number is not. The table is
-  locked from the check to the change (`LOCK TABLES`, when the user may).
+  change. A text that is the same number (`12.5` in a `DECIMAL(8,2)`) is taken, `0012` in a number is not. A text
+  that becomes a `JSON` keeps its numbers: MySQL keeps a number with a dot as a `DOUBLE`, so a row with a long number
+  (found on the server) is read, and one that a `DOUBLE` would change (`123456789.123456789`, not
+  `3.141592653589793`) stops the change (MariaDB keeps a JSON as its text). The table is locked from the check to the
+  change (`LOCK TABLES`, when the user may). A default its type would round (`DEFAULT 12.345` in a `DECIMAL(8,2)`) is
+  refused in the statement the dialog shows; the dialog runs only the change of the statement it shows.
 - `run_query` runs the statements of `sql` one after the other in `database` (`""`: the default of the connection).
   An error of a statement does not reject the promise: it is `error` of the answer, after the results before it (an
   `INSERT` before a failed `SELECT` was done). Only an error before the first statement rejects it (a lost
@@ -283,7 +291,14 @@ closed or unknown gives the error "The connection is closed: open it again."
   value the column can not take stops it, nothing is written, and the error names the line of the file. SQLite and
   PostgreSQL: a row the table leaves out without an error (`ON CONFLICT IGNORE`, a trigger) stops it too. A table that
   can not take changes back (MyISAM) gets one row a statement, and the error says how many rows stay written (the
-  page says so before). Not `LOAD DATA LOCAL`: it is off in MySQL 8 and it can not refuse a value.
+  page says so before); one whose triggers write into such a table (`keptByTriggers`) says what stays there. Not
+  `LOAD DATA LOCAL`: it is off in MySQL 8 and it can not refuse a value.
+  **A value its column would round stops it** before it is sent (MySQL and PostgreSQL, `grid.rs` `kept_digits`):
+  the server writes `12.345` into a `DECIMAL(8,2)` as `12.35`, `12.5` into an `INT` as `13`, `10:00:00.6` into a
+  `DATETIME` as `10:00:01`, with no error (MySQL in a strict mode too). `12.500` and `1.2e1` are kept. MySQL: the
+  session adds `NO_AUTO_VALUE_ON_ZERO`, so a 0 of the file in an `AUTO_INCREMENT` column stays 0 (an empty value
+  still gets the next number). SQLite writes with `INSERT OR ABORT` (Save too: `UPDATE OR ABORT`): a
+  `UNIQUE ON CONFLICT REPLACE` would delete the row of the same value, and the rows that point at it.
   `core/tests/import.rs` exports tables and imports them again: their checksums are the same.
 - `cancel_query` sends `KILL QUERY` on a second connection, for the query of that session (the open transaction of
   the session stays open); SQLite interrupts the statement of that session (`sqlite3_interrupt`) and the ones after it
@@ -334,7 +349,10 @@ The same commands and shapes; what is not the same as MySQL:
   `everyRow`, as MySQL's `Error 1175` does. A session is a connection of its own to the file, as in MySQL.
 - **The structure**: `addColumn` only at the end (`after: null`), not an auto column; `changeColumn` changes only the
   name (SQLite can not change a type, NULL or a default without a new table: the dialog says to write it in the SQL
-  tab); `createTable` makes `"id" INTEGER PRIMARY KEY` (its rowid). `createSql` is the `CREATE` statements of the
+  tab); `createTable` makes `"id" INTEGER PRIMARY KEY` (its rowid). `dropTable` is refused while rows of another
+  table point at its rows with an `ON DELETE` that would delete or change them (`DROP TABLE` deletes its rows first);
+  `dropIndex` of the unique index a foreign key finds its rows by is refused (every write of that table would fail
+  with "foreign key mismatch"). `createSql` is the `CREATE` statements of the
   table and its indexes and triggers, as SQLite keeps them. `engine` is `""` and `isTransactional` true.
 - **An export as SQL** writes each value with the type SQLite keeps it in, whatever the type of its column: a text in
   a `BLOB` column stays a text, `'5'` and `5` of a column without a type stay apart. The texts are as SQLite reads
@@ -378,8 +396,10 @@ The same commands and shapes; what is not the same as MySQL:
   `USING "c"::type`, NULL, the default, the identity, the name, the comment); **a new type is checked first**: the
   values that would not come back the same through it (a text cut, a number rounded) stop the change, with their
   count and one of them. A text that is the same number is taken (`10` in a `numeric(10,2)` is `10.00`), `0012` is
-  not, as in MySQL. An auto increment is an identity column (`GENERATED BY DEFAULT AS IDENTITY`; a serial is
-  read as one too); a new one starts after the greatest value. `dropIndex` of a unique constraint drops the
+  not, as in MySQL. Texts are compared `COLLATE "C"`: a collation that is not deterministic takes `AB-` for `AB`. A
+  default its new type would round is refused (PostgreSQL keeps `12.345` and rounds it into each new row). An auto
+  increment is an identity column (`GENERATED BY DEFAULT AS IDENTITY`; a serial is read as one too); a new one starts
+  after the greatest value. `dropIndex` of a unique constraint drops the
   constraint; `createTable` makes `"id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`. A default that is not
   a value, NULL or the time of now (`gen_random_uuid()`) locks the column for the dialog. A name is 63 bytes at most.
 - **An export as SQL** writes `SET client_encoding = 'UTF8'`, a quote twice, `E'...'` for a text with a backslash
