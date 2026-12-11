@@ -3,8 +3,9 @@
 // mysql_sessions.rs - Ozden DB v0.3
 // THE SESSIONS OF THE SQL TABS: each tab keeps a connection of its own from one run to the next, so START TRANSACTION
 // and COMMIT can be in two runs, and a SET or a temporary table stays for the next run. Not from the pool of the
-// driver: a tab may keep its connection for hours, and the pool is small. A connection the server closed while no
-// transaction was open is opened again without a word; one closed with a transaction open is said, never hidden.
+// driver: a tab may keep its connection for hours, and the pool is small. A connection the server closed is opened
+// again, and that is always said: by the run that goes on in the new one (NEW_SESSION_TEXT), or, when a transaction was
+// open or autocommit was off, by an error before anything runs.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -13,7 +14,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::DbResult;
+use crate::{DbResult, QueryRun};
 use mysql_async::consts::StatusFlags;
 use mysql_async::prelude::*;
 use mysql_async::{Conn, Opts};
@@ -26,13 +27,20 @@ const PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// ER_QUERY_INTERRUPTED: KILL QUERY stopped the statement
 const INTERRUPTED_ERROR: u16 = 1317;
 pub(crate) const LOST_TEXT: &str = "The connection of this tab was lost (the server or the network closed it) while a \
-     transaction was open: the server took it back, so its changes are not saved. Run again to start a new session.";
+     transaction was open: the server took it back, so its changes are not saved. Run again to start a new session: \
+     the SETs, the variables and the temporary tables of this one are gone too.";
 pub(crate) const LOST_IN_RUN_TEXT: &str =
     "The connection of this tab was lost during the run. A transaction it had \
-     open is taken back by the server: its changes are not saved.";
+     open is taken back by the server: its changes are not saved. The next run starts a new session: the SETs, the \
+     variables and the temporary tables of this one are gone too.";
+/// A run that went on in a new session (QueryRun::session_note)
+pub(crate) const NEW_SESSION_TEXT: &str =
+    "New session: the connection of this tab was lost since its last run. Its SETs, \
+     variables and temporary tables are gone.";
 
 const LOST_IDLE_TEXT: &str =
-    "The connection of this tab was lost (the server or the network closed it). Nothing ran.";
+    "The connection of this tab was lost (the server or the network closed it). Nothing ran, and the SETs, the \
+     variables and the temporary tables of its session are gone.";
 // WHY said: the next run opens a new session, and what it changes would be saved at once, with no ROLLBACK for it
 pub(crate) const AUTOCOMMIT_WAS_OFF_TEXT: &str =
     " This tab had autocommit off: a new session starts as the server is set (most save each statement at once). Run \
@@ -62,8 +70,18 @@ pub(crate) struct QuerySession {
     pub state: SessionState,
 }
 
-/// A session, locked while one of its runs goes on (None: not opened yet, or lost)
-pub(crate) type SessionSlot = Arc<tokio::sync::Mutex<Option<QuerySession>>>;
+/// A session of an SQL tab
+#[derive(Default)]
+pub(crate) struct TabSession {
+    /// None: not opened yet, or lost
+    pub open: Option<QuerySession>,
+    /// The state of a connection that was lost, until it is said. WHY kept: the new one may not open at the first try
+    /// (a network that comes back late), and the run that opens it must still know
+    pub lost: Option<SessionState>,
+}
+
+/// A session, locked while one of its runs goes on
+pub(crate) type SessionSlot = Arc<tokio::sync::Mutex<TabSession>>;
 
 #[derive(Default)]
 pub(crate) struct QuerySessions {
@@ -98,24 +116,24 @@ impl QuerySessions {
 }
 
 /// Makes the connection of a session ready for a run: opened on its first run, opened again when the server closed it
-/// with no transaction open. Err(LOST_TEXT): it was closed with a transaction open, or with its autocommit off (the
-/// session is empty, or a new one, after it).
+/// with no transaction open (session.lost: the run still has to say it). Err(LOST_TEXT): it was closed with a
+/// transaction open, or with its autocommit off (the session is empty, or a new one, after it).
 pub(crate) async fn make_ready(
-    session: &mut Option<QuerySession>,
+    session: &mut TabSession,
     opts: &Opts,
     connect_timeout: Duration,
 ) -> DbResult<()> {
-    let mut lost: Option<SessionState> = None;
-    if let Some(open) = session.as_mut() {
+    if let Some(open) = session.open.as_mut() {
         if answers(&mut open.conn).await {
             return Ok(());
         }
         let state = open.state;
-        *session = None;
+        session.open = None;
         if state.in_transaction {
+            session.lost = None;
             return Err(state.lost_text(LOST_TEXT));
         }
-        lost = Some(state);
+        session.lost = Some(state);
     }
     let mut conn = match tokio::time::timeout(connect_timeout, Conn::new(opts.clone())).await {
         Ok(result) => result.map_err(crate::mysql::describe)?,
@@ -131,13 +149,21 @@ pub(crate) async fn make_ready(
         in_transaction: false,
         has_autocommit: true,
     });
-    *session = Some(QuerySession { conn, state });
-    match lost {
+    session.open = Some(QuerySession { conn, state });
+    match session.lost {
         Some(lost) if !lost.has_autocommit && state.has_autocommit => {
+            session.lost = None;
             Err(lost.lost_text(LOST_IDLE_TEXT))
         }
         _ => Ok(()),
     }
+}
+
+/// Says in run that it went on in a new session. false: the run after it says it again: this one only asked about an
+/// UPDATE of every row, and the answer to a yes takes its place on the page
+pub(crate) fn say_new_session(run: &mut QueryRun) -> bool {
+    run.session_note = Some(NEW_SESSION_TEXT.to_string());
+    !run.every_row
 }
 
 /// true: the server still answers on conn
@@ -169,7 +195,7 @@ pub(crate) async fn read_state(conn: &mut Conn) -> Option<SessionState> {
 /// Ends a session: a transaction still open is taken back (never committed without the person), then it disconnects
 pub(crate) async fn end_session(slot: SessionSlot) {
     let mut held = slot.lock().await;
-    let Some(mut session) = held.take() else {
+    let Some(mut session) = held.open.take() else {
         return;
     };
     if session.state.in_transaction {

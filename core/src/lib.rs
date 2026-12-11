@@ -522,6 +522,9 @@ pub struct QueryRun {
     /// What happened to the whole run: a transaction it left open was taken back (a run with no session), the
     /// connection of the session was lost
     pub notice: Option<String>,
+    /// A run in a session: it went on in a new connection, as the old one was lost since the last run (what was SET in
+    /// it, its variables and its temporary tables are gone)
+    pub session_note: Option<String>,
     /// A run in a session: a transaction is open in it after the run (its changes are seen only there until COMMIT)
     pub in_transaction: bool,
 }

@@ -3,8 +3,8 @@
 // sessions.rs - Ozden DB v0.3
 // THE SESSION OF AN SQL TAB, on the test server of the project: a transaction stays open from one run to the next and
 // is seen only in its session until COMMIT; ROLLBACK, a closed tab and a closed connection take it back; a session the
-// server closed is said when a transaction was open in it, and opened again without a word when none was; a Stop ends
-// the statement, not the transaction; two tabs are two sessions.
+// server closed is always said: an error before anything runs when a transaction was open in it, else a note of the run
+// that goes on in the new one; a Stop ends the statement, not the transaction; two tabs are two sessions.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -12,10 +12,15 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "common/cable.rs"]
+mod cable;
 mod common;
 
-use common::{n_of, open, run_safely, safety_table, SAFETY_DATABASE};
-use ozden_db_core::{CellValue, Driver, ExportFormat, QueryRun};
+use cable::Cable;
+use common::{n_of, open, run_safely, safety_table, settings, SAFETY_DATABASE};
+use ozden_db_core::{
+    connect, CellValue, ConnectionSettings, Driver, ExportFormat, QueryRun, Secrets, SshTrust,
+};
 use std::time::Duration;
 
 async fn run_in(driver: &dyn Driver, session: &str, sql: &str) -> QueryRun {
@@ -176,7 +181,7 @@ async fn a_lost_session_is_said_when_a_transaction_was_open() {
     let driver = driver.as_ref();
     safety_table(driver, "session_lost", "InnoDB").await;
 
-    // No transaction open: the server closes the session, the next run opens a new one without a word
+    // No transaction open: the server closes the session, the next run goes on in a new one
     let id = first_text(&run_in(driver, "tab-1", "SELECT CONNECTION_ID()").await);
     run_safely(driver, &format!("KILL {id}")).await;
     let quiet = run_in(driver, "tab-1", "SELECT 1").await;
@@ -184,7 +189,7 @@ async fn a_lost_session_is_said_when_a_transaction_was_open() {
         quiet.error, None,
         "a session lost with nothing open comes back by itself"
     );
-    assert_eq!(quiet.notice, None);
+    assert_eq!(quiet.notice, None, "nothing was taken back");
 
     // A transaction open: the next run says it is lost, and runs nothing
     let opened = run_in(
@@ -224,6 +229,50 @@ async fn a_lost_session_is_said_when_a_transaction_was_open() {
 
     driver.close_session("tab-1").await;
     run_safely(driver, "DROP TABLE session_lost").await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_run_in_a_new_session_says_what_is_gone() {
+    let driver = open().await;
+    let driver = driver.as_ref();
+    safety_table(driver, "session_new", "InnoDB").await;
+    let kill_the_session = async || {
+        let id = first_text(&run_in(driver, "tab-1", "SELECT CONNECTION_ID()").await);
+        run_safely(driver, &format!("KILL {id}")).await;
+    };
+    let first = run_in(driver, "tab-1", "SET @kept = 'a'").await;
+    assert_eq!((first.error, first.session_note), (None, None));
+
+    kill_the_session().await;
+    let again = run_in(driver, "tab-1", "SELECT @kept").await;
+    assert_eq!(again.error, None, "the run goes on");
+    assert_eq!(first_text(&again), "NULL", "the variable is gone");
+    let note = again.session_note.expect("the new session is said");
+    assert!(note.starts_with("New session"), "{note}");
+    let next = run_in(driver, "tab-1", "SELECT 1").await;
+    assert_eq!(next.session_note, None, "it is said once");
+
+    // an error of the run does not hide it
+    kill_the_session().await;
+    let wrong = run_in(driver, "tab-1", "SELECT no_column").await;
+    assert!(wrong.error.is_some() && wrong.session_note.is_some());
+
+    // the question about every row: the run after the yes takes its place on the page, so it says it too
+    kill_the_session().await;
+    let every_row = "UPDATE session_new SET n = 5";
+    let asked = run_in(driver, "tab-1", every_row).await;
+    assert!(asked.every_row && asked.session_note.is_some());
+    let allowed = driver
+        .run_in_session("tab-1", SAFETY_DATABASE, every_row, true)
+        .await
+        .unwrap();
+    assert!(allowed.error.is_none() && allowed.session_note.is_some());
+    let next = run_in(driver, "tab-1", "SELECT 1").await;
+    assert_eq!(next.session_note, None);
+
+    driver.close_session("tab-1").await;
+    run_safely(driver, "DROP TABLE session_new").await;
     driver.close().await;
 }
 
@@ -276,6 +325,61 @@ async fn a_lost_session_without_autocommit_saves_nothing_by_itself() {
     driver.close_session("tab-1").await;
     run_safely(driver, "DROP TABLE session_manual").await;
     driver.close().await;
+}
+
+/// A driver that reaches the test server through a cable the test can cut
+async fn open_by_cable() -> (Cable, Box<dyn Driver>) {
+    let direct = settings();
+    let cable = Cable::to(format!("{}:{}", direct.host, direct.port)).await;
+    let by_cable = ConnectionSettings {
+        host: "127.0.0.1".to_string(),
+        port: cable.port,
+        ..direct
+    };
+    let driver = connect(&by_cable, &Secrets::default(), &SshTrust::default()).await;
+    (cable, driver.unwrap())
+}
+
+#[tokio::test]
+async fn a_loss_is_said_also_when_the_network_comes_back_late() {
+    let direct = open().await;
+    safety_table(direct.as_ref(), "session_late", "InnoDB").await;
+    let (cable, driver) = open_by_cable().await;
+    let driver = driver.as_ref();
+    let insert = "INSERT INTO session_late VALUES (3, 30)";
+    let manual = run_in(driver, "tab-1", "SET autocommit = 0").await;
+    assert_eq!(manual.error, None);
+    cable.cut();
+    let away = run_in(driver, "tab-1", insert).await;
+    assert!(away.error.is_some(), "no network, no run");
+    cable.mend();
+    let error = run_in(driver, "tab-1", insert)
+        .await
+        .error
+        .unwrap_or_default();
+    run_in(driver, "tab-1", "ROLLBACK").await;
+    let count = run_safely(direct.as_ref(), "SELECT COUNT(*) FROM session_late").await;
+    assert_eq!(
+        first_text(&count),
+        "2",
+        "the INSERT was saved, and ROLLBACK did not take it back"
+    );
+    assert!(error.contains("SET autocommit = 0"), "{error}");
+
+    run_in(driver, "tab-2", "SET @kept = 'a'").await;
+    cable.cut();
+    for _ in 0..2 {
+        assert!(run_in(driver, "tab-2", "SELECT 1").await.error.is_some());
+    }
+    cable.mend();
+    let back = run_in(driver, "tab-2", "SELECT @kept").await;
+    assert_eq!(first_text(&back), "NULL");
+    assert!(back.session_note.is_some(), "the new session is said");
+
+    driver.close_session("tab-1").await;
+    driver.close_session("tab-2").await;
+    run_safely(direct.as_ref(), "DROP TABLE session_late").await;
+    direct.close().await;
 }
 
 async fn export_in(driver: &dyn Driver, session: &str, sql: &str) -> Result<String, String> {

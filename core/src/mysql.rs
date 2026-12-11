@@ -25,7 +25,7 @@ use crate::mysql_schema::{
     definition_of, is_mariadb_json, read_mariadb_check, statement_of, ColumnRow, SchemaContext,
 };
 use crate::mysql_sessions::{
-    answers, end_session, make_ready, read_state, QuerySessions, LOST_IN_RUN_TEXT,
+    answers, end_session, make_ready, read_state, say_new_session, QuerySessions, LOST_IN_RUN_TEXT,
 };
 use crate::mysql_type::TypeCheck;
 use crate::{
@@ -237,6 +237,7 @@ fn empty_run() -> QueryRun {
         every_row: false,
         warnings: Vec::new(),
         notice: None,
+        session_note: None,
         in_transaction: false,
     }
 }
@@ -1559,20 +1560,24 @@ impl Driver for MySqlDriver {
         allow_every_row: bool,
     ) -> DbResult<QueryRun> {
         let slot = self.sessions.slot(session);
-        let mut held = slot.lock().await;
+        let mut guard = slot.lock().await;
+        let held = &mut *guard;
         self.running_queries.wait(session);
-        if let Err(lost) = make_ready(&mut held, &self.opts, CONNECT_TIMEOUT).await {
+        if let Err(lost) = make_ready(held, &self.opts, CONNECT_TIMEOUT).await {
             self.running_queries.end(session);
             let mut run = empty_run();
             run.error = Some(lost);
             return Ok(run);
         }
-        let Some(open) = held.as_mut() else {
+        let Some(open) = held.open.as_mut() else {
             return Err("The session of this tab could not be opened.".to_string());
         };
         let mut run = self
             .run_on(&mut open.conn, session, database, sql, allow_every_row)
             .await;
+        if held.lost.is_some() && say_new_session(&mut run) {
+            held.lost = None;
+        }
         match read_state(&mut open.conn).await {
             Some(state) => {
                 open.state = state;
@@ -1580,8 +1585,9 @@ impl Driver for MySqlDriver {
             }
             None => {
                 run.notice = Some(open.state.lost_text(LOST_IN_RUN_TEXT));
-                // WHY the session is dropped: the next run opens a new one, and says nothing was kept
-                *held = None;
+                // WHY the session is dropped: the next run opens a new one (the notice has said so)
+                held.open = None;
+                held.lost = None;
             }
         }
         Ok(run)
@@ -1655,7 +1661,7 @@ impl Driver for MySqlDriver {
         }
         let slot = self.sessions.slot(session);
         let mut held = slot.lock().await;
-        let open = held.as_mut().ok_or(EXPORT_LOST_TEXT)?;
+        let open = held.open.as_mut().ok_or(EXPORT_LOST_TEXT)?;
         // WHY refused: START TRANSACTION would commit the open one
         if open.state.in_transaction {
             return Err(EXPORT_IN_TRANSACTION_TEXT.to_string());

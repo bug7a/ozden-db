@@ -372,7 +372,7 @@ QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
     try {
         run = await Backend.runQuery(handle, view.database, sql, allowEveryRow, view.sessionId);
     } catch (error) {
-        run = { results: [], error: String(error), millis: 0, everyRow: false, warnings: [], notice: null, inTransaction: view.inTransaction };
+        run = { results: [], error: String(error), millis: 0, everyRow: false, warnings: [], notice: null, sessionNote: null, inTransaction: view.inTransaction };
     }
 
     if (view.isClosed || runNumber != view.runNumber || !isOpenHandle(handle)) return;
@@ -552,10 +552,11 @@ QueryTab.showRun = function (view, run) {
 
 };
 
-// The notice of the run and the warnings, one under the other ("" when there is none)
+// The notice of the run, its new session and the warnings, one under the other ("" when there is none)
 QueryTab.makeNotes = function (run) {
     const lines = [];
     if (run.notice) lines.push(run.notice);
+    if (run.sessionNote) lines.push(run.sessionNote);
     const warningCount = run.results.reduce(function (sum, result) { return sum + (result.warnings || 0); }, 0);
     if (!warningCount) return lines.join("\n");
     const header = QueryTab.countText(warningCount, "warning");

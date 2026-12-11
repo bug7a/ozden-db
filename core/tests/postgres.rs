@@ -14,6 +14,10 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "common/cable.rs"]
+mod cable;
+
+use cable::Cable;
 use ozden_db_core::{
     connect, BytesStart, CellEdit, CellRequest, CellValue, ColumnDefault, ColumnDefinition,
     ConnectionSettings, CsvImport, CsvOptions, Driver, ExportFormat, PageRequest, QueryRun,
@@ -1802,6 +1806,57 @@ async fn an_export_has_the_rows_its_tab_shows() {
         .await,
         text("11")
     );
+}
+
+#[tokio::test]
+async fn a_lost_session_is_said_by_the_next_run() {
+    let schema = "t_lost_session";
+    let direct = test_schema(
+        schema,
+        "CREATE TABLE amounts (id int PRIMARY KEY, n int); INSERT INTO amounts VALUES (1, 10)",
+    )
+    .await;
+    let mut by_cable = settings(TEST_DATABASE);
+    let cable = Cable::to(format!("{}:{}", by_cable.host, by_cable.port)).await;
+    (by_cable.host, by_cable.port) = ("127.0.0.1".to_string(), cable.port);
+    let driver = connect(&by_cable, &Secrets::default(), &SshTrust::default())
+        .await
+        .unwrap();
+    let run_in = async |sql: &str| {
+        let run = driver.run_in_session("tab-1", schema, sql, false).await;
+        run.unwrap()
+    };
+    // WHY a wait: the driver sees the end of a connection a moment after it
+    let cut = async || {
+        cable.cut();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let read_setting = "SELECT coalesce(current_setting('app.least', true), '')";
+
+    let first = run_in("SET app.least = '15'").await;
+    assert_eq!((first.error, first.session_note), (None, None));
+    cut().await;
+    assert!(run_in(read_setting).await.error.is_some(), "no network");
+    cable.mend();
+    let back = run_in(read_setting).await;
+    assert_eq!((back.error, back.notice), (None, None));
+    assert_eq!(back.results[0].rows[0][0], text(""), "the setting is gone");
+    let note = back.session_note.expect("the new session is said");
+    assert!(note.starts_with("New session"), "{note}");
+    assert_eq!(run_in("SELECT 1").await.session_note, None, "said once");
+
+    // with a transaction open: an error, and nothing runs
+    run_in("BEGIN; UPDATE amounts SET n = 11 WHERE id = 1").await;
+    cut().await;
+    cable.mend();
+    let lost = run_in("UPDATE amounts SET n = 12 WHERE id = 1").await;
+    let error = lost.error.unwrap_or_default();
+    assert!(error.contains("its changes are not saved"), "{error}");
+    let next = run_in("SELECT n FROM amounts WHERE id = 1").await;
+    assert_eq!(next.results[0].rows[0][0], text("10"));
+    assert_eq!(next.session_note, None, "the error has said it");
+    driver.close().await;
+    direct.close().await;
 }
 
 #[tokio::test]

@@ -465,6 +465,10 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      - *Yanında bulunan*: parola saklamayan bir bağlantı da parola deposuna gidiyordu; deposu olmayan bir Linux'ta
        hiçbir bağlantı, SQLite dosyası bile açılamıyordu. Ayar dosyaları artık bütün olarak yazılır (`.part`).
      - SSH anahtar denetimi, TLS, parolalar, sayfaya yazılan metinler ve SQL alıntılama okundu: sorun bulunmadı.
+     - *Sonra, Buğra'nın seçtiği*: kopan oturum her yeniden açıldığında sonucun üstünde tek satır not (`sessionNote`):
+       SET'ler, değişkenler ve geçici tablolar gitti. Hata değil, sorgu çalışır. `autocommit` kapalıysa eskisi gibi
+       hiçbir şey çalışmadan söylenir. Yanında bulunan: ağ geç gelip ilk yeniden bağlanma başarısız olunca kopma
+       unutuluyordu; `autocommit = 0` varken sonraki INSERT hemen kaydediliyor, ROLLBACK geri alamıyordu.
 
 ## Daha sonra
 

@@ -26,7 +26,7 @@ use crate::grid::{
     order_column, page_sql_text, read_only_reason, takes_file, value_filter, Running,
     EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
 };
-use crate::mysql_sessions::{LOST_IN_RUN_TEXT, LOST_TEXT};
+use crate::mysql_sessions::{say_new_session, LOST_IN_RUN_TEXT, LOST_TEXT};
 use crate::pg_save::{
     cell_select, import_rows, make_statements, params_of, save_sql, write_statements,
 };
@@ -180,6 +180,8 @@ impl Pool {
 struct Session {
     conn: Option<Conn>,
     in_transaction: bool,
+    /// Its connection was lost, and no run has said it yet (the new one may not open at the first try)
+    is_lost: bool,
 }
 
 type Slot = Arc<tokio::sync::Mutex<Session>>;
@@ -297,12 +299,13 @@ impl PostgresDriver {
         sql: &str,
         allow_every_row: bool,
     ) -> DbResult<QueryRun> {
-        let is_lost = held
+        let is_closed = held
             .conn
             .as_ref()
             .is_some_and(|conn| conn.client.is_closed());
-        if is_lost {
+        if is_closed {
             held.conn = None;
+            held.is_lost = !held.in_transaction;
             if std::mem::take(&mut held.in_transaction) {
                 return Ok(QueryRun {
                     error: Some(LOST_TEXT.to_string()),
@@ -327,10 +330,12 @@ impl PostgresDriver {
         let mut run = self
             .run_on(conn, session, database, sql, allow_every_row)
             .await;
+        if held.is_lost && say_new_session(&mut run) {
+            held.is_lost = false;
+        }
         if conn.client.is_closed() {
             run.notice = Some(LOST_IN_RUN_TEXT.to_string());
-            held.conn = None;
-            held.in_transaction = false;
+            *held = Session::default();
             return Ok(run);
         }
         held.in_transaction = is_in_transaction(&conn.client).await;

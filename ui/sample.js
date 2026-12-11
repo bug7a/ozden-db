@@ -868,7 +868,7 @@ Sample.commands = {
         const session = args.session || "";
         const run = function (results, error, more = {}) {
             const inTransaction = Boolean(session) && Sample.openTransactions.has(session);
-            return Sample.later(Object.assign({ results: results, error: error, millis: 3, everyRow: false, warnings: [], notice: null, inTransaction: inTransaction }, more), Sample.QUERY_WAIT);
+            return Sample.later(Object.assign({ results: results, error: error, millis: 3, everyRow: false, warnings: [], notice: null, sessionNote: null, inTransaction: inTransaction }, more), Sample.QUERY_WAIT);
         };
         const changed = function (count) {
             return { hasRows: false, columns: [], rows: [], rowCount: 0, affectedRows: count, lastInsertId: null, warnings: 0 };

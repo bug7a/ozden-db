@@ -111,12 +111,14 @@ CsvImport       { database, table, options: { delimiter, hasHeader }, columns: [
 HistoryItem     { connectionId, database, sql, ranAt }       ranAt: milliseconds since 1970
 QueryResult     { hasRows, columns: [Column], rows: [[Cell]], rowCount, affectedRows, lastInsertId, warnings }
                   rows: the first 1000; rowCount: all the rows the server sent; warnings: their count
-QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, notice, inTransaction }
+QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, notice, sessionNote, inTransaction }
                   error: null, or the error of the statement that stopped the run (the results before it are kept)
                   everyRow: the run stopped before its one statement, which may change every row (see run_query)
                   warnings: ["Warning 1292: ..."], the texts of the warnings of the last statement
                   notice: null, or what happened to the whole run (a transaction it left open was taken back; the
                           connection of the session was lost; PostgreSQL: a COMMIT that saved nothing)
+                  sessionNote: null, or that the run went on in a new session, as the old one was lost since the last
+                          run (not an error: the run did its work)
                   inTransaction: a run in a session leaves a transaction open in it (false for a run of the pool)
 ```
 
@@ -249,9 +251,12 @@ closed or unknown gives the error "The connection is closed: open it again."
   only in that session until `COMMIT`. The page shows it, offers Commit and Roll back, and asks before the tab, the
   connection or the window closes; whatever ends a session takes a transaction still open back, never commits it
   (on a lost connection the server does the same). A session the server closed (`wait_timeout`, a `KILL`, the network)
-  is opened again by the next run without a word when no transaction was open; when one was, that run runs nothing
-  and its `error` says the transaction is lost (`core/tests/sessions.rs`). It is said too when the session had its
-  `autocommit` off with nothing changed yet: the new session would save each statement at once.
+  is opened again by the next run, and that is always said once. When no transaction was open the run goes on in the
+  new session and its `sessionNote` says that the `SET`s, the variables and the temporary tables of the old one are
+  gone. When one was, the run runs nothing and its `error` says the transaction is lost (`core/tests/sessions.rs`);
+  the same when the session had its `autocommit` off with nothing changed yet: the new session would save each
+  statement at once. The loss is kept until a run has said it: also when the new connection does not open at the first
+  try (the network comes back late), and after the question of `everyRow` (the run after the yes says it again).
   A run with no session (`session` `""`: the window check) takes a connection of the pool: a transaction it leaves
   open is taken back, and `notice` says so.
 - `export_table` writes every row of the condition of `request`, in its order (its `offset` and `limit` are not

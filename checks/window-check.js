@@ -1016,6 +1016,18 @@ WindowCheck.run = async function () {
     const warningText = query.lblError.visible ? query.lblError.elem.textContent : "";
     WindowCheck.expect(warningText.startsWith("1 warning:") && warningText.includes("Warning 1292"), "the warnings of a statement are shown: " + warningText.replace(/\s+/g, " "));
 
+    // A LOST SESSION: the server ends the connection of the tab; the next run goes on in a new one and says what is gone
+    query.editor.setValue("SET @kept = 1;\nSELECT CONNECTION_ID() AS id;");
+    await query.run();
+    await Backend.runQuery(App.open.handle, "shop", "KILL " + query.lastRun.results[1].rows[0][0] + ";");
+    query.editor.setValue("SELECT @kept AS kept;");
+    await query.run();
+    const noteText = query.lblError.visible ? query.lblError.elem.textContent : "";
+    const isVariableGone = !query.lastRun.error && query.lastRun.results[0].rows[0][0] === null;
+    WindowCheck.expect(isVariableGone && Boolean(query.resultTable) && noteText.startsWith("New session"), "Session: a lost one is opened again, and the run says it: " + (query.lastRun.error || noteText));
+    await query.run();
+    WindowCheck.expect(query.lblError.visible == 0, "Session: it is said once");
+
     // THE STRUCTURE: a table of the check made, a column added and changed, an index, the table dropped by its name.
     // Each dialog shows the statement Rust wrote before it runs.
     const schemaTable = "check_schema";

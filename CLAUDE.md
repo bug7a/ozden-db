@@ -112,7 +112,7 @@ core/tests/links.rs      the foreign keys of the sample tables; a link finds exa
 core/tests/strict.rs     a server set otherwise (no strict sql_mode, NO_BACKSLASH_ESCAPES): the data is kept
 core/tests/packet.rs     a server with a small max_allowed_packet: an import of long rows is written whole
 core/tests/sessions.rs   the session of an SQL tab: a transaction over two runs, Commit, Roll back, a closed tab, a
-                         lost session, a Stop
+                         lost session, a Stop (common/cable.rs: a network the test cuts and mends)
 core/tests/sqlite.rs     the SQLite driver on a file of its own (no server): values, Save, rowid, conflicts, every
                          row, sessions, Stop, structure, export and import
 core/tests/postgres.rs   the PostgreSQL driver on its test server: the tree of schemas, values and their order,
