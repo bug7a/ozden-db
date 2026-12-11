@@ -867,10 +867,19 @@ const rememberTabs = function () {
     }, TABS_WRITE_MS);
 };
 
-const writeTabs = function (connectionId) {
+// The answer: "" when written, else the error. WHY a failed write keeps its mark and is said: the next change or the
+// close of the window tries again, and the close asks before the last text of an SQL tab is lost (a full disk)
+const writeTabs = async function (connectionId) {
     clearTimeout(App.tabsTimer);
     App.hasTabsToWrite = false;
-    return Backend.saveTabs(connectionId, describeTabs()).catch(function (error) { console.error(error); });
+    try {
+        await Backend.saveTabs(connectionId, describeTabs());
+        return "";
+    } catch (error) {
+        if (App.open && App.open.connection.id == connectionId) App.hasTabsToWrite = true;
+        setStatus("The tabs could not be written: " + error, "error");
+        return String(error);
+    }
 };
 
 const describeTabs = function () {
@@ -1298,8 +1307,19 @@ const onWindowClose = async function () {
     const changedTabs = getChangedTabs();
     if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
     // WHY only then: while a connection opens, its tabs are not here yet, and an empty list would be written over them
-    if (App.open && App.hasTabsToWrite) await writeTabs(App.open.connection.id);
-    return true;
+    if (!App.open || !App.hasTabsToWrite) return true;
+    const error = await writeTabs(App.open.connection.id);
+    return !error || confirmTabsLost(error);
+};
+
+const confirmTabsLost = function (error) {
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Close without the last change of the tabs?",
+        messageText: "The tabs could not be written (" + error + "). The text an SQL tab got since their last write is lost with the window.",
+        confirmText: "Close the window",
+        danger: 1,
+    });
 };
 
 const onConnectionDeleted = async function (id) {

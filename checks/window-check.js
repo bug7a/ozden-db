@@ -1274,6 +1274,18 @@ WindowCheck.run = async function () {
     // WHY the column, not the title: the table tab is not the shown one (a hidden title is 0 px wide)
     const cityBack = tabsBack[0].view.dataTable.columns.find(function (column) { return column.key == "city"; });
     WindowCheck.expect(cityBack.width == keptWidth, "Tabs: the width a drag gave to city comes back with the tab (" + cityBack.width + " px)");
+    // a write of the tabs that fails (a full disk) keeps the window open when the person says no, and keeps its mark
+    const realSaveTabs = Backend.saveTabs;
+    Backend.saveTabs = function () { return Promise.reject("No space left on device (os error 28)"); };
+    tabsBack[1].view.editor.setValue("SELECT 'not written';");
+    rememberTabs();
+    const closingWithError = onWindowClose();
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Close without the last change of the tabs?"); }, "the question of the tabs not written");
+    const lostQuestion = WindowCheck.dialogText();
+    WindowCheck.pressDialogButton("Cancel");
+    const isKeptOpen = !(await closingWithError);
+    Backend.saveTabs = realSaveTabs;
+    WindowCheck.expect(isKeptOpen && App.hasTabsToWrite && lostQuestion.includes("os error 28"), "Tabs: a write that fails asks before the window closes, and a no keeps it open with the text: " + isKeptOpen);
     // the last change of a text is written before the window closes, not 0.8 s later
     tabsBack[1].view.editor.setValue("SELECT 'the last change';");
     rememberTabs();
