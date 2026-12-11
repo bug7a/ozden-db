@@ -404,7 +404,7 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      müşteri (24'ünün fotoğrafı: küçük PNG'ler), 40 ürün, 1.200 sipariş, 2.400 kalem, `order_totals` view'u;
      `odd "name`, `log_lines`, 2^53'ü aşan sayı yok. Sürümün `sample-shop.sqlite`'ı da bu (`sample_database`
      örneği); `./tools/test-sqlite.sh make` testlerin dükkânını yapmaya devam eder.
-   - **Codex'in hata raporu** (2026-12-11, `hata-rapor-codex.md`): yedi bulgunun yedisi de gerçekti; her biri eski
+   - **Codex'in hata raporu** (2026-12-11, git geçmişinde: `git show e48aac1:hata-rapor-codex.md`): yedi bulgunun yedisi de gerçekti; her biri eski
      kodda kırmızı olan bir testle düzeltildi.
      - *SQLite, metin sütunu*: `1e20` gibi bir metin sayıya çevrilip `1.0e+20` oluyordu. Rapor yalnız anahtarı
        görmüştü (yanlış satıra yazma); aynı kök kaydedilen değeri, CSV'yi, çakışma denetimini, "Filter by this
@@ -423,6 +423,27 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
        sorulmadan çalışıyordu (`first_word`).
      - *Bilerek yapılmadı*: SQL sekmesindeki bir sonucun SQL dosyası üretilen sütunları yazar (sonucun tablosu
        bilinmez; geri yüklerken açık bir hata verir). PostgreSQL'de ENUM gibi özel türler tablonun dosyasında yok.
+   - **Codex'in ikinci hata raporu** (2026-12-11, `hata-rapor-codex.md`'nin şimdiki hâli): yedi bulgunun yedisi de
+     gerçekti; her birinin eski kodda kırmızı olan bir testi var (yapıştırmanınki pencere kontrolünde).
+     - *MySQL, yeni sütun türü*: sunucu katı modda da `12.345`'i `12.35` yapıyor, `DATE`'te saati atıyor, `CHAR`'da
+       sondaki boşluğu siliyordu. `ALTER TABLE` geri alınamaz; değerler önce iki geçici tabloda yeni türe ve geri
+       çevrilir, aynı dönmeyen varsa değişiklik durur (`mysql_type.rs`). Kuralları Rust'ta yazmak yerine sunucuya
+       denetmek seçildi: her tür ve sürümde sunucunun kendi dönüşümü. Bir milyon satır yaklaşık 4 sn; kayıpsız
+       olduğu belli türlerde (`VARCHAR(80)` → `VARCHAR(120)`) hiç okunmaz.
+     - *SQLite, türsüz anahtar*: sayfada `5` ile `'5'` aynı görünür; böyle tablo artık `rowid` ile düzenlenir (ızgarada
+       bir `rowid` sütunu çıkar, dosyalara yazılmaz). BLOB anahtarlı tablolar da böylece düzenlenebilir oldu.
+       `WITHOUT ROWID` + türsüz anahtar eski hâliyle kaldı: rowid yok, çok nadir.
+     - *CSV, tek sütun*: boş satır artık NULL'dur. Elle yazılmış bir dosyanın sonundaki fazla boş satır da NULL bir
+       satır olur; sessizce satır kaybetmeye yeğlendi (PostgreSQL'in COPY'si de böyle okur).
+     - *MySQL, sondaki boşluk*: eski değer bayt bayt karşılaştırılır (`utf8mb4_bin` boşlukları sayıyordu).
+     - *"NULL" yapıştırma*: kopyadan sonra başka bir pencereye geçildiyse ya da sayfada bir metin kopyalandıysa sorulur:
+       boş değer mi, "NULL" kelimesi mi. Panoya gizli bir tür koymak denenmedi: `writeText` onu taşımaz, üç web
+       motorunda da ayrı denemek gerekirdi.
+     - *PostgreSQL, bölümlenmiş tablo*: dosyada (ve Structure'daki CREATE'te) bütün bölümler, sınırları, kendi kısıtları
+       ve indeksleriyle yazılır.
+     - *SQL sekmesi, uzun sayılar*: düzeltme kitte (`DataTable.compareNumbers`), kit yeniden alındı.
+     - *Raporda yoktu*: PostgreSQL'de büyük / küçük harfe bakmayan bir collation'da (`deterministic = false`) başka
+       oturumun `a` → `A` değişikliği görülmüyordu.
 
 ## Daha sonra
 

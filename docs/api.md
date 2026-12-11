@@ -224,7 +224,12 @@ closed or unknown gives the error "The connection is closed: open it again."
   presses the button. A column changed with `changeColumn` is written whole, so its definition must be the one the
   structure gave (with its collation): `core/tests/schema.rs` writes every column of the sample tables again and
   proves the table does not change. `change_schema` runs in a **strict** `sql_mode`: a change of a type that would
-  cut a value or turn it into another one fails, and the data stays as it was (`core/tests/strict.rs`).
+  cut a value or turn it into another one fails, and the data stays as it was (`core/tests/strict.rs`). The server
+  changes some values with no error even then (`12.345` in a `DECIMAL(8,2)`, a time in a `DATE`, the spaces at the end
+  of a text in a `CHAR`), so **a new type that may lose something is tried first** (`core/src/mysql_type.rs`): the
+  values go into the new type and back in two temporary tables, and one that does not come back the same stops the
+  change. A text that is the same number (`12.5` in a `DECIMAL(8,2)`) is taken, `0012` in a number is not. The table is
+  locked from the check to the change (`LOCK TABLES`, when the user may).
 - `run_query` runs the statements of `sql` one after the other in `database` (`""`: the default of the connection).
   An error of a statement does not reject the promise: it is `error` of the answer, after the results before it (an
   `INSERT` before a failed `SELECT` was done). Only an error before the first statement rejects it (a lost
@@ -259,7 +264,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   can not change data (`"sqlWithStructure"` is refused: a result has no table of its own). It runs on a connection of the pool, not in the session of the tab: the page refuses it while
   the tab has a transaction open (it would not see its changes).
 - `import_csv` reads the file row by row (`core/src/import.rs`, RFC 4180: an empty value without quotes is NULL, `""`
-  an empty text, a value of a binary column `0x...` its bytes, as `export_table` writes them; only UTF-8 text) and
+  an empty text, a value of a binary column `0x...` its bytes, as `export_table` writes them; only UTF-8 text; a blank
+  line is skipped, but in a file of one column it is a row: a NULL) and
   writes its rows with `INSERT` statements of 500 rows, **all in one transaction and in a strict `sql_mode`**: a
   value the column can not take stops it, nothing is written, and the error names the line of the file. SQLite and
   PostgreSQL: a row the table leaves out without an error (`ON CONFLICT IGNORE`, a trigger) stops it too. A table that
@@ -302,6 +308,9 @@ The same commands and shapes; what is not the same as MySQL:
   (the column's type affinity does the rest, as in SQLite itself).
 - **A table with no primary key** is changed by its `rowid`: `info.key` is `["rowid"]` and the grid shows it as a
   column (its name is `_rowid_` or `oid` when a column has the name `rowid`). A `WITHOUT ROWID` table always has a key.
+  **A table whose key keeps every value as it is given** (a key with no type, `BLOB` or `ANY`) is changed by its
+  `rowid` too: the page has only `"5"` for `5` and for `'5'`, so such a key could find another row. Its files have no
+  `rowid`. In a `WITHOUT ROWID` table it is still found by its key.
 - **A Save** is one `BEGIN IMMEDIATE` transaction; each statement must change exactly one row (`<>` 1: nothing is
   saved). A key of texts finds its row by its letters. The `old` check compares the value and its text (a column of
   texts: only the text; `IS` in a binary collation), so a `COLLATE NOCASE` column still sees a change of case.
@@ -335,7 +344,8 @@ The same commands and shapes; what is not the same as MySQL:
 - **A table with no primary key** is only read (a row has no stable address: `ctid` changes when it is updated).
 - **A Save** is one transaction that waits 10 s at most for a row another session holds (`lock_timeout`: then
   nothing is saved, and the error says why); each statement must change exactly one row. The `old` check compares the
-  text of the cell (`"c"::text IS NOT DISTINCT FROM $n`), so a change of a number, a json or an array is seen.
+  text of the cell (`"c"::text COLLATE "C" IS NOT DISTINCT FROM $n`), so a change of a number, a json or an array is
+  seen, and one of case in a collation that takes `a` for `A`.
 - **`run_query`** has no `sql_safe_updates`: before an `UPDATE`, a `DELETE` or a `WITH` runs, Rust asks the plan of the
   server (`EXPLAIN (FORMAT JSON)` with `enable_seqscan` off, in a transaction or a savepoint taken back: it runs
   nothing); a scan of the whole table it changes stops it with `everyRow`. A session is a connection of its own; a
@@ -345,7 +355,8 @@ The same commands and shapes; what is not the same as MySQL:
   statement are its `warnings`. Each run starts with `SET search_path TO "schema", public`.
 - **The structure**: the columns, the indexes (`PRIMARY` for the primary key, `index_type` the access method, `BTREE`,
   `GIN`...), the foreign keys of both sides (also of other schemas), and `createSql` written from the catalog (the
-  columns, the constraints, the other indexes, the comments; a view as `pg_get_viewdef`). `engine` is `""` and
+  columns, the constraints, the other indexes, the comments, the partitions at every level with the constraints and
+  indexes of their own; a view as `pg_get_viewdef`). `engine` is `""` and
   `isTransactional` true.
 - **The changes of the structure** run in one transaction, all their statements or none, waiting 5 s at most for a
   table another session uses. `addColumn` only at the end; `changeColumn` writes only what changed (the type with

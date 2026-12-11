@@ -74,6 +74,7 @@ core/src/mysql_schema.rs the statements of a change of the structure (a type rea
 core/src/sql.rs          the check of a WHERE condition (one expression, no ";") and of the statement of an export
 core/src/export.rs       the rows into a CSV file or SQL INSERT statements, one row at a time
 core/src/import.rs       a CSV file read row by row (RFC 4180, UTF-8), its preview
+core/src/mysql_type.rs   a new type of a column tried on its values before the change (ALTER TABLE can not be taken back)
 core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one transaction, a strict sql_mode (fewer rows
                          when they are long: a statement stays under max_allowed_packet)
 core/src/mysql_links.rs  the foreign keys of a table (both sides) and the condition of a linked row (row_filter)
@@ -218,7 +219,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   type of a column checked against its values first, `pg_schema.rs`). Nothing may loosen these, and a new way of writing (an import, a
   change of the structure) gets the same care and its test in `core/tests/` (`strict.rs` for a server that is not
   strict). A change of the structure (`mysql_schema.rs`) writes what Rust read, never the text of the person as it
-  is, and a column it can not write again exactly is locked, not guessed.
+  is, and a column it can not write again exactly is locked, not guessed; a new type is tried on the values first
+  (`mysql_type.rs`, `TypeGuard` of `pg_schema.rs`).
 - **An answer that comes late is dropped**: a load or a run carries a number (`loadNumber`, `runNumber`) and a handle
   (`isOpenHandle`); an answer of an older one changes nothing.
 - **Unsaved changes are asked about** before anything that would lose them (another page, a sort, a filter, closing a
