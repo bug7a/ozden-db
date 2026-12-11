@@ -69,8 +69,14 @@ pub fn structure_text(structure: &TableStructure) -> DbResult<String> {
     }
     Ok(format!(
         "-- Its foreign keys point at {}: make those tables first.\n{text}\n",
-        others.join(", ")
+        comment_text(&others.join(", "))
     ))
+}
+
+/// A text of one line, for a "-- " comment. WHY: a name can have a new line in it, and what comes after that line
+/// would be a statement the file runs
+fn comment_text(text: &str) -> String {
+    text.replace(char::is_control, " ")
 }
 
 /// How the texts of an SQL file are written: for the kind of database it goes back into
@@ -166,7 +172,8 @@ impl<'a> ExportWriter<'a> {
                 writer.write_text(&(header.join(",") + CSV_LINE_END))?;
             }
             ExportFormat::Sql | ExportFormat::SqlWithStructure => {
-                let mut top = format!("-- Exported by Ozden DB from {}\n", writer.names.source);
+                let source = comment_text(&writer.names.source);
+                let mut top = format!("-- Exported by Ozden DB from {source}\n");
                 match writer.names.dialect {
                     SqlDialect::MySql => top.push_str("\nSET NAMES utf8mb4;\n"),
                     SqlDialect::Postgres => top.push_str("\nSET client_encoding = 'UTF8';\n"),

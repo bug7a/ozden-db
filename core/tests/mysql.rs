@@ -619,6 +619,44 @@ async fn an_export_with_its_structure_starts_with_its_create_table() {
 }
 
 #[tokio::test]
+async fn a_name_with_a_new_line_stays_in_the_comment_of_an_sql_file() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "comment_holder", "InnoDB").await;
+    // the name of a table ends the line of the comment and goes on with a statement
+    let parent = "`parent\nDROP TABLE comment_kept; -- x`";
+    let child = "`child\nDROP TABLE comment_kept; -- x`";
+    let made = run_safely(
+        driver.as_ref(),
+        &format!(
+            "DROP TABLE IF EXISTS {child}, {parent}, comment_kept; CREATE TABLE comment_kept (id INT); \
+             CREATE TABLE {parent} (id INT PRIMARY KEY); INSERT INTO {parent} VALUES (1); \
+             CREATE TABLE {child} (id INT PRIMARY KEY, FOREIGN KEY (id) REFERENCES {parent} (id)); \
+             INSERT INTO {child} VALUES (1)"
+        ),
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let mut request = page("child\nDROP TABLE comment_kept; -- x", "", 0, 10);
+    request.database = SAFETY_DATABASE.to_string();
+    let mut out: Vec<u8> = Vec::new();
+    driver
+        .export_table(&request, ExportFormat::SqlWithStructure, &mut out)
+        .await
+        .unwrap();
+    let sql = String::from_utf8(out).unwrap();
+    let back = run_safely(driver.as_ref(), &format!("DROP TABLE {child}; {sql}")).await;
+    assert_eq!(back.error, None, "{sql}");
+    let kept = run_safely(driver.as_ref(), "SELECT COUNT(*) FROM comment_kept").await;
+    assert_eq!(kept.error, None, "the file dropped a table: {sql}");
+    run_safely(
+        driver.as_ref(),
+        &format!("DROP TABLE {child}, {parent}, comment_kept, comment_holder"),
+    )
+    .await;
+    driver.close().await;
+}
+
+#[tokio::test]
 async fn an_sql_file_leaves_the_generated_columns_to_the_server() {
     let driver = open().await;
     safety_table(driver.as_ref(), "generated_holder", "InnoDB").await;
