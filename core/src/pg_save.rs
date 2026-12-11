@@ -189,9 +189,10 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Params
             continue;
         }
         // WHY as texts: the page read the cell as its text, so the text tells whether another session changed it
-        // (a number written 12.50 or a json with its keys in another order is the same text it read)
+        // (a number written 12.50 or a json with its keys in another order is the same text it read). WHY "C": a
+        // collation of its own may take "a" for "A" (deterministic = false), a change missed
         where_part.push(format!(
-            "{}::text IS NOT DISTINCT FROM {}::text",
+            "{}::text COLLATE \"C\" IS NOT DISTINCT FROM {}::text",
             quote(&column.name),
             params.add(&old.value)
         ));
@@ -597,7 +598,7 @@ mod tests {
         assert_eq!(
             sql,
             "UPDATE \"shop\".\"items\" SET \"note\" = $1 WHERE \"order_id\" = $2 AND \"product_id\" = $3 \
-             AND \"note\"::text IS NOT DISTINCT FROM $4::text"
+             AND \"note\"::text COLLATE \"C\" IS NOT DISTINCT FROM $4::text"
         );
         assert_eq!(
             texts(&params.values),

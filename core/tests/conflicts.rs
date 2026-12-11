@@ -303,3 +303,47 @@ async fn a_cell_another_session_changed_is_not_written_over() {
     run_safely(driver, "DROP TABLE two_sessions, two_sessions_holder").await;
     opened.close().await;
 }
+
+#[tokio::test]
+async fn a_space_another_session_wrote_at_the_end_is_a_change() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "space_values", "InnoDB").await;
+    let made = run_safely(
+        driver.as_ref(),
+        "ALTER TABLE space_values ADD code VARCHAR(20) NULL, ADD old_code VARCHAR(20) CHARACTER SET latin1 NULL; \
+         UPDATE space_values SET code = 'A ', old_code = 'é ' WHERE id = 1",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    for (name, read) in [("code", "A"), ("old_code", "é")] {
+        let edits = |old: &str| TableEdits {
+            updates: vec![RowChange {
+                key: vec![Some("1".to_string())],
+                values: vec![CellEdit {
+                    column: name.to_string(),
+                    value: Some("B".to_string()),
+                    ..Default::default()
+                }],
+                old: vec![CellEdit {
+                    column: name.to_string(),
+                    value: Some(old.to_string()),
+                    ..Default::default()
+                }],
+            }],
+            ..Default::default()
+        };
+        let save = |edits: TableEdits| {
+            let driver = &driver;
+            async move {
+                driver
+                    .save_changes(SAFETY_DATABASE, "space_values", &edits)
+                    .await
+            }
+        };
+        let error = save(edits(read)).await;
+        assert!(error.is_err(), "{name} was written over: {error:?}");
+        assert_eq!(save(edits(&format!("{read} "))).await, Ok(1), "{name}");
+    }
+    run_safely(driver.as_ref(), "DROP TABLE space_values").await;
+    driver.close().await;
+}

@@ -1959,3 +1959,21 @@ async fn a_file_is_written_into_a_cell_of_bytes_and_read_back_whole() {
     assert!(error.contains("does not hold bytes"), "{error}");
     driver.close().await;
 }
+#[tokio::test]
+async fn a_change_of_case_is_a_change_in_every_collation() {
+    let schema = "t_collation";
+    let driver = test_schema(
+        schema,
+        "CREATE COLLATION t_collation.no_case (provider = icu, locale = 'und-u-ks-level2', deterministic = false); \
+         CREATE TABLE names (id integer PRIMARY KEY, name text COLLATE t_collation.no_case); \
+         INSERT INTO names VALUES (1, 'ANKARA')",
+    )
+    .await;
+    let edits = change(
+        &["1"],
+        vec![edit("name", Some("mine"))],
+        vec![edit("name", Some("ankara"))],
+    );
+    let saved = driver.save_changes(schema, "names", &edits).await;
+    assert!(saved.is_err(), "another session's ANKARA was written over");
+}

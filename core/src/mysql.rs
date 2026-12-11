@@ -771,10 +771,11 @@ fn read_value_condition(column: &ColumnInfo) -> Option<String> {
     if is_float || column.kind == "json" || column.kind == "binary" {
         return None;
     }
-    // WHY a binary collation: in the collation of its column "a" would be taken for "A", a change missed
+    // WHY the bytes: in the collation of its column "a" would be taken for "A", and utf8mb4_bin takes "A" for "A "
+    // (it fills the shorter text with spaces), a change missed
     if column.kind == "text" {
         return Some(format!(
-            "{name} <=> CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin"
+            "CAST(CONVERT({name} USING utf8mb4) AS BINARY) <=> CAST(CONVERT(? USING utf8mb4) AS BINARY)"
         ));
     }
     Some(format!("{name} <=> ?"))
@@ -1747,7 +1748,7 @@ mod tests {
         assert_eq!(
             sql,
             "UPDATE `shop`.`odd ``name` SET `city` = ?, `score` = ? WHERE `id` = ? AND \
-             `city` <=> CONVERT(? USING utf8mb4) COLLATE utf8mb4_bin LIMIT 1",
+             CAST(CONVERT(`city` USING utf8mb4) AS BINARY) <=> CAST(CONVERT(? USING utf8mb4) AS BINARY) LIMIT 1",
             "a float is not compared, nor a cell that is not changed"
         );
         assert_eq!(marks.values.len(), 4);
