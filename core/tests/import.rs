@@ -259,6 +259,36 @@ async fn a_value_its_column_would_round_stops_the_import() {
     driver.close().await;
 }
 
+/// A JSON whose column would keep another number (a DOUBLE) stops the import (MySQL; MariaDB keeps the text)
+#[tokio::test]
+async fn a_json_whose_number_would_change_stops_the_import() {
+    let driver = open().await;
+    let is_mariadb = driver.server_version().to_lowercase().contains("mariadb");
+    safety_table(driver.as_ref(), "import_json", "InnoDB").await;
+    let made = run_safely(
+        driver.as_ref(),
+        "DROP TABLE import_json; CREATE TABLE import_json (id INT PRIMARY KEY, doc JSON)",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let import = import_of("import_json", &["id", "doc"]);
+    let file =
+        "id,doc\n1,\"{\"\"n\"\": 9007199254740993}\"\n2,\"{\"\"n\"\": 123456789.123456789}\"\n";
+    let imported = import_text(driver.as_ref(), &import, file).await;
+    if is_mariadb {
+        assert_eq!(imported, Ok(2));
+    } else {
+        let error = imported.unwrap_err();
+        assert!(
+            error.starts_with("Line 3: a value of \"doc\" would change (a JSON of MySQL keeps the number 123456789.123456789"),
+            "{error}"
+        );
+        assert_eq!(count_of(driver.as_ref(), "import_json").await, "0");
+    }
+    run_safely(driver.as_ref(), "DROP TABLE import_json").await;
+    driver.close().await;
+}
+
 /// A 0 of a file in an AUTO_INCREMENT column is kept (a table may hold a row 0, as a dump of mysqldump keeps it); an
 /// empty value and a column the file does not give still get the next number
 #[tokio::test]

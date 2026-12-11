@@ -17,7 +17,8 @@
 
 use crate::import::{check_rounding, hex_bytes, CsvImport, CsvReader, CsvRecord, RoundingColumn};
 use crate::mysql::{describe, kept_by_triggers_text, quote};
-use crate::{DbResult, TableInfo};
+use crate::mysql_type::changed_json_number;
+use crate::{ColumnInfo, DbResult, TableInfo};
 use mysql_async::prelude::*;
 use mysql_async::{Conn, Value};
 use std::io::BufRead;
@@ -34,6 +35,8 @@ struct Target {
     insert_sql: String,
     places: Vec<(usize, bool)>,
     rounding: Vec<RoundingColumn>,
+    /// The columns of type JSON (changed_json_number): the place of their value, their name
+    jsons: Vec<(usize, ColumnInfo)>,
     field_count: usize,
     rows_per_insert: usize,
     /// The bytes of the values of one statement: fewer rows when they are long (a row longer goes alone)
@@ -49,6 +52,7 @@ fn make_target(
     let mut names = Vec::new();
     let mut places = Vec::new();
     let mut rounding = Vec::new();
+    let mut jsons = Vec::new();
     for (place, column) in import.columns.iter().enumerate() {
         let Some(name) = column else {
             continue;
@@ -64,6 +68,9 @@ fn make_target(
         names.push(quote(name));
         places.push((place, found.kind == "binary"));
         rounding.extend(RoundingColumn::of(place, found, false));
+        if found.type_name.eq_ignore_ascii_case("json") {
+            jsons.push((place, found.clone()));
+        }
     }
     if names.is_empty() {
         return Err(
@@ -86,6 +93,7 @@ fn make_target(
         ),
         places,
         rounding,
+        jsons,
         field_count: import.columns.len(),
         rows_per_insert,
         // WHY half: the server refuses a statement longer than its max_allowed_packet, and the bytes of the values are
@@ -115,6 +123,17 @@ fn row_values(target: &Target, record: CsvRecord) -> DbResult<Vec<Value>> {
         ));
     }
     check_rounding(&target.rounding, &record)?;
+    for (place, column) in &target.jsons {
+        let Some(Some(text)) = record.values.get(*place) else {
+            continue;
+        };
+        if let Some(reason) = changed_json_number(column, text) {
+            return Err(format!(
+                "Line {}: a value of \"{}\" would change ({reason}).",
+                record.line, column.name
+            ));
+        }
+    }
     let mut values: Vec<Option<String>> = record.values;
     Ok(target
         .places

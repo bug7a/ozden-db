@@ -21,7 +21,7 @@ use mysql_async::Conn;
 use crate::grid::changed_values_text;
 use crate::mysql::{describe, quote};
 use crate::mysql_schema::{column_sql, parse_type, ParsedType, TypeArgs, TEXT_TYPES};
-use crate::{ColumnDefault, ColumnDefinition, DbResult};
+use crate::{ColumnDefault, ColumnDefinition, ColumnInfo, DbResult};
 
 // The tables of the check, seen only by the connection that makes them, and their columns
 const NEW_TABLE: &str = "ozden_db_new_type";
@@ -279,6 +279,28 @@ async fn changed_json_numbers(
         },
     )
     .await
+}
+
+/// Why a JSON column of MySQL would keep another number than one of the JSON text (None: it keeps them all; a JSON of
+/// MariaDB is a text and keeps them too). WHY: a number with a dot or past 64 bits is a DOUBLE there, with no error
+/// in a strict sql_mode: a Save or an import would say it wrote 123456789.123456789 and keep 123456789.12345679
+pub(crate) fn changed_json_number(column: &ColumnInfo, text: &str) -> Option<String> {
+    if !column.type_name.eq_ignore_ascii_case("json") {
+        return None;
+    }
+    let written = json_numbers_of(text).find(|number| is_changed_by_double(number))?;
+    let kept = match written.parse::<f64>() {
+        Ok(number) if number.is_finite() => number,
+        _ => return Some(format!("a JSON of MySQL can not keep the number {written}")),
+    };
+    let size = kept.abs();
+    let kept = match size != 0.0 && !(1e-5..1e16).contains(&size) {
+        true => format!("{kept:e}"),
+        false => format!("{kept}"),
+    };
+    Some(format!(
+        "a JSON of MySQL keeps the number {written} as {kept}: write it as a text, \"{written}\", to keep its digits"
+    ))
 }
 
 /// The numbers of a JSON written as a text (not the ones in its texts), as they are written

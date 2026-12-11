@@ -27,7 +27,7 @@ use crate::mysql_schema::{
 use crate::mysql_sessions::{
     answers, end_session, make_ready, read_state, say_new_session, QuerySessions, LOST_IN_RUN_TEXT,
 };
-use crate::mysql_type::TypeCheck;
+use crate::mysql_type::{changed_json_number, TypeCheck};
 use crate::{
     check_condition, is_one_statement, one_statement, CellEdit, CellRequest, CellValue,
     ColumnDetail, ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat,
@@ -960,6 +960,21 @@ fn read_value_condition(column: &ColumnInfo) -> Option<String> {
     Some(format!("{name} <=> ?"))
 }
 
+/// Refuses a JSON whose column would keep another number than one it has (changed_json_number)
+fn check_json_numbers(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
+    let column = info
+        .columns
+        .iter()
+        .find(|column| column.name == edit.column);
+    let (Some(column), Some(text)) = (column, &edit.value) else {
+        return Ok(());
+    };
+    match changed_json_number(column, text) {
+        Some(reason) => Err(format!("\"{}\": {reason}.", column.name)),
+        None => Ok(()),
+    }
+}
+
 /// The UPDATE of a changed row, and the names of the cells it compares with the values the page read
 fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Marks, Vec<String>)> {
     if change.key.len() != info.key.len() || change.key.iter().any(Option::is_none) {
@@ -970,6 +985,7 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Marks,
     }
     for edit in &change.values {
         check_editable(info, edit)?;
+        check_json_numbers(info, edit)?;
     }
     let set_part: Vec<String> = change
         .values
@@ -1017,6 +1033,7 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Marks,
 fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Marks)> {
     for edit in values {
         check_editable(info, edit)?;
+        check_json_numbers(info, edit)?;
     }
     let names: Vec<String> = values.iter().map(|edit| quote(&edit.column)).collect();
     let marks: Vec<&str> = values.iter().map(|_| "?").collect();

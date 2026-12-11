@@ -578,6 +578,62 @@ async fn a_table_is_exported_whole_with_its_bytes() {
     driver.close().await;
 }
 
+/// A JSON whose column would keep another number (a DOUBLE) is not saved; a whole number of 64 bits and a number in a
+/// text are kept. MariaDB keeps a JSON as its text: there all of them are saved
+#[tokio::test]
+async fn a_json_whose_number_would_change_is_not_saved() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    let is_mariadb = driver.server_version().to_lowercase().contains("mariadb");
+    safety_table(driver, "json_numbers", "InnoDB").await;
+    let made = run_safely(
+        driver,
+        "DROP TABLE json_numbers; CREATE TABLE json_numbers (id INT PRIMARY KEY, doc JSON); \
+         INSERT INTO json_numbers VALUES (1, '{}')",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let save = async |doc: &str| {
+        let edits = updates(vec![RowChange {
+            key: vec![Some("1".to_string())],
+            values: vec![edit("doc", doc)],
+            old: Vec::new(),
+        }]);
+        driver
+            .save_changes(SAFETY_DATABASE, "json_numbers", &edits)
+            .await
+    };
+    let changed = save(r#"{"n": 123456789.123456789}"#).await;
+    if is_mariadb {
+        assert_eq!(changed, Ok(1));
+    } else {
+        let error = changed.unwrap_err();
+        assert!(
+            error.contains("keeps the number 123456789.123456789 as 123456789.12345679"),
+            "{error}"
+        );
+    }
+    let inserts = TableEdits {
+        inserts: vec![vec![
+            edit("id", "2"),
+            edit("doc", "[0.1, 1.000000000000000000001]"),
+        ]],
+        ..TableEdits::default()
+    };
+    let inserted = driver
+        .save_changes(SAFETY_DATABASE, "json_numbers", &inserts)
+        .await;
+    assert_eq!(inserted.is_ok(), is_mariadb, "{inserted:?}");
+    for kept in [
+        r#"{"n": 9007199254740993, "s": "123456789.123456789", "m": -9223372036854775808}"#,
+        r#"{"n": 0.1, "e": 1.5e300}"#,
+    ] {
+        assert_eq!(save(kept).await, Ok(1), "{kept}");
+    }
+    run_safely(driver, "DROP TABLE json_numbers").await;
+    opened.close().await;
+}
+
 /// A FLOAT shows, exports and comes back with all its digits (the text protocol writes 6: 16777217 as 16777200)
 #[tokio::test]
 async fn a_float_keeps_its_digits_in_the_grid_and_the_file() {
