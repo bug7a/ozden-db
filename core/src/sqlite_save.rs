@@ -178,7 +178,7 @@ fn make_update(
     where_part.extend(conditions);
     values.extend(read_values);
     let sql = format!(
-        "UPDATE {} SET {} WHERE {}",
+        "UPDATE OR ABORT {} SET {} WHERE {}",
         table_name(info),
         set_part.join(", "),
         where_part.join(" AND ")
@@ -186,7 +186,9 @@ fn make_update(
     Ok((sql, values, compared))
 }
 
-/// "INSERT INTO "main"."table" ("a", "b") VALUES (?, ?)": the columns the person gave; the others take their defaults
+/// "INSERT OR ABORT INTO "main"."table" ("a", "b") VALUES (?, ?)": the columns the person gave; the others take their
+/// defaults. WHY OR ABORT here, in the UPDATE and in the INSERT of a file: a UNIQUE ON CONFLICT REPLACE of the table
+/// would delete the row that has the same value (and with ON DELETE CASCADE the rows of other tables) without a word
 fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<Value>)> {
     for edit in values {
         check_editable(info, edit)?;
@@ -195,10 +197,10 @@ fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<V
     let marks: Vec<&str> = values.iter().map(|_| "?").collect();
     // WHY DEFAULT VALUES: a new row the person gave no value keeps every default
     let sql = if values.is_empty() {
-        format!("INSERT INTO {} DEFAULT VALUES", table_name(info))
+        format!("INSERT OR ABORT INTO {} DEFAULT VALUES", table_name(info))
     } else {
         format!(
-            "INSERT INTO {} ({}) VALUES ({})",
+            "INSERT OR ABORT INTO {} ({}) VALUES ({})",
             table_name(info),
             names.join(", "),
             marks.join(", ")
@@ -427,7 +429,7 @@ fn make_target<'a>(info: &'a TableInfo, import: &CsvImport) -> DbResult<(String,
     }
     let marks = vec!["?"; names.len()].join(", ");
     let sql = format!(
-        "INSERT INTO {} ({}) VALUES ({marks})",
+        "INSERT OR ABORT INTO {} ({}) VALUES ({marks})",
         table_name(info),
         names.join(", ")
     );

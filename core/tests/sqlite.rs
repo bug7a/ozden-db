@@ -1817,6 +1817,129 @@ async fn an_import_stops_at_a_row_the_table_does_not_take() {
     }
 }
 
+/// A UNIQUE ON CONFLICT REPLACE never deletes a row (and the rows that point at it) for a Save or an import: the row of
+/// the same code is an error, and nothing of the file or of the Save is written
+#[tokio::test]
+async fn a_row_of_the_same_code_never_replaces_the_old_one() {
+    let driver = file_of(
+        "CREATE TABLE members (id INTEGER PRIMARY KEY, code TEXT UNIQUE ON CONFLICT REPLACE, note TEXT);
+         CREATE TABLE visits (id INTEGER PRIMARY KEY, member_id INTEGER REFERENCES members ON DELETE CASCADE);
+         INSERT INTO members VALUES (1, 'A', 'old'), (2, 'B', 'b');
+         INSERT INTO visits VALUES (1, 1);",
+    )
+    .await;
+    let import = import_of("members", &["id", "code"]);
+    let error = driver
+        .import_csv(&import, &mut "id,code\n3,C\n4,A\n".as_bytes())
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("Line 3: "), "{error}");
+    let insert = TableEdits {
+        inserts: vec![vec![edit("id", Some("5")), edit("code", Some("A"))]],
+        ..TableEdits::default()
+    };
+    assert!(driver
+        .save_changes("main", "members", &insert)
+        .await
+        .is_err());
+    let update = change(
+        &["2"],
+        vec![edit("code", Some("A"))],
+        vec![edit("code", Some("B"))],
+    );
+    assert!(driver
+        .save_changes("main", "members", &update)
+        .await
+        .is_err());
+    let kept = first_value(
+        driver.as_ref(),
+        "SELECT group_concat(id || code || note, ' ') FROM members",
+    )
+    .await;
+    assert_eq!(kept, text("1Aold 2Bb"));
+    let visits = first_value(driver.as_ref(), "SELECT count(*) FROM visits").await;
+    assert_eq!(visits, text("1"));
+}
+
+/// The structure changes nothing in another table: a drop whose ON DELETE would delete or change the rows that point
+/// at its rows, and a drop of the index a foreign key finds its rows by, are refused before they run
+#[tokio::test]
+async fn a_drop_changes_no_other_table() {
+    let driver = file_of(
+        "CREATE TABLE baskets (id INTEGER PRIMARY KEY, code TEXT);
+         CREATE UNIQUE INDEX baskets_code ON baskets (code);
+         CREATE INDEX baskets_by_code ON baskets (code);
+         CREATE TABLE fruits (id INTEGER PRIMARY KEY, basket_id INTEGER REFERENCES baskets ON DELETE CASCADE,
+             basket_code TEXT REFERENCES baskets (code));
+         CREATE TABLE labels (id INTEGER PRIMARY KEY, basket_id INTEGER REFERENCES baskets ON DELETE SET NULL);
+         INSERT INTO baskets VALUES (1, 'X');
+         INSERT INTO fruits VALUES (1, 1, 'X'), (2, 1, NULL);",
+    )
+    .await;
+    let drop_table = driver
+        .schema_sql("main", "baskets", &SchemaChange::DropTable)
+        .await
+        .unwrap_err();
+    assert!(
+        drop_table.contains("fruits") && drop_table.contains("CASCADE"),
+        "{drop_table}"
+    );
+    assert!(driver
+        .change_schema("main", "baskets", &SchemaChange::DropTable)
+        .await
+        .is_err());
+    let fruits = first_value(driver.as_ref(), "SELECT count(*) FROM fruits").await;
+    assert_eq!(fruits, text("2"));
+    let drop_index = SchemaChange::DropIndex {
+        name: "baskets_code".to_string(),
+    };
+    let error = driver
+        .change_schema("main", "baskets", &drop_index)
+        .await
+        .unwrap_err();
+    assert!(error.contains("fruits_basket_code_fkey"), "{error}");
+    // an index no key needs is dropped; with another unique index of code the first one may go too
+    let drop_other = SchemaChange::DropIndex {
+        name: "baskets_by_code".to_string(),
+    };
+    driver
+        .change_schema("main", "baskets", &drop_other)
+        .await
+        .unwrap();
+    assert_eq!(
+        driver
+            .run_query(
+                "",
+                "CREATE UNIQUE INDEX baskets_code_2 ON baskets (code)",
+                true
+            )
+            .await
+            .unwrap()
+            .error,
+        None
+    );
+    driver
+        .change_schema("main", "baskets", &drop_index)
+        .await
+        .unwrap();
+    let write = driver
+        .run_query("", "INSERT INTO fruits VALUES (3, 1, 'X')", true)
+        .await
+        .unwrap();
+    assert_eq!(write.error, None);
+    // with no row that points at its rows the table is dropped (the rows of labels point at none)
+    let empty = driver
+        .run_query("", "DELETE FROM fruits", true)
+        .await
+        .unwrap();
+    assert_eq!(empty.error, None);
+    let drop_sql = driver
+        .schema_sql("main", "baskets", &SchemaChange::DropTable)
+        .await
+        .unwrap();
+    assert_eq!(drop_sql, "DROP TABLE \"main\".\"baskets\"");
+}
+
 /// tools/sample-shop-sqlite.sql (the file of tools/test-sqlite.sh) runs on the SQLite of the app and makes the shop of
 /// the test servers: its rows, their links, a number over 2^53 kept whole
 #[test]

@@ -523,6 +523,94 @@ fn is_only_renamed(old: &ColumnDefinition, new: &ColumnDefinition) -> bool {
         && old.is_auto == new.is_auto
 }
 
+/// Refuses to drop a table whose rows other rows point at with an ON DELETE that changes them. WHY: DROP TABLE deletes
+/// the rows first, and SQLite runs the ON DELETE of every key that points at them: the rows of the other table would
+/// go (CASCADE) or change (SET NULL, SET DEFAULT) with no word of it. NO ACTION and RESTRICT stop the drop themselves.
+fn check_rows_pointing_at(conn: &Connection, database: &str, table: &str) -> DbResult<()> {
+    let (_, referencing) = read_foreign_keys(conn, database, table)?;
+    for key in referencing {
+        // WHY: the rows of the table itself go with it
+        if key.table.eq_ignore_ascii_case(table) {
+            continue;
+        }
+        let columns = key.columns.join(", ");
+        let what = match key.on_delete.to_uppercase().as_str() {
+            "CASCADE" => "would be deleted too".to_string(),
+            "SET NULL" => format!("would get NULL in {columns}"),
+            "SET DEFAULT" => format!("would get the default of {columns}"),
+            _ => continue,
+        };
+        // WHY every column of the key: a row with a NULL in one of them points at no row
+        let condition: Vec<String> = key
+            .columns
+            .iter()
+            .map(|column| format!("{} IS NOT NULL", quote(column)))
+            .collect();
+        let sql = format!(
+            "SELECT 1 FROM {}.{} WHERE {} LIMIT 1",
+            quote(database),
+            quote(&key.table),
+            condition.join(" AND ")
+        );
+        let has_rows = conn
+            .prepare(&sql)
+            .and_then(|mut statement| statement.exists([]))
+            .map_err(describe)?;
+        if has_rows {
+            return Err(format!(
+                "The rows of {} that point at its rows {what} (ON DELETE {} of {}). Change them first, or drop the \
+                 table in the SQL tab.",
+                key.table, key.on_delete, key.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses to drop the unique index a foreign key finds its rows by. WHY: SQLite drops it, and then every write of the
+/// table of the key fails ("foreign key mismatch") until an index of those columns is made again.
+fn check_index_of_keys(conn: &Connection, database: &str, table: &str, name: &str) -> DbResult<()> {
+    let rows = read_columns(conn, database, table)?;
+    let indexes = read_indexes(conn, database, table, &rows)?;
+    let Some(dropped) = indexes
+        .iter()
+        .find(|index| index.name.eq_ignore_ascii_case(name))
+    else {
+        return Ok(());
+    };
+    if !dropped.is_unique {
+        return Ok(());
+    }
+    let is_same = |one: &[String], other: &[String]| {
+        one.len() == other.len()
+            && one
+                .iter()
+                .all(|column| other.iter().any(|item| item.eq_ignore_ascii_case(column)))
+    };
+    let (_, referencing) = read_foreign_keys(conn, database, table)?;
+    for key in referencing {
+        if !is_same(&key.referenced_columns, &dropped.columns) {
+            continue;
+        }
+        let has_another = indexes.iter().any(|index| {
+            !index.name.eq_ignore_ascii_case(name)
+                && index.is_unique
+                && is_same(&index.columns, &key.referenced_columns)
+        });
+        if !has_another {
+            return Err(format!(
+                "The foreign key {} of {} finds its rows by this index: without it every write of {} fails \
+                 (foreign key mismatch). Make another unique index of {} first.",
+                key.name,
+                key.table,
+                key.table,
+                key.referenced_columns.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The statement of a change of the structure of table (createTable: the new table)
 pub(crate) fn statement_of(
     conn: &Connection,
@@ -608,6 +696,7 @@ pub(crate) fn statement_of(
                         .to_string(),
                 );
             }
+            check_index_of_keys(conn, database, table, name)?;
             Ok(format!("DROP INDEX {}.{}", quote(database), quote(name)))
         }
         SchemaChange::RenameTable { new_name } => {
@@ -621,8 +710,11 @@ pub(crate) fn statement_of(
         }
         SchemaChange::DropTable => {
             let info = read_table_info(conn, database, table)?;
-            let what = if info.kind == "view" { "VIEW" } else { "TABLE" };
-            Ok(format!("DROP {what} {target}"))
+            if info.kind == "view" {
+                return Ok(format!("DROP VIEW {target}"));
+            }
+            check_rows_pointing_at(conn, database, table)?;
+            Ok(format!("DROP TABLE {target}"))
         }
         SchemaChange::CreateTable { columns } => {
             check_new_columns(columns, NEW_TABLE_KEY)?;
