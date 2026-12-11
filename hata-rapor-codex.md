@@ -1,83 +1,102 @@
 # Ozden DB hata raporu
 
-2026-12-11 · Sürüm 0.4.2 · İncelenen commit `19cfcd9`
+2026-12-11 · Sürüm 0.4.2 · İncelenen commit `52d161c`
 
-**Durum (12 Aralık 2026):** sekizi de doğrulandı ve düzeltildi. Sürücüdeki dördünün test sunucusunda ya da geçici bir SQLite dosyasında testi var (dördü de eski kodda kırmızı), SSH'ninki tünelin birim testinde (kesilip onarılan bir kablo), bağlantılarınki pencere kontrolünde (beş adım; dördü eski kodda kırmızı, beşincisi orada koşamadı). Ne yapıldığı: [plan.md](plan.md), "Codex'in beşinci hata raporu". Aşağıdaki satır numaraları incelenen commit'e aittir.
-
-Beşinci turda sekiz hata doğrulandı. Bağlantı değişiklikleri eski hedefi etkin bırakabiliyor, son seçimi geçersiz kılabiliyor veya SQL taslağını silebiliyor. CSV ve yapı işlemlerinde de sessiz yuvarlama ve geçerli işlemlerin reddedilmesi görüldü.
+Altıncı turda değerlerin okunmasını, kopyalanmasını, kaydedilmesini ve dosyadan geri yüklenmesini inceledim. Üç motorda da değerlerin uyarı verilmeden değişebildiğini gösteren toplam 11 hata doğruladım.
 
 ## P0 — İlk düzeltilmesi gerekenler
 
-### 1. Kayıtlı bağlantılar · Düzenleme ya da silme sonrası eski hedef etkin kalabiliyor
+### 1. MySQL · FLOAT değeri kopyalanınca ve geri yüklenince basamak kaybediyor
 
-- **Nasıl oluşur** Açılması zaman alan bir bağlantıyı seç. Bağlanırken Edit ile hedefi değiştirip kaydet. Eski açılış kayıt listesi yenilenirken biterse seçili bağlantının yeni adresi görünür, sorgular eski hedefe gider. Aynı sırada kayıt silinirse gecikmiş açılış silinen bağlantıyı etkinleştirebilir.
-- **Ne sıklıkla** Ara sıra, yavaş açılan bir bağlantının ayarları açılış sürerken değiştirilirse.
-- **Doğrulama** Node’da gerçek açma, kaydetme ve silme işlevlerini çalıştırıp arka uç yanıtlarının sırasını denetledim. Listede `second.sqlite` görünürken sorguların kullanacağı bağlantı tanıtıcısı `first.sqlite` dosyasına bağlı kaldı. Silme denemesinde de listeden çıkarılan kaydın tanıtıcısı sonradan etkin oldu.
-- **Neden** Rust açılışın başında kayıtlı ayarları alıyor. Sayfa geç yanıtı yalnız başka bir açılış isteği başladıysa eliyor. Düzenleme ve silme, henüz tamamlanmamış açılışı geçersiz kılmıyor. Seçim de aynı kayıt kimliğini görünce yeniden açmayı atlıyor. [connections.rs, ayarları okuma](src-tauri/src/connections.rs#L168) · [app.js, seçim ve açılış](ui/app.js#L1128) · [app.js, kaydetme sonrası](ui/app.js#L1295) · [app.js, silme sonrası](ui/app.js#L1325)
-- **Düzeltme** Açma isteğini kayıt kimliği ve ayar sürümüyle izle. Düzenlenen veya silinen kaydın eski yanıtıyla gelen bağlantıyı kapat. Gecikmeli açılış testinde yalnız güncel hedefin etkinleştiğini ve silinen kaydın geri gelmediğini doğrula.
+- **Nasıl oluşur** Bir `FLOAT` sütununa `1.23456789` yaz. Izgaradan başka bir hücreye kopyala veya tabloyu CSV ya da SQL olarak dışa aktarıp geri yükle.
+- **Ne sıklıkla** Ölçüm veya hesaplama sonucu gibi altı anlamlı basamaktan uzun `FLOAT` değerleri kopyalanırken ya da aktarılırken.
+- **Doğrulama** MySQL 8.4.11’de `ozden-db-core` ızgara ve sorgu sonucunda `1.23457` döndürdü. Kopyalanan metni Save ile yazınca, CSV’yi içe alınca ve SQL’i çalıştırınca aynı fark oluştu. Sunucuda `f+0` ile görünür kılınan değer kaynakta `1.2345678806304932`, üç kopyada da `1.234570026397705` oldu. Örnekteki `DOUBLE` aynı kaldı.
+- **Neden** Sürücü MySQL’in metin protokolüyle verdiği kısaltılmış `FLOAT` gösterimini hücrenin değeri ve dosyanın içeriği olarak kullanıyor. [mysql.rs, hücreye çevrim](core/src/mysql.rs#L421) · [mysql.rs, dosyaya yazılan değer](core/src/mysql.rs#L709)
+- **Düzeltme** `FLOAT` değerini geriye aynı sayıyı verecek hassasiyetle oku. Izgaradan alınan değer, CSV ve SQL için kaynak ve hedefi sunucuda sayısal olarak karşılaştır.
 
-### 2. Sekmeler · Bağlantı değiştirince SQL taslağı kaybolabiliyor
+### 2. MySQL · TIMESTAMP geri yüklemede saat dilimi kadar kayıyor
 
-- **Nasıl oluşur** SQL taslağı olan A bağlantısını aç ve sekmeleri yüklenmeden B’ye geç. A’ya döndüğünde taslak yoktur. A’da yeni metin yazıp sekme dosyası yazılamazken B’ye geçmek de son düzenlemeyi kaybettirir.
-- **Ne sıklıkla** Ara sıra, sekmeler geç yüklenirken bağlantı hızla değiştirilirse veya disk doluyken sekme kaydı başarısız olursa.
-- **Doğrulama** Node’da A’nın sekme yanıtını geciktirdim. B’ye geçiş A’nın kayıtlı `SELECT 77` taslağının yerine boş liste yazdı. Ayrı denemede arka uç yazma hatası döndürdü. A’nın düzenleyicisindeki `SELECT 22` kapandı, kayıtta yalnız önceki `SELECT 11` kaldı ve durum çubuğu B’yi bağlı gösterdi.
-- **Neden** `closeConnection` sekme yüklemesinin bitmesini beklemeden mevcut listeyi yazıyor ve düzenleyicileri kaldırıyor. Yazma hatasının sonucunu kullanmıyor. Boş liste, Rust tarafında kayıtlı sekmeleri siliyor. [app.js, sekmeleri yükleme](ui/app.js#L896) · [app.js, yazma sonucu](ui/app.js#L872) · [app.js, bağlantıyı kapatma](ui/app.js#L1243) · [tabs.rs, boş listeyi kaydetme](src-tauri/src/tabs.rs#L125)
-- **Düzeltme** Yüklenmemiş sekmelerin üstüne yazmayı engelle. Yazılamayan bir taslak varsa düzenleyiciyi açık tutup yeniden deneme veya vazgeçme olanağı ver. Geciken okuma ve başarısız yazma için iki ayrı geçiş testi ekle.
+- **Nasıl oluşur** Bir `TIMESTAMP` sütununu dışa aktar, dosyayı farklı saat dilimindeki oturumda geri yükle. Aynı sorun UTC’ye ayarlanmış bir SQL sekmesinden alınan CSV, yerel saat dilimini kullanan içe aktarma oturumuna verildiğinde de oluşur.
+- **Ne sıklıkla** UTC ile yerel saat kullanan oturumlar veya sunucular arasında zaman damgaları taşındığında.
+- **Doğrulama** MySQL 8.4.11’de `ozden-db-core` ile `+03:00` oturumundan çıkan SQL’i UTC’de çalıştırınca UNIX zamanı `1796986862.654321` yerine `1796997662.654321` oldu. Ters yönde, UTC’deki sorgudan çıkan CSV’yi `+03:00` oturumunda içe alınca `1796976062.654321` yazıldı. İki işlem de başarılı döndü.
+- **Neden** MySQL `TIMESTAMP` sonucunu oturumun yerel saatiyle ve saat dilimi bilgisi olmadan veriyor. Dosya bu metni taşıyor. SQL başlığı karakter kodlamasını ayarlıyor, CSV içe aktarma da hedef oturumun saat dilimini kullanıyor. [mysql.rs, dışa aktarma satırları](core/src/mysql.rs#L709) · [export.rs, SQL başlığı](core/src/export.rs#L171) · [mysql.rs, CSV içe aktarma oturumu](core/src/mysql.rs#L1720)
+- **Düzeltme** `TIMESTAMP` dışa aktarımında zaman dilimini koruyan bir gösterim kullan. SQL ve CSV testinde iki farklı saat diliminde UNIX zamanının ve mikrosaniyelerin eşit kaldığını, `DATETIME` değerinin yerel saatinin ise değişmediğini doğrula.
 
-### 3. MySQL · Ayraçsız tarih ve saatler sessizce yuvarlanıyor
+### 3. PostgreSQL · Escape biçimindeki bytea başka baytlarla geri yükleniyor
 
-- **Nasıl oluşur** Saniye kesri tutmayan bir `DATETIME` sütununa CSV’den `20261211123456.600` aktar veya aynı değeri sütunun varsayılanı yap. Her iki işlem de başarılı görünür ve değer `2026-12-11 12:34:57` olur.
-- **Ne sıklıkla** Tarih ve saatleri ayraçsız biçimde üreten bir kaynaktan CSV alındığında veya aynı biçimde bir varsayılan girildiğinde.
-- **Doğrulama** MySQL 8.4.11’de `ozden-db-core` üzerinden CSV içe aktarma bir satır yazdığını bildirdi. Yapı değişikliği de uygulandı. İki değeri okuyunca saniyenin 57 olduğunu gördüm. Ayraçlı `2026-12-11 12:34:56.600` aynı sütunda doğru biçimde reddedildi.
-- **Neden** Ortak kesir denetimi noktadan önce `:ss` arıyor. MySQL’in kabul ettiği ayraçsız tarih ve saatlerde bu eşleşme yok, dolayısıyla değer sunucuya denetlenmeden gidiyor. [grid.rs, saniye kesri](core/src/grid.rs#L444) · [grid.rs, varsayılan değer](core/src/grid.rs#L460) · [mysql_import.rs, CSV denetimi](core/src/mysql_import.rs#L117)
-- **Düzeltme** MySQL’in kabul ettiği ayraçsız biçimlerde de saniye kesrini denetle. CSV ve yapı testlerinde `.600` reddedilirken `.000` ile aynı saniyenin korunduğunu doğrula.
+- **Nasıl oluşur** SQL sekmesinde `SET bytea_output = 'escape'` çalıştır. Bir `bytea` sütununu sorgula, sonucu CSV veya SQL olarak kaydet ve geri yükle.
+- **Ne sıklıkla** Bağlantı ya da SQL oturumu eski istemcilerle uyumluluk için `bytea_output=escape` kullanıyorsa.
+- **Doğrulama** PostgreSQL 18.7’de `ozden-db-core` sorgu sonucunda `00FF5C` baytlarını kaçışlı metin olarak döndürdü. Üretilen CSV’yi içe alınca ve SQL’i çalıştırınca iki hedefte de `encode(bb,'hex')` sonucu `5c3030305c3337375c5c` oldu. Varsayılan `hex` biçimiyle aynı baytlar korundu.
+- **Neden** `bytea_bytes` yalnız on altılık çıktı biçimini çözüyor. Sorgu sonucu kaçışlı değeri metin olarak gösteriyor, dışa aktarma ise bu metnin karakterlerini ikili veri diye yazıyor. [postgres.rs, hücre ve bytea çözümü](core/src/postgres.rs#L783) · [postgres.rs, dışa aktarmada bytea](core/src/postgres.rs#L1167)
+- **Düzeltme** İki PostgreSQL çıktı biçimini de çöz veya bu yollarda standart bir ikili gösterim al. Sıfır baytı, ters eğik çizgi ve ASCII dışı bayt içeren bir değerin ekranda ve iki dosya biçiminde korunduğunu doğrula.
 
-### 4. PostgreSQL · CSV’deki tutar en yakın binliğe sessizce yuvarlanıyor
+### 4. PostgreSQL · Tarih geri yüklenirken gün ve ay yer değiştiriyor
 
-- **Nasıl oluşur** `numeric(2,-3)` türündeki bir tutar sütununa CSV’den `12500` aktar. Uygulama bir satırın eklendiğini bildirir, tabloda `13000` görünür.
-- **Ne sıklıkla** Negatif ölçekle yüzlüğe veya binliğe yuvarlayan sütunlara daha ayrıntılı tutarlar aktarıldığında.
-- **Doğrulama** PostgreSQL 18.7’de `ozden-db-core` ile `12500` aktarıldı ve geri okunan değer `13000` oldu. Aynı sütuna aktarılan `12000` değişmeden kaldı.
-- **Neden** Tür parametreleri işaretsiz sayı olarak ayrıştırıldığından `-3` atılıyor. Kalan `2` tek başına görülünce ölçek sıfır sayılıyor ve bütün tam sayılar denetimden geçiyor. [grid.rs, tür parametreleri ve ölçek](core/src/grid.rs#L364) · [pg_save.rs, içe aktarma denetimi](core/src/pg_save.rs#L530)
-- **Düzeltme** PostgreSQL’in ölçeğini işaretli olarak oku. Negatif ölçek için tam kısmın son basamaklarını denetle. Aynı sütunda `12500` reddedilirken `12000` kabul edilmeli.
+- **Nasıl oluşur** `DateStyle='SQL, DMY'` kullanan bir SQL sekmesinden 3 Nisan 2026 tarihini CSV veya SQL olarak dışa aktar. Dosyayı `ISO, MDY` kullanan bağlantıda geri yükle.
+- **Ne sıklıkla** Gün-ay ve ay-gün biçimlerini kullanan bağlantılar arasında, iki parçası da 12’yi aşmayan tarihler taşındığında.
+- **Doğrulama** PostgreSQL 18.7’de `ozden-db-core` ile çıktıda `03/04/2026` oluştu. CSV bir satır ekledi, SQL hatasız çalıştı ve iki hedefte de `2026-03-04` okundu.
+- **Neden** Dışa aktarma oturumun tarih biçimindeki metni olduğu gibi yazıyor. CSV içe aktarma ve SQL dosyası bunu hedef oturumun kendi biçimiyle yorumlamasına bırakıyor. [postgres.rs, sorgunun oturumunda dışa aktarma](core/src/postgres.rs#L1593) · [postgres.rs, yazılan değerler](core/src/postgres.rs#L1167) · [export.rs, SQL başlığı](core/src/export.rs#L171)
+- **Düzeltme** Tarih ve zamanları dosyaya oturumdan bağımsız biçimde yaz. İki farklı `DateStyle` ile gün ve ayı yer değiştirebilen bir tarihi CSV ve SQL üzerinden geri yükleyip kaynakla karşılaştır.
 
-## P1 — Sonraki sürümden önce düzeltilmesi gerekenler
+### 5. SQLite · CSV geri yüklemede metin, sayı ve BLOB birbirine dönüşüyor
 
-### 5. Bağlantı seçimi · Önceki düzenleme son seçilen bağlantıyı kapatıyor
+- **Nasıl oluşur** Türü belirtilmemiş bir sütunda metin `'5'`, sayı `5` ve BLOB `X'414243'` bulunsun. Tabloyu CSV olarak kaydet ve aynı yapıdaki boş tabloya aktar.
+- **Ne sıklıkla** Aynı sütunda farklı SQLite değer türleri bulunan dosyalar CSV üzerinden taşınırken.
+- **Doğrulama** Geçici SQLite 3.50.2 dosyasında `ozden-db-core` üç satırı da içe aktardı. `typeof()` ve `quote()` kontrollerinde `'5'` tam sayıya, `X'414243'` metin `'ABC'`ye dönüştü. Ayrıca `BLOB` tanımlı sütundaki metin `'ABC'` geri dönüşte BLOB oldu. Aynı örnekte SQL dosyası üç türü de korudu.
+- **Neden** CSV yazıcısı SQLite’ın her hücre için verdiği türü ayırmadan baytları sütunun tanımına göre yazar. İçe aktarma da hedef sütunun tanımına göre tür seçer. [export.rs, SQLite CSV satırı](core/src/export.rs#L209) · [export.rs, CSV alanı](core/src/export.rs#L282) · [sqlite_save.rs, CSV bağlama](core/src/sqlite_save.rs#L440)
+- **Düzeltme** Karışık türleri kayıpsız temsil eden bir CSV yolu sun veya değer türleri korunamayacaksa dosya yazılmadan önce bunu bildir. Aynı sütunda `'5'` ile `5` ve `'ABC'` ile `X'414243'` için geri okunan türü ve değeri kontrol et.
 
-- **Nasıl oluşur** Açık A bağlantısının ayarlarını kaydet. A kapanırken B’yi seç. B açıldıktan sonra A’nın kapatma işlemi biterse uygulama B’yi kapatır ve A’yı yeniden açar.
-- **Ne sıklıkla** Ara sıra, düzenlenen bağlantının kapanması sürerken kullanıcı başka bir bağlantıya geçtiğinde.
-- **Doğrulama** Node’da A’nın kapatma yanıtını bekletip gerçek seçim ve düzenleme işlevlerini çalıştırdım. B etkin olduktan sonra A’nın bekleyen yanıtını verdim. Açılış sırası B, A oldu ve etkin bağlantı A’ya döndü.
-- **Neden** Düzenleme sonrası akış, kapatma beklemesi bitince A’yı seçiyor. Bekleme sırasında kullanıcının daha yeni bir seçim yapıp yapmadığını denetlemiyor. [app.js, düzenleme sonrası yeniden açma](ui/app.js#L1295) · [app.js, kayıt listesinden seçim](ui/app.js#L980)
-- **Düzeltme** Düzenleme sonrası otomatik açılışı, o sırada geçerli olan kullanıcı seçimine bağla. A’nın kapanışı geç tamamlandığında yeni seçilen B’nin açık kaldığını doğrula.
+### 6. SQLite · Sayı görünümlü metin hücreden kopyalanınca tam sayıya dönüşüyor
 
-### 6. MySQL ve PostgreSQL · Ağ geri gelse de açık SSH bağlantısı çalışmıyor
+- **Nasıl oluşur** Türü belirtilmemiş bir sütundaki metin `'5'` hücresini kopyala. Aynı sütunun başka bir satırına yapıştır ve Save’e bas.
+- **Ne sıklıkla** Serbest tür kullanan SQLite tablolarında sayıyla yazılmış bir kod veya etiket hücreden hücreye kopyalanırken.
+- **Doğrulama** Geçici SQLite dosyasında `ozden-db-core` kaynak metni ızgaraya `"5"` olarak verdi. Node’da gerçek yapıştırma denetimi aynı metni kabul etti. Save’den sonra hedef `typeof()` sonucu `integer`, kaynak sonucu `text` idi.
+- **Neden** SQLite sürücüsü metin `'5'` ve tam sayı `5` için sayfaya aynı metni veriyor. Kopyalanan hücrenin saklama türü Save’e ulaşmadığı için sürücü `"5"` metninden tam sayı üretiyor. [sqlite.rs, hücreye çevrim](core/src/sqlite.rs#L319) · [table-tab.js, yapıştırma](ui/table-tab.js#L2196) · [sqlite_save.rs, Save değeri](core/src/sqlite_save.rs#L94) · [sqlite.rs, sayı seçimi](core/src/sqlite.rs#L346)
+- **Düzeltme** Hücre içi kopyalamada SQLite saklama türünü değerle birlikte taşı. Bir metin kodu ve aynı rakamlara sahip tam sayı kopyalandığında iki hedefin `typeof()` değerini kontrol et.
 
-- **Nasıl oluşur** SSH üzerinden bağlan ve bir SQL sekmesi aç. VPN veya ağ kesilip geri geldikten sonra aynı sekmede sorgu çalıştır. Yeniden denemeler hata vermeye devam eder ve bağlantıyı yeniden açmak gerekir.
-- **Ne sıklıkla** SSH oturumunu düşüren bir ağ kesintisinden sonra.
-- **Doğrulama** Projenin SSH test sunucusuna giden TCP akışını kestim ve geri açtım. İki motorda da yeni bağlantı sorguyu çalıştırdı. Eski bağlantıda hem SQL sekmesi hem havuz üzerinden çalışan sorgu hata verdi. Sekmedeki sorguyu iki kez denedim.
-- **Neden** Tünel dinleyicisi ilk SSH oturumunu elinde tutuyor ve yerel porta gelen her bağlantıyı o oturuma göndermeye devam ediyor. İki sürücünün yeniden bağlanma yolu da aynı yerel portu kullanıyor. [tunnel.rs, yönlendirme](core/src/tunnel.rs#L380) · [mysql.rs, yerel port](core/src/mysql.rs#L131) · [mysql_sessions.rs, oturumu yeniden açma](core/src/mysql_sessions.rs#L138) · [postgres.rs, oturumu yeniden açma](core/src/postgres.rs#L316)
-- **Düzeltme** Kopan SSH oturumunu algıla ve bir sonraki açma girişiminde tüneli yeniden kur. Kaybolan SQL oturumu ve açık işlem kullanıcıya bildirilmeli. Kesinti testinde kesilen yazma yeniden yürütülmeden yeni bir okuma çalışabilmeli.
+### 7. SQLite · Hücreyi açıp kapatmak tarihin saklanan metnini değiştiriyor
 
-### 7. SQLite · NOCASE indeks kalınca yabancı anahtar bozuluyor
+- **Nasıl oluşur** `DATE` sütununda `' 2026-12-11 '` gibi başında veya sonunda boşluk olan bir metin olsun. Hücreyi düzenlemeye aç, hiçbir şey yazmadan başka hücreye geç ve Save’e bas.
+- **Ne sıklıkla** Eski bir SQLite dosyasındaki boşluklu tarih metni ızgarada incelenirken.
+- **Doğrulama** Node’da `TableTab.readEditor` işlevine alanın değiştirilmemiş metnini verdim. İşlev `2026-12-11` değerini değişiklik olarak döndürdü. Geçici SQLite dosyasında `ozden-db-core` bu değişikliği kaydetti ve `quote(dy)` sonucun boşlukları kaybettiğini gösterdi.
+- **Neden** Satır içi düzenleyici, dolu metnin değişmediğine bakmadan tür denetimine gönderiyor. Tarih ve sayı temizliği baştaki ve sondaki boşlukları atıyor. [table-tab.js, alanı kapatma ve değeri okuma](ui/table-tab.js#L1566) · [table-tab.js, tür denetimine gönderme](ui/table-tab.js#L1602) · [cell-values.js, metni temizleme](ui/cell-values.js#L172)
+- **Düzeltme** Alanın ilk metniyle son metnini temizlemeden önce karşılaştır. Tarih hücresini değiştirmeden açıp kapatınca Save listesine girmediğini ve aynı satırda başka bir alan kaydedilirken metnin baytlarının korunduğunu doğrula.
 
-- **Nasıl oluşur** Yabancı anahtarın başvurduğu `TEXT` sütununa iki benzersiz indeks ekle. Birinde sütunun kendi karşılaştırması (`BINARY`), diğerinde `COLLATE NOCASE` olsun. Structure’dan ilk indeksi sil. Bağlı tablo geçerli bir anahtarla bile yeni kayıt kabul etmez.
-- **Ne sıklıkla** Aynı sütunda yabancı anahtar için ve farklı harf karşılaştırmasıyla arama için ayrı indeksler kullanıldığında, normal indeks kaldırılırsa.
-- **Doğrulama** Geçici SQLite dosyasında `ozden-db-core` ile silme SQL’ini aldım ve yapı değişikliğini uyguladım. Önceden çalışan ekleme `foreign key mismatch` hatası verdi. Normal indeksi geri ekleyince aynı kayıt yazıldı.
-- **Neden** Denetim kalan indeksin yalnız benzersizliğine ve sütun adlarına bakıyor. SQLite ise yabancı anahtara dayanak olan indeksin sütunun tanımındaki karşılaştırma kuralını kullanmasını istiyor. [sqlite_schema.rs, okunan indeks bilgisi](core/src/sqlite_schema.rs#L152) · [sqlite_schema.rs, yerine geçebilecek indeks](core/src/sqlite_schema.rs#L584)
-- **Düzeltme** Alternatif indeksin yabancı anahtar için gerçekten geçerli olduğunu denetle. Aynı sütunlar üzerinde farklı karşılaştırma kuralları olan iki indeksle, gerekli olanın silinemediğini ve diğerinin silinebildiğini doğrula.
+### 8. Değer penceresi · Copy, NULL ve Windows satır sonlarını değiştiriyor
 
-### 8. MySQL · Uzun metin içeren geçerli belge JSON türüne dönüştürülemiyor
+- **Nasıl oluşur** Değer penceresinden Copy ile bir SQL `NULL` değeri veya `CRLF` satır sonlu bir metin kopyala. Başka bir metin hücresine yapıştırıp kaydet.
+- **Ne sıklıkla** Kullanıcı uzun bir metni ya da boş bir değeri ızgara menüsü yerine değer penceresinden kopyalarken.
+- **Doğrulama** Node’da gerçek Copy ve ızgaranın yapıştırma işlevini bir pano taklidiyle çalıştırdım. `NULL` boş metne, `ç😀\r\nson` ise `ç😀\nson` metnine dönüştü. `ozden-db-core` ile SQLite’a kaydedince `IS NULL` yanlış döndü ve çok satırlı metinde `0D0A` yerine yalnız `0A` kaldı.
+- **Neden** Pencere `NULL` için boş metin, `CRLF` için `LF` gösteriyor. Copy bu düzenleyici metnini panoya yazıyor ve ızgaraya gerçek hücre değerini aktarmıyor. [value-dialog.js, gösterilen metin](ui/value-dialog.js#L259) · [value-dialog.js, Copy](ui/value-dialog.js#L325) · [table-tab.js, panodan yapıştırma](ui/table-tab.js#L2143)
+- **Düzeltme** Düzenlenmemiş bir değerin Copy işleminde özgün metni ve uygulama içindeki kopyalama için `NULL` bilgisini koru. Boş metin, SQL `NULL`, `LF` ve `CRLF` değerlerini ayrı ayrı kopyalayıp kaydet.
 
-- **Nasıl oluşur** Örneğin uzun bir ek veya açıklama taşıyan geçerli JSON belgelerinin bulunduğu `LONGTEXT` sütununu Structure’dan `JSON` türüne çevir. Dönüşüm düzenli ifade zaman aşımıyla durur.
-- **Ne sıklıkla** Bir JSON alanı yüzlerce kilobayt metin içerdiğinde, metin sütunu JSON’a dönüştürülürken.
-- **Doğrulama** MySQL 8.4.11’de `ozden-db-core`, 200.000 karakterlik metin ve `3.141592653589793` içeren bir belgeyi `Error 3699` ile reddetti. Aynı tabloda doğrudan `ALTER TABLE` başarılı oldu. Metnin uzunluğu ve sayı değişmedi.
-- **Neden** Sayı hassasiyeti denetimi, adayları seçmeden önce düzenli ifadeyle belgedeki bütün JSON dizgelerini çıkarmaya çalışıyor. Uzun dizgede MySQL’in düzenli ifade zaman sınırı doluyor. [mysql_type.rs, JSON dizesi deseni](core/src/mysql_type.rs#L47) · [mysql_type.rs, adayları seçen sorgu](core/src/mysql_type.rs#L219)
-- **Düzeltme** Uzun dizgeleri sunucuda düzenli ifadeyle ayıklamadan sayı belirteçlerini tara. Uzun metinli geçerli belgenin dönüştüğünü ve sayı hassasiyeti gerçekten değişecek belgenin durduğunu aynı testte doğrula.
+### 9. JSON değer penceresi · Table görünümünde girilen ondalık sayı yuvarlanıyor
+
+- **Nasıl oluşur** PostgreSQL’de bir `jsonb` hücresine `{"n":1}` yaz. Değer penceresindeki Table görünümünde `n` alanına `0.123456789012345678` gir ve sırasıyla Apply ve Save’e bas.
+- **Ne sıklıkla** JSON içindeki yüksek hassasiyetli ölçüm veya hesaplama sonuçları Table görünümünde düzenlenirken.
+- **Doğrulama** Node’da bileşenin sayı okuma işleviyle pencerenin gerçek `readTable` ve Apply akışını çalıştırdım. Pencere `0.12345678901234568` değerini kabul etti. PostgreSQL 18.7’de `ozden-db-core` ile kaydedip bu yuvarlanmış değeri okudum. Aynı sayıyı Text yolundaki gibi metin olarak Save’e verince tüm basamaklar korundu.
+- **Neden** Tablo bileşeni girilen ondalığı JavaScript `Number` değerine çeviriyor. Pencere dönüştürülmüş sayıda yalnız büyüklük sınırını denetliyor ve bu aralıktaki hassasiyet kaybını görmeden sonucu JSON’a yazıyor. [components.min.js, JsonEditor](ui/comp/components.min.js#L60) · [value-dialog.js, kaydetme ve sayı sınırı](ui/value-dialog.js#L197)
+- **Düzeltme** Sayıyı JavaScript’e çevirmeden önce girilen basamakları koru veya hassasiyet değişecekse Apply sırasında Text görünümüne yönlendir. Testte aynı büyüklükte tam korunan ve yuvarlanan iki sayı kullan.
+
+### 10. MySQL · JSON’a yazılan uzun ondalık uyarısız değişiyor
+
+- **Nasıl oluşur** Bir MySQL `JSON` sütununa değer penceresinin Text görünümünden `{"n":123456789.123456789}` yaz veya aynı belgeyi CSV’den içe aktar.
+- **Ne sıklıkla** Hassas ondalık sayıları JSON sayısı olarak taşıyan belgeler kaydedilirken ya da içe alınırken.
+- **Doğrulama** MySQL 8.4.11’de `ozden-db-core` Save ve CSV içe aktarma için birer satır yazdığını bildirdi. İkisinde de sunucudan `123456789.12345679` geri geldi. Sayfaya ve sürücüye verilen giriş metninde bütün basamaklar vardı.
+- **Neden** JSON sözdizimi geçtikten sonra Save ve CSV metni doğrudan sunucuya bağlar. MySQL, JSON içindeki bu sayıyı kayan noktalı olarak saklıyor ve katı modda da yuvarlamayı yazma hatası saymıyor. [value-dialog.js, JSON denetimi](ui/value-dialog.js#L355) · [mysql.rs, Save parametresi](core/src/mysql.rs#L811) · [mysql_import.rs, CSV parametresi](core/src/mysql_import.rs#L108)
+- **Düzeltme** Kaydetme ve içe alma öncesinde MySQL’in JSON sayısını tam koruyup koruyamayacağını denetle. Hassasiyet kaybını satır veya hücre adıyla bildir. Tam korunan büyük tam sayı ve hassasiyeti değişen ondalık için iki yazma yolunu da test et.
+
+### 11. MySQL · SQL dosyasındaki satır sonları düz metne dönüşüyor
+
+- **Nasıl oluşur** İçinde satır sonu bulunan bir metni SQL olarak dışa aktar. Dosyayı `NO_BACKSLASH_ESCAPES` kullanan bir hedef oturumda çalıştır.
+- **Ne sıklıkla** SQL çıktısı ters eğik çizgi kaçışlarını kapatan bir MySQL oturumunda geri yüklenirse.
+- **Doğrulama** MySQL 8.4.11’de `ozden-db-core` ile bir metin tablosunun SQL dosyasını ürettim. Hedef oturumdaki çalıştırma başarılı oldu. `HEX(txt)` kontrolünde kaynak `0D0A` satır sonu hedefte `5C725C6E` oldu. Bu baytlar düz `\r\n` karakterlerini temsil ediyor.
+- **Neden** SQL yazıcısı metinleri ters eğik çizgiyle kaçırıyor. Dosya başlığı hedefin karakter setini ayarlıyor ama bu kaçışların nasıl okunacağını belirlemiyor. [export.rs, SQL başlığı](core/src/export.rs#L171) · [export.rs, MySQL metin kaçışları](core/src/export.rs#L344)
+- **Düzeltme** SQL çıktısındaki metinleri hedefin kaçış ayarından bağımsız yaz. Satır sonu, ters eğik çizgi, tek tırnak, sekme ve emoji içeren metni iki mod altında yükleyip baytları karşılaştır.
 
 ## Doğrulama kapsamı
 
-- Kayıtlı bağlantı oluşturma, düzenleme, silme, seçim, başarısız açılış ve sekme geri yükleme akışlarını inceledim. Node’da gerçek arayüz işlevleriyle gecikmeli yanıtlar ve yazma hatası denendi. Sekme ve geçmiş dosyalarının kayıt kimliğine göre tutulmasını ve silme akışını kaynak üzerinden izledim. Bu sürümde ayrı bir bağlantı kopyalama komutu bulunmuyor.
-- Sürücü denemeleri `ozden-db-core` ile tek tek yapıldı. Çevrimdışı Cargo bu kopyanın `target/` dizinini kullandı. MySQL 8.4.11 ve PostgreSQL 18.7 için 3307 ve 5433 portlarında ayrı `codex_` veritabanı veya şemaları, SQLite için geçici dosyalar kullanıldı.
-- Projenin yerel SSH test sunucusuyla her sunucu motorunda iki eşzamanlı tünel, birini kapatınca diğerinin çalışması, Stop, SQL sekmesinin oturumu, 2,5 MB’lık sorgu sonucu ve aynı oturumdan CSV çıktısı denendi.
-- Dördüncü tur düzeltmelerinde ayrıca tam saklanan ondalık ve zaman değerlerini, SQLite’ta boş yabancı anahtarlarla tablo silmeyi, CSV başlığının harf büyüklüğüne göre eşleşmesini, Structure’da ikinci basışın güncel SQL’i çalıştırmasını ve geçici çıktı dosyalarının birbirine karışmamasını sınadım.
-- Tauri penceresi açılmadı. Sistem anahtar zinciri, MariaDB ve tam test paketleri kullanılmadı. SSH denemesi yerel test sunucusu ve denetimli TCP kesintisiyle sınırlıydı.
+- MySQL 8.4.11 ve PostgreSQL 18.7 için 3307 ve 5433 portlarında yalnız bu incelemeye ait `codex_` veritabanı veya şeması kullanıldı. SQLite 3.50.2 denemeleri geçici dosyadaydı. `ozden-db-core` örneği çevrimdışı Cargo ile bu kopyanın `target/` dizininde derlendi ve motorlar ayrı ayrı çalıştırıldı.
+- Izgara ve SQL sonucu ile CSV ve SQL geri yüklemelerinde ilgili motorlarda büyük ve işaretsiz tam sayılar, ondalık ve kayan noktalı değerler, saat dilimleri, MySQL sıfır tarihi, BIT, ENUM/SET, boolean, ikili veri, JSON/JSONB, PostgreSQL dizisi, `uuid`, `money`, `interval`, boş metin, `NULL`, emoji, sekme ve `CRLF` örnekleri kullanıldı. SQLite’ta aynı sütundaki farklı değer türleri ayrıca karşılaştırıldı. MySQL ve PostgreSQL’de JSON güncellenirken aynı satırın diğer örnek değerleri de geri okundu.
+- Arayüz doğrulamaları gerçek JavaScript işlevleriyle Node’da yapıldı. Pano ve pencere bileşeni için taklit kullanıldı. Yerel pano, Tauri penceresi, MariaDB ve farklı işletim sistemi yerel ayarları bu denemelere dahil değildi.
+- Dosya aktarımında CSV ve SQL sınandı. Bu sürümün dışa aktarma menüsünde JSON dosyası seçeneği bulunmadığından JSON değerleri bu iki biçimin içinde ve değer penceresinde sınandı. [app.js, aktarım biçimleri](ui/app.js#L358)
