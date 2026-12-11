@@ -13,7 +13,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::grid::{changed_values_text, check_new_columns};
+use crate::grid::{changed_values_text, check_default_digits, check_new_columns};
 use crate::pg_save::finish;
 use crate::postgres::{
     describe, find_relation, quote, read_columns, read_primary_key, PgColumn, Relation,
@@ -1012,6 +1012,10 @@ fn change_column_plan(
     }
     let type_name = column.type_name.trim();
     let is_new_type = type_key(type_name) != type_key(&was.type_name);
+    // WHY with a new type too: the default stays as it was written, and a new row gets it rounded to the new type
+    if is_new_type || column.default != was.default {
+        check_default_digits(column, true)?;
+    }
     if is_new_type || column.collation != was.collation {
         let collate = if column.collation.is_empty() {
             String::new()
@@ -1091,6 +1095,7 @@ fn add_column_plan(
     after: &Option<String>,
 ) -> DbResult<ChangePlan> {
     check_column(column)?;
+    check_default_digits(column, true)?;
     if after.is_some() {
         return Err("PostgreSQL adds a column at the end of the table.".to_string());
     }
@@ -1132,6 +1137,7 @@ fn create_table_plan(target: &str, columns: &[ColumnDefinition]) -> DbResult<Cha
     let mut comments = Vec::new();
     for column in columns {
         check_column(column)?;
+        check_default_digits(column, true)?;
         parts.push(column_part(column)?);
         if !column.comment.is_empty() {
             comments.push(comment_sql(target, &column.name, &column.comment));

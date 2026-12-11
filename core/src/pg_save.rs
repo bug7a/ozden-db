@@ -17,7 +17,9 @@ use crate::grid::{
     cell_sql, changed_text, check_editable, describe_row, fill_marks, row_gone_text, save_sql_text,
     shown_bytes, NOT_ADDED_TEXT,
 };
-use crate::import::{hex_bytes, not_taken_text, CsvImport, CsvReader, CsvRecord};
+use crate::import::{
+    check_rounding, hex_bytes, not_taken_text, CsvImport, CsvReader, CsvRecord, RoundingColumn,
+};
 use crate::pg_schema::literal_of;
 use crate::postgres::{describe, quote, table_name};
 use crate::{CellEdit, CellRequest, DbResult, RowChange, TableEdits, TableInfo};
@@ -415,10 +417,14 @@ async fn why_not_written(transaction: &Transaction<'_>, statement: &SaveStatemen
     }
 }
 
-/// The columns of the table the values of a file go into: (the place of the value in a row of the file, is it binary)
-fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<(String, Vec<(usize, bool)>)> {
+/// The INSERT of a row of a file, the columns its values go into (the place of the value in a row of the file, is it
+/// binary), and the ones that would round a value
+type ImportTarget = (String, Vec<(usize, bool)>, Vec<RoundingColumn>);
+
+fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<ImportTarget> {
     let mut names = Vec::new();
     let mut places = Vec::new();
+    let mut rounding = Vec::new();
     for (place, column) in import.columns.iter().enumerate() {
         let Some(name) = column else {
             continue;
@@ -433,6 +439,7 @@ fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<(String, Vec<(u
         }
         names.push(quote(name));
         places.push((place, found.kind == "binary"));
+        rounding.extend(RoundingColumn::of(place, found, true));
     }
     if names.is_empty() {
         return Err(
@@ -446,7 +453,7 @@ fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<(String, Vec<(u
         names.join(", "),
         marks.join(", ")
     );
-    Ok((sql, places))
+    Ok((sql, places, rounding))
 }
 
 /// The text of bytes as bytea reads it: \x and their hex
@@ -496,7 +503,7 @@ pub(crate) async fn import_rows(
             info.table
         ));
     }
-    let (sql, places) = make_target(info, import)?;
+    let target = make_target(info, import)?;
     let mut reader = CsvReader::new(
         input,
         import.options.delimiter_byte()?,
@@ -506,14 +513,13 @@ pub(crate) async fn import_rows(
         reader.next_record()?;
     }
     let transaction = begin(client).await?;
-    let written = write_rows(&transaction, &sql, &places, import, &mut reader).await;
+    let written = write_rows(&transaction, &target, import, &mut reader).await;
     finish(transaction, written).await
 }
 
 async fn write_rows(
     transaction: &Transaction<'_>,
-    sql: &str,
-    places: &[(usize, bool)],
+    (sql, places, rounding): &ImportTarget,
     import: &CsvImport,
     reader: &mut CsvReader<'_>,
 ) -> DbResult<u64> {
@@ -521,6 +527,9 @@ async fn write_rows(
     let mut count: u64 = 0;
     while let Some(record) = reader.next_record()? {
         let line = record.line;
+        if record.values.len() == import.columns.len() {
+            check_rounding(rounding, &record)?;
+        }
         let values = row_values(places, import.columns.len(), record)?;
         let written = transaction
             .execute(&statement, &params_of(&values))

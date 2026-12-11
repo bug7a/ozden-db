@@ -12,8 +12,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    CellEdit, CellRequest, CellValue, ColumnDefinition, ColumnInfo, DbResult, PageRequest,
-    TableInfo,
+    CellEdit, CellRequest, CellValue, ColumnDefault, ColumnDefinition, ColumnInfo, DbResult,
+    PageRequest, TableInfo,
 };
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -350,6 +350,129 @@ pub(crate) fn changed_values_text(
     )
 }
 
+/// The digits after the dot a type keeps of a longer value it rounds with no error (in a strict sql_mode too): of a
+/// number (DECIMAL(8,2): 2, INT: 0) or of the seconds of a time (DATETIME: 0, DATETIME(3): 3)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum KeptDigits {
+    Number(usize),
+    Seconds(usize),
+}
+
+/// The digits a column of type_name keeps (None: it rounds nothing; or a value that does not fit is an error of the
+/// server). WHY two defaults: a bare DECIMAL is DECIMAL(10,0) and a bare DATETIME keeps whole seconds in MySQL; a bare
+/// numeric of PostgreSQL keeps every digit and its timestamp keeps 6.
+pub(crate) fn kept_digits(type_name: &str, is_postgres: bool) -> Option<KeptDigits> {
+    let lower = type_name.trim().to_lowercase();
+    let base_end = lower.find(['(', ' ']).unwrap_or(lower.len());
+    let numbers: Vec<usize> = match (lower.find('('), lower.find(')')) {
+        (Some(open), Some(close)) if open < close => lower[open + 1..close]
+            .split(',')
+            .filter_map(|number| number.trim().parse().ok())
+            .collect(),
+        _ => Vec::new(),
+    };
+    match &lower[..base_end] {
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "int2" | "int4"
+        | "int8" => Some(KeptDigits::Number(0)),
+        "decimal" | "numeric" | "dec" | "fixed" => match numbers[..] {
+            [_, scale] => Some(KeptDigits::Number(scale)),
+            [_] => Some(KeptDigits::Number(0)),
+            _ if is_postgres => None,
+            _ => Some(KeptDigits::Number(0)),
+        },
+        "datetime" | "timestamp" | "timestamptz" | "time" | "timetz" => match numbers[..] {
+            [digits] => Some(KeptDigits::Seconds(digits)),
+            _ if is_postgres => Some(KeptDigits::Seconds(6)),
+            _ => Some(KeptDigits::Seconds(0)),
+        },
+        _ => None,
+    }
+}
+
+/// Why a column of type_name that keeps `kept` digits would round text with no error: "12.345" in a DECIMAL(8,2),
+/// "12.5" in an INT, "10:00:00.6" in a DATETIME. None: it keeps it, or it is no plain value of that type (the server
+/// says what is wrong with it).
+pub(crate) fn rounded_reason(text: &str, kept: KeptDigits, type_name: &str) -> Option<String> {
+    let text = text.trim();
+    let (needed, limit) = match kept {
+        KeptDigits::Number(scale) => (digits_after_dot(text)?, scale),
+        KeptDigits::Seconds(digits) => (digits_of_second(text)?, digits),
+    };
+    if needed <= limit {
+        return None;
+    }
+    let type_name = type_name.trim();
+    Some(match (kept, limit) {
+        (KeptDigits::Number(_), 0) => format!("{type_name} keeps whole numbers"),
+        (KeptDigits::Seconds(_), 0) => format!("{type_name} keeps whole seconds"),
+        (KeptDigits::Number(_), _) => {
+            format!("{type_name} keeps {limit} digits after the dot")
+        }
+        (KeptDigits::Seconds(_), _) => format!("{type_name} keeps {limit} digits of a second"),
+    })
+}
+
+/// The digits after the dot a plain number needs ("12.50": 1, "1.25e1": 1, "1200e-2": 0); None: it is no plain number
+fn digits_after_dot(text: &str) -> Option<usize> {
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(place) => (
+            &unsigned[..place],
+            unsigned[place + 1..].parse::<i64>().ok()?,
+        ),
+        None => (unsigned, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let is_digits = |part: &str| part.bytes().all(|letter| letter.is_ascii_digit());
+    if (whole.is_empty() && fraction.is_empty()) || !is_digits(whole) || !is_digits(fraction) {
+        return None;
+    }
+    // WHY the zeros at the end go: "12.50" is 12.5, and "1200e-2" is 12
+    let digits = format!("{whole}{fraction}");
+    let significant = digits.trim_end_matches('0');
+    if significant.trim_start_matches('0').is_empty() {
+        return Some(0);
+    }
+    let zeros = (digits.len() - significant.len()) as i64;
+    let power = exponent
+        .saturating_sub(fraction.len() as i64)
+        .saturating_add(zeros);
+    Some(usize::try_from(power.saturating_neg()).unwrap_or(0))
+}
+
+/// The digits of a second a time needs ("10:00:00.600": 1); None: it has no part of a second
+fn digits_of_second(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let dot = (3..bytes.len()).find(|&place| {
+        bytes[place] == b'.'
+            && bytes[place - 3] == b':'
+            && bytes[place - 2].is_ascii_digit()
+            && bytes[place - 1].is_ascii_digit()
+    })?;
+    let fraction: String = text[dot + 1..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    Some(fraction.trim_end_matches('0').len())
+}
+
+/// Refuses a default its type would round: DECIMAL(8,2) DEFAULT 12.345 is 12.35 in a new row, with no error
+pub(crate) fn check_default_digits(column: &ColumnDefinition, is_postgres: bool) -> DbResult<()> {
+    let ColumnDefault::Text(value) = &column.default else {
+        return Ok(());
+    };
+    let Some(kept) = kept_digits(&column.type_name, is_postgres) else {
+        return Ok(());
+    };
+    match rounded_reason(value, kept, &column.type_name) {
+        None => Ok(()),
+        Some(reason) => Err(format!(
+            "The default {value} of \"{}\" would be rounded ({reason}): write one it keeps.",
+            column.name
+        )),
+    }
+}
+
 pub(crate) fn describe_row(info: &TableInfo, key: &[Option<String>]) -> String {
     let parts: Vec<String> = info
         .key
@@ -659,6 +782,79 @@ mod save_sql_tests {
             comment_lines(&format!("a {word} b")),
             vec!["-- a".to_string(), format!("-- {word}"), "-- b".to_string()]
         );
+    }
+}
+
+#[cfg(test)]
+mod rounding_tests {
+    use super::*;
+
+    fn reason(text: &str, type_name: &str, is_postgres: bool) -> Option<String> {
+        rounded_reason(text, kept_digits(type_name, is_postgres)?, type_name)
+    }
+
+    #[test]
+    fn a_value_the_type_would_round_is_found() {
+        for (text, type_name, is_postgres) in [
+            ("12.345", "decimal(8,2)", false),
+            ("12.345", "numeric(8,2)", true),
+            ("1.2345e1", "decimal(8,2) unsigned", false),
+            ("12.5", "int", false),
+            ("-0.5", "bigint unsigned", false),
+            ("12.5", "decimal", false),
+            ("12.5", "numeric(8)", true),
+            ("2026-01-01 10:00:00.6", "datetime", false),
+            ("10:00:00.1234", "time(3)", false),
+            (
+                "2026-01-01 10:00:00.6",
+                "timestamp(0) without time zone",
+                true,
+            ),
+            (
+                "2026-01-01 10:00:00.1234567",
+                "timestamp without time zone",
+                true,
+            ),
+        ] {
+            assert!(
+                reason(text, type_name, is_postgres).is_some(),
+                "{text} {type_name}"
+            );
+        }
+        assert_eq!(
+            reason("12.345", "decimal(8,2)", false).unwrap(),
+            "decimal(8,2) keeps 2 digits after the dot"
+        );
+    }
+
+    #[test]
+    fn a_value_the_type_keeps_is_not_found() {
+        for (text, type_name, is_postgres) in [
+            ("12.340", "decimal(8,2)", false),
+            (" 12.5 ", "decimal(8,2)", false),
+            ("1200e-2", "int", false),
+            ("1.25e1", "decimal(8,1)", false),
+            ("12.000", "integer", true),
+            ("0.000", "int", false),
+            ("12.345678", "numeric", true),
+            ("abc", "decimal(8,2)", false),
+            ("12.5", "varchar(10)", false),
+            ("12.5", "double", false),
+            ("2026-01-01 10:00:00.500", "datetime(1)", false),
+            ("2026-01-01 10:00:00", "datetime", false),
+            (
+                "2026-01-01 10:00:00.123456+03:00",
+                "timestamp with time zone",
+                true,
+            ),
+            ("1e999999999999999999999", "decimal(8,2)", false),
+        ] {
+            assert_eq!(
+                reason(text, type_name, is_postgres),
+                None,
+                "{text} {type_name}"
+            );
+        }
     }
 }
 

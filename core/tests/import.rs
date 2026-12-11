@@ -202,3 +202,54 @@ async fn a_null_of_a_file_of_one_column_is_a_row() {
     run_safely(driver.as_ref(), "DROP TABLE import_nulls").await;
     driver.close().await;
 }
+
+/// A value its column would round with no error (a strict sql_mode too) stops the import, and no row of it stays
+#[tokio::test]
+async fn a_value_its_column_would_round_stops_the_import() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "import_round", "InnoDB").await;
+    let made = run_safely(
+        driver.as_ref(),
+        "DROP TABLE import_round; \
+         CREATE TABLE import_round (id INT PRIMARY KEY, amount DECIMAL(8,2), seen DATETIME)",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let import = import_of("import_round", &["id", "amount", "seen"]);
+    for (file, rounded) in [
+        ("id,amount,seen\n1,12.500,\n2,12.345,\n", "12.345"),
+        ("id,amount,seen\n1,1,\n2.5,1,\n", "2.5"),
+        (
+            "id,amount,seen\n1,1,2026-01-01 10:00:00\n2,1,2026-01-01 10:00:00.6\n",
+            "2026-01-01 10:00:00.6",
+        ),
+    ] {
+        let error = import_text(driver.as_ref(), &import, file)
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with(&format!("Line 3: {rounded} of ")),
+            "{error}"
+        );
+        assert!(error.ends_with("Nothing is imported."), "{error}");
+        assert_eq!(count_of(driver.as_ref(), "import_round").await, "0");
+    }
+    let kept = import_text(
+        driver.as_ref(),
+        &import,
+        "id,amount,seen\n1,12.500,2026-01-01 10:00:00.000\n2,1.2e1,\n",
+    )
+    .await;
+    assert_eq!(kept, Ok(2));
+    let run = run_safely(
+        driver.as_ref(),
+        "SELECT GROUP_CONCAT(amount ORDER BY id) FROM import_round",
+    )
+    .await;
+    assert_eq!(
+        run.results[0].rows[0][0],
+        CellValue::Text("12.50,12.00".to_string())
+    );
+    run_safely(driver.as_ref(), "DROP TABLE import_round").await;
+    driver.close().await;
+}

@@ -2229,6 +2229,108 @@ async fn a_change_of_case_is_a_change_in_every_collation() {
     assert!(saved.is_err(), "another session's ANKARA was written over");
 }
 
+/// A value its column would round with no error stops the import, and no row of it stays
+#[tokio::test]
+async fn a_value_its_column_would_round_stops_the_import() {
+    let schema = "t_round";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE amounts (id integer PRIMARY KEY, amount numeric(8,2), seen timestamp(0))",
+    )
+    .await;
+    let import = CsvImport {
+        database: schema.to_string(),
+        table: "amounts".to_string(),
+        options: CsvOptions {
+            delimiter: ",".to_string(),
+            has_header: true,
+        },
+        columns: ["id", "amount", "seen"]
+            .iter()
+            .map(|name| Some(name.to_string()))
+            .collect(),
+    };
+    for (file, rounded) in [
+        ("id,amount,seen\n1,12.500,\n2,12.345,\n", "12.345"),
+        ("id,amount,seen\n1,1,\n2.5,1,\n", "2.5"),
+        (
+            "id,amount,seen\n1,1,2026-01-01 10:00:00\n2,1,2026-01-01 10:00:00.6\n",
+            "2026-01-01 10:00:00.6",
+        ),
+    ] {
+        let error = driver
+            .import_csv(&import, &mut file.as_bytes())
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with(&format!("Line 3: {rounded} of ")),
+            "{error}"
+        );
+        assert_eq!(
+            first_value(driver.as_ref(), schema, "SELECT count(*) FROM amounts").await,
+            text("0")
+        );
+    }
+    let file = "id,amount,seen\n1,12.500,2026-01-01 10:00:00.000\n";
+    assert_eq!(
+        driver.import_csv(&import, &mut file.as_bytes()).await,
+        Ok(1)
+    );
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT amount::text FROM amounts").await,
+        text("12.50")
+    );
+}
+
+/// A default its type would round is refused: PostgreSQL keeps the default as it was written and rounds it into a
+/// new row (numeric(8,3) DEFAULT 12.345 as numeric(8,2) gives 12.35)
+#[tokio::test]
+async fn a_default_the_type_would_round_is_refused() {
+    let schema = "t_defaults";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE prices (id integer PRIMARY KEY, amount numeric(8,3) DEFAULT 12.345)",
+    )
+    .await;
+    let structure = driver.table_structure(schema, "prices").await.unwrap();
+    let mut amount = structure.columns[1].definition.clone().unwrap();
+    amount.type_name = "numeric(8,2)".to_string();
+    let change = |column: &ColumnDefinition| SchemaChange::ChangeColumn {
+        name: "amount".to_string(),
+        column: column.clone(),
+    };
+    let error = driver
+        .change_schema(schema, "prices", &change(&amount))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("The default 12.345 of \"amount\" would be rounded"),
+        "{error}"
+    );
+    amount.default = ColumnDefault::Text("12.34".to_string());
+    driver
+        .change_schema(schema, "prices", &change(&amount))
+        .await
+        .unwrap();
+    let run = driver
+        .run_query(schema, "INSERT INTO prices (id) VALUES (1)", false)
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    assert_eq!(
+        first_value(driver.as_ref(), schema, "SELECT amount::text FROM prices").await,
+        text("12.34")
+    );
+    let mut opens = column("opens", "time(0)");
+    opens.default = ColumnDefault::Text("10:00:00.5".to_string());
+    let add = SchemaChange::AddColumn {
+        column: opens,
+        after: None,
+    };
+    let error = driver.schema_sql(schema, "prices", &add).await.unwrap_err();
+    assert!(error.contains("keeps whole seconds"), "{error}");
+}
+
 /// A column of one value, and the value after a change of its type (Err: the change was refused)
 async fn value_as_new_type(
     driver: &dyn Driver,

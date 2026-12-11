@@ -15,7 +15,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::grid::check_new_columns;
+use crate::grid::{check_default_digits, check_new_columns};
 use crate::mysql::quote;
 use crate::{ColumnDefault, ColumnDefinition, DbResult, SchemaChange};
 
@@ -282,6 +282,7 @@ pub(crate) fn column_sql(column: &ColumnDefinition, backslashes: bool) -> DbResu
         }
         ColumnDefault::Null => sql.push_str(" DEFAULT NULL"),
         ColumnDefault::Text(value) => {
+            check_default_digits(column, false)?;
             sql.push_str(&format!(" DEFAULT {}", text_literal(value, backslashes)))
         }
         ColumnDefault::Expression(expression) => {

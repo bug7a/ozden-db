@@ -382,6 +382,68 @@ async fn change_type(
     driver.change_schema(SAFETY_DATABASE, table, &change).await
 }
 
+/// A default its type would round is refused: the server keeps it rounded with no error (DECIMAL(8,3) DEFAULT 12.345
+/// as DECIMAL(8,2) gives 12.35 to a new row), and nothing of the change is made
+#[tokio::test]
+async fn a_default_the_type_would_round_is_refused() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, "rounded_default", "InnoDB").await;
+    let made = run_safely(
+        driver,
+        "DROP TABLE rounded_default; \
+         CREATE TABLE rounded_default (id INT PRIMARY KEY, amount DECIMAL(8,3) DEFAULT 12.345); \
+         INSERT INTO rounded_default VALUES (1, 12.3)",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let structure = driver
+        .table_structure(SAFETY_DATABASE, "rounded_default")
+        .await
+        .unwrap();
+    let mut amount = structure.columns[1].definition.clone().unwrap();
+    amount.type_name = "decimal(8,2)".to_string();
+    let change = |column: &ColumnDefinition| SchemaChange::ChangeColumn {
+        name: "amount".to_string(),
+        column: column.clone(),
+    };
+    let error = driver
+        .change_schema(SAFETY_DATABASE, "rounded_default", &change(&amount))
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("The default 12.345 of \"amount\" would be rounded"),
+        "{error}"
+    );
+    let type_and_default = format!(
+        "SELECT CONCAT(COLUMN_TYPE, ' ', COLUMN_DEFAULT) FROM information_schema.COLUMNS \
+         WHERE TABLE_SCHEMA = '{SAFETY_DATABASE}' AND TABLE_NAME = 'rounded_default' AND COLUMN_NAME = 'amount'"
+    );
+    let run = run_safely(driver, &type_and_default).await;
+    assert_eq!(
+        run.results[0].rows[0][0],
+        CellValue::Text("decimal(8,3) 12.345".to_string())
+    );
+    amount.default = ColumnDefault::Text("12.340".to_string());
+    driver
+        .change_schema(SAFETY_DATABASE, "rounded_default", &change(&amount))
+        .await
+        .unwrap();
+    let mut whole = column("whole", "int");
+    whole.default = ColumnDefault::Text("1.5".to_string());
+    let add = SchemaChange::AddColumn {
+        column: whole,
+        after: None,
+    };
+    let error = driver
+        .schema_sql(SAFETY_DATABASE, "rounded_default", &add)
+        .await
+        .unwrap_err();
+    assert!(error.contains("int keeps whole numbers"), "{error}");
+    run_safely(driver, "DROP TABLE rounded_default").await;
+    opened.close().await;
+}
+
 #[tokio::test]
 async fn a_new_type_that_would_change_a_value_is_refused() {
     let opened = open().await;
