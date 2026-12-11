@@ -27,6 +27,7 @@ const RESULT_MIN_HEIGHT = 80;
 const RESULT_HEAD = { height: 32, padding: [10, 0], gap: 8 };
 const RESULT_COLUMN_WIDTHS = { number: 110, date: 160 };
 const QUERY_STOP_WAIT = 100; // ms between two asks to stop
+const EXPORT_BUSY_MS = 5000; // a run and an export that wait for each other: how long the status says so
 
 // The functions the editor offers for each kind of database (after the tables and the columns; the keywords come from
 // CodeEditor)
@@ -78,6 +79,7 @@ const QueryTab = function (database) {
         sessionId: "query-" + (++QueryTab.sessionCount),
         inTransaction: false,
         isRunning: false,
+        isExporting: false, // its rows are being written to a file, in its session
         isClosed: false,
         runNumber: 0,
         lastRun: null,
@@ -348,6 +350,11 @@ QueryTab.createResultArea = function (view) {
 QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
 
     if (view.isRunning || !App.open) return;
+    // WHY: a run would wait for the session without a word, until the last row is written
+    if (view.isExporting) {
+        setStatus("This tab is writing its rows to a file: wait for it, or run the query in another SQL tab.", "warn", EXPORT_BUSY_MS);
+        return;
+    }
     const sql = sqlToRun || (view.editor.getSelectedText() || view.editor.getValue()).trim();
     if (!sql) {
         setStatus("Write a query first.", "warn", 3000);
@@ -582,18 +589,27 @@ QueryTab.canExport = function (run) {
     return !run.error && run.results.length == 1 && run.results[0].hasRows;
 };
 
-// All the rows of the query (not only the first QUERY_ROW_LIMIT shown): the server runs it again, in a transaction
-// that can not change data
+// All the rows of the query (not only the first QUERY_ROW_LIMIT shown): the server runs it again in the session of the
+// tab (the query may use its variables and its temporary tables), in a transaction that can not change data
 QueryTab.exportRows = function (view, format) {
-    // WHY: the export reads in a connection of its own, which does not see the changes of the open transaction
+    // WHY: a transaction can not begin in the open one
     if (view.inTransaction) {
-        showError("Commit or roll back first: an export reads the rows again in a connection of its own, which does not see the changes of the open transaction.");
+        showError("Commit or roll back first: an export reads the rows again in a transaction of its own that can not change data.");
+        return;
+    }
+    if (view.isRunning) {
+        setStatus("The tab is running a query: stop it or wait for it first.", "warn", EXPORT_BUSY_MS);
         return;
     }
     const handle = App.open.handle;
     const sql = view.lastSql;
-    exportToFile("result", format, function (path) {
-        return Backend.exportQuery(handle, view.database, sql, format, path);
+    exportToFile("result", format, async function (path) {
+        view.isExporting = true;
+        try {
+            return await Backend.exportQuery(handle, view.database, sql, format, path, view.sessionId);
+        } finally {
+            view.isExporting = false;
+        }
     });
 };
 

@@ -104,6 +104,18 @@ impl<T: Clone> Running<T> {
     }
 }
 
+/// The key an export of a session runs under. WHY not the key of the session: a tab that closes stops its run, and
+/// its export goes on to its end (the end of the connection stops both)
+pub(crate) fn export_key(session: &str) -> String {
+    format!("{session} export")
+}
+
+pub(crate) const EXPORT_IN_TRANSACTION_TEXT: &str =
+    "The tab has a transaction open: commit it or roll it back first. An export reads the rows again in a transaction \
+     of its own that can not change data.";
+pub(crate) const EXPORT_LOST_TEXT: &str =
+    "The connection of this tab was lost: run the query again, then export its rows.";
+
 // The bytes of a binary value the page shows (as hex)
 const PREVIEW_BYTES: usize = 16;
 // The letters of a value of a key an error shows (a long one is cut)

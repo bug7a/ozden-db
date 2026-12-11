@@ -14,17 +14,19 @@
 
 use crate::export::export_columns;
 use crate::grid::{
-    binary_cell, cell_sql, changed_text, check_editable, checked_cell, describe_row, fill_marks,
-    known_total, make_order, make_where, order_column, page_sql_text, read_only_reason,
-    row_gone_text, save_sql_text, shown_bytes, value_filter, Running, NOT_ADDED_TEXT,
-    NOT_ALONE_TEXT,
+    binary_cell, cell_sql, changed_text, check_editable, checked_cell, describe_row, export_key,
+    fill_marks, known_total, make_order, make_where, order_column, page_sql_text, read_only_reason,
+    row_gone_text, save_sql_text, shown_bytes, value_filter, Running, EXPORT_IN_TRANSACTION_TEXT,
+    EXPORT_LOST_TEXT, NOT_ADDED_TEXT, NOT_ALONE_TEXT,
 };
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{literal_of, read_database_foreign_keys, read_foreign_keys, row_filter};
 use crate::mysql_schema::{
     definition_of, is_mariadb_json, read_mariadb_check, statement_of, ColumnRow, SchemaContext,
 };
-use crate::mysql_sessions::{end_session, make_ready, read_state, QuerySessions, LOST_IN_RUN_TEXT};
+use crate::mysql_sessions::{
+    answers, end_session, make_ready, read_state, QuerySessions, LOST_IN_RUN_TEXT,
+};
 use crate::mysql_type::TypeCheck;
 use crate::{
     check_condition, is_one_statement, one_statement, CellEdit, CellRequest, CellValue,
@@ -681,6 +683,27 @@ fn bytes_of(value: Value) -> Option<Vec<u8>> {
         // WHY: the text protocol sends only bytes; a number or a date of the binary protocol is written by the library
         other => Some(other.as_sql(true).trim_matches('\'').as_bytes().to_vec()),
     }
+}
+
+/// export_query on conn: in a transaction that can not change data
+async fn export_read_only(
+    conn: &mut Conn,
+    database: &str,
+    statement: &str,
+    format: ExportFormat,
+    out: &mut (dyn Write + Send),
+) -> DbResult<u64> {
+    if !database.is_empty() {
+        conn.query_drop(format!("USE {}", quote(database)))
+            .await
+            .map_err(describe)?;
+    }
+    conn.query_drop("START TRANSACTION READ ONLY")
+        .await
+        .map_err(describe)?;
+    let exported = export_result(conn, statement, format, out).await;
+    let _ = conn.query_drop("ROLLBACK").await;
+    exported
 }
 
 /// Exports the rows of the one statement of sql (export_query)
@@ -1590,23 +1613,31 @@ impl Driver for MySqlDriver {
 
     async fn export_query(
         &self,
+        session: &str,
         database: &str,
         sql: &str,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
     ) -> DbResult<u64> {
         let statement = one_statement(sql)?;
-        let mut conn = get_conn(&self.pool).await?;
-        if !database.is_empty() {
-            conn.query_drop(format!("USE {}", quote(database)))
-                .await
-                .map_err(describe)?;
+        if session.is_empty() {
+            let mut conn = get_conn(&self.pool).await?;
+            return export_read_only(&mut conn, database, statement, format, out).await;
         }
-        conn.query_drop("START TRANSACTION READ ONLY")
-            .await
-            .map_err(describe)?;
-        let exported = export_result(&mut conn, statement, format, out).await;
-        let _ = conn.query_drop("ROLLBACK").await;
+        let slot = self.sessions.slot(session);
+        let mut held = slot.lock().await;
+        let open = held.as_mut().ok_or(EXPORT_LOST_TEXT)?;
+        // WHY refused: START TRANSACTION would commit the open one
+        if open.state.in_transaction {
+            return Err(EXPORT_IN_TRANSACTION_TEXT.to_string());
+        }
+        if !answers(&mut open.conn).await {
+            return Err(EXPORT_LOST_TEXT.to_string());
+        }
+        let key = export_key(session);
+        self.running_queries.start(&key, open.conn.id());
+        let exported = export_read_only(&mut open.conn, database, statement, format, out).await;
+        self.running_queries.end(&key);
         exported
     }
 

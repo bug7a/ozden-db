@@ -550,7 +550,7 @@ async fn export_table(driver: &dyn Driver, filter: &str, format: ExportFormat) -
 async fn export_query(driver: &dyn Driver, sql: &str) -> Result<(u64, String), String> {
     let mut out: Vec<u8> = Vec::new();
     let count = driver
-        .export_query("shop", sql, ExportFormat::Sql, &mut out)
+        .export_query("", "shop", sql, ExportFormat::Sql, &mut out)
         .await?;
     Ok((count, String::from_utf8(out).unwrap()))
 }

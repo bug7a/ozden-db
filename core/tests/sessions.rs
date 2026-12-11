@@ -15,7 +15,7 @@
 mod common;
 
 use common::{n_of, open, run_safely, safety_table, SAFETY_DATABASE};
-use ozden_db_core::{CellValue, Driver, QueryRun};
+use ozden_db_core::{CellValue, Driver, ExportFormat, QueryRun};
 use std::time::Duration;
 
 async fn run_in(driver: &dyn Driver, session: &str, sql: &str) -> QueryRun {
@@ -275,6 +275,63 @@ async fn a_lost_session_without_autocommit_saves_nothing_by_itself() {
 
     driver.close_session("tab-1").await;
     run_safely(driver, "DROP TABLE session_manual").await;
+    driver.close().await;
+}
+
+async fn export_in(driver: &dyn Driver, session: &str, sql: &str) -> Result<String, String> {
+    let mut out: Vec<u8> = Vec::new();
+    driver
+        .export_query(session, SAFETY_DATABASE, sql, ExportFormat::Csv, &mut out)
+        .await?;
+    Ok(String::from_utf8(out).unwrap())
+}
+
+#[tokio::test]
+async fn an_export_has_the_rows_its_tab_shows() {
+    let driver = open().await;
+    let driver = driver.as_ref();
+    safety_table(driver, "session_export", "InnoDB").await;
+    run_in(
+        driver,
+        "tab-1",
+        "SET @least = 15; CREATE TEMPORARY TABLE picked AS SELECT id FROM session_export WHERE id = 1",
+    )
+    .await;
+    let by_variable = "SELECT id FROM session_export WHERE n >= @least";
+    assert_eq!(first_text(&run_in(driver, "tab-1", by_variable).await), "2");
+    assert_eq!(
+        export_in(driver, "tab-1", by_variable).await,
+        Ok("\u{feff}id\r\n2\r\n".to_string())
+    );
+    assert_eq!(
+        export_in(driver, "tab-1", "SELECT id FROM picked").await,
+        Ok("\u{feff}id\r\n1\r\n".to_string())
+    );
+    let changing = "WITH x AS (SELECT 1) DELETE FROM session_export WHERE id = 1";
+    assert!(export_in(driver, "tab-1", changing).await.is_err());
+    assert_eq!(n_of(driver, "session_export", 1).await, "10");
+
+    // a transaction that is open is neither committed nor taken back
+    let opened = run_in(
+        driver,
+        "tab-1",
+        "START TRANSACTION; UPDATE session_export SET n = 11 WHERE id = 1; SELECT CONNECTION_ID()",
+    )
+    .await;
+    let error = export_in(driver, "tab-1", by_variable).await.unwrap_err();
+    assert!(error.contains("transaction open"), "{error}");
+    assert_eq!(n_of(driver, "session_export", 1).await, "10");
+    let seen = run_in(driver, "tab-1", "SELECT n FROM session_export WHERE id = 1").await;
+    assert_eq!(first_text(&seen), "11");
+    run_in(driver, "tab-1", "ROLLBACK").await;
+
+    // a lost session has no variables: said, not an empty file
+    run_safely(driver, &format!("KILL {}", first_text(&opened))).await;
+    let error = export_in(driver, "tab-1", by_variable).await.unwrap_err();
+    assert!(error.contains("was lost"), "{error}");
+
+    driver.close_session("tab-1").await;
+    run_safely(driver, "DROP TABLE session_export").await;
     driver.close().await;
 }
 

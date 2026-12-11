@@ -432,11 +432,13 @@ fn open_csv(path: &str) -> Result<BufReader<File>, String> {
     Ok(BufReader::new(file))
 }
 
-/// Runs again one statement that reads rows (it can not change data) and writes all its rows to the file at path
+/// Runs again one statement that reads rows (it can not change data) and writes all its rows to the file at path.
+/// session: the SQL tab that showed them (none: a connection of its own)
 #[tauri::command]
 pub async fn export_query(
     open: State<'_, OpenConnections>,
     handle: u32,
+    session: Option<String>,
     database: String,
     sql: String,
     format: String,
@@ -452,7 +454,13 @@ pub async fn export_query(
     let driver = open.get(handle)?;
     let mut file = ExportFile::create(&path)?;
     let exported = driver
-        .export_query(&database, &sql, format, &mut file.out)
+        .export_query(
+            &session.unwrap_or_default(),
+            &database,
+            &sql,
+            format,
+            &mut file.out,
+        )
         .await;
     file.finish(exported)
 }

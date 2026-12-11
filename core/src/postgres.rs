@@ -22,8 +22,9 @@
 
 use crate::export::export_columns;
 use crate::grid::{
-    binary_cell, checked_cell, known_total, make_order, make_where, order_column, page_sql_text,
-    read_only_reason, value_filter, Running, NOT_ALONE_TEXT,
+    binary_cell, checked_cell, export_key, known_total, make_order, make_where, order_column,
+    page_sql_text, read_only_reason, value_filter, Running, EXPORT_IN_TRANSACTION_TEXT,
+    EXPORT_LOST_TEXT, NOT_ALONE_TEXT,
 };
 use crate::mysql_sessions::{LOST_IN_RUN_TEXT, LOST_TEXT};
 use crate::pg_save::{
@@ -1174,6 +1175,33 @@ async fn export_select(
     written
 }
 
+/// export_query on conn: in a transaction that can not change data (export_select)
+async fn export_read_only(
+    conn: &Conn,
+    database: &str,
+    statement: &str,
+    format: ExportFormat,
+    out: &mut (dyn Write + Send),
+) -> DbResult<u64> {
+    set_search_path(conn, database).await;
+    let prepared = conn.client.prepare(statement).await.map_err(describe)?;
+    let columns: Vec<ColumnInfo> = prepared
+        .columns()
+        .iter()
+        .map(|column| column_of_result(column.name(), Some(column.type_())))
+        .collect();
+    let names = SqlNames {
+        table: table_of_result(&conn.client, prepared.columns()).await,
+        columns: quoted_names(&columns),
+        source: "a query".to_string(),
+        dialect: SqlDialect::Postgres,
+        overrides_identity: false,
+        structure: String::new(),
+        after_rows: String::new(),
+    };
+    export_select(conn, statement, &columns, names, &[], format, out).await
+}
+
 /// The table of the columns of a result ("result" when they come from more than one, or from none)
 async fn table_of_result(client: &Client, columns: &[tokio_postgres::Column]) -> String {
     let first = columns.first().and_then(tokio_postgres::Column::table_oid);
@@ -1512,30 +1540,34 @@ impl Driver for PostgresDriver {
 
     async fn export_query(
         &self,
+        session: &str,
         database: &str,
         sql: &str,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
     ) -> DbResult<u64> {
         let statement = one_statement(sql)?;
-        let conn = open_conn(&self.pool.target).await?;
-        set_search_path(&conn, database).await;
-        let prepared = conn.client.prepare(statement).await.map_err(describe)?;
-        let columns: Vec<ColumnInfo> = prepared
-            .columns()
-            .iter()
-            .map(|column| column_of_result(column.name(), Some(column.type_())))
-            .collect();
-        let names = SqlNames {
-            table: table_of_result(&conn.client, prepared.columns()).await,
-            columns: quoted_names(&columns),
-            source: "a query".to_string(),
-            dialect: SqlDialect::Postgres,
-            overrides_identity: false,
-            structure: String::new(),
-            after_rows: String::new(),
-        };
-        export_select(&conn, statement, &columns, names, &[], format, out).await
+        if session.is_empty() {
+            let conn = open_conn(&self.pool.target).await?;
+            return export_read_only(&conn, database, statement, format, out).await;
+        }
+        let slot = self.slot(session);
+        let held = slot.lock().await;
+        // WHY refused: the end of the export would roll the open one back
+        if held.in_transaction {
+            return Err(EXPORT_IN_TRANSACTION_TEXT.to_string());
+        }
+        let conn = held
+            .conn
+            .as_ref()
+            .filter(|conn| !conn.client.is_closed())
+            .ok_or(EXPORT_LOST_TEXT)?;
+        let key = export_key(session);
+        self.running.start(&key, conn.client.cancel_token());
+        let exported = export_read_only(conn, database, statement, format, out).await;
+        self.running.end(&key);
+        conn.take_notices();
+        exported
     }
 
     async fn cancel_query(&self, session: &str) -> DbResult<bool> {

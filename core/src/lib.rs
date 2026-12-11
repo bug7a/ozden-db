@@ -632,9 +632,11 @@ pub trait Driver: Send + Sync {
         input: &mut (dyn BufRead + Send),
     ) -> DbResult<u64>;
     /// Runs again one statement that reads rows (in a read-only transaction: it can not change data) and writes all
-    /// its rows to out, not only the first QUERY_ROW_LIMIT
+    /// its rows to out, not only the first QUERY_ROW_LIMIT. session: the one whose run gave the rows (its variables,
+    /// its temporary tables and its settings count), with no transaction open in it; "": a connection of its own
     async fn export_query(
         &self,
+        session: &str,
         database: &str,
         sql: &str,
         format: ExportFormat,

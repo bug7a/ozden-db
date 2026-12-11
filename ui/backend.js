@@ -246,9 +246,10 @@ Backend.exportTable = function (handle, request, format, path) {
     return Backend.call("export_table", { handle: handle, request: request, format: format, path: path });
 };
 
-// sql: one statement that reads rows; it runs again and can not change data. The answer: the count of the rows
-Backend.exportQuery = function (handle, database, sql, format, path) {
-    return Backend.call("export_query", { handle: handle, database: database, sql: sql, format: format, path: path });
+// sql: one statement that reads rows; it runs again and can not change data, in the session of its SQL tab ("": in a
+// connection of its own). The answer: the count of the rows
+Backend.exportQuery = function (handle, database, sql, format, path, sessionId = "") {
+    return Backend.call("export_query", { handle: handle, session: sessionId, database: database, sql: sql, format: format, path: path });
 };
 
 const EXPORT_FILTERS = {

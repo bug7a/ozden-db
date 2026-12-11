@@ -1533,6 +1533,7 @@ async fn an_export_writes_the_rows_as_sqlite_reads_them_back() {
     let mut out: Vec<u8> = Vec::new();
     let count = driver
         .export_query(
+            "",
             "main",
             "SELECT name, total FROM customers JOIN orders ON customer_id = customers.id;",
             ExportFormat::Csv,
@@ -1543,9 +1544,39 @@ async fn an_export_writes_the_rows_as_sqlite_reads_them_back() {
     assert_eq!(count, 3);
     let mut out: Vec<u8> = Vec::new();
     assert!(driver
-        .export_query("main", "DELETE FROM notes", ExportFormat::Csv, &mut out)
+        .export_query("", "main", "DELETE FROM notes", ExportFormat::Csv, &mut out)
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn an_export_has_the_rows_its_tab_shows() {
+    let driver = shop().await;
+    let made = driver
+        .run_in_session(
+            "tab-1",
+            "main",
+            "CREATE TEMP TABLE picked AS SELECT id FROM orders WHERE total > 90",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
+    let mut out: Vec<u8> = Vec::new();
+    let count = driver
+        .export_query(
+            "tab-1",
+            "main",
+            "SELECT id FROM picked ORDER BY id",
+            ExportFormat::Csv,
+            &mut out,
+        )
+        .await;
+    assert_eq!(count, Ok(2));
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "\u{feff}id\r\n10\r\n12\r\n"
+    );
 }
 
 #[tokio::test]
@@ -1815,6 +1846,7 @@ async fn a_null_of_a_file_of_one_column_comes_back() {
     let mut file: Vec<u8> = Vec::new();
     let exported = driver
         .export_query(
+            "",
             "",
             "SELECT v FROM one ORDER BY rowid",
             ExportFormat::Csv,

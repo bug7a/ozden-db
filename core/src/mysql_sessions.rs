@@ -107,8 +107,7 @@ pub(crate) async fn make_ready(
 ) -> DbResult<()> {
     let mut lost: Option<SessionState> = None;
     if let Some(open) = session.as_mut() {
-        let answered = tokio::time::timeout(PING_TIMEOUT, open.conn.ping()).await;
-        if matches!(answered, Ok(Ok(()))) {
+        if answers(&mut open.conn).await {
             return Ok(());
         }
         let state = open.state;
@@ -139,6 +138,12 @@ pub(crate) async fn make_ready(
         }
         _ => Ok(()),
     }
+}
+
+/// true: the server still answers on conn
+pub(crate) async fn answers(conn: &mut Conn) -> bool {
+    let answered = tokio::time::timeout(PING_TIMEOUT, conn.ping()).await;
+    matches!(answered, Ok(Ok(())))
 }
 
 /// The state of the session of conn (None: the connection does not answer)

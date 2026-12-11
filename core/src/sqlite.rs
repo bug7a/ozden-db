@@ -18,8 +18,8 @@
 
 use crate::export::{export_columns, StoredValue};
 use crate::grid::{
-    binary_cell, known_total, make_order, make_where, order_column, page_sql_text,
-    read_only_reason, value_filter, NOT_ALONE_TEXT, STOPPED_TEXT,
+    binary_cell, export_key, known_total, make_order, make_where, order_column, page_sql_text,
+    read_only_reason, value_filter, EXPORT_LOST_TEXT, NOT_ALONE_TEXT, STOPPED_TEXT,
 };
 use crate::sqlite_plan::may_change_every_row;
 use crate::sqlite_save::{import_rows, make_statements, read_cell, save_sql, write_statements};
@@ -1267,15 +1267,23 @@ impl Driver for SqliteDriver {
 
     async fn export_query(
         &self,
+        session: &str,
         _database: &str,
         sql: &str,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
     ) -> DbResult<u64> {
         let statement = one_statement(sql)?;
+        if session.is_empty() {
+            return in_place(|| export_statement(&open(&self.file)?, statement, format, out));
+        }
+        let slot = self.slot(session);
         in_place(|| {
-            let conn = open(&self.file)?;
-            export_statement(&conn, statement, format, out)
+            let held = lock(&slot);
+            let conn = held.as_ref().ok_or(EXPORT_LOST_TEXT)?;
+            watched(&self.running, &export_key(session), conn, || {
+                export_statement(conn, statement, format, out)
+            })
         })
     }
 

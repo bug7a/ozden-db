@@ -1698,6 +1698,7 @@ async fn an_export_writes_the_rows_as_postgresql_reads_them_back() {
     let mut csv: Vec<u8> = Vec::new();
     let count = driver
         .export_query(
+            "",
             schema,
             "SELECT id, raw, body FROM things ORDER BY id",
             ExportFormat::Csv,
@@ -1713,6 +1714,7 @@ async fn an_export_writes_the_rows_as_postgresql_reads_them_back() {
     );
     let changing = driver
         .export_query(
+            "",
             schema,
             "DELETE FROM things RETURNING id",
             ExportFormat::Csv,
@@ -1723,6 +1725,51 @@ async fn an_export_writes_the_rows_as_postgresql_reads_them_back() {
     assert_eq!(
         first_value(driver.as_ref(), schema, "SELECT count(*) FROM things").await,
         text("2")
+    );
+}
+
+#[tokio::test]
+async fn an_export_has_the_rows_its_tab_shows() {
+    let schema = "t_export_session";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE amounts (id int PRIMARY KEY, n int); INSERT INTO amounts VALUES (1, 10), (2, 20)",
+    )
+    .await;
+    let run_in = async |sql: &str| {
+        let run = driver.run_in_session("tab-1", schema, sql, false).await;
+        assert_eq!(run.as_ref().unwrap().error, None, "{sql}");
+    };
+    let export_in = async |sql: &str| {
+        let mut out: Vec<u8> = Vec::new();
+        driver
+            .export_query("tab-1", schema, sql, ExportFormat::Csv, &mut out)
+            .await
+            .map(|_| String::from_utf8(out).unwrap())
+    };
+    run_in("SET app.least = '15'; CREATE TEMP TABLE picked AS SELECT 1 AS id").await;
+    let by_setting = "SELECT id FROM amounts WHERE n >= current_setting('app.least')::int";
+    assert_eq!(
+        export_in(by_setting).await,
+        Ok("\u{feff}id\r\n2\r\n".to_string())
+    );
+    assert_eq!(
+        export_in("SELECT id FROM picked").await,
+        Ok("\u{feff}id\r\n1\r\n".to_string())
+    );
+    // a transaction that is open is neither committed nor taken back
+    run_in("BEGIN; UPDATE amounts SET n = 11 WHERE id = 1").await;
+    let error = export_in(by_setting).await.unwrap_err();
+    assert!(error.contains("transaction open"), "{error}");
+    run_in("COMMIT").await;
+    assert_eq!(
+        first_value(
+            driver.as_ref(),
+            schema,
+            "SELECT n FROM amounts WHERE id = 1"
+        )
+        .await,
+        text("11")
     );
 }
 
