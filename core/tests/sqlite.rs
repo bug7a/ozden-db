@@ -1588,6 +1588,25 @@ async fn an_import_writes_every_row_or_none() {
         .is_empty());
 }
 
+#[tokio::test]
+async fn an_import_stops_at_a_row_the_table_does_not_take() {
+    let driver = file_of(
+        "CREATE TABLE codes (code TEXT UNIQUE ON CONFLICT IGNORE);
+         CREATE TABLE picky (code TEXT);
+         CREATE TRIGGER picky_only BEFORE INSERT ON picky WHEN new.code = 'B' BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .await;
+    for (table, file) in [("codes", "code\nA\nA\n"), ("picky", "code\nA\nB\n")] {
+        let import = import_of(table, &["code"]);
+        let error = driver
+            .import_csv(&import, &mut file.as_bytes())
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("Line 3: "), "{error}");
+        assert!(rows(driver.as_ref(), table, "").await.is_empty(), "{table}");
+    }
+}
+
 /// tools/sample-shop-sqlite.sql (the file of tools/test-sqlite.sh) runs on the SQLite of the app and makes the shop of
 /// the test servers: its rows, their links, a number over 2^53 kept whole
 #[test]

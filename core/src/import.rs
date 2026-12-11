@@ -278,6 +278,14 @@ pub fn preview(
     })
 }
 
+/// The error of a row the table left out without an error of its own (ON CONFLICT IGNORE of SQLite, a trigger). WHY
+/// the import stops: its count would name a row that is not in the table
+pub(crate) fn not_taken_text(line: u64) -> String {
+    format!(
+        "Line {line}: the table did not take the row (a rule of the table or a trigger left it out). Nothing is imported."
+    )
+}
+
 /// The bytes of a value of a binary column written as 0x and its hex (as an export writes them); None: it is not
 pub fn hex_bytes(text: &str) -> Option<Vec<u8>> {
     let digits = text

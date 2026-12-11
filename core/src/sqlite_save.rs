@@ -16,7 +16,7 @@ use crate::grid::{
     cell_sql, changed_text, check_editable, checked_cell, describe_row, fill_marks, row_gone_text,
     save_sql_text, shown_bytes, NOT_ADDED_TEXT,
 };
-use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
+use crate::import::{hex_bytes, not_taken_text, CsvImport, CsvReader, CsvRecord};
 use crate::sqlite::{
     column_value, describe, held_values, is_text_column, quote, real_text, table_name, text_value,
     ROWID_TYPE,
@@ -484,9 +484,13 @@ pub(crate) fn import_rows(
         while let Some(record) = reader.next_record()? {
             let line = record.line;
             let values = row_values(&targets, import.columns.len(), record)?;
-            statement
+            let written = statement
                 .execute(params_from_iter(values.iter()))
                 .map_err(|error| format!("Line {line}: {}", describe(error)))?;
+            // WHY checked: ON CONFLICT IGNORE or a trigger leaves a row out without an error
+            if written != 1 {
+                return Err(not_taken_text(line));
+            }
             count += 1;
         }
     }

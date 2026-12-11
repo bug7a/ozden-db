@@ -1586,6 +1586,34 @@ async fn an_import_writes_every_row_or_none() {
 }
 
 #[tokio::test]
+async fn an_import_stops_at_a_row_the_table_does_not_take() {
+    let schema = "t_import_skip";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE picky (code text); \
+         CREATE FUNCTION skip_b() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF new.code = 'B' THEN RETURN NULL; END IF; RETURN new; END $$; \
+         CREATE TRIGGER picky_only BEFORE INSERT ON picky FOR EACH ROW EXECUTE FUNCTION skip_b()",
+    )
+    .await;
+    let import = CsvImport {
+        database: schema.to_string(),
+        table: "picky".to_string(),
+        options: CsvOptions {
+            delimiter: ",".to_string(),
+            has_header: true,
+        },
+        columns: vec![Some("code".to_string())],
+    };
+    let error = driver
+        .import_csv(&import, &mut "code\nA\nB\n".as_bytes())
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("Line 3: "), "{error}");
+    assert!(rows(driver.as_ref(), schema, "picky", "").await.is_empty());
+}
+
+#[tokio::test]
 async fn the_columns_a_key_only_includes_are_not_the_key() {
     let schema = "t_include";
     let driver = test_schema(

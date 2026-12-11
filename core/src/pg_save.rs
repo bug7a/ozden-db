@@ -17,7 +17,7 @@ use crate::grid::{
     cell_sql, changed_text, check_editable, describe_row, fill_marks, row_gone_text, save_sql_text,
     shown_bytes, NOT_ADDED_TEXT,
 };
-use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
+use crate::import::{hex_bytes, not_taken_text, CsvImport, CsvReader, CsvRecord};
 use crate::pg_schema::literal_of;
 use crate::postgres::{describe, quote, table_name};
 use crate::{CellEdit, CellRequest, DbResult, RowChange, TableEdits, TableInfo};
@@ -517,10 +517,14 @@ async fn write_rows(
     while let Some(record) = reader.next_record()? {
         let line = record.line;
         let values = row_values(places, import.columns.len(), record)?;
-        transaction
+        let written = transaction
             .execute(&statement, &params_of(&values))
             .await
             .map_err(|error| format!("Line {line}: {}", describe_write(error)))?;
+        // WHY checked: a trigger or a rule leaves a row out without an error
+        if written != 1 {
+            return Err(not_taken_text(line));
+        }
         count += 1;
     }
     Ok(count)
