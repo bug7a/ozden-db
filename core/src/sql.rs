@@ -92,7 +92,9 @@ pub(crate) fn first_word(sql: &str) -> String {
         }
         let mut after = letters.clone();
         after.next();
-        if letter == '-' && is_line_comment(&after) {
+        // WHY also without a space after it: PostgreSQL and SQLite read "--x" as a comment, and no statement of any
+        // kind starts with a minus
+        if letter == '-' && after.peek() == Some(&'-') {
             skip_line(&mut letters);
             continue;
         }

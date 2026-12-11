@@ -588,6 +588,12 @@ async fn a_change_of_every_row_is_asked_first() {
         .await
         .unwrap();
     assert!(asked.every_row);
+    // a comment before the statement hides nothing, also with no space after its --
+    let commented = driver
+        .run_query(schema, "--all of them\nDELETE FROM big", false)
+        .await
+        .unwrap();
+    assert!(commented.every_row, "{commented:?}");
     let with = driver
         .run_query(
             schema,

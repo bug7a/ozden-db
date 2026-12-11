@@ -869,6 +869,7 @@ async fn a_change_of_every_row_is_asked_first() {
         "DELETE FROM orders",
         "UPDATE orders SET total = 0 WHERE total > 1",
         "DELETE FROM orders WHERE 1",
+        "--all of them\nDELETE FROM orders",
         "WITH limit_of AS (SELECT 100 AS total) DELETE FROM orders WHERE total > (SELECT total FROM limit_of)",
     ] {
         let run = driver.run_query("", sql, false).await.unwrap();
