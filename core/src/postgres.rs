@@ -779,7 +779,7 @@ fn order_term(column: &ColumnInfo) -> String {
     quote(&column.name)
 }
 
-/// A cell of a value the server wrote as text; bytea is written as \x and its hex
+/// A cell of a value the server wrote as text; bytea is written as \x and its hex, or with escapes (bytea_bytes)
 fn to_cell(text: Option<&str>, kind: &str) -> CellValue {
     match text {
         None => CellValue::Null,
@@ -791,9 +791,18 @@ fn to_cell(text: Option<&str>, kind: &str) -> CellValue {
     }
 }
 
-/// The bytes of "\x0a1b..." (the hex output of bytea); None for another text
+/// The bytes of a bytea as the server writes it: "\x0a1b..." (hex, the default) or with escapes (bytea_output =
+/// escape: "\\" for a backslash, "\ooo" in octal for a byte that is not a printable ASCII letter). None for another
+/// text. WHY both: a SET of the session (an old client asks for escape) changes the text of the same bytes
 pub(crate) fn bytea_bytes(text: &str) -> Option<Vec<u8>> {
-    let hex = text.strip_prefix("\\x")?;
+    match text.strip_prefix("\\x") {
+        Some(hex) => hex_bytes(hex),
+        None => escaped_bytes(text),
+    }
+}
+
+/// The bytes of a hex text ("0a1b"); None for an odd length or a letter that is not hex
+fn hex_bytes(hex: &str) -> Option<Vec<u8>> {
     if hex.len() % 2 != 0 {
         return None;
     }
@@ -801,6 +810,35 @@ pub(crate) fn bytea_bytes(text: &str) -> Option<Vec<u8>> {
         .step_by(2)
         .map(|at| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok())
         .collect()
+}
+
+/// The bytes of the escape output of bytea; None for a backslash that is not "\\" or three octal digits
+fn escaped_bytes(text: &str) -> Option<Vec<u8>> {
+    let letters = text.as_bytes();
+    let mut bytes = Vec::with_capacity(letters.len());
+    let mut at = 0;
+    while at < letters.len() {
+        if letters[at] != b'\\' {
+            bytes.push(letters[at]);
+            at += 1;
+            continue;
+        }
+        if letters.get(at + 1) == Some(&b'\\') {
+            bytes.push(b'\\');
+            at += 2;
+            continue;
+        }
+        let octal = letters.get(at + 1..at + 4)?;
+        if !octal.iter().all(|digit| (b'0'..=b'7').contains(digit)) {
+            return None;
+        }
+        let value = octal
+            .iter()
+            .fold(0u16, |sum, digit| sum * 8 + u16::from(digit - b'0'));
+        bytes.push(u8::try_from(value).ok()?);
+        at += 4;
+    }
+    Some(bytes)
 }
 
 /// The cells of a row of make_page_sql
@@ -1180,6 +1218,14 @@ async fn write_cursor(
     writer.finish()
 }
 
+/// The settings of an export, for the transaction only (SET LOCAL). WHY: a SET of the SQL tab (its session exports
+/// a query) or of the database or the role changes the text of a value: DateStyle 'SQL, DMY' writes 3 April as
+/// 03/04/2026 (read as 4 March where the order is MDY), bytea_output escape writes other letters, extra_float_digits
+/// 0 cuts a float. ISO dates, hex bytes, every digit of a float and the default intervals read the same everywhere
+const SAME_TEXT_IN_ANY_SESSION: &str =
+    "SET LOCAL DateStyle = 'ISO'; SET LOCAL IntervalStyle = 'postgres'; \
+     SET LOCAL bytea_output = 'hex'; SET LOCAL extra_float_digits = 3";
+
 /// Runs select in a read-only transaction through a cursor (declared with the extended protocol: one statement) and
 /// writes its rows, then the next numbers of sequences (the ones of the table the file makes; [] for none)
 async fn export_select(
@@ -1195,16 +1241,18 @@ async fn export_select(
         .batch_execute("BEGIN READ ONLY")
         .await
         .map_err(describe)?;
-    let declared = conn
-        .client
-        .execute(
-            &format!("DECLARE {EXPORT_CURSOR} NO SCROLL CURSOR FOR {select}"),
-            &[],
-        )
-        .await
-        .map_err(describe);
     let written = async {
-        declared?;
+        conn.client
+            .batch_execute(SAME_TEXT_IN_ANY_SESSION)
+            .await
+            .map_err(describe)?;
+        conn.client
+            .execute(
+                &format!("DECLARE {EXPORT_CURSOR} NO SCROLL CURSOR FOR {select}"),
+                &[],
+            )
+            .await
+            .map_err(describe)?;
         // WHY after the cursor: a number given while the file is written is then never below the rows it has
         names.after_rows = read_numbers_sql(&conn.client, &names.table, sequences).await?;
         write_cursor(conn, columns, names, format, out).await
@@ -1677,7 +1725,14 @@ mod tests {
             Some(vec![0x89, 0x50, 0x4e, 0x47])
         );
         assert_eq!(bytea_bytes("\\x"), Some(Vec::new()));
-        assert_eq!(bytea_bytes("plain"), None);
+        assert_eq!(bytea_bytes("plain"), Some(b"plain".to_vec()));
+        assert_eq!(
+            bytea_bytes("\\000\\377\\\\a"),
+            Some(vec![0, 255, b'\\', b'a'])
+        );
+        assert_eq!(bytea_bytes("\\400"), None);
+        assert_eq!(bytea_bytes("\\+12"), None);
+        assert_eq!(bytea_bytes("a\\"), None);
         assert_eq!(bytea_bytes("\\x8"), None);
         assert_eq!(kind_of_type("int4", "N"), "number");
         assert_eq!(kind_of_type("timestamptz", "D"), "date");

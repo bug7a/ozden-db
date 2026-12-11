@@ -1763,6 +1763,52 @@ async fn an_export_writes_the_rows_as_postgresql_reads_them_back() {
     );
 }
 
+/// The SETs of a tab change how its values are written (escapes of bytea, day before month, fewer digits): its result
+/// shows the same bytes, and its export writes the same file as a session of the defaults
+#[tokio::test]
+async fn an_export_reads_the_same_whatever_its_tab_set() {
+    let schema = "t_export_styles";
+    let driver = test_schema(schema, "CREATE TABLE unused (id int)").await;
+    let set = "SET bytea_output = 'escape'; SET DateStyle = 'SQL, DMY'; SET extra_float_digits = 0";
+    let run = driver
+        .run_in_session("tab-styles", schema, set, false)
+        .await;
+    assert_eq!(run.unwrap().error, None);
+    let bytes = "SELECT '\\x00ff5c'::bytea AS b";
+    let shown = driver
+        .run_in_session("tab-styles", schema, bytes, false)
+        .await
+        .unwrap();
+    let plain = driver.run_query(schema, bytes, false).await.unwrap();
+    assert_eq!(shown.results[0].rows, plain.results[0].rows);
+    let sql = "SELECT '\\x00ff5c'::bytea AS b, DATE '2026-04-03' AS d, 0.1::float8 + 0.2 AS f, \
+               interval '-1 day 2 hours' AS i";
+    for format in [ExportFormat::Csv, ExportFormat::Sql] {
+        let mut in_tab: Vec<u8> = Vec::new();
+        driver
+            .export_query("tab-styles", schema, sql, format, &mut in_tab)
+            .await
+            .unwrap();
+        let mut in_default: Vec<u8> = Vec::new();
+        driver
+            .export_query("", schema, sql, format, &mut in_default)
+            .await
+            .unwrap();
+        let file = String::from_utf8(in_tab).unwrap();
+        assert_eq!(file, String::from_utf8(in_default).unwrap());
+        assert!(
+            file.contains("2026-04-03") && file.contains("0.30000000000000004"),
+            "{file}"
+        );
+    }
+    let style = driver
+        .run_in_session("tab-styles", schema, "SHOW DateStyle", false)
+        .await
+        .unwrap();
+    assert_eq!(style.results[0].rows[0][0], text("SQL, DMY"));
+    driver.close_session("tab-styles").await;
+}
+
 #[tokio::test]
 async fn an_export_has_the_rows_its_tab_shows() {
     let schema = "t_export_session";
