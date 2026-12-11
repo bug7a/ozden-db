@@ -1701,3 +1701,32 @@ fn the_sample_file_of_tools_makes_the_shop() {
         9_007_199_254_740_998
     );
 }
+
+#[tokio::test]
+async fn a_null_of_a_file_of_one_column_comes_back() {
+    let driver = file_of(
+        "CREATE TABLE one (v TEXT); CREATE TABLE back (v TEXT);
+         INSERT INTO one VALUES (NULL), ('x'), (NULL), (''), (NULL);",
+    )
+    .await;
+    let mut file: Vec<u8> = Vec::new();
+    let exported = driver
+        .export_query(
+            "",
+            "SELECT v FROM one ORDER BY rowid",
+            ExportFormat::Csv,
+            &mut file,
+        )
+        .await;
+    assert_eq!(exported, Ok(5));
+    let mut input: &[u8] = &file;
+    let imported = driver
+        .import_csv(&import_of("back", &["v"]), &mut input)
+        .await;
+    assert_eq!(imported, Ok(5));
+    let sql = "SELECT group_concat(quote(v), ' ') FROM (SELECT v FROM back ORDER BY rowid)";
+    assert_eq!(
+        first_value(driver.as_ref(), sql).await,
+        text("NULL 'x' NULL '' NULL")
+    );
+}

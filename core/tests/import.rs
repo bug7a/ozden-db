@@ -176,3 +176,29 @@ async fn a_myisam_import_says_what_stays_written() {
     run_safely(driver.as_ref(), "DROP TABLE import_myisam").await;
     driver.close().await;
 }
+
+#[tokio::test]
+async fn a_null_of_a_file_of_one_column_is_a_row() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "import_nulls", "InnoDB").await;
+    let made = run_safely(
+        driver.as_ref(),
+        "DROP TABLE import_nulls; CREATE TABLE import_nulls (id INT AUTO_INCREMENT PRIMARY KEY, v VARCHAR(9))",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let import = import_of("import_nulls", &["v"]);
+    let imported = import_text(driver.as_ref(), &import, "v\r\n\r\nx\r\n\r\n\"\"\r\n").await;
+    assert_eq!(imported, Ok(4));
+    let run = run_safely(
+        driver.as_ref(),
+        "SELECT GROUP_CONCAT(IFNULL(QUOTE(v), 'NULL') ORDER BY id SEPARATOR ' ') FROM import_nulls",
+    )
+    .await;
+    assert_eq!(
+        run.results[0].rows[0][0],
+        CellValue::Text("NULL 'x' NULL ''".to_string())
+    );
+    run_safely(driver.as_ref(), "DROP TABLE import_nulls").await;
+    driver.close().await;
+}

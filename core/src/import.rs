@@ -15,6 +15,7 @@
 
 use crate::DbResult;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::io::BufRead;
 
 /// The rows a preview shows under the names of the columns
@@ -83,15 +84,23 @@ pub struct CsvReader<'a> {
     delimiter: u8,
     line: u64,
     is_started: bool,
+    has_header: bool,
+    /// The count of the values of the first line that has one (None: no such line yet)
+    column_count: Option<usize>,
+    /// The blank lines above that line, then the line: rows when the file has one column and no header
+    waiting: VecDeque<CsvRecord>,
 }
 
 impl<'a> CsvReader<'a> {
-    pub fn new(input: &'a mut (dyn BufRead + Send), delimiter: u8) -> Self {
+    pub fn new(input: &'a mut (dyn BufRead + Send), delimiter: u8, has_header: bool) -> Self {
         Self {
             input,
             delimiter,
             line: 1,
             is_started: false,
+            has_header,
+            column_count: None,
+            waiting: VecDeque::new(),
         }
     }
 
@@ -119,19 +128,44 @@ impl<'a> CsvReader<'a> {
         Ok(())
     }
 
-    /// The next row (a blank line is skipped); None at the end of the file
+    /// The next row; None at the end of the file. A blank line is skipped, but in a file of one column it is a row: a
+    /// NULL (as an export writes it). Above the header it is never one.
     pub fn next_record(&mut self) -> DbResult<Option<CsvRecord>> {
         if !self.is_started {
             self.is_started = true;
             self.skip_utf8_mark()?;
         }
-        loop {
-            match self.read_record()? {
-                None => return Ok(None),
-                Some(record) if record.values == [None] => continue,
-                Some(record) => return Ok(Some(record)),
+        if self.column_count.is_none() {
+            self.read_first_line()?;
+        }
+        if let Some(record) = self.waiting.pop_front() {
+            return Ok(Some(record));
+        }
+        while let Some(record) = self.read_record()? {
+            if record.values != [None] || self.column_count == Some(1) {
+                return Ok(Some(record));
             }
         }
+        Ok(None)
+    }
+
+    /// Reads up to the first line that has a value: it says how many columns the file has
+    fn read_first_line(&mut self) -> DbResult<()> {
+        while let Some(record) = self.read_record()? {
+            if record.values == [None] {
+                self.waiting.push_back(record);
+                continue;
+            }
+            let column_count = record.values.len();
+            self.column_count = Some(column_count);
+            if self.has_header || column_count != 1 {
+                self.waiting.clear();
+            }
+            self.waiting.push_back(record);
+            return Ok(());
+        }
+        self.waiting.clear();
+        Ok(())
     }
 
     fn read_record(&mut self) -> DbResult<Option<CsvRecord>> {
@@ -253,7 +287,7 @@ pub fn preview(
         }
         .delimiter_byte()?
     };
-    let mut reader = CsvReader::new(input, delimiter);
+    let mut reader = CsvReader::new(input, delimiter, has_header);
     let mut header = Vec::new();
     if has_header {
         if let Some(record) = reader.next_record()? {
@@ -305,8 +339,12 @@ mod tests {
     use super::*;
 
     fn records(text: &str, delimiter: u8) -> DbResult<Vec<CsvRecord>> {
+        read_all(text, delimiter, true)
+    }
+
+    fn read_all(text: &str, delimiter: u8, has_header: bool) -> DbResult<Vec<CsvRecord>> {
         let mut input: &[u8] = text.as_bytes();
-        let mut reader = CsvReader::new(&mut input, delimiter);
+        let mut reader = CsvReader::new(&mut input, delimiter, has_header);
         let mut found = Vec::new();
         while let Some(record) = reader.next_record()? {
             found.push(record);
@@ -342,6 +380,27 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_line_of_a_file_of_one_column_is_a_null() {
+        let values = |text: &str, has_header: bool| -> Vec<Option<String>> {
+            let found = read_all(text, b',', has_header).unwrap();
+            found.into_iter().flat_map(|row| row.values).collect()
+        };
+        assert_eq!(
+            values("\nname\n\nx\n\"\"\n\n", true),
+            vec![text("name"), None, text("x"), text(""), None]
+        );
+        assert_eq!(values("\r\n\r\nx\r\n", false), vec![None, None, text("x")]);
+        assert_eq!(values("\n\n1,2\n\n", false), vec![text("1"), text("2")]);
+        assert_eq!(values("\n\n", false), vec![]);
+        assert_eq!(
+            values("x", false),
+            vec![text("x")],
+            "no line break at the end"
+        );
+        assert_eq!(records("a\n\nb", b',').unwrap()[2].line, 3);
+    }
+
+    #[test]
     fn a_broken_file_is_refused_with_its_line() {
         assert!(records("a,\"b\n", b',')
             .unwrap_err()
@@ -351,7 +410,7 @@ mod tests {
             .starts_with("Line 2: a value in quotes goes on"));
         let latin = *b"a\n\xFE\n";
         let mut input: &[u8] = &latin;
-        let mut reader = CsvReader::new(&mut input, b',');
+        let mut reader = CsvReader::new(&mut input, b',', true);
         reader.next_record().unwrap();
         assert!(reader
             .next_record()

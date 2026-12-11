@@ -496,7 +496,11 @@ pub(crate) async fn import_rows(
         ));
     }
     let (sql, places) = make_target(info, import)?;
-    let mut reader = CsvReader::new(input, import.options.delimiter_byte()?);
+    let mut reader = CsvReader::new(
+        input,
+        import.options.delimiter_byte()?,
+        import.options.has_header,
+    );
     if import.options.has_header {
         reader.next_record()?;
     }
