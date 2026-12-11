@@ -803,7 +803,7 @@ pub(crate) fn bytea_bytes(text: &str) -> Option<Vec<u8>> {
 
 /// The bytes of a hex text ("0a1b"); None for an odd length or a letter that is not hex
 fn hex_bytes(hex: &str) -> Option<Vec<u8>> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return None;
     }
     (0..hex.len())
