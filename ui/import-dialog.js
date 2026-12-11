@@ -154,12 +154,17 @@ ImportDialog.createPreviewTable = function (state, count) {
     return table;
 };
 
-// The column of the table with the same name (case is not minded), else none
+// The column of the table with the same name: the one written the same, else the only one in other capitals, else
+// none. WHY the same first, and only one: a table of PostgreSQL may have "sku" and "SKU", two columns
 ImportDialog.findColumn = function (state, index) {
     if (!state.hasHeader) return SKIP_COLUMN;
-    const name = (state.preview.header[index] || "").trim().toLowerCase();
-    const found = state.view.info.columns.find(function (column) { return column.name.toLowerCase() == name; });
-    return found ? found.name : SKIP_COLUMN;
+    const name = (state.preview.header[index] || "").trim();
+    const columns = state.view.info.columns;
+    const same = columns.find(function (column) { return column.name == name; });
+    if (same) return same.name;
+    const lowerName = name.toLowerCase();
+    const others = columns.filter(function (column) { return column.name.toLowerCase() == lowerName; });
+    return (others.length == 1) ? others[0].name : SKIP_COLUMN;
 };
 
 // GROUP: A value of the file, and the column of the table it goes into

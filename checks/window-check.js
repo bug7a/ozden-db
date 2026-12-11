@@ -1129,6 +1129,11 @@ WindowCheck.run = async function () {
     const importView = await WindowCheck.openTable("check_import");
     const csvPreview = await Backend.previewCsv(csvPath, "", true);
     WindowCheck.expect(csvPreview.delimiter == "," && csvPreview.header[0] == "id" && csvPreview.rows.length == 10, "Import: the preview finds the comma, the names and the first 10 rows");
+    // a name of the file goes into the column written the same, else into the only one in other capitals (a table of
+    // PostgreSQL may have "sku" and "SKU": "Sku" goes into neither)
+    const mapState = { hasHeader: true, preview: { header: ["SKU", "Sku", "NAME"] }, view: { info: { columns: [{ name: "sku" }, { name: "SKU" }, { name: "name" }] } } };
+    const mapped = [0, 1, 2].map(function (index) { return ImportDialog.findColumn(mapState, index); });
+    WindowCheck.expect(mapped.join(",") == ["SKU", SKIP_COLUMN, "name"].join(","), "Import: a name of the file finds the column written the same, and no column of two in other capitals: " + mapped.join(","));
     const importAll = async function () {
         ImportDialog.open(importView, csvPath, csvPreview);
         await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Import rows into check_import"); }, "the dialog of the import");
