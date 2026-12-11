@@ -636,9 +636,8 @@ async fn a_page_reads_only_the_start_of_its_files() {
     let mut request = page("photos", "", 0, 120);
     request.database = SAFETY_DATABASE.to_string();
     let sent = async || {
-        let sql = "SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Bytes_sent'";
-        let run = run_safely(driver.as_ref(), sql).await;
-        run.results.first().map(|result| text(&result.rows[0][0]))
+        let run = run_safely(driver.as_ref(), "SHOW GLOBAL STATUS LIKE 'Bytes_sent'").await;
+        text(&run.results[0].rows[0][1]).parse::<u64>().unwrap()
     };
     let before = sent().await;
     let shown = driver.table_page(&request).await.unwrap();
@@ -653,11 +652,8 @@ async fn a_page_reads_only_the_start_of_its_files() {
     assert_eq!(shown.rows[0][3], bytes(1, "05"));
     assert_eq!(shown.rows[1][1..3], [CellValue::Null, CellValue::Null]);
     assert_eq!(shown.rows[2][2], bytes(0, ""));
-    // (MariaDB has no such table: the cells are checked there, not the bytes)
-    if let (Some(before), Some(after)) = (before, after) {
-        let sent = after.parse::<u64>().unwrap() - before.parse::<u64>().unwrap();
-        assert!(sent < 100 << 20, "the server sent {sent} bytes");
-    }
+    let sent = after - before;
+    assert!(sent < 100 << 20, "the server sent {sent} bytes");
     // a column of bytes is still sorted by its value
     request.order_by = "code".to_string();
     request.descending = true;

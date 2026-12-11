@@ -454,8 +454,8 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
        beklerken de. Sayfa 20 denemeden sonra sessizce vazgeçiyordu; artık koşu bitene kadar sorar.
      - *MySQL, `autocommit = 0`*: kopan oturumun yerine açılan her ifadeyi hemen kaydeder; önce söylenir. Ayarı sessizce
        yeniden kurmak seçilmedi: değişkenler ve geçici tablolar da gitti, kişi bunu bilmeli.
-     - *Sorgunun dışa aktarılması*: sekmenin oturumunda, salt okunur işlemde. Dosya yazılırken o sekmede Run beklemez,
-       durum çubuğu söyler; başka sekmede çalışılır.
+     - *Sorgunun dışa aktarılması*: sekmenin oturumunda, salt okunur işlemde. Dosya yazılırken o sekmede Run çalışmaz,
+       durum çubuğu nedenini söyler; başka bir SQL sekmesi kullanılır.
      - *Dosya sütunlu tablo*: sayfa ilk 16 baytı ve boyutu ister (120 fotoğraf × 2 MB: 247 MB geliyordu). Büyük
        dosyaları dosyanın kendisine göre sıralamak MySQL'de yine "Out of sort memory" verir: sunucunun sınırı.
      - *Pencere kapanışı*: sekmelerin bekleyen yazımı kapanmadan önce biter. *Yabancı anahtar listesi*: ilk liste
