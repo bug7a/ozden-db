@@ -48,15 +48,14 @@ pub fn without_line_comments(condition: &str) -> String {
 /// The one statement of a query, without the ";" at its end. An export runs its query again, so it must be one
 /// statement (a second one could change data).
 pub fn one_statement(sql: &str) -> DbResult<&str> {
-    let statement = sql.trim_end().trim_end_matches(';').trim_end();
-    if statement.trim().is_empty() {
+    if !has_code(sql) {
         return Err("There is no statement to run.".to_string());
     }
-    if has_separator(statement) {
+    let Some(statement) = the_one_statement(sql) else {
         return Err(
             "An export runs one statement: run the one that gives the rows alone.".to_string(),
         );
-    }
+    };
     let word = first_word(statement).to_uppercase();
     if !READING_WORDS.contains(&word.as_str()) {
         return Err(format!(
@@ -66,11 +65,50 @@ pub fn one_statement(sql: &str) -> DbResult<&str> {
     Ok(statement)
 }
 
-/// true: the text is one statement (its ";" at the end does not count)
+/// true: the text is one statement (its ";" at the end does not count, nor a comment after it)
 pub fn is_one_statement(sql: &str) -> bool {
-    let statement = sql.trim_end().trim_end_matches(';').trim_end();
-    !statement.trim().is_empty() && !has_separator(statement)
+    the_one_statement(sql).is_some()
 }
+
+/// The statement of a text of one, without the ";" and the spaces and comments after it ("SELECT 1; -- all" is
+/// "SELECT 1"). None: no statement, or more than one
+fn the_one_statement(sql: &str) -> Option<&str> {
+    let (first, rest) = split_at_first_end(sql);
+    if !has_code(first) || rest.is_some_and(has_code) {
+        return None;
+    }
+    Some(first.trim())
+}
+
+/// The text before its first ";" outside a text, a name or a comment, and the text after it (None: it has none)
+fn split_at_first_end(sql: &str) -> (&str, Option<&str>) {
+    for (at, _) in sql.match_indices(';') {
+        // WHY the text up to it: a ";" in a text or a comment leaves the scan inside them
+        if has_separator(&sql[..=at]) {
+            return (&sql[..at], Some(&sql[at + 1..]));
+        }
+    }
+    (sql, None)
+}
+
+/// true: the text has more than spaces, comments and ";"
+fn has_code(sql: &str) -> bool {
+    let mut letters = sql.chars().peekable();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '#' => skip_line(&mut letters),
+            '-' if is_line_comment(&letters) => skip_line(&mut letters),
+            '/' if is_block_comment(&letters) => skip_block(&mut letters),
+            ';' => {}
+            _ if letter.is_whitespace() || letter == BYTE_ORDER_MARK => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+// WHY a space: a text copied from a file may start with it (SQLite reads it as a space)
+const BYTE_ORDER_MARK: char = '\u{feff}';
 
 // WHY a list: a statement that changes the structure (DROP, ALTER) ends the read-only transaction of an export and
 // runs; one that changes rows fails in it
@@ -82,7 +120,7 @@ const READING_WORDS: &[&str] = &[
 pub(crate) fn first_word(sql: &str) -> String {
     let mut letters = sql.chars().peekable();
     while let Some(&letter) = letters.peek() {
-        if letter.is_whitespace() {
+        if letter.is_whitespace() || letter == BYTE_ORDER_MARK {
             letters.next();
             continue;
         }
@@ -227,6 +265,11 @@ mod tests {
         assert!(is_one_statement("DELETE FROM t WHERE note = 'a;b';"));
         assert!(!is_one_statement("SELECT 1; DELETE FROM t"));
         assert!(!is_one_statement(" ; "));
+        assert!(is_one_statement("DELETE FROM t; -- every row\n/* yes */ ;"));
+        assert!(!is_one_statement("DELETE FROM t; -- every row\nSELECT 1"));
+        assert_eq!(one_statement("SELECT 1; # the end"), Ok("SELECT 1"));
+        assert_eq!(one_statement("SELECT ';'; -- x"), Ok("SELECT ';'"));
+        assert!(one_statement("-- only; a comment").is_err());
     }
 
     #[test]

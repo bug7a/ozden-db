@@ -1212,9 +1212,16 @@ async fn an_update_of_every_row_is_asked_first() {
         .error
         .unwrap()
         .ends_with("run it alone to be asked about it."));
-    let by_key = run_safely(driver.as_ref(), "DELETE FROM every_row WHERE id = 2").await;
-    assert_eq!(by_key.error, None);
-    assert_eq!(by_key.results[0].affected_rows, 1);
+    // a comment after its ";" is no statement of its own: it is asked, and runs after the yes
+    let commented = "DELETE FROM every_row; -- all of them";
+    let asked = run_safely(driver.as_ref(), commented).await;
+    assert!(asked.every_row, "{:?}", asked.error);
+    let allowed = driver
+        .run_query(SAFETY_DATABASE, commented, true)
+        .await
+        .unwrap();
+    assert_eq!(allowed.error, None);
+    assert_eq!(allowed.results[0].affected_rows, 2);
     run_safely(driver.as_ref(), "DROP TABLE every_row").await;
     driver.close().await;
 }
