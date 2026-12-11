@@ -7,7 +7,8 @@
 // ~/.ssh/known_hosts and the keys the person accepted in the app; an unknown key is asked to the person (the error
 // UNKNOWN_HOST_KEY), a changed key is refused. The user logs in with a password, a key file, or the keys of the SSH
 // agent of the computer (SSH_AUTH_SOCK; on Windows the OpenSSH agent, then Pageant): the agent signs, the app never
-// sees the key.
+// sees the key. A session that is lost (a network that went away and came back) is logged in again, with the same
+// check of the key, when the next connection of the driver comes.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -17,16 +18,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{DbResult, SshSettings};
-use russh::client::{self, Handle};
+use russh::client::{self, Handle, Msg};
 use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::PublicKeyOrCertificate;
 use russh::keys::{self, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey};
+use russh::Channel;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
+
+#[cfg(test)]
+#[path = "../tests/common/cable.rs"]
+mod cable;
 
 /// The start of the error of a key the app does not know: "SSH_UNKNOWN_HOST_KEY <fingerprint> <algorithm>". The page
 /// shows the fingerprint to the person and connects again with it in SshTrust::accepted.
@@ -68,9 +75,12 @@ impl Tunnel {
         target_host: &str,
         target_port: u16,
     ) -> DbResult<Self> {
-        let mut session = connect_session(ssh, trust).await?;
-        authenticate(&mut session, ssh, secret).await?;
-        let session = Arc::new(session);
+        let login = Login {
+            ssh: ssh.clone(),
+            secret,
+            trust: trust.clone(),
+        };
+        let session = login.session().await?;
         check_target(&session, target_host, target_port).await?;
         let listener = TcpListener::bind((LOCAL_HOST, 0))
             .await
@@ -82,6 +92,7 @@ impl Tunnel {
         let listener_task = tokio::spawn(forward_all(
             listener,
             session,
+            login,
             target_host.to_string(),
             target_port,
         ));
@@ -93,6 +104,22 @@ impl Tunnel {
 
     pub fn local_port(&self) -> u16 {
         self.local_port
+    }
+}
+
+/// What logs the tunnel in again after its session was lost. WHY the secret: the driver opens its connections again by
+/// itself (its password is kept the same way, in memory, while the connection is open); never written anywhere
+struct Login {
+    ssh: SshSettings,
+    secret: Option<String>,
+    trust: SshTrust,
+}
+
+impl Login {
+    async fn session(&self) -> DbResult<Handle<KeyChecker>> {
+        let mut session = connect_session(&self.ssh, &self.trust).await?;
+        authenticate(&mut session, &self.ssh, self.secret.clone()).await?;
+        Ok(session)
     }
 }
 
@@ -377,26 +404,25 @@ async fn check_target(session: &Handle<KeyChecker>, host: &str, port: u16) -> Db
     Ok(())
 }
 
+type LiveSession = Arc<AsyncMutex<Arc<Handle<KeyChecker>>>>;
+
 async fn forward_all(
     listener: TcpListener,
-    session: Arc<Handle<KeyChecker>>,
+    session: Handle<KeyChecker>,
+    login: Login,
     host: String,
     port: u16,
 ) {
+    let live: LiveSession = Arc::new(AsyncMutex::new(Arc::new(session)));
+    let login = Arc::new(login);
     while let Ok((mut socket, origin)) = listener.accept().await {
-        let session = session.clone();
+        let live = live.clone();
+        let login = login.clone();
         let host = host.clone();
         tokio::spawn(async move {
-            let opened = session
-                .channel_open_direct_tcpip(
-                    host,
-                    u32::from(port),
-                    origin.ip().to_string(),
-                    u32::from(origin.port()),
-                )
-                .await;
+            let origin = (origin.ip().to_string(), u32::from(origin.port()));
             // WHY nothing to say: the socket closes, and the driver reports the lost connection
-            let Ok(channel) = opened else {
+            let Some(channel) = open_channel(&live, &login, &host, port, &origin).await else {
                 return;
             };
             let mut stream = channel.into_stream();
@@ -405,8 +431,51 @@ async fn forward_all(
     }
 }
 
+/// A channel to the database. A session that is closed, or gives no answer in CONNECT_TIMEOUT (a network that went
+/// away before its keepalive saw it), is logged in again once; a no of the server (it can not reach the database)
+/// is the answer as it is
+async fn open_channel(
+    live: &LiveSession,
+    login: &Login,
+    host: &str,
+    port: u16,
+    origin: &(String, u32),
+) -> Option<Channel<Msg>> {
+    let session = live.lock().await.clone();
+    if !session.is_closed() {
+        let opening = session.channel_open_direct_tcpip(host, u32::from(port), &origin.0, origin.1);
+        match tokio::time::timeout(CONNECT_TIMEOUT, opening).await {
+            Ok(Ok(channel)) => return Some(channel),
+            Ok(Err(_)) if !session.is_closed() => return None,
+            _ => {}
+        }
+    }
+    let session = log_in_again(live, &session, login).await?;
+    let opening = session.channel_open_direct_tcpip(host, u32::from(port), &origin.0, origin.1);
+    tokio::time::timeout(CONNECT_TIMEOUT, opening)
+        .await
+        .ok()?
+        .ok()
+}
+
+/// A new session in the place of the lost one; the one another connection made meanwhile, if there is one
+async fn log_in_again(
+    live: &LiveSession,
+    lost: &Arc<Handle<KeyChecker>>,
+    login: &Login,
+) -> Option<Arc<Handle<KeyChecker>>> {
+    let mut current = live.lock().await;
+    if !Arc::ptr_eq(&current, lost) && !current.is_closed() {
+        return Some(current.clone());
+    }
+    let session = Arc::new(login.session().await.ok()?);
+    *current = session.clone();
+    Some(session)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::cable::Cable;
     use super::*;
     #[cfg(unix)]
     use crate::ssh_test_server::{new_key, TestSshAgent};
@@ -500,6 +569,31 @@ mod tests {
         let again =
             Tunnel::open(&ssh, password, &trust_in(&folder, None), LOCAL_HOST, target).await;
         assert!(again.is_ok());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    // A network that went away and came back: the session of the tunnel is lost; the next connection logs it in
+    // again, and the driver reaches its database (it stayed lost until the connection was opened again)
+    #[tokio::test]
+    async fn a_lost_session_is_logged_in_again() {
+        let server = TestSshServer::start().await.unwrap();
+        let target = echo_server().await;
+        let folder = test_folder("lost");
+        let cable = Cable::to(format!("{LOCAL_HOST}:{}", server.port)).await;
+        let ssh = SshSettings {
+            port: cable.port,
+            ..settings(&server, "")
+        };
+        let fingerprint = server.host_key.fingerprint(HashAlg::Sha256).to_string();
+        let trust = trust_in(&folder, Some(fingerprint));
+        let tunnel = Tunnel::open(&ssh, Some(PASSWORD.into()), &trust, LOCAL_HOST, target)
+            .await
+            .unwrap();
+        assert_eq!(says_back(&tunnel, b"before").await, b"before");
+        cable.cut();
+        cable.mend();
+        assert_eq!(says_back(&tunnel, b"after").await, b"after");
+        assert_eq!(says_back(&tunnel, b"again").await, b"again");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
