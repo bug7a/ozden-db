@@ -24,7 +24,7 @@ use crate::mysql_links::{literal_of, read_database_foreign_keys, read_foreign_ke
 use crate::mysql_schema::{
     definition_of, is_mariadb_json, read_mariadb_check, statement_of, ColumnRow, SchemaContext,
 };
-use crate::mysql_sessions::{end_session, make_ready, QuerySessions, LOST_IN_RUN_TEXT};
+use crate::mysql_sessions::{end_session, make_ready, read_state, QuerySessions, LOST_IN_RUN_TEXT};
 use crate::mysql_type::TypeCheck;
 use crate::{
     check_condition, is_one_statement, one_statement, CellEdit, CellRequest, CellValue,
@@ -34,7 +34,7 @@ use crate::{
     Tunnel, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
-use mysql_async::consts::{ColumnType, StatusFlags};
+use mysql_async::consts::ColumnType;
 use mysql_async::prelude::*;
 use mysql_async::{
     Column, Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, TxOpts, Value,
@@ -482,24 +482,10 @@ async fn read_warnings(conn: &mut Conn) -> Vec<String> {
         .collect()
 }
 
-/// Whether a transaction is open on conn (None: the connection does not answer)
-async fn is_transaction_open(conn: &mut Conn) -> Option<bool> {
-    // WHY DO 0: a statement that only answers OK, whose flags say whether a transaction is open
-    conn.query_drop("DO 0").await.ok()?;
-    let is_open = conn
-        .last_ok_packet()
-        .map(|ok| {
-            ok.status_flags()
-                .contains(StatusFlags::SERVER_STATUS_IN_TRANS)
-        })
-        .unwrap_or(false);
-    Some(is_open)
-}
-
 /// A transaction the run left open is taken back here, and said, so a change is never thought saved when it is not
 /// (the connection goes back to the pool, which would take it back without a word)
 async fn take_back_open_transaction(conn: &mut Conn) -> Option<String> {
-    if !is_transaction_open(conn).await? {
+    if !read_state(conn).await?.in_transaction {
         return None;
     }
     let _ = conn.query_drop("ROLLBACK").await;
@@ -1535,15 +1521,15 @@ impl Driver for MySqlDriver {
         let mut run = self
             .run_on(&mut open.conn, session, database, sql, allow_every_row)
             .await;
-        match is_transaction_open(&mut open.conn).await {
-            Some(is_open) => {
-                open.in_transaction = is_open;
-                run.in_transaction = is_open;
+        match read_state(&mut open.conn).await {
+            Some(state) => {
+                open.state = state;
+                run.in_transaction = state.in_transaction;
             }
             None => {
+                run.notice = Some(open.state.lost_text(LOST_IN_RUN_TEXT));
                 // WHY the session is dropped: the next run opens a new one, and says nothing was kept
                 *held = None;
-                run.notice = Some(LOST_IN_RUN_TEXT.to_string());
             }
         }
         Ok(run)

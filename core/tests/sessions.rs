@@ -228,6 +228,57 @@ async fn a_lost_session_is_said_when_a_transaction_was_open() {
 }
 
 #[tokio::test]
+async fn a_lost_session_without_autocommit_saves_nothing_by_itself() {
+    let driver = open().await;
+    let driver = driver.as_ref();
+    safety_table(driver, "session_manual", "InnoDB").await;
+    let manual = run_in(
+        driver,
+        "tab-1",
+        "SET autocommit = 0; SELECT CONNECTION_ID()",
+    )
+    .await;
+    assert!(!manual.in_transaction, "nothing is changed yet");
+    run_safely(driver, &format!("KILL {}", first_text(&manual))).await;
+    let insert = "INSERT INTO session_manual VALUES (3, 30)";
+    let lost = run_in(driver, "tab-1", insert).await;
+    run_in(driver, "tab-1", "ROLLBACK").await;
+    let count = run_safely(driver, "SELECT COUNT(*) FROM session_manual").await;
+    assert_eq!(
+        first_text(&count),
+        "2",
+        "the INSERT was saved, and ROLLBACK did not take it back"
+    );
+    let error = lost.error.unwrap_or_default();
+    assert!(error.contains("SET autocommit = 0"), "{error}");
+    // said once: the new session is the one of a new tab
+    let again = run_in(driver, "tab-1", "SELECT @@autocommit").await;
+    assert_eq!(again.error, None);
+    assert_eq!(first_text(&again), "1");
+
+    // with a change waiting for its COMMIT: both are said
+    let open = run_in(
+        driver,
+        "tab-1",
+        "SET autocommit = 0; UPDATE session_manual SET n = 11 WHERE id = 1; SELECT CONNECTION_ID()",
+    )
+    .await;
+    assert!(open.in_transaction);
+    run_safely(driver, &format!("KILL {}", first_text(&open))).await;
+    let error = run_in(driver, "tab-1", insert)
+        .await
+        .error
+        .unwrap_or_default();
+    assert!(error.contains("its changes are not saved"), "{error}");
+    assert!(error.contains("SET autocommit = 0"), "{error}");
+    assert_eq!(n_of(driver, "session_manual", 1).await, "10");
+
+    driver.close_session("tab-1").await;
+    run_safely(driver, "DROP TABLE session_manual").await;
+    driver.close().await;
+}
+
+#[tokio::test]
 async fn a_stop_ends_the_statement_not_the_transaction() {
     let opened = open().await;
     let driver: std::sync::Arc<dyn Driver> = std::sync::Arc::from(opened);
