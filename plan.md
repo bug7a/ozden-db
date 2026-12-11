@@ -404,6 +404,25 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      müşteri (24'ünün fotoğrafı: küçük PNG'ler), 40 ürün, 1.200 sipariş, 2.400 kalem, `order_totals` view'u;
      `odd "name`, `log_lines`, 2^53'ü aşan sayı yok. Sürümün `sample-shop.sqlite`'ı da bu (`sample_database`
      örneği); `./tools/test-sqlite.sh make` testlerin dükkânını yapmaya devam eder.
+   - **Codex'in hata raporu** (2026-12-11, `hata-rapor-codex.md`): yedi bulgunun yedisi de gerçekti; her biri eski
+     kodda kırmızı olan bir testle düzeltildi.
+     - *SQLite, metin sütunu*: `1e20` gibi bir metin sayıya çevrilip `1.0e+20` oluyordu. Rapor yalnız anahtarı
+       görmüştü (yanlış satıra yazma); aynı kök kaydedilen değeri, CSV'yi, çakışma denetimini, "Filter by this
+       value"yu ve DEFAULT'u da bozuyordu. Artık değer sütunun türüne göre bağlanır (`column_value`).
+     - *SQLite, SQL dosyası*: her değer hücrenin kendi türüyle yazılır (`StoredValue`), sütunun türüyle değil.
+     - *PostgreSQL, hata alan transaction*: `COMMIT` sessizce geri alma oluyor, sayfa "Committed" diyordu. Şimdi "Not
+       saved" der, sekme açık kalır ve çalıştırma orada durur (psql devam ederdi: kopyalandı sanılan satırları silen
+       bir `DELETE` sonra gelebilir).
+     - *SQL dosyası, üç tür*: üretilen sütunlar yazılmaz. PostgreSQL: `OVERRIDING SYSTEM VALUE`, serial'ın sequence'i
+       ve sonraki numaralar dosyada (yalnız "SQL with structure"da: yalnız satırlar var olan bir tabloya gider, onun
+       numarası ileride olabilir).
+     - *İçe aktarma*: tablonun sessizce almadığı satır (`ON CONFLICT IGNORE`, trigger) içe aktarmayı durdurur; hiçbir
+       şey yazılmaz. Satırı başka tabloya yönlendiren eski usul bir trigger da buna girer (Save zaten reddediyordu).
+     - *PostgreSQL, `PRIMARY KEY ... INCLUDE`*: INCLUDE sütunları anahtar sayılmaz.
+     - *Raporda yoktu*: `--yorum` (boşluksuz) ile başlayan WHERE'siz bir `DELETE`, "her satırı değiştirir" sorusu
+       sorulmadan çalışıyordu (`first_word`).
+     - *Bilerek yapılmadı*: SQL sekmesindeki bir sonucun SQL dosyası üretilen sütunları yazar (sonucun tablosu
+       bilinmez; geri yüklerken açık bir hata verir). PostgreSQL'de ENUM gibi özel türler tablonun dosyasında yok.
 
 ## Daha sonra
 

@@ -4,6 +4,8 @@
 
 Yedi hata doğrulandı. Öncelik, yanlış satıra yazan SQLite kaydı ile geri alınmış bir işlemi kaydedilmiş gösteren PostgreSQL bildirimi. Diğer beş bulgu SQL dosyalarının geri yüklenmesini, CSV aktarımının sonucunu veya düzenleme için satırın tanınmasını etkiliyor.
 
+**Durum (11 Aralık 2026):** yedisi de doğrulandı ve düzeltildi; her birinin `core/tests/` altında, eski kodda kırmızı olan bir testi var. Ne yapıldığı ve bilerek ne yapılmadığı: [plan.md](plan.md), "Codex'in hata raporu". Aşağıdaki satır numaraları incelenen commit'e aittir.
+
 ## P0 — İlk düzeltilmesi gerekenler
 
 ### 1. SQLite · Kaydet, seçilen satır yerine başka bir satırı değiştiriyor

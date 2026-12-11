@@ -116,7 +116,7 @@ QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, not
                   everyRow: the run stopped before its one statement, which may change every row (see run_query)
                   warnings: ["Warning 1292: ..."], the texts of the warnings of the last statement
                   notice: null, or what happened to the whole run (a transaction it left open was taken back; the
-                          connection of the session was lost)
+                          connection of the session was lost; PostgreSQL: a COMMIT that saved nothing)
                   inTransaction: a run in a session leaves a transaction open in it (false for a run of the pool)
 ```
 
@@ -250,7 +250,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   (`INSERT` statements of 100 rows, the escapes of mysqldump, bytes `X'...'`) or `"sqlWithStructure"` (the same, with
   the statements that make the table before its rows: its `CREATE TABLE` and its indexes, a comment naming the
   tables its foreign keys point at; no `DROP TABLE`; the triggers of a SQLite table after its rows, so they do not
-  run for the rows read back in; a view is refused). The rows are streamed: a table of
+  run for the rows read back in; a view is refused). An SQL file of a table leaves the generated columns out: the
+  server works them out again and refuses a value for them (a CSV file has them). The rows are streamed: a table of
   millions of rows is not held in memory. The file is written as `<path>.part` and moved at the end, so an export cut
   in the middle leaves no half file.
 - `export_query` runs `sql` again, all its rows, not only the 1000 a run keeps. It must be **one statement that reads**
@@ -260,7 +261,8 @@ closed or unknown gives the error "The connection is closed: open it again."
 - `import_csv` reads the file row by row (`core/src/import.rs`, RFC 4180: an empty value without quotes is NULL, `""`
   an empty text, a value of a binary column `0x...` its bytes, as `export_table` writes them; only UTF-8 text) and
   writes its rows with `INSERT` statements of 500 rows, **all in one transaction and in a strict `sql_mode`**: a
-  value the column can not take stops it, nothing is written, and the error names the line of the file. A table that
+  value the column can not take stops it, nothing is written, and the error names the line of the file. SQLite and
+  PostgreSQL: a row the table leaves out without an error (`ON CONFLICT IGNORE`, a trigger) stops it too. A table that
   can not take changes back (MyISAM) gets one row a statement, and the error says how many rows stay written (the
   page says so before). Not `LOAD DATA LOCAL`: it is off in MySQL 8 and it can not refuse a value.
   `core/tests/import.rs` exports tables and imports them again: their checksums are the same.
@@ -294,13 +296,15 @@ The same commands and shapes; what is not the same as MySQL:
 - **The tree** has one database, `main` (the file), and the page opens it. A database an `ATTACH` of the SQL tab
   adds is not in the tree.
 - **The values**: an integer and a text are sent as they are; a real number as its shortest exact text (`0.1`,
-  `1e20`); a blob and a text that is not UTF-8 as bytes. A value the page sends is stored as a number when the text is
-  one and comes back the same, else as a text (the column's type affinity does the rest, as in SQLite itself).
+  `1e20`); a blob and a text that is not UTF-8 as bytes. A value the page sends to a column of texts (`TEXT`,
+  `VARCHAR`...: the affinity TEXT) is stored letter by letter: as a number, SQLite would write `1e20` there as
+  `1.0e+20`. In another column it is stored as a number when the text is one and comes back the same, else as a text
+  (the column's type affinity does the rest, as in SQLite itself).
 - **A table with no primary key** is changed by its `rowid`: `info.key` is `["rowid"]` and the grid shows it as a
   column (its name is `_rowid_` or `oid` when a column has the name `rowid`). A `WITHOUT ROWID` table always has a key.
 - **A Save** is one `BEGIN IMMEDIATE` transaction; each statement must change exactly one row (`<>` 1: nothing is
-  saved). The `old` check compares the value and its text (`IS` in a binary collation), so a `COLLATE NOCASE` column
-  still sees a change of case.
+  saved). A key of texts finds its row by its letters. The `old` check compares the value and its text (a column of
+  texts: only the text; `IS` in a binary collation), so a `COLLATE NOCASE` column still sees a change of case.
 - **`run_query`** has no `sql_safe_updates`: Rust asks SQLite how it will run an `UPDATE` or a `DELETE`
   (`EXPLAIN QUERY PLAN`); when it would read every row (no `SEARCH`), it stops before it runs with `everyRow`, as MySQL's
   `Error 1175` does. A session is a connection of its own to the file, as in MySQL.
@@ -308,8 +312,10 @@ The same commands and shapes; what is not the same as MySQL:
   name (SQLite can not change a type, NULL or a default without a new table: the dialog says to write it in the SQL
   tab); `createTable` makes `"id" INTEGER PRIMARY KEY` (its rowid). `createSql` is the `CREATE` statements of the
   table and its indexes and triggers, as SQLite keeps them. `engine` is `""` and `isTransactional` true.
-- **An export as SQL** writes the texts as SQLite reads them (no `SET NAMES`, `''` for a quote, a text with a NUL as
-  `CAST(X'..' AS TEXT)`).
+- **An export as SQL** writes each value with the type SQLite keeps it in, whatever the type of its column: a text in
+  a `BLOB` column stays a text, `'5'` and `5` of a column without a type stay apart. The texts are as SQLite reads
+  them (no `SET NAMES`, `''` for a quote, a text with a NUL or not UTF-8 as `CAST(X'..' AS TEXT)`), an infinite number
+  is `9e999`.
 
 ### PostgreSQL (`core/src/postgres.rs`, `pg_save.rs`, `pg_schema.rs`, `pg_sql.rs`)
 
@@ -333,7 +339,9 @@ The same commands and shapes; what is not the same as MySQL:
 - **`run_query`** has no `sql_safe_updates`: before an `UPDATE`, a `DELETE` or a `WITH` runs, Rust asks the plan of the
   server (`EXPLAIN (FORMAT JSON)` with `enable_seqscan` off, in a transaction or a savepoint taken back: it runs
   nothing); a scan of the whole table it changes stops it with `everyRow`. A session is a connection of its own; a
-  transaction left open by a run without a session is taken back, as in MySQL. The `NOTICE`s and `WARNING`s of a
+  transaction left open by a run without a session is taken back, as in MySQL. **A COMMIT of a transaction an error
+  stopped is a ROLLBACK** that PostgreSQL answers without an error: `notice` says that nothing was saved, and the run
+  ends there (the statements after it count on the changes). The `NOTICE`s and `WARNING`s of a
   statement are its `warnings`. Each run starts with `SET search_path TO "schema", public`.
 - **The structure**: the columns, the indexes (`PRIMARY` for the primary key, `index_type` the access method, `BTREE`,
   `GIN`...), the foreign keys of both sides (also of other schemas), and `createSql` written from the catalog (the
@@ -348,7 +356,11 @@ The same commands and shapes; what is not the same as MySQL:
   constraint; `createTable` makes `"id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`. A default that is not
   a value, NULL or the time of now (`gen_random_uuid()`) locks the column for the dialog. A name is 63 bytes at most.
 - **An export as SQL** writes `SET client_encoding = 'UTF8'`, a quote twice, `E'...'` for a text with a backslash
-  (the same with any `standard_conforming_strings`), bytes as `decode('..', 'hex')`. An export runs in a
+  (the same with any `standard_conforming_strings`), bytes as `decode('..', 'hex')`. The rows of a table with a
+  `GENERATED ALWAYS AS IDENTITY` column are `INSERT ... OVERRIDING SYSTEM VALUE`. `"sqlWithStructure"` makes the
+  sequence of a serial column before its table, and sets the next number of every serial and identity column after the
+  rows (`setval`); `"sql"` does not: its rows go into a table that is there, and whose numbers may be further on. An
+  export runs in a
   `READ ONLY` transaction through a cursor, so a long result is never held in memory.
 
 ### The query history

@@ -210,7 +210,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   page shows it, and is asked about before the tab, the connection or the window closes; whatever ends a session
   takes it back, never commits it, and a lost one is said (`mysql_sessions.rs`); a table that can
   not take changes back (MyISAM) is asked about. SQLite keeps the same rules its own way (`sqlite_save.rs`: `BEGIN
-  IMMEDIATE`, exactly one row a statement, the old value compared as a value and as a text; the every-row ask from
+  IMMEDIATE`, exactly one row a statement, the old value compared as a value and as a text, a value bound by the type of its
+  column (`column_value`: a text column keeps `1e20` letter by letter); the every-row ask from
   `EXPLAIN QUERY PLAN`; a table with no primary key by its `rowid`; a missing file is an error, never made), and
   PostgreSQL its own (`pg_save.rs`: one transaction with a `lock_timeout`, exactly one row a statement, the old value
   compared as a text; the every-row ask from the plan of `EXPLAIN`; a table with no primary key is only read; a new
