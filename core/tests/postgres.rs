@@ -1959,6 +1959,47 @@ async fn a_file_is_written_into_a_cell_of_bytes_and_read_back_whole() {
     assert!(error.contains("does not hold bytes"), "{error}");
     driver.close().await;
 }
+
+#[tokio::test]
+async fn an_sql_file_makes_the_partitions_again() {
+    let schema = "t_partitions";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE visits (id integer NOT NULL, day date NOT NULL, city text NOT NULL, PRIMARY KEY (id, day, city)) \
+         PARTITION BY RANGE (day); \
+         CREATE TABLE \"visits 2025\" PARTITION OF visits FOR VALUES FROM ('2025-01-01') TO ('2026-01-01'); \
+         CREATE TABLE visits_2026 PARTITION OF visits FOR VALUES FROM ('2026-01-01') TO ('2027-01-01') \
+         PARTITION BY LIST (city); \
+         CREATE TABLE visits_2026_izmir PARTITION OF visits_2026 FOR VALUES IN ('İzmir', 'it''s'); \
+         CREATE TABLE visits_2026_rest PARTITION OF visits_2026 DEFAULT; \
+         CREATE INDEX by_city ON visits (city); \
+         CREATE INDEX only_2025 ON \"visits 2025\" (day, city); \
+         ALTER TABLE \"visits 2025\" ADD CONSTRAINT has_city CHECK (city <> ''); \
+         INSERT INTO visits VALUES (1, '2025-05-01', 'Ankara'), (2, '2026-05-01', 'İzmir'), \
+         (3, '2026-06-01', 'Bursa')",
+    )
+    .await;
+    let places =
+        "SELECT string_agg(id || ' ' || tableoid::regclass::text, ', ' ORDER BY id) FROM visits";
+    let parts = "SELECT string_agg(x, '; ' ORDER BY x) FROM (\
+         SELECT c.relname || ' ' || coalesce(pg_get_expr(c.relpartbound, c.oid), '') AS x FROM pg_class c \
+         WHERE c.relnamespace = 't_partitions'::regnamespace AND c.relkind IN ('r', 'p') \
+         UNION ALL SELECT tablename || ' ' || indexdef FROM pg_indexes WHERE schemaname = 't_partitions' \
+         UNION ALL SELECT conrelid::regclass || ' ' || conname FROM pg_constraint \
+         WHERE connamespace = 't_partitions'::regnamespace AND contype = 'c') AS made";
+    let read = |sql: &'static str| {
+        let driver = &driver;
+        async move {
+            let run = driver.run_query(schema, sql, false).await.unwrap();
+            assert_eq!(run.error, None);
+            run.results[0].rows[0][0].clone()
+        }
+    };
+    let before = (read(places).await, read(parts).await);
+    let sql = make_again(driver.as_ref(), schema, "visits").await;
+    assert_eq!((read(places).await, read(parts).await), before, "{sql}");
+}
+
 #[tokio::test]
 async fn a_change_of_case_is_a_change_in_every_collation() {
     let schema = "t_collation";

@@ -582,6 +582,9 @@ async fn read_create_sql(
     if !index_lines.is_empty() {
         parts.push(index_lines.join("\n"));
     }
+    if relation.relkind == "p" {
+        parts.extend(read_partitions_sql(client, relation.oid).await?);
+    }
     let table_comment: Option<String> = client
         .query_one(
             "SELECT obj_description($1::oid, 'pg_class')",
@@ -608,6 +611,93 @@ async fn read_create_sql(
         parts.push(comments.join("\n"));
     }
     Ok(parts.join("\n\n"))
+}
+
+/// The partitions of a partitioned table, also the ones of its partitions: (oid, the statement that makes it), a
+/// parent before its own
+async fn read_partitions(client: &Client, oid: u32) -> DbResult<Vec<(u32, String)>> {
+    let rows = client
+        .query(
+            "WITH RECURSIVE parts AS ( \
+                 SELECT inhrelid AS oid, inhparent AS parent, 1 AS depth FROM pg_inherits WHERE inhparent = $1 \
+                 UNION ALL \
+                 SELECT i.inhrelid, i.inhparent, parts.depth + 1 FROM pg_inherits i JOIN parts ON i.inhparent = parts.oid \
+             ) \
+             SELECT c.oid, c.relkind::text, n.nspname::text, c.relname::text, pn.nspname::text, p.relname::text, \
+                    pg_get_expr(c.relpartbound, c.oid), pg_get_partkeydef(c.oid) \
+             FROM parts JOIN pg_class c ON c.oid = parts.oid JOIN pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_class p ON p.oid = parts.parent JOIN pg_namespace pn ON pn.oid = p.relnamespace \
+             WHERE c.relispartition ORDER BY parts.depth, n.nspname, c.relname",
+            &[&oid],
+        )
+        .await
+        .map_err(describe)?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let relkind: String = row.get(1);
+            let word = if relkind == "f" {
+                "FOREIGN TABLE"
+            } else {
+                "TABLE"
+            };
+            let name = |place: usize| quote(&row.get::<_, String>(place));
+            // "FOR VALUES FROM (...) TO (...)", "FOR VALUES IN (...)", "DEFAULT"
+            let bound: Option<String> = row.get(6);
+            let mut made = format!(
+                "CREATE {word} {}.{} PARTITION OF {}.{} {}",
+                name(2),
+                name(3),
+                name(4),
+                name(5),
+                bound.unwrap_or_default()
+            );
+            if let Some(key) = row.get::<_, Option<String>>(7) {
+                made.push_str(&format!(" PARTITION BY {key}"));
+            }
+            (row.get(0), made + ";")
+        })
+        .collect())
+}
+
+/// The statements that make the partitions of a table, then the constraints and the indexes they have of their own
+/// (the others come with the ones of the table)
+async fn read_partitions_sql(client: &Client, oid: u32) -> DbResult<Vec<String>> {
+    let partitions = read_partitions(client, oid).await?;
+    if partitions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let oids: Vec<u32> = partitions.iter().map(|(oid, _)| *oid).collect();
+    let own = client
+        .query(
+            "SELECT 'ALTER TABLE ' || format('%I.%I', n.nspname, t.relname) || ' ADD CONSTRAINT ' \
+                    || quote_ident(c.conname) || ' ' || pg_get_constraintdef(c.oid, true), \
+                    1 AS part, n.nspname, t.relname, c.conname \
+             FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace \
+             WHERE c.conrelid = ANY($1) AND c.contype IN ('p', 'u', 'f', 'c', 'x') AND c.conparentid = 0 \
+                   AND c.coninhcount = 0 \
+             UNION ALL \
+             SELECT pg_get_indexdef(i.indexrelid), 2, n.nspname, t.relname, ic.relname \
+             FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid \
+             JOIN pg_namespace n ON n.oid = t.relnamespace \
+             WHERE i.indrelid = ANY($1) AND NOT ic.relispartition \
+                   AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid \
+                       AND c.conrelid = i.indrelid AND c.contype IN ('p', 'u', 'x')) \
+             ORDER BY 2, 3, 4, 5",
+            &[&oids],
+        )
+        .await
+        .map_err(describe)?;
+    let made: Vec<String> = partitions.into_iter().map(|(_, made)| made).collect();
+    let mut parts = vec![made.join("\n")];
+    let own_lines: Vec<String> = own
+        .iter()
+        .map(|row| format!("{};", row.get::<_, String>(0)))
+        .collect();
+    if !own_lines.is_empty() {
+        parts.push(own_lines.join("\n"));
+    }
+    Ok(parts)
 }
 
 // The columns of a foreign key (pg_constraint) in the order of key_of_row, and where they come from
