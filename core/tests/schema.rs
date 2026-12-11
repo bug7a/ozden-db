@@ -505,6 +505,29 @@ async fn a_text_whose_number_a_json_would_change_is_refused() {
     let kept = "'{\"pi\": 3.141592653589793, \"id\": 1234567890123456789, \"s\": \"123456789.123456789\"}'";
     let result = change_type(driver, "json_numbers", ("TEXT", kept, "json")).await;
     assert_eq!(result, Ok(()));
+    // a long text in the JSON: the regular expression of the server would run out of its time (Error 3699)
+    let long = |number: &str| {
+        format!("CONCAT('{{\"note\": \"', REPEAT('a', 200000), '\", \"n\": {number}}}')")
+    };
+    let result = change_type(
+        driver,
+        "json_numbers",
+        ("LONGTEXT", &long("3.141592653589793"), "json"),
+    )
+    .await;
+    assert_eq!(result, Ok(()));
+    let result = change_type(
+        driver,
+        "json_numbers",
+        ("LONGTEXT", &long("123456789.123456789"), "json"),
+    )
+    .await;
+    if is_mariadb(driver) {
+        assert_eq!(result, Ok(()));
+    } else {
+        let error = result.unwrap_err();
+        assert!(error.contains("Nothing is changed"), "{error}");
+    }
     run_safely(driver, "DROP TABLE json_numbers").await;
     opened.close().await;
 }

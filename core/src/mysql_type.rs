@@ -44,12 +44,17 @@ const BYTE_TYPES: &[&str] = &[
 ];
 /// DECIMAL is DECIMAL(10,0)
 const DECIMAL_SIZE: (u64, u64) = (10, 0);
-/// A text of a JSON (a key or a value): its numbers are not numbers of the JSON
-const JSON_STRING: &str = r#""(?:[^"\\]|\\.)*""#;
 /// A number a DOUBLE may not keep: with a dot or an exponent and 16 digits or more, or a whole number past 64 bits.
-/// WHY only a sieve: most of them are kept (3.141592653589793 is the DOUBLE it names); is_changed_by_double decides.
+/// WHY only a sieve: most of them are kept (3.141592653589793 is the DOUBLE it names), and a number in a text of the
+/// JSON is no number of it; json_numbers_of and is_changed_by_double decide.
 const LONG_NUMBER: &str =
     r"(?<![0-9.])(?:(?=[0-9]*[.eE])(?=(?:[0-9][.]?){16})|[0-9]{20}|(?<=-)[0-9]{19})";
+/// The longest text LONG_NUMBER sieves on the server (bytes); a longer one is read whole. WHY: MySQL stops a regular
+/// expression after regexp_time_limit (32 by default): LONG_NUMBER ran out of it at 50,000 letters, a REGEXP of
+/// [0-9]{8} at 8 MB (Error 3699), and the change of a valid JSON with a long text in it was refused
+const SIEVED_BYTES: u64 = 8192;
+/// The errors of a regular expression that ran out of its time or of its stack (regexp_stack_limit)
+const REGEXP_LIMIT_ERRORS: [u16; 2] = [3698, 3699];
 
 /// A new type of a column, to be tried on its values before the column gets it
 #[derive(Debug)]
@@ -215,31 +220,25 @@ impl TypeCheck {
     }
 
     /// Stops a text that would become a JSON with a number another one: the rows with a long number (LONG_NUMBER, on
-    /// the server) are read, and each long number of them is tried as a DOUBLE
+    /// the server) and the long texts are read, and each long number of them is tried as a DOUBLE
     async fn check_json_numbers(&self, conn: &mut Conn) -> DbResult<()> {
         let table = self.name_of(&self.table);
         let _ = conn.query_drop(format!("LOCK TABLES {table} WRITE")).await;
         let name = quote(&self.old.name);
-        // WHY '""' for a text: the numbers in it go, and no number of the JSON comes next to another one
-        let sql = format!(
-            "SELECT CONVERT({name} USING utf8mb4) FROM {table} WHERE {name} IS NOT NULL \
-             AND REGEXP_REPLACE(CONVERT({name} USING utf8mb4), ?, '\"\"') REGEXP ?"
+        let every_row =
+            format!("SELECT CONVERT({name} USING utf8mb4) FROM {table} WHERE {name} IS NOT NULL");
+        // WHY OR in this order: MySQL tries the REGEXP only on a text that is not long
+        let sieved = format!(
+            "{every_row} AND (LENGTH({name}) > {SIEVED_BYTES} OR CONVERT({name} USING utf8mb4) REGEXP ?)"
         );
-        let (count, example) = conn
-            .exec_fold(
-                sql,
-                (JSON_STRING, LONG_NUMBER),
-                (0u64, String::new()),
-                |(count, example), (text,): (String,)| {
-                    if !json_numbers_of(&text).any(is_changed_by_double) {
-                        return (count, example);
-                    }
-                    let example = if count == 0 { text } else { example };
-                    (count + 1, example)
-                },
-            )
-            .await
-            .map_err(|error| format!("{} Nothing is changed.", describe(error)))?;
+        let found = match changed_json_numbers(conn, sieved, (LONG_NUMBER,)).await {
+            Err(mysql_async::Error::Server(error)) if REGEXP_LIMIT_ERRORS.contains(&error.code) => {
+                changed_json_numbers(conn, every_row, ()).await
+            }
+            other => other,
+        };
+        let (count, example) =
+            found.map_err(|error| format!("{} Nothing is changed.", describe(error)))?;
         if count == 0 {
             return Ok(());
         }
@@ -259,6 +258,27 @@ impl TypeCheck {
             let _ = conn.query_drop(sql).await;
         }
     }
+}
+
+/// The rows of sql (one text each) with a number a JSON would change: their count and the first of them
+async fn changed_json_numbers(
+    conn: &mut Conn,
+    sql: String,
+    params: impl Into<mysql_async::Params> + Send,
+) -> Result<(u64, String), mysql_async::Error> {
+    conn.exec_fold(
+        sql,
+        params,
+        (0u64, String::new()),
+        |(count, example), (text,): (String,)| {
+            if !json_numbers_of(&text).any(is_changed_by_double) {
+                return (count, example);
+            }
+            let example = if count == 0 { text } else { example };
+            (count + 1, example)
+        },
+    )
+    .await
 }
 
 /// The numbers of a JSON written as a text (not the ones in its texts), as they are written
