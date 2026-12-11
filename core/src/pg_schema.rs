@@ -1022,10 +1022,12 @@ fn change_column_plan(
             "{alter} TYPE {type_name}{collate} USING {name}::{type_name}"
         ));
         if is_new_type {
+            // WHY "C" in the comparison: a collation that is not deterministic takes "AB-" for "AB" (ICU that
+            // leaves out the signs), and a text cut to varchar(2) would look kept
             guard = Some(TypeGuard {
                 sql: format!(
                     "SELECT count(*), min({name}::text) FROM {target} WHERE {name} IS NOT NULL \
-                     AND (({name}::{type_name})::{})::text IS DISTINCT FROM {name}::text{}",
+                     AND (({name}::{type_name})::{})::text COLLATE \"C\" IS DISTINCT FROM {name}::text COLLATE \"C\"{}",
                     was.type_name,
                     same_number_exception(&name, &was.type_name, type_name)
                 ),
@@ -1517,7 +1519,8 @@ mod tests {
         assert_eq!(
             plan.guard.unwrap().sql,
             "SELECT count(*), min(\"note\"::text) FROM \"shop\".\"items\" WHERE \"note\" IS NOT NULL \
-             AND ((\"note\"::varchar(10))::character varying(80))::text IS DISTINCT FROM \"note\"::text"
+             AND ((\"note\"::varchar(10))::character varying(80))::text COLLATE \"C\" IS DISTINCT FROM \
+             \"note\"::text COLLATE \"C\""
         );
     }
 

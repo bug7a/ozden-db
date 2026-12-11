@@ -2255,7 +2255,8 @@ async fn a_text_that_is_the_same_number_becomes_a_number() {
     let schema = "t_amounts";
     let driver = test_schema(
         schema,
-        "CREATE COLLATION t_amounts.no_case (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
+        "CREATE COLLATION t_amounts.no_case (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+         CREATE COLLATION t_amounts.no_signs (provider = icu, locale = 'und-u-ka-shifted', deterministic = false)",
     )
     .await;
     for (old, value, new, kept) in [
@@ -2290,6 +2291,12 @@ async fn a_text_that_is_the_same_number_becomes_a_number() {
         ("text", "'1e3'", "numeric(10,2)"),
         ("text", "'+5'", "numeric(10,2)"),
         ("numeric", "12.345", "numeric(10,2)"),
+        // the collation takes "AB-" for "AB": the cut is still a change
+        (
+            "varchar(8) COLLATE t_amounts.no_signs",
+            "'AB-'",
+            "varchar(2)",
+        ),
     ] {
         let found = value_as_new_type(driver.as_ref(), schema, (old, value, new)).await;
         let error = found.expect_err(&format!("{old} {value} as {new}"));
