@@ -193,6 +193,19 @@ fn shown_start(bytes: &[u8]) -> String {
     format!("{hex}' /* the first 32 of {} bytes */", bytes.len())
 }
 
+/// A CSV file with a header whose values go into columns of table, in their order
+fn import_of(table: &str, columns: &[&str]) -> CsvImport {
+    CsvImport {
+        database: "main".to_string(),
+        table: table.to_string(),
+        options: CsvOptions {
+            delimiter: ",".to_string(),
+            has_header: true,
+        },
+        columns: columns.iter().map(|name| Some(name.to_string())).collect(),
+    }
+}
+
 async fn rows(driver: &dyn Driver, table: &str, filter: &str) -> Vec<Vec<CellValue>> {
     driver
         .table_page(&request(table, filter))
@@ -860,6 +873,112 @@ async fn a_key_without_a_type_finds_a_text_and_a_number() {
         .await,
         text("text")
     );
+}
+
+/// A shop of codes whose texts read as one number: '1e20' and '1.0e+20' (how SQLite writes 1e20 as a text)
+const CODES: &str = "
+    CREATE TABLE codes (id TEXT PRIMARY KEY, note TEXT);
+    INSERT INTO codes VALUES ('1e20', 'same'), ('1.0e+20', 'same');
+";
+
+async fn file_of(sql: &str) -> Box<dyn Driver> {
+    let file = new_file();
+    create_sqlite_file(&file.to_string_lossy()).unwrap();
+    let driver = open(&file).await;
+    assert_eq!(driver.run_query("", sql, true).await.unwrap().error, None);
+    driver
+}
+
+#[tokio::test]
+async fn a_key_of_text_finds_only_its_own_row() {
+    let driver = file_of(CODES).await;
+    let note_of = |id: &'static str| {
+        let driver = &driver;
+        async move {
+            let sql = format!("SELECT group_concat(note) FROM codes WHERE id = '{id}'");
+            first_value(driver.as_ref(), &sql).await
+        }
+    };
+    let edits = change(
+        &["1e20"],
+        vec![edit("note", Some("changed"))],
+        vec![edit("note", Some("same"))],
+    );
+    let shown = driver.save_sql("main", "codes", &edits).await.unwrap();
+    assert!(shown.contains("\"id\" = '1e20'"), "{shown}");
+    assert_eq!(driver.save_changes("main", "codes", &edits).await, Ok(1));
+    assert_eq!(note_of("1e20").await, text("changed"));
+    assert_eq!(note_of("1.0e+20").await, text("same"), "the other row");
+    let edits = TableEdits {
+        deletes: vec![vec![Some("1e20".to_string())]],
+        ..TableEdits::default()
+    };
+    assert_eq!(driver.save_changes("main", "codes", &edits).await, Ok(1));
+    assert_eq!(note_of("1e20").await, CellValue::Null);
+    assert_eq!(note_of("1.0e+20").await, text("same"), "the other row");
+    // the row is gone: the other one is not taken for it
+    let error = driver
+        .save_changes("main", "codes", &edits)
+        .await
+        .unwrap_err();
+    assert!(error.contains("not in the table any more"), "{error}");
+}
+
+#[tokio::test]
+async fn a_text_that_reads_as_a_number_is_written_letter_by_letter() {
+    let driver = file_of(
+        "CREATE TABLE codes (id INTEGER PRIMARY KEY, code TEXT, size VARCHAR(40));
+         INSERT INTO codes VALUES (1, 'a', 'b'), (2, '1.0e+20', NULL);",
+    )
+    .await;
+    // WHY these: SQLite writes the numbers of them as other texts (1.0e+20, 1.5e-07, 15 or 17 digits)
+    let texts = [
+        "1e20",
+        "1.5e-7",
+        "0.12345678901234567",
+        "41.012345678901236",
+    ];
+    for written in texts {
+        let edits = change(
+            &["1"],
+            vec![edit("code", Some(written)), edit("size", Some(written))],
+            vec![],
+        );
+        assert_eq!(driver.save_changes("main", "codes", &edits).await, Ok(1));
+        let found = rows(driver.as_ref(), "codes", "id = 1").await;
+        assert_eq!(found[0][1..], [text(written), text(written)], "a Save");
+    }
+    let mut file = String::from("code,size\n");
+    for written in texts {
+        file.push_str(&format!("{written},{written}\n"));
+    }
+    let import = import_of("codes", &["code", "size"]);
+    let imported = driver.import_csv(&import, &mut file.as_bytes()).await;
+    assert_eq!(imported, Ok(texts.len() as u64));
+    for (row, written) in rows(driver.as_ref(), "codes", "id > 2")
+        .await
+        .iter()
+        .zip(texts)
+    {
+        assert_eq!(row[1..], [text(written), text(written)], "an import");
+    }
+    // another connection wrote the same number as another text: that is a change
+    let edits = change(
+        &["2"],
+        vec![edit("code", Some("mine"))],
+        vec![edit("code", Some("1e20"))],
+    );
+    let error = driver
+        .save_changes("main", "codes", &edits)
+        .await
+        .unwrap_err();
+    assert!(error.contains("Another session changed code"), "{error}");
+    let filter = driver
+        .value_filter("", "code", &text("1e20"))
+        .expect("a condition");
+    let found = rows(driver.as_ref(), "codes", &filter).await;
+    let codes: Vec<&CellValue> = found.iter().map(|row| &row[1]).collect();
+    assert_eq!(codes, vec![&text("1e20")], "{filter}");
 }
 
 #[tokio::test]

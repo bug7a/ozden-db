@@ -17,11 +17,12 @@ use crate::grid::{
     save_sql_text, shown_bytes, NOT_ADDED_TEXT,
 };
 use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
-use crate::sqlite::{describe, quote, real_text, table_name, text_value, value_of, ROWID_TYPE};
-use crate::sqlite_schema::literal_of;
-use crate::{
-    CellEdit, CellRequest, CellValue, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo,
+use crate::sqlite::{
+    column_value, describe, held_values, is_text_column, quote, real_text, table_name, text_value,
+    ROWID_TYPE,
 };
+use crate::sqlite_schema::text_literal;
+use crate::{CellEdit, CellRequest, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{params_from_iter, Connection, Transaction, TransactionBehavior};
 use std::io::BufRead;
@@ -38,30 +39,32 @@ pub(crate) struct SaveStatement {
     changed: Option<(String, Vec<Value>, String)>,
 }
 
+/// The declared type of a column ("": it has none)
+fn type_of<'a>(info: &'a TableInfo, name: &str) -> &'a str {
+    info.columns
+        .iter()
+        .find(|column| column.name == name)
+        .map_or("", |column| column.type_name.as_str())
+}
+
 /// The WHERE of a row found by its key, and its values
 fn find_by_key(info: &TableInfo, key: &[Option<String>]) -> (String, Vec<Value>) {
     let mut parts = Vec::new();
     let mut values = Vec::new();
     for (name, value) in info.key.iter().zip(key) {
-        let is_untyped = info
-            .columns
-            .iter()
-            .any(|column| &column.name == name && column.type_name.is_empty());
-        if is_untyped {
-            // WHY both: a column without a type keeps "5" as a text and 5 as a number, and the page has only "5"
-            parts.push(format!("{} IN (?, ?)", quote(name)));
-            values.push(value_of(value));
-            values.push(text_value(value));
-            continue;
-        }
-        parts.push(format!("{} = ?", quote(name)));
-        values.push(value_of(value));
+        let held = held_values(type_of(info, name), value);
+        parts.push(match held.len() {
+            1 => format!("{} = ?", quote(name)),
+            _ => format!("{} IN (?, ?)", quote(name)),
+        });
+        values.extend(held);
     }
     (parts.join(" AND "), values)
 }
 
-/// How a cell is compared with the value the page read: as the value SQLite keeps or as its text (a column without
-/// a type may keep "5" as a text); a BLOB by its size and its first bytes, all the page has of it
+/// How a cell is compared with the value the page read: a text of a column of texts letter by letter, another value
+/// as the value SQLite keeps or as its text (a column without a type may keep "5" as a text); a BLOB by its size and
+/// its first bytes, all the page has of it
 // WHY COLLATE BINARY: in a column of COLLATE NOCASE "a" would be taken for "A", a change missed
 fn read_value_condition(
     column: &ColumnInfo,
@@ -78,19 +81,26 @@ fn read_value_condition(
             "(typeof({name}) = 'blob' AND length({name}) = ? AND substr({name}, 1, ?) = ?)"
         ));
     }
-    values.push(value_of(&cell.value));
+    values.push(column_value(&column.type_name, &cell.value));
+    if is_text_column(&column.type_name) {
+        return Ok(format!("{name} IS ? COLLATE BINARY"));
+    }
     values.push(text_value(&cell.value));
     Ok(format!(
         "({name} IS ? COLLATE BINARY OR CAST({name} AS TEXT) IS ? COLLATE BINARY)"
     ))
 }
 
-/// The new value of a cell: the bytes of a file, or its text as SQLite would keep it
-fn edit_value(edit: &CellEdit) -> Value {
+/// The new value of a cell: the bytes of a file, or its text as its column keeps it
+fn edit_value(info: &TableInfo, edit: &CellEdit) -> Value {
     match &edit.bytes {
         Some(bytes) => Value::Blob(bytes.to_vec()),
-        None => value_of(&edit.value),
+        None => column_value(type_of(info, &edit.column), &edit.value),
     }
+}
+
+fn edit_values(info: &TableInfo, edits: &[CellEdit]) -> Vec<Value> {
+    edits.iter().map(|edit| edit_value(info, edit)).collect()
 }
 
 /// true: the rows of the table are found by their rowid (it has no primary key)
@@ -160,7 +170,7 @@ fn make_update(
         .iter()
         .map(|edit| format!("{} = ?", quote(&edit.column)))
         .collect();
-    let mut values: Vec<Value> = change.values.iter().map(edit_value).collect();
+    let mut values = edit_values(info, &change.values);
     let (key_part, key_values) = find_by_key(info, &change.key);
     let mut where_part = vec![key_part];
     values.extend(key_values);
@@ -194,7 +204,7 @@ fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<V
             marks.join(", ")
         )
     };
-    Ok((sql, values.iter().map(edit_value).collect()))
+    Ok((sql, edit_values(info, values)))
 }
 
 /// The DELETE of a row, and the names of the cells it compares with the values the page read (a table found by its
@@ -338,9 +348,7 @@ fn save_literal(value: &Value) -> String {
         Value::Null => "NULL".to_string(),
         Value::Integer(number) => number.to_string(),
         Value::Real(number) => real_text(*number),
-        Value::Text(text) => {
-            literal_of(&CellValue::Text(text.clone())).unwrap_or_else(|error| error)
-        }
+        Value::Text(text) => text_literal(text),
         Value::Blob(bytes) => shown_bytes(bytes, |hex| format!("X'{hex}'")),
     }
 }
@@ -383,10 +391,17 @@ fn why_not_written(transaction: &Transaction, statement: &SaveStatement) -> Stri
     }
 }
 
-/// The columns of the table the values of a file go into: (the place of the value in a row of the file, is it binary)
-fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<(String, Vec<(usize, bool)>)> {
+/// A column of the table a value of a file goes into
+struct Target<'a> {
+    /// The place of the value in a row of the file
+    place: usize,
+    column: &'a ColumnInfo,
+}
+
+/// The INSERT of a row of a file, and the columns its values go into
+fn make_target<'a>(info: &'a TableInfo, import: &CsvImport) -> DbResult<(String, Vec<Target<'a>>)> {
     let mut names = Vec::new();
-    let mut places = Vec::new();
+    let mut targets = Vec::new();
     for (place, column) in import.columns.iter().enumerate() {
         let Some(name) = column else {
             continue;
@@ -400,7 +415,10 @@ fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<(String, Vec<(u
             ));
         }
         names.push(quote(name));
-        places.push((place, found.kind == "binary"));
+        targets.push(Target {
+            place,
+            column: found,
+        });
     }
     if names.is_empty() {
         return Err(
@@ -413,15 +431,11 @@ fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<(String, Vec<(u
         table_name(info),
         names.join(", ")
     );
-    Ok((sql, places))
+    Ok((sql, targets))
 }
 
-/// The values of a row as the statement binds them: a binary value from its 0x hex, a text as SQLite would keep it
-fn row_values(
-    places: &[(usize, bool)],
-    field_count: usize,
-    record: CsvRecord,
-) -> DbResult<Vec<Value>> {
+/// The values of a row as the statement binds them: a binary value from its 0x hex, a text as its column keeps it
+fn row_values(targets: &[Target], field_count: usize, record: CsvRecord) -> DbResult<Vec<Value>> {
     if record.values.len() != field_count {
         return Err(format!(
             "Line {}: it has {} values, the first row has {}.",
@@ -431,15 +445,15 @@ fn row_values(
         ));
     }
     let mut values = record.values;
-    Ok(places
+    Ok(targets
         .iter()
-        .map(|(place, is_binary)| match values[*place].take() {
+        .map(|target| match values[target.place].take() {
             None => Value::Null,
-            Some(text) if *is_binary => match hex_bytes(&text) {
+            Some(text) if target.column.kind == "binary" => match hex_bytes(&text) {
                 Some(bytes) => Value::Blob(bytes),
                 None => Value::Blob(text.into_bytes()),
             },
-            text => value_of(&text),
+            text => column_value(&target.column.type_name, &text),
         })
         .collect())
 }
@@ -458,7 +472,7 @@ pub(crate) fn import_rows(
             info.table
         ));
     }
-    let (sql, places) = make_target(info, import)?;
+    let (sql, targets) = make_target(info, import)?;
     let mut reader = CsvReader::new(input, import.options.delimiter_byte()?);
     if import.options.has_header {
         reader.next_record()?;
@@ -469,7 +483,7 @@ pub(crate) fn import_rows(
         let mut statement = transaction.prepare(&sql).map_err(describe)?;
         while let Some(record) = reader.next_record()? {
             let line = record.line;
-            let values = row_values(&places, import.columns.len(), record)?;
+            let values = row_values(&targets, import.columns.len(), record)?;
             statement
                 .execute(params_from_iter(values.iter()))
                 .map_err(|error| format!("Line {line}: {}", describe(error)))?;

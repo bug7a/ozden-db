@@ -367,6 +367,57 @@ pub(crate) fn text_value(text: &Option<String>) -> Value {
     }
 }
 
+/// What a column makes of the values it is given, by its declared type (the affinity of SQLite)
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Affinity {
+    /// A number becomes a text
+    Text,
+    /// A text that is a number becomes the number
+    Number,
+    /// Every value stays as it is given: 5 and '5' are two values
+    Unchanged,
+}
+
+// WHY in this order: the rules of SQLite look for "INT" first ("CHARINT" holds numbers)
+fn affinity_of(declared: &str) -> Affinity {
+    let upper = declared.trim().to_uppercase();
+    let has = |words: &[&str]| words.iter().any(|word| upper.contains(word));
+    if has(&["INT"]) {
+        return Affinity::Number;
+    }
+    if has(&["CHAR", "CLOB", "TEXT"]) {
+        return Affinity::Text;
+    }
+    // WHY ANY: the type of a STRICT table that keeps every value as it is given
+    if upper.is_empty() || upper == "ANY" || has(&["BLOB"]) {
+        return Affinity::Unchanged;
+    }
+    Affinity::Number
+}
+
+/// A text of the page as the value a column of a type is given
+// WHY by the type: SQLite writes the number 1e20 into a column of texts as '1.0e+20', not as the letters the page has
+pub(crate) fn column_value(type_name: &str, text: &Option<String>) -> Value {
+    match affinity_of(type_name) {
+        Affinity::Text => text_value(text),
+        Affinity::Number | Affinity::Unchanged => value_of(text),
+    }
+}
+
+/// The values a column of a type may hold where the page shows text: the page has only "5" for 5 and for '5'
+pub(crate) fn held_values(type_name: &str, text: &Option<String>) -> Vec<Value> {
+    let value = column_value(type_name, text);
+    let is_number = matches!(value, Value::Integer(_) | Value::Real(_));
+    if is_number && affinity_of(type_name) == Affinity::Unchanged {
+        return vec![value, text_value(text)];
+    }
+    vec![value]
+}
+
+pub(crate) fn is_text_column(type_name: &str) -> bool {
+    affinity_of(type_name) == Affinity::Text
+}
+
 /// A column as PRAGMA table_xinfo gives it
 pub(crate) struct ColumnRow {
     pub name: String,

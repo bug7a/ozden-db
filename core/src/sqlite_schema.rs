@@ -16,8 +16,8 @@
 use crate::export::structure_text;
 use crate::grid::check_new_columns;
 use crate::sqlite::{
-    default_text, describe, quote, read_columns, read_table_info, read_table_names, real_text,
-    value_of, ColumnRow,
+    column_value, default_text, describe, quote, read_columns, read_table_info, read_table_names,
+    real_text, value_of, ColumnRow,
 };
 use crate::{
     CellValue, ColumnDefault, ColumnDefinition, ColumnDetail, DbResult, ForeignKey, IndexInfo,
@@ -35,6 +35,8 @@ const AUTO_TEXT: &str =
 // The name the structure shows for the index of the primary key (as MySQL names it)
 const PRIMARY: &str = "PRIMARY";
 const INDEX_TYPE: &str = "BTREE";
+// The digits of a REAL SQLite is sure to write into a text as they are
+const REAL_TEXT_DIGITS: usize = 15;
 // The words of a default that is the time of now
 const TIME_WORDS: &[&str] = &["CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME"];
 const ONLY_NAME_TEXT: &str =
@@ -385,13 +387,43 @@ pub(crate) fn row_filter(columns: &[String], values: &[CellValue]) -> DbResult<S
     }
     let mut parts = Vec::new();
     for (column, value) in columns.iter().zip(values) {
-        parts.push(format!("{} = {}", quote(column), literal_of(value)?));
+        parts.push(equals(&quote(column), value)?);
     }
     Ok(parts.join(" AND "))
 }
 
-/// A value as SQLite keeps it (a number as a number: a column without a type compares 5 and '5' apart), a text with
-/// a control character as the hex of its UTF-8 bytes (the field of the condition is one line), bytes as their hex
+/// The condition that a column has a value, whatever the type of the column
+fn equals(name: &str, value: &CellValue) -> DbResult<String> {
+    let literal = literal_of(value)?;
+    let text = match value {
+        CellValue::Text(text) if is_rewritten_real(text) => text_literal(text),
+        _ => return Ok(format!("{name} = {literal}")),
+    };
+    Ok(format!(
+        "({name} = {text} OR (typeof({name}) = 'real' AND {name} = {literal}))"
+    ))
+}
+
+/// true: a number SQLite writes with other letters when it makes a text of it (1e20: '1.0e+20'), so a column of texts
+/// must be asked for the text itself
+fn is_rewritten_real(text: &str) -> bool {
+    let is_real = matches!(value_of(&Some(text.to_string())), Value::Real(_));
+    let digit_count = text.bytes().filter(u8::is_ascii_digit).count();
+    is_real && (text.contains('e') || digit_count > REAL_TEXT_DIGITS)
+}
+
+/// A text in quotes; one with a control character as the hex of its UTF-8 bytes (the field of the condition is one
+/// line)
+pub(crate) fn text_literal(text: &str) -> String {
+    if !text.chars().any(char::is_control) {
+        return format!("'{}'", text.replace('\'', "''"));
+    }
+    let hex: String = text.bytes().map(|byte| format!("{byte:02X}")).collect();
+    format!("CAST(X'{hex}' AS TEXT)")
+}
+
+/// A value as SQLite keeps it (a number as a number: a column without a type compares 5 and '5' apart), a text as
+/// text_literal, bytes as their hex
 pub(crate) fn literal_of(value: &CellValue) -> DbResult<String> {
     match value {
         CellValue::Null => Err("The value is NULL: it points at no row.".to_string()),
@@ -412,11 +444,7 @@ pub(crate) fn literal_of(value: &CellValue) -> DbResult<String> {
         CellValue::Text(text) => match value_of(&Some(text.clone())) {
             Value::Integer(number) => Ok(number.to_string()),
             Value::Real(number) => Ok(real_text(number)),
-            _ if text.chars().any(char::is_control) => {
-                let hex: String = text.bytes().map(|byte| format!("{byte:02X}")).collect();
-                Ok(format!("CAST(X'{hex}' AS TEXT)"))
-            }
-            _ => Ok(format!("'{}'", text.replace('\'', "''"))),
+            _ => Ok(text_literal(text)),
         },
     }
 }
@@ -436,11 +464,11 @@ fn check_type_name(type_name: &str) -> DbResult<()> {
 }
 
 /// The DEFAULT of a new column ("" when it has none)
-fn default_sql(default: &ColumnDefault) -> String {
-    match default {
+fn default_sql(column: &ColumnDefinition) -> String {
+    match &column.default {
         ColumnDefault::None => String::new(),
         ColumnDefault::Null => " DEFAULT NULL".to_string(),
-        ColumnDefault::Text(text) => match value_of(&Some(text.clone())) {
+        ColumnDefault::Text(text) => match column_value(&column.type_name, &Some(text.clone())) {
             Value::Integer(_) | Value::Real(_) => format!(" DEFAULT {text}"),
             _ => format!(" DEFAULT '{}'", text.replace('\'', "''")),
         },
@@ -465,7 +493,7 @@ fn column_part(column: &ColumnDefinition) -> String {
         "{} {}{not_null}{}",
         quote(&column.name),
         column.type_name.trim(),
-        default_sql(&column.default)
+        default_sql(column)
     )
 }
 
