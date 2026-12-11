@@ -1106,6 +1106,18 @@ WindowCheck.run = async function () {
     WindowCheck.pressDialogButton("Cancel");
     await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the dialog closes");
 
+    // an edit whose statement is not shown yet does not run: the first press shows it, the second one runs it
+    SchemaDialog.openColumn(schemaView.structure, schemaView.structure.columns[1]);
+    await WindowCheck.until(function () { return Dialog.getTop() != null; }, "the dialog of the column, a third time");
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    WindowCheck.typeInDialog(1, "varchar(20)");
+    WindowCheck.pressDialogButton("Change");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("The statement is new") && WindowCheck.dialogText().includes("varchar(20)"); }, "the new statement shown before it runs");
+    const typeBeforeSecondPress = await WindowCheck.firstValue("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'shop' AND TABLE_NAME = '" + schemaTable + "' AND COLUMN_NAME = 'title'");
+    WindowCheck.pressDialogButton("Change");
+    await WindowCheck.until(function () { return Dialog.getTop() == null && schemaView.structure.columns[1].typeName == "varchar(20)"; }, "the change runs at the second press");
+    WindowCheck.expect(typeBeforeSecondPress == "varchar(80)", "a change runs only under the statement it shows: " + typeBeforeSecondPress + " until the second press, then varchar(20)");
+
     await WindowCheck.changeSchema(function () { TableTab.onSchemaMenuClick(schemaView, "addIndex"); }, [[0, "title"]], "ADD INDEX (`title`)", "Add");
     await WindowCheck.until(function () { return schemaView.structure.indexes.length == 2; }, "the new index");
     WindowCheck.expect(schemaView.structureEditor.getValue().includes("KEY `title` (`title`)"), "Add an index: the CREATE statement has it");
