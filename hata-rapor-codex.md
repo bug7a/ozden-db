@@ -2,6 +2,8 @@
 
 2026-12-11 · Sürüm 0.4.2 · İncelenen commit `52d161c`
 
+**Durum (12 Aralık 2026):** on bir bulgudan sekizi doğrulandı ve düzeltildi (1, 2, 3, 4, 7, 8, 10, 11). Sürücüdekilerin test sunucusunda testi var, sayfadakilerin pencere kontrolünde adımı; hepsi eski kodda kırmızı. Açık kalan üçü: 5 (CSV'nin doğası: SQL dosyası türleri korur), 6 (türsüz SQLite sütununda kopyalanan metin `'5'`) ve 9 (kit'in `JsonEditor`'ü). Ne yapıldığı: [plan.md](plan.md), "Codex'in altıncı hata raporu". Aşağıdaki satır numaraları incelenen commit'e aittir.
+
 Altıncı turda değerlerin okunmasını, kopyalanmasını, kaydedilmesini ve dosyadan geri yüklenmesini inceledim. Üç motorda da değerlerin uyarı verilmeden değişebildiğini gösteren toplam 11 hata doğruladım.
 
 ## P0 — İlk düzeltilmesi gerekenler

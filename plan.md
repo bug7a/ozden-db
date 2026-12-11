@@ -513,6 +513,24 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
       metin artık Rust'ta denetlenir).
     - Yanında görülen: PostgreSQL, ağ gidip gelince ilk sorguda "connection closed" der, ikincisi yeni oturumda
       çalışır (SSH'siz de aynı; kopma hatayla söylenmiş olur).
+  - **Codex'in altıncı hata raporu** (2026-12-12, `git show d0cd5c2:hata-rapor-codex.md`): kapsam değerlerin
+    okunması, kopyalanması, kaydedilmesi ve dosyadan geri gelmesiydi. On bir bulgudan sekizi düzeltildi; üçü açık.
+    - *MySQL*: düz `FLOAT` metin protokolünde 6 basamakla geliyordu (`16777217` → `16777200`): ızgara ve dışa aktarma
+      onu `DOUBLE` olarak okuyup aynı FLOAT'un en kısa metnini yazar. SQL dosyası `NO_BACKSLASH_ESCAPES` olan bir
+      oturumda satır sonlarını harf olarak bırakıyor, tırnakta duruyordu; `TIMESTAMP`'ler başka saat diliminde kayıyordu:
+      dosya mysqldump gibi `sql_mode`'u (ters bölü kaçışları, `NO_AUTO_VALUE_ON_ZERO`) ve `time_zone` `+00:00`'ı kurar,
+      sonda geri verir (TIMESTAMP'ler UTC okunur; CSV oturumunun diliminde kalır). JSON sütununa giden, `DOUBLE`'ın
+      değiştireceği bir sayı (`123456789.123456789`) Save'de ve içe aktarmada artık durur.
+    - *PostgreSQL*: sekmede `SET bytea_output = escape` ya da `DateStyle 'SQL, DMY'` dışa aktarmayı bozuyordu (baytlar
+      harf olarak, 3 Nisan `03/04/2026`): dışa aktarma işlemi kendine ISO tarih, hex bytea ve tam float basamağı kurar
+      (`SET LOCAL`); sonuç kaçışlı bytea'yı da bayt olarak okur.
+    - *Sayfa*: boşluklu bir tarih (`' 2026-12-11 '`) hücrede açılıp kapanınca boşluksuz bir değişiklik oluyordu; değer
+      penceresinin Copy'si NULL'u boş metin, `\r\n`'yi `\n` yapıyordu. Pencere kontrolünde iki adım.
+    - *Açık kalan*: SQLite'ta CSV bir sütundaki karışık türleri (`'5'` / `5`, metin / BLOB) taşıyamaz (SQL dosyası
+      taşır); türsüz sütunda metin `'5'` kopyalanıp yapıştırılınca tam sayı olur; JSON penceresinin Table görünümü
+      girilen uzun ondalığı JavaScript sayısına çevirir (kit'in `JsonEditor`'ü; Text görünümü tam korur).
+    - Yanında görülen: CI'ın sunucu matrisi (PostgreSQL 14) `numeric(2,-3)` testinde 5. turdan beri kırmızıydı
+      (negatif ölçek 15'te geldi): o kısım artık 15 ve sonrasında çalışır.
 
 ## Daha sonra
 

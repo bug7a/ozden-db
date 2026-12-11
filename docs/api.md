@@ -215,6 +215,10 @@ closed or unknown gives the error "The connection is closed: open it again."
   The kept files of a Save are let go when it is written.
   A Save runs in a **strict** `sql_mode` (`STRICT_ALL_TABLES` added for its time): a server without a strict mode
   would write 0 for `"abc"` in a number or cut a long text with only a warning; a Save refuses such a value.
+  A `JSON` of MySQL keeps a number with a dot or past 64 bits as a `DOUBLE`, with no error: a Save (and an import) of
+  a JSON with a number it would change (`123456789.123456789`, kept as `123456789.12345679`) is refused, with the
+  number and what MySQL would keep (a text, `"123456789.123456789"`, keeps all its digits). MariaDB keeps a JSON as
+  its text.
   On a table that can not take changes back (`isTransactional` false: MyISAM, MEMORY...) each change is written at
   once: the page asks before a Save of more than one, and the error of a failed one tells how many stay written.
   On a table whose triggers write into such a table (`keptByTriggers`) the error and Show SQL say that what they
@@ -280,6 +284,13 @@ closed or unknown gives the error "The connection is closed: open it again."
   server works them out again and refuses a value for them (a CSV file has them). The rows are streamed: a table of
   millions of rows is not held in memory. The file is written as `<path>.part` and moved at the end, so an export cut
   in the middle leaves no half file.
+  An SQL file of MySQL sets the `sql_mode` of its session without `NO_BACKSLASH_ESCAPES` and with
+  `NO_AUTO_VALUE_ON_ZERO`, and `time_zone` `'+00:00'` (its `TIMESTAMP`s are read in UTC), as mysqldump, and gives both
+  back at its end: it puts the same texts, the same 0 of an `AUTO_INCREMENT` column and the same moments back in any
+  session and on another server. A CSV keeps the time zone of its session (the one the grid shows). A plain `FLOAT`
+  of MySQL is read as a `DOUBLE` and written with the shortest digits of the same FLOAT (`16777216`, `1.2345679`; the
+  text protocol gives `16777200`, `1.23457`): in the grid (`table_page`) and in the file; a result of the SQL tab keeps
+  the text of the server.
 - `export_query` runs `sql` again, all its rows, not only the 1000 a run keeps. It must be **one statement that reads**
   (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, `VALUES`), and it runs in a read-only transaction, so it
   can not change data (`"sqlWithStructure"` is refused: a result has no table of its own). It runs in the session of
@@ -300,7 +311,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   the server writes `12.345` into a `DECIMAL(8,2)` as `12.35`, `12.5` into an `INT` as `13`, `10:00:00.6` into a
   `DATETIME` as `10:00:01`, with no error (MySQL in a strict mode too); a time of digits only too
   (`20261211123456.6`, `123456.6` in a `TIME`), and a `numeric(2,-3)` of PostgreSQL rounds `12500` to `13000`.
-  `12.500` and `1.2e1` are kept. MySQL: the
+  `12.500` and `1.2e1` are kept. A JSON of MySQL with a number its column would change stops it too (as a Save).
+  MySQL: the
   session adds `NO_AUTO_VALUE_ON_ZERO`, so a 0 of the file in an `AUTO_INCREMENT` column stays 0 (an empty value
   still gets the next number). SQLite writes with `INSERT OR ABORT` (Save too: `UPDATE OR ABORT`): a
   `UNIQUE ON CONFLICT REPLACE` would delete the row of the same value, and the rows that point at it.
@@ -414,7 +426,10 @@ The same commands and shapes; what is not the same as MySQL:
   sequence of a serial column before its table, and sets the next number of every serial and identity column after the
   rows (`setval`); `"sql"` does not: its rows go into a table that is there, and whose numbers may be further on. An
   export runs in a
-  `READ ONLY` transaction through a cursor, so a long result is never held in memory.
+  `READ ONLY` transaction through a cursor, so a long result is never held in memory. The transaction sets
+  `DateStyle` `ISO`, `IntervalStyle` `postgres`, `bytea_output` `hex` and `extra_float_digits` `3` for itself
+  (`SET LOCAL`): a `SET` of the tab, the database or the role (`'SQL, DMY'` writes 3 April as `03/04/2026`) does not
+  change the file. A result reads a `bytea` the server writes as escapes (`bytea_output = escape`) as its bytes too.
 
 ### The query history
 
