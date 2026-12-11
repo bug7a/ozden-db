@@ -611,7 +611,7 @@ fn make_page_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
         .iter()
         .map(|column| match is_cut(column) {
             true => format!("LEFT({}, {PREVIEW_BYTES})", quote(&column.name)),
-            false => quote(&column.name),
+            false => read_term(column),
         })
         .collect();
     let sizes = info.columns.iter().filter(|column| is_cut(column));
@@ -628,6 +628,56 @@ fn is_cut(column: &ColumnInfo) -> bool {
     takes_file(column)
 }
 
+/// true: a FLOAT of 4 bytes with no digits of its own (FLOAT(M,D) writes its D digits, a FLOAT(25..53) is a DOUBLE).
+/// WHY: the text protocol writes it with 6 digits: 16777217 came as 16777200, 1.2345679 as 1.23457, and the grid, a
+/// copy, a Save of the row and an export gave that other number
+fn is_short_float(column: &ColumnInfo) -> bool {
+    let type_name = column.type_name.to_lowercase();
+    type_name == "float" || type_name.starts_with("float ")
+}
+
+/// The term of a column in a SELECT that reads its values: a FLOAT as a DOUBLE (every digit; shortest_float writes it)
+fn read_term(column: &ColumnInfo) -> String {
+    match is_short_float(column) {
+        true => format!("({} * 1E0)", quote(&column.name)),
+        false => quote(&column.name),
+    }
+}
+
+/// Smaller than this or from this on, a FLOAT is written with an exponent ("1e-20", "3.4e38"), as the server does
+const FLOAT_PLAIN_FROM: f32 = 1e-15;
+const FLOAT_PLAIN_BELOW: f32 = 1e15;
+
+/// "1.2345678806304932" (a FLOAT read as a DOUBLE) as the shortest text of the same FLOAT ("1.2345679"); None for a
+/// text that is not a number
+fn shortest_float(text: &str) -> Option<String> {
+    // WHY as f32: the DOUBLE of a FLOAT is that FLOAT exactly, and the shortest text of an f32 gives it back
+    let value = text.trim().parse::<f64>().ok()? as f32;
+    if !value.is_finite() {
+        return None;
+    }
+    let size = value.abs();
+    if size != 0.0 && !(FLOAT_PLAIN_FROM..FLOAT_PLAIN_BELOW).contains(&size) {
+        return Some(format!("{value:e}"));
+    }
+    Some(format!("{value}"))
+}
+
+/// The cell of a value of column read by read_term
+fn read_cell(value: Value, column: &ColumnInfo) -> CellValue {
+    let cell = to_cell(value, column.kind == "binary");
+    if !is_short_float(column) {
+        return cell;
+    }
+    let CellValue::Text(text) = &cell else {
+        return cell;
+    };
+    match shortest_float(text) {
+        Some(short) => CellValue::Text(short),
+        None => cell,
+    }
+}
+
 /// The cells of a row of make_page_sql
 fn page_cells(row: mysql_async::Row, info: &TableInfo) -> Vec<CellValue> {
     let mut values = row.unwrap();
@@ -637,7 +687,7 @@ fn page_cells(row: mysql_async::Row, info: &TableInfo) -> Vec<CellValue> {
         .zip(values)
         .map(|(column, value)| {
             if !is_cut(column) {
-                return to_cell(value, column.kind == "binary");
+                return read_cell(value, column);
             }
             let size = sizes.next().and_then(bytes_of);
             let count = size
@@ -678,7 +728,8 @@ async fn read_page_rows(
 /// "SELECT `a`, `b` FROM `db`.`table` WHERE (...) ORDER BY ...": all the rows of the condition (an export).
 /// columns: the ones of info that are read
 fn make_select_sql(request: &PageRequest, info: &TableInfo, columns: &[ColumnInfo]) -> String {
-    select_sql(request, info, &quoted_names(columns))
+    let terms: Vec<String> = columns.iter().map(read_term).collect();
+    select_sql(request, info, &terms)
 }
 
 /// The SELECT of terms from the rows of the condition, in the order of the request
@@ -705,17 +756,33 @@ fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
     columns.iter().map(|column| quote(&column.name)).collect()
 }
 
-/// Writes the rows of a result one by one, as their bytes came (the cells of the page keep only 16 bytes of a binary)
+/// Writes the rows of a result one by one, as their bytes came (the cells of the page keep only 16 bytes of a binary);
+/// floats: the places of the columns read by read_term as a FLOAT ([] for a result of a query)
 async fn write_rows(
     result: &mut mysql_async::QueryResult<'_, '_, mysql_async::TextProtocol>,
     writer: &mut ExportWriter<'_>,
+    floats: &[bool],
 ) -> DbResult<()> {
     while let Some(row) = result.next().await.map_err(describe)? {
-        let values: Vec<Option<Vec<u8>>> = row.unwrap().into_iter().map(bytes_of).collect();
+        let values: Vec<Option<Vec<u8>>> = row
+            .unwrap()
+            .into_iter()
+            .enumerate()
+            .map(|(place, value)| match floats.get(place) {
+                Some(true) => bytes_of(value).map(float_bytes),
+                _ => bytes_of(value),
+            })
+            .collect();
         let cells: Vec<Option<&[u8]>> = values.iter().map(|value| value.as_deref()).collect();
         writer.write_row(&cells)?;
     }
     Ok(())
+}
+
+/// The bytes of shortest_float, or bytes as they are when they are not a number
+fn float_bytes(bytes: Vec<u8>) -> Vec<u8> {
+    let short = std::str::from_utf8(&bytes).ok().and_then(shortest_float);
+    short.map_or(bytes, String::into_bytes)
 }
 
 fn bytes_of(value: Value) -> Option<Vec<u8>> {
@@ -774,7 +841,7 @@ async fn export_result(
         after_rows: String::new(),
     };
     let mut writer = ExportWriter::start(out, format, &infos, names)?;
-    write_rows(&mut result, &mut writer).await?;
+    write_rows(&mut result, &mut writer, &[]).await?;
     writer.finish()
 }
 
@@ -1713,7 +1780,8 @@ impl Driver for MySqlDriver {
         let mut conn = get_conn(&self.pool).await?;
         let mut result = conn.query_iter(sql).await.map_err(describe)?;
         let mut writer = ExportWriter::start(out, format, &columns, names)?;
-        write_rows(&mut result, &mut writer).await?;
+        let floats: Vec<bool> = columns.iter().map(is_short_float).collect();
+        write_rows(&mut result, &mut writer, &floats).await?;
         writer.finish()
     }
 
@@ -1794,6 +1862,31 @@ impl Driver for MySqlDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_float_is_written_with_the_digits_that_give_it_back() {
+        assert_eq!(
+            shortest_float("1.2345678806304932").as_deref(),
+            Some("1.2345679")
+        );
+        assert_eq!(shortest_float("16777216").as_deref(), Some("16777216"));
+        assert_eq!(
+            shortest_float("0.10000000149011612").as_deref(),
+            Some("0.1")
+        );
+        assert_eq!(
+            shortest_float("0.00000010000000116860974").as_deref(),
+            Some("0.0000001")
+        );
+        assert_eq!(
+            shortest_float("3.3999999521443642e38").as_deref(),
+            Some("3.4e38")
+        );
+        assert_eq!(shortest_float("-2.25").as_deref(), Some("-2.25"));
+        assert_eq!(shortest_float("1e-20").as_deref(), Some("1e-20"));
+        assert_eq!(shortest_float("0").as_deref(), Some("0"));
+        assert_eq!(shortest_float("abc"), None);
+    }
 
     #[test]
     fn enum_values_are_read_with_their_quotes_and_commas() {

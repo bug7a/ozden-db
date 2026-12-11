@@ -571,8 +571,63 @@ async fn a_table_is_exported_whole_with_its_bytes() {
     let (_, sql) = export_table(driver.as_ref(), "id IN (5, 6)", ExportFormat::Sql).await;
     assert!(sql.contains("INSERT INTO `customers` (`id`, `name`, `email`, `city`, `created_at`, `is_active`, `balance`, `external_id`, `preferences`, `avatar`) VALUES\n(5, '"));
     assert!(sql.contains(", 9007199254740998, NULL, NULL),\n(6, '"));
-    assert!(sql.trim_end().ends_with("X'89504E4700000006');"));
+    assert!(sql.contains("X'89504E4700000006');\n"));
+    assert!(sql
+        .trim_end()
+        .ends_with("SET SESSION sql_mode = @OZDEN_DB_SQL_MODE;"));
     driver.close().await;
+}
+
+/// A FLOAT shows, exports and comes back with all its digits (the text protocol writes 6: 16777217 as 16777200)
+#[tokio::test]
+async fn a_float_keeps_its_digits_in_the_grid_and_the_file() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, "floats", "InnoDB").await;
+    let made = run_safely(
+        driver,
+        "DROP TABLE floats; CREATE TABLE floats (id INT PRIMARY KEY, f FLOAT, g FLOAT(7,4)); \
+         INSERT INTO floats VALUES (1, 1.23456789, 1.23456789), (2, 16777217, 0.5), (3, 1e-7, NULL), (4, 3.4e38, 2)",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let mut request = page("floats", "", 0, 10);
+    request.database = SAFETY_DATABASE.to_string();
+    let found = driver.table_page(&request).await.unwrap();
+    let shown: Vec<String> = found.rows.iter().map(|row| text(&row[1])).collect();
+    assert_eq!(shown, ["1.2345679", "16777216", "0.0000001", "3.4e38"]);
+    assert_eq!(text(&found.rows[0][2]), "1.2346");
+    let read =
+        "SELECT GROUP_CONCAT(id, ':', f * 1E0, ':', IFNULL(g * 1E0, '-') ORDER BY id) FROM floats";
+    let before = run_safely(driver, read).await;
+    for format in [ExportFormat::Sql, ExportFormat::Csv] {
+        let mut out: Vec<u8> = Vec::new();
+        driver
+            .export_table(&request, format, &mut out)
+            .await
+            .unwrap();
+        let file = String::from_utf8(out).unwrap();
+        assert!(
+            file.contains("16777216") && !file.contains("16777200"),
+            "{file}"
+        );
+        if format != ExportFormat::Sql {
+            continue;
+        }
+        let deleted = driver
+            .run_query(SAFETY_DATABASE, "DELETE FROM floats", true)
+            .await
+            .unwrap();
+        assert_eq!(deleted.error, None);
+        let run = run_safely(driver, &file).await;
+        assert_eq!(run.error, None, "{file}");
+        assert_eq!(
+            run_safely(driver, read).await.results[0].rows,
+            before.results[0].rows
+        );
+    }
+    run_safely(driver, "DROP TABLE floats").await;
+    opened.close().await;
 }
 
 /// An SQL file run in a session of NO_BACKSLASH_ESCAPES gives the same texts back (its escapes are read as escapes),
