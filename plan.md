@@ -469,8 +469,7 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
        SET'ler, değişkenler ve geçici tablolar gitti. Hata değil, sorgu çalışır. `autocommit` kapalıysa eskisi gibi
        hiçbir şey çalışmadan söylenir. Yanında bulunan: ağ geç gelip ilk yeniden bağlanma başarısız olunca kopma
        unutuluyordu; `autocommit = 0` varken sonraki INSERT hemen kaydediliyor, ROLLBACK geri alamıyordu.
-  - **Codex'in dördüncü hata raporu** (2026-12-11, `hata-rapor-codex.md`'nin şimdiki hâli; üçüncüsü git geçmişinde:
-    `git show f483d3a:hata-rapor-codex.md`): kapsam geri alınamayan yazma yollarıydı (yapı değişikliği, CSV içe
+  - **Codex'in dördüncü hata raporu** (2026-12-11, `git show 029bf24:hata-rapor-codex.md`): kapsam geri alınamayan yazma yollarıydı (yapı değişikliği, CSV içe
     aktarma, uygulamanın kendi dosyaları). On üç bulgunun on üçü de gerçekti; her biri test sunucusunda ya da geçici
     bir SQLite dosyasında denendi.
     - *SQLite*: `UNIQUE ON CONFLICT REPLACE` eski satırı ve ona bağlı satırları siliyordu; Save ve içe aktarma
@@ -496,6 +495,24 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
       gelmeden basılan düğme önce yenisini gösterir).
     - *Aynı gün, `/hatabul` ile bulunan*: değer penceresi hücrenin reddettiğini (`12.345`) alıyordu; Delete'e basılan
       değişmiş satır Keep ile eski değerine dönüyordu.
+  - **Codex'in beşinci hata raporu** (2026-12-12, `git show 52d161c:hata-rapor-codex.md`): kapsam kayıtlı
+    bağlantılar, SSH tünelinin işleyişi ve dördüncü turun düzeltmeleriydi; her bulguya "ne sıklıkla" satırı da
+    istendi. Sekiz bulgunun sekizi de gerçekti; çoğu iki işin üst üste binmesinde ya da nadir bir biçimde.
+    - *SSH*: ağ gidip gelince (VPN, uyku) tünelin SSH oturumu ölüyor, sürücünün yeni bağlantıları hep ona gidiyordu:
+      bağlantı yeniden açılana dek hiçbir sorgu çalışmıyordu. Tünel artık bir sonraki bağlantıda aynı anahtar
+      denetimiyle yeniden giriş yapar (oturum kapalıysa ya da kanal 10 sn'de açılmazsa); SSH şifresi bağlantı açıkken
+      bellekte kalır, veritabanının şifresi gibi. Test: kesilip onarılan bir kablo.
+    - *Bağlantılar*: açılırken düzenlenen ya da silinen bağlantının geç gelen cevabı yerini alıyordu (eski sunucuya
+      bağlı kalma, silinenin açılması); kapanırken başka bir bağlantı seçilince kaydetme eskisini geri seçiyordu;
+      sekmeleri okunmadan bırakılan bağlantı boş bir listeyi onların üstüne yazıyordu; bağlantı değişirken yazılamayan
+      sekmeler sessizce gidiyordu (artık sorar). Pencere kontrolünde beş adım.
+    - *Dördüncü turun düzeltmelerinde kalanlar*: yuvarlama denetimi ayraçsız saati (`20261211123456.600`) ve
+      PostgreSQL'in negatif ölçeğini (`numeric(2,-3)`: `12500` → `13000`) görmüyordu; SQLite'ta NOCASE bir benzersiz
+      indeks, yabancı anahtarın dayandığının yerine sayılıyordu; MySQL'in JSON denetimi uzun metinli geçerli bir
+      belgeyi zaman aşımıyla reddediyordu (sunucudaki düzenli ifade 50.000 harfte süresini dolduruyor: 8 KB'tan uzun
+      metin artık Rust'ta denetlenir).
+    - Yanında görülen: PostgreSQL, ağ gidip gelince ilk sorguda "connection closed" der, ikincisi yeni oturumda
+      çalışır (SSH'siz de aynı; kopma hatayla söylenmiş olur).
 
 ## Daha sonra
 

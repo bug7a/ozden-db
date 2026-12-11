@@ -2,6 +2,8 @@
 
 2026-12-11 · Sürüm 0.4.2 · İncelenen commit `19cfcd9`
 
+**Durum (12 Aralık 2026):** sekizi de doğrulandı ve düzeltildi. Sürücüdeki dördünün test sunucusunda ya da geçici bir SQLite dosyasında testi var (dördü de eski kodda kırmızı), SSH'ninki tünelin birim testinde (kesilip onarılan bir kablo), bağlantılarınki pencere kontrolünde (beş adım; dördü eski kodda kırmızı, beşincisi orada koşamadı). Ne yapıldığı: [plan.md](plan.md), "Codex'in beşinci hata raporu". Aşağıdaki satır numaraları incelenen commit'e aittir.
+
 Beşinci turda sekiz hata doğrulandı. Bağlantı değişiklikleri eski hedefi etkin bırakabiliyor, son seçimi geçersiz kılabiliyor veya SQL taslağını silebiliyor. CSV ve yapı işlemlerinde de sessiz yuvarlama ve geçerli işlemlerin reddedilmesi görüldü.
 
 ## P0 — İlk düzeltilmesi gerekenler

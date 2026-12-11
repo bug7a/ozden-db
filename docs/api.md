@@ -190,7 +190,9 @@ closed or unknown gives the error "The connection is closed: open it again."
 - `open_connection` with `password: null` uses the kept password. The page asks the person when there is none.
   With an SSH server, the core opens a tunnel first (`core/src/tunnel.rs`): it listens on a free port of 127.0.0.1
   and sends each connection of the driver through the SSH session; it checks at once that the SSH server reaches
-  the database server. TLS through a tunnel checks the certificate against the real host.
+  the database server. TLS through a tunnel checks the certificate against the real host. A session that is lost (a
+  network that went away and came back) is logged in again by the next connection of the driver, with the same
+  check of the key: the SSH secret stays in memory while the connection is open.
 - `table_page` reads only the first 16 bytes of a column of files (BLOB, BINARY, VARBINARY, bytea) and its size, all
   the grid shows: a page of 500 photos must not come whole. `filter` is **one expression**. A `;` outside a text, a name or a comment is refused before anything
   runs (`core/src/sql.rs`), so the field of the condition can never start another statement.
@@ -240,7 +242,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   values go into the new type and back in two temporary tables, and one that does not come back the same stops the
   change. A text that is the same number (`12.5` in a `DECIMAL(8,2)`) is taken, `0012` in a number is not. A text
   that becomes a `JSON` keeps its numbers: MySQL keeps a number with a dot as a `DOUBLE`, so a row with a long number
-  (found on the server) is read, and one that a `DOUBLE` would change (`123456789.123456789`, not
+  (found on the server; a text longer than 8 KB is read whole, a regular expression of MySQL runs out of its time on
+  it) is read, and one that a `DOUBLE` would change (`123456789.123456789`, not
   `3.141592653589793`) stops the change (MariaDB keeps a JSON as its text). The table is locked from the check to the
   change (`LOCK TABLES`, when the user may). A default its type would round (`DEFAULT 12.345` in a `DECIMAL(8,2)`) is
   refused in the statement the dialog shows; the dialog runs only the change of the statement it shows.
@@ -295,7 +298,9 @@ closed or unknown gives the error "The connection is closed: open it again."
   `LOAD DATA LOCAL`: it is off in MySQL 8 and it can not refuse a value.
   **A value its column would round stops it** before it is sent (MySQL and PostgreSQL, `grid.rs` `kept_digits`):
   the server writes `12.345` into a `DECIMAL(8,2)` as `12.35`, `12.5` into an `INT` as `13`, `10:00:00.6` into a
-  `DATETIME` as `10:00:01`, with no error (MySQL in a strict mode too). `12.500` and `1.2e1` are kept. MySQL: the
+  `DATETIME` as `10:00:01`, with no error (MySQL in a strict mode too); a time of digits only too
+  (`20261211123456.6`, `123456.6` in a `TIME`), and a `numeric(2,-3)` of PostgreSQL rounds `12500` to `13000`.
+  `12.500` and `1.2e1` are kept. MySQL: the
   session adds `NO_AUTO_VALUE_ON_ZERO`, so a 0 of the file in an `AUTO_INCREMENT` column stays 0 (an empty value
   still gets the next number). SQLite writes with `INSERT OR ABORT` (Save too: `UPDATE OR ABORT`): a
   `UNIQUE ON CONFLICT REPLACE` would delete the row of the same value, and the rows that point at it.
@@ -352,7 +357,8 @@ The same commands and shapes; what is not the same as MySQL:
   tab); `createTable` makes `"id" INTEGER PRIMARY KEY` (its rowid). `dropTable` is refused while rows of another
   table point at its rows with an `ON DELETE` that would delete or change them (`DROP TABLE` deletes its rows first);
   `dropIndex` of the unique index a foreign key finds its rows by is refused (every write of that table would fail
-  with "foreign key mismatch"). `createSql` is the `CREATE` statements of the
+  with "foreign key mismatch"), unless another one serves the key: not partial, and with the collation of each column
+  (a `COLLATE NOCASE` one does not serve a `BINARY` column). `createSql` is the `CREATE` statements of the
   table and its indexes and triggers, as SQLite keeps them. `engine` is `""` and `isTransactional` true.
 - **An export as SQL** writes each value with the type SQLite keeps it in, whatever the type of its column: a text in
   a `BLOB` column stays a text, `'5'` and `5` of a column without a type stay apart. The texts are as SQLite reads
