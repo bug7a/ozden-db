@@ -852,7 +852,12 @@ async fn a_save_is_all_or_nothing() {
 
 #[tokio::test]
 async fn a_key_without_a_type_finds_a_text_and_a_number() {
-    let driver = shop().await;
+    // WHY WITHOUT ROWID: a table with a rowid is changed by it when its key has no type
+    let driver = file_of(
+        "CREATE TABLE loose (k PRIMARY KEY, v TEXT) WITHOUT ROWID;
+         INSERT INTO loose VALUES ('5', 'a text'), (6, 'a number');",
+    )
+    .await;
     let page = driver.table_page(&request("loose", "")).await.unwrap();
     // WHY 6 first: SQLite puts the numbers before the texts
     assert_eq!(page.rows[0][0], text("6"));
@@ -868,11 +873,54 @@ async fn a_key_without_a_type_finds_a_text_and_a_number() {
     assert_eq!(
         first_value(
             driver.as_ref(),
-            "SELECT typeof(k) FROM loose WHERE v = 'changed' ORDER BY rowid"
+            "SELECT group_concat(typeof(k), ' ') FROM loose WHERE v = 'changed'"
         )
         .await,
-        text("text")
+        text("integer text")
     );
+}
+
+/// The page has only "5" for a key 5 and for a key '5': the row of one is never taken for the row of the other
+#[tokio::test]
+async fn a_key_without_a_type_is_never_another_row() {
+    let driver = file_of(
+        "CREATE TABLE loose (k PRIMARY KEY, note TEXT);
+         INSERT INTO loose VALUES (5, 'same'), ('5', 'same'), (x'35', 'bytes');",
+    )
+    .await;
+    let page = driver.table_page(&request("loose", "")).await.unwrap();
+    let key_place = page
+        .info
+        .columns
+        .iter()
+        .position(|column| column.name == page.info.key[0])
+        .unwrap();
+    let key_of = |row: usize| match &page.rows[row][key_place] {
+        CellValue::Text(key) => key.clone(),
+        other => panic!("the key of the row {row} is {other:?}"),
+    };
+    // another connection deletes the row of '5'
+    let gone = driver
+        .run_query("", "DELETE FROM loose WHERE k = '5'", true)
+        .await
+        .unwrap();
+    assert_eq!(gone.error, None);
+    let edits = change(
+        &[&key_of(1)],
+        vec![edit("note", Some("changed"))],
+        vec![edit("k", Some("5")), edit("note", Some("same"))],
+    );
+    let saved = driver.save_changes("main", "loose", &edits).await;
+    assert!(saved.is_err(), "the row of 5 was changed: {saved:?}");
+    let left = "SELECT note FROM loose WHERE typeof(k) = 'integer'";
+    assert_eq!(first_value(driver.as_ref(), left).await, text("same"));
+    // a row whose key is bytes can be changed too
+    let edits = change(
+        &[&key_of(2)],
+        vec![edit("note", Some("changed"))],
+        vec![edit("note", Some("bytes"))],
+    );
+    assert_eq!(driver.save_changes("main", "loose", &edits).await, Ok(1));
 }
 
 /// A shop of codes whose texts read as one number: '1e20' and '1.0e+20' (how SQLite writes 1e20 as a text)

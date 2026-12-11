@@ -542,7 +542,12 @@ pub(crate) fn read_table_info(
         && rows
             .iter()
             .any(|row| row.key_place > 0 && row.type_name.eq_ignore_ascii_case("INTEGER"));
-    let rowid = if has_rowid && key.is_empty() {
+    // WHY the rowid for a key that keeps every value as it is given: the page has only "5" for 5 and for '5', and only
+    // the first bytes of a BLOB, so such a key could find another row
+    let is_loose_key = rows
+        .iter()
+        .any(|row| row.key_place > 0 && affinity_of(&row.type_name) == Affinity::Unchanged);
+    let rowid = if has_rowid && (key.is_empty() || is_loose_key) {
         rowid_name(&rows)
     } else {
         None
@@ -1260,7 +1265,12 @@ impl Driver for SqliteDriver {
         in_place(|| {
             let conn = open(&self.file)?;
             let info = read_table_info(&conn, schema_of(&request.database), &request.table)?;
-            let columns = export_columns(&info, format);
+            let mut columns = export_columns(&info, format);
+            // WHY: in a table with a key of its own the rowid is only how the page finds a row
+            let is_own_key = |column: &ColumnInfo| column.is_key && column.type_name != ROWID_TYPE;
+            if columns.iter().any(is_own_key) {
+                columns.retain(|column| column.type_name != ROWID_TYPE);
+            }
             let sql = make_select_sql(request, &info, &columns)?;
             let names = SqlNames {
                 table: quote(&info.table),
