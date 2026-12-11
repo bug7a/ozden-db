@@ -1071,6 +1071,61 @@ async fn a_change_of_every_row_is_asked_first() {
 }
 
 #[tokio::test]
+async fn an_update_from_is_asked_when_its_own_table_is_read_whole() {
+    let file = new_file();
+    create_sqlite_file(&file.to_string_lossy()).unwrap();
+    let driver = open(&file).await;
+    let made = driver
+        .run_query(
+            "",
+            "CREATE TABLE products (id INTEGER PRIMARY KEY, rate_id INTEGER, price REAL); \
+             CREATE TABLE \"the rates\" (id INTEGER PRIMARY KEY, factor REAL); \
+             CREATE VIEW priced AS SELECT * FROM products; \
+             CREATE TRIGGER priced_changes INSTEAD OF UPDATE ON priced BEGIN \
+                 UPDATE products SET price = new.price WHERE id = old.id; END; \
+             INSERT INTO products VALUES (1, 1, 10), (2, 2, 20); \
+             INSERT INTO \"the rates\" VALUES (1, 2), (2, 3)",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
+    // the key finds a row of the other table: every row of products is changed
+    for sql in [
+        "UPDATE products SET price = price * factor FROM \"the rates\" WHERE \"the rates\".id = 1",
+        "UPDATE products SET price = price * factor FROM \"the rates\" AS r WHERE r.id = products.rate_id AND r.id = +1",
+        "UPDATE main.products AS p SET price = price * factor FROM \"the rates\" AS r WHERE r.id = 1",
+        "UPDATE OR IGNORE products SET price = 0 FROM products AS other WHERE other.id = 1",
+        "UPDATE priced SET price = 0 WHERE price > 1",
+        "WITH one AS (SELECT 1 AS id) UPDATE products SET price = 0 FROM \"the rates\" AS r WHERE r.id = 1",
+    ] {
+        let run = driver.run_query("", sql, false).await.unwrap();
+        assert!(run.every_row, "{sql}: {:?}", run.error);
+    }
+    assert_eq!(
+        first_value(driver.as_ref(), "SELECT group_concat(price) FROM products").await,
+        text("10.0,20.0")
+    );
+    // the key finds the row of products
+    for sql in [
+        "UPDATE products SET price = price * factor FROM \"the rates\" AS r WHERE products.id = 1 AND r.id = 1",
+        "UPDATE main.products SET price = price + 1 WHERE id = 1",
+        "UPDATE priced SET price = price + 1 WHERE id = 1",
+        "UPDATE \"products\" AS \"the p\" SET price = price + 1 WHERE \"the p\".id = 1",
+        "WITH one(n) AS (SELECT 1) UPDATE products SET price = price + n FROM one WHERE products.id = n",
+        "/* one */ DELETE FROM main.[products] AS p WHERE p.id = 2",
+        "WITH more AS (SELECT * FROM products) INSERT INTO products SELECT id + 10, rate_id, price FROM more",
+    ] {
+        let run = driver.run_query("", sql, false).await.unwrap();
+        assert_eq!(run.error, None, "{sql}");
+    }
+    assert_eq!(
+        first_value(driver.as_ref(), "SELECT group_concat(price) FROM products").await,
+        text("24.0,24.0")
+    );
+}
+
+#[tokio::test]
 async fn a_run_reads_each_statement_and_takes_back_an_open_transaction() {
     let driver = shop().await;
     let run = driver

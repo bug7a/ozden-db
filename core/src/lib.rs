@@ -28,6 +28,7 @@ mod pg_sql;
 mod postgres;
 mod sql;
 mod sqlite;
+mod sqlite_plan;
 mod sqlite_save;
 mod sqlite_schema;
 #[cfg(any(test, feature = "test-ssh-server"))]

@@ -21,7 +21,7 @@ use crate::grid::{
     binary_cell, known_total, make_order, make_where, order_column, page_sql_text,
     read_only_reason, value_filter, NOT_ALONE_TEXT, STOPPED_TEXT,
 };
-use crate::sql::first_word;
+use crate::sqlite_plan::may_change_every_row;
 use crate::sqlite_save::{import_rows, make_statements, read_cell, save_sql, write_statements};
 use crate::sqlite_schema::{
     read_database_foreign_keys, read_export_structure, read_foreign_keys, read_structure,
@@ -59,8 +59,6 @@ const ROWID_NAMES: &[&str] = &["rowid", "_rowid_", "oid"];
 pub(crate) const ROWID_TYPE: &str = "rowid";
 // The words of the types of the numbers (the rules of the affinity of SQLite: "INT", "REAL"...)
 const NUMBER_WORDS: &[&str] = &["INT", "REAL", "FLOA", "DOUB", "NUM", "DEC", "BOOL"];
-// WHY UPDATE, DELETE and WITH: the statements that change the rows of a table they find (WITH ... DELETE)
-const FINDING_WORDS: &[&str] = &["UPDATE", "DELETE", "WITH"];
 const EVERY_ROW_TEXT: &str =
     "This UPDATE or DELETE finds its rows without an index (no WHERE on a key column): \
      it may change every row of its table.";
@@ -746,37 +744,6 @@ fn run_statements(
         results.push(run_statement(conn, &mut statement).map_err(failed)?);
     }
     Ok(())
-}
-
-/// An UPDATE or a DELETE that finds its rows with no index (no WHERE on a key column, or none): SQLite has no safe
-/// updates of its own, so its plan is read (SEARCH: by a key or an index, SCAN or nothing: every row)
-fn may_change_every_row(conn: &Connection, statement: &Statement) -> bool {
-    if statement.readonly() {
-        return false;
-    }
-    let Some(text) = statement.expanded_sql() else {
-        return false;
-    };
-    let word = first_word(&text).to_uppercase();
-    if !FINDING_WORDS.contains(&word.as_str()) {
-        return false;
-    }
-    // WHY true when the plan can not be read: it is asked, not run
-    let Ok(mut explain) = conn.prepare(&format!("EXPLAIN QUERY PLAN {text}")) else {
-        return true;
-    };
-    let Ok(lines) = explain.query_map([], |row| {
-        Ok((row.get::<_, i64>(1)?, row.get::<_, String>(3)?))
-    }) else {
-        return true;
-    };
-    let mut is_found_by_key = false;
-    for (parent, detail) in lines.flatten() {
-        if parent == 0 && detail.starts_with("SEARCH ") {
-            is_found_by_key = true;
-        }
-    }
-    !is_found_by_key
 }
 
 fn run_statement(conn: &Connection, statement: &mut Statement) -> rusqlite::Result<QueryResult> {
