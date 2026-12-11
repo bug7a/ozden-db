@@ -287,3 +287,49 @@ async fn a_zero_of_an_auto_increment_column_is_kept() {
     run_safely(driver.as_ref(), "DROP TABLE import_zero").await;
     driver.close().await;
 }
+
+/// A trigger that writes into a MyISAM table: a failed import takes back the rows of the InnoDB table, not what the
+/// trigger wrote there, and its error says so (no "Nothing is imported" alone)
+#[tokio::test]
+async fn a_failed_import_names_what_its_triggers_left_written() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "import_logged", "InnoDB").await;
+    let made = run_safely(
+        driver.as_ref(),
+        "DROP TABLE IF EXISTS import_log; \
+         CREATE TABLE import_log (n INT) ENGINE = MyISAM; \
+         CREATE TRIGGER import_logged_write AFTER INSERT ON import_logged \
+             FOR EACH ROW INSERT INTO import_log VALUES (NEW.n)",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let info = driver
+        .table_info(SAFETY_DATABASE, "import_logged")
+        .await
+        .unwrap();
+    assert!(info.is_transactional);
+    assert_eq!(
+        info.kept_by_triggers,
+        vec!["import_log (MyISAM)".to_string()]
+    );
+    let import = import_of("import_logged", &["id", "n"]);
+    let error = import_text(driver.as_ref(), &import, "id,n\n3,30\n4,40\n5,x\n")
+        .await
+        .unwrap_err();
+    assert!(
+        error.ends_with(
+            "Nothing is imported into import_logged. What its triggers wrote into import_log (MyISAM) stays: \
+             that table can not take changes back."
+        ),
+        "{error}"
+    );
+    assert_eq!(count_of(driver.as_ref(), "import_logged").await, "2");
+    // a table with no trigger of its own says nothing
+    let untouched = driver
+        .table_info(SAFETY_DATABASE, "import_log")
+        .await
+        .unwrap();
+    assert!(untouched.kept_by_triggers.is_empty());
+    run_safely(driver.as_ref(), "DROP TABLE import_logged, import_log").await;
+    driver.close().await;
+}

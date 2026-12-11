@@ -579,6 +579,7 @@ mod tests {
             read_only_reason: String::new(),
             engine: String::new(),
             is_transactional: true,
+            kept_by_triggers: Vec::new(),
             foreign_keys: Vec::new(),
             referenced_by: Vec::new(),
         }

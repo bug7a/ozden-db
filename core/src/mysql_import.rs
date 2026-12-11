@@ -16,7 +16,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::import::{check_rounding, hex_bytes, CsvImport, CsvReader, CsvRecord, RoundingColumn};
-use crate::mysql::{describe, quote};
+use crate::mysql::{describe, kept_by_triggers_text, quote};
 use crate::{DbResult, TableInfo};
 use mysql_async::prelude::*;
 use mysql_async::{Conn, Value};
@@ -246,7 +246,10 @@ async fn write_all_rows(
 
 fn with_written_rows(info: &TableInfo, error: String, count: u64) -> String {
     if info.is_transactional || count == 0 {
-        return format!("{error}\n\nNothing is imported.");
+        return match kept_by_triggers_text(info) {
+            Some(kept) => format!("{error}\n\nNothing is imported into {}. {kept}", info.table),
+            None => format!("{error}\n\nNothing is imported."),
+        };
     }
     let what = if count == 1 { "row" } else { "rows" };
     format!(

@@ -675,7 +675,7 @@ Sample.commands = {
         const columns = Sample.columnsOfKind(table);
         const reason = Sample.readOnlyReason(table);
         const engine = (table.kind == "view" || Sample.kind != "mysql") ? "" : "InnoDB";
-        const info = { database: request.database, table: request.table, kind: table.kind, columns: columns, key: table.key, canEdit: (reason == ""), readOnlyReason: reason, engine: engine, isTransactional: (table.kind != "view") };
+        const info = { database: request.database, table: request.table, kind: table.kind, columns: columns, key: table.key, canEdit: (reason == ""), readOnlyReason: reason, engine: engine, isTransactional: (table.kind != "view"), keptByTriggers: [] };
         Object.assign(info, Sample.linksOf(request.table));
         const orderBy = table.columns.some(function (column) { return column.name == request.orderBy; }) ? request.orderBy : "";
         return Sample.later({ info: info, rows: rows.slice(request.offset, request.offset + request.limit), total: rows.length, offset: request.offset, orderBy: orderBy, millis: 8 });

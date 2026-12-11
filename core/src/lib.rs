@@ -192,6 +192,9 @@ pub struct TableInfo {
     /// true: a Save is all or nothing; false (MyISAM and the like): each change is written at once, and a failed one
     /// can not take the ones before it back
     pub is_transactional: bool,
+    /// The tables a trigger of this one writes into that can not take changes back (Ex: "log_lines (MyISAM)"): a
+    /// failed Save or import takes back the rows of this table, not what its triggers wrote into them
+    pub kept_by_triggers: Vec<String>,
     /// Its columns that point at the rows of other tables (or of itself)
     pub foreign_keys: Vec<ForeignKey>,
     /// The foreign keys of other tables (or of itself) that point at its rows: a delete or a change of a key may

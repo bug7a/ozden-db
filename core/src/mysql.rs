@@ -994,10 +994,82 @@ async fn why_not_written(
     }
 }
 
+/// The tables that can not take changes back a trigger of table names (Ex: "log_lines (MyISAM)"). WHY: a ROLLBACK of
+/// a failed Save or import takes back the rows of an InnoDB table, not what its trigger wrote into a MyISAM one. A
+/// table is found by its name in the text of a trigger (a CALL of a procedure that writes one is not seen).
+async fn read_kept_by_triggers(
+    conn: &mut Conn,
+    database: &str,
+    table: &str,
+) -> DbResult<Vec<String>> {
+    let triggers: Vec<String> = conn
+        .exec(
+            "SELECT LOWER(ACTION_STATEMENT) FROM information_schema.TRIGGERS \
+             WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_OBJECT_TABLE = ?",
+            (database, table),
+        )
+        .await
+        .map_err(describe)?;
+    if triggers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tables: Vec<(String, Option<String>)> = conn
+        .query(
+            "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_TYPE = 'BASE TABLE' \
+             AND TABLE_SCHEMA NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')",
+        )
+        .await
+        .map_err(describe)?;
+    let mut kept = Vec::new();
+    for (name, engine) in tables {
+        let Some(engine) = engine else {
+            continue;
+        };
+        if TRANSACTIONAL_ENGINES.contains(&engine.to_lowercase().as_str()) {
+            continue;
+        }
+        let lower = name.to_lowercase();
+        let entry = format!("{name} ({engine})");
+        let is_named = triggers
+            .iter()
+            .any(|trigger| has_name_word(trigger, &lower));
+        if is_named && !kept.contains(&entry) {
+            kept.push(entry);
+        }
+    }
+    Ok(kept)
+}
+
+/// true: text has name as a word of its own ("log" is not in "catalog" or in "log_lines")
+fn has_name_word(text: &str, name: &str) -> bool {
+    let is_name_letter = |letter: Option<char>| {
+        letter.is_some_and(|letter| letter.is_alphanumeric() || letter == '_' || letter == '$')
+    };
+    text.match_indices(name).any(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let after = text[start + name.len()..].chars().next();
+        !is_name_letter(before) && !is_name_letter(after)
+    })
+}
+
+/// What a failed Save or import of a table leaves in the tables its triggers write into (None: nothing)
+pub(crate) fn kept_by_triggers_text(info: &TableInfo) -> Option<String> {
+    if info.kept_by_triggers.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "What its triggers wrote into {} stays: that table can not take changes back.",
+        info.kept_by_triggers.join(", ")
+    ))
+}
+
 /// The error of a Save, and on a table that can not take changes back, how many of them stay written
 fn with_written_part(info: &TableInfo, error: String, done: usize) -> String {
     if info.is_transactional || done == 0 {
-        return error;
+        return match kept_by_triggers_text(info) {
+            Some(kept) => format!("{error}\n\n{kept}"),
+            None => error,
+        };
     }
     let what = if done == 1 { "change" } else { "changes" };
     format!(
@@ -1216,6 +1288,11 @@ impl Driver for MySqlDriver {
         } else {
             (Vec::new(), Vec::new())
         };
+        let kept_by_triggers = if kind == "table" {
+            read_kept_by_triggers(&mut conn, database, table).await?
+        } else {
+            Vec::new()
+        };
         Ok(TableInfo {
             database: database.to_string(),
             table: table.to_string(),
@@ -1223,6 +1300,7 @@ impl Driver for MySqlDriver {
             can_edit: reason.is_empty(),
             read_only_reason: reason,
             is_transactional: TRANSACTIONAL_ENGINES.contains(&engine.to_lowercase().as_str()),
+            kept_by_triggers,
             engine,
             columns,
             key,
@@ -1529,7 +1607,11 @@ impl Driver for MySqlDriver {
             })
             .collect();
         let note = if info.is_transactional {
-            "In a strict sql_mode: a value its column can not take stops the Save.".to_string()
+            let strict = "In a strict sql_mode: a value its column can not take stops the Save.";
+            match kept_by_triggers_text(&info) {
+                Some(kept) => format!("{strict} {kept}"),
+                None => strict.to_string(),
+            }
         } else {
             format!(
                 "The table is {}: it can not take changes back, so the statements before a failed one stay written.",
@@ -1748,6 +1830,7 @@ mod tests {
             read_only_reason: String::new(),
             engine: "InnoDB".to_string(),
             is_transactional: true,
+            kept_by_triggers: Vec::new(),
             foreign_keys: Vec::new(),
             referenced_by: Vec::new(),
         }

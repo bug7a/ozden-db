@@ -53,6 +53,9 @@ ImportDialog.open = function (view, path, preview) {
     const fileName = path.split(/[\\/]/).pop();
     let message = "From " + fileName + ". All the rows are written, or none: a value the column can not take stops it.";
     if (!view.info.isTransactional) message = "From " + fileName + ". The table is " + view.info.engine + ": it can not take changes back, so the rows before a bad one stay written.";
+    // WHY: a ROLLBACK takes back the rows of the table, not what its trigger wrote into a MyISAM table
+    const keptByTriggers = view.info.keptByTriggers || [];
+    if (keptByTriggers.length) message += " Its triggers write into " + keptByTriggers.join(", ") + ": what they write stays even when the import stops.";
     return Dialog({
         styleName: STYLE_NAME,
         width: IMPORT.width,

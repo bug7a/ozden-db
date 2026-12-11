@@ -697,6 +697,7 @@ pub(crate) async fn read_table_info(
         read_only_reason: reason,
         engine: String::new(),
         is_transactional: true,
+        kept_by_triggers: Vec::new(),
         foreign_keys,
         referenced_by,
     })
