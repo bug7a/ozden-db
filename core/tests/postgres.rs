@@ -2018,3 +2018,74 @@ async fn a_change_of_case_is_a_change_in_every_collation() {
     let saved = driver.save_changes(schema, "names", &edits).await;
     assert!(saved.is_err(), "another session's ANKARA was written over");
 }
+
+/// A column of one value, and the value after a change of its type (Err: the change was refused)
+async fn value_as_new_type(
+    driver: &dyn Driver,
+    schema: &str,
+    (old, value, new): (&str, &str, &str),
+) -> Result<CellValue, String> {
+    let sql = format!(
+        "DROP TABLE IF EXISTS amounts; CREATE TABLE amounts (id integer PRIMARY KEY, v {old}); \
+         INSERT INTO amounts VALUES (1, {value}), (2, NULL)"
+    );
+    let made = driver.run_query(schema, &sql, false).await.unwrap();
+    assert_eq!(made.error, None, "{old} {value}");
+    let change = SchemaChange::ChangeColumn {
+        name: "v".to_string(),
+        column: column("v", new),
+    };
+    let changed = driver.change_schema(schema, "amounts", &change).await;
+    let left = rows(driver, schema, "amounts", "id = 1").await[0][1].clone();
+    changed.map(|()| left)
+}
+
+#[tokio::test]
+async fn a_text_that_is_the_same_number_becomes_a_number() {
+    let schema = "t_amounts";
+    let driver = test_schema(
+        schema,
+        "CREATE COLLATION t_amounts.no_case (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
+    )
+    .await;
+    for (old, value, new, kept) in [
+        ("text", "'10'", "numeric(10,2)", "10.00"),
+        ("varchar(20)", "'-12.5'", "numeric(10,2)", "-12.50"),
+        ("char(8)", "'0.5'", "decimal(8, 3)", "0.500"),
+        (
+            "text COLLATE t_amounts.no_case",
+            "'7'",
+            "numeric(5,1)",
+            "7.0",
+        ),
+        ("text", "'12.50'", "numeric(8,1)", "12.5"),
+        ("text", "'12.50'", "numeric", "12.50"),
+        ("numeric", "1.5", "numeric(10,2)", "1.50"),
+        ("text", "'42'", "integer", "42"),
+        (
+            "text",
+            "'12345678901234567890.1'",
+            "numeric(30,4)",
+            "12345678901234567890.1000",
+        ),
+    ] {
+        let found = value_as_new_type(driver.as_ref(), schema, (old, value, new)).await;
+        assert_eq!(found, Ok(text(kept)), "{old} {value} as {new}");
+    }
+    for (old, value, new) in [
+        ("text", "'12.345'", "numeric(10,2)"),
+        ("text", "'0012'", "numeric(10,2)"),
+        ("text", "'0012'", "integer"),
+        ("text", "' 12'", "numeric(10,2)"),
+        ("text", "'1e3'", "numeric(10,2)"),
+        ("text", "'+5'", "numeric(10,2)"),
+        ("numeric", "12.345", "numeric(10,2)"),
+    ] {
+        let found = value_as_new_type(driver.as_ref(), schema, (old, value, new)).await;
+        let error = found.expect_err(&format!("{old} {value} as {new}"));
+        assert!(error.contains("would change (1 of them"), "{error}");
+    }
+    let found =
+        value_as_new_type(driver.as_ref(), schema, ("text", "'abc'", "numeric(10,2)")).await;
+    assert!(found.unwrap_err().contains("can not become numeric(10,2)"));
+}

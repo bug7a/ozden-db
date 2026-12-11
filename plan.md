@@ -444,6 +444,8 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      - *SQL sekmesi, uzun sayılar*: düzeltme kitte (`DataTable.compareNumbers`), kit yeniden alındı.
      - *Raporda yoktu*: PostgreSQL'de büyük / küçük harfe bakmayan bir collation'da (`deterministic = false`) başka
        oturumun `a` → `A` değişikliği görülmüyordu.
+     - *Sonra, Buğra'nın seçtiği*: PostgreSQL'in tür denetimi de aynı sayıyı kabul eder (`10` → `numeric(10,2)`'de
+       `10.00`); metinden sayıya geçiş reddediliyordu. `0012`, `1e3`, `+5` yine durur: sayı o harfleri geri vermez.
 
 ## Daha sonra
 

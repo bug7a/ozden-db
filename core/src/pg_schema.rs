@@ -42,6 +42,16 @@ const NOW_CALL: &str = "now()";
 const TYPE_LETTERS: &str = " _(),[].\"";
 // How long a change of the structure waits for a table another session uses
 const LOCK_WAIT: &str = "5s";
+/// The types of an exact number with digits after its point, and the types of a text (type_base)
+const DECIMAL_TYPES: &[&str] = &["numeric", "decimal", "dec"];
+const TEXT_TYPES: &[&str] = &[
+    "text",
+    "character varying",
+    "varchar",
+    "character",
+    "char",
+    "bpchar",
+];
 const NEW_TABLE_KEY: &str = "id";
 
 const VIEW_TEXT: &str = "A view is changed in the SQL tab.";
@@ -930,6 +940,34 @@ fn type_key(type_name: &str) -> String {
         .replace(" ,", ",")
 }
 
+/// The base of a type: "numeric" of "Numeric (10, 2)" (an array keeps its brackets)
+fn type_base(type_name: &str) -> String {
+    let key = type_key(type_name);
+    match key.split_once('(') {
+        Some((base, rest)) if !rest.ends_with("[]") => base.to_string(),
+        _ => key,
+    }
+}
+
+/// The part of the query of a TypeGuard that takes a value for the same one when only its zeros at the end change: "10"
+/// in a numeric(10,2) is 10.00 ("": the types have no such value). WHY not "0012" or "1e3": the number does not give
+/// those letters back.
+fn same_number_exception(name: &str, old_type: &str, new_type: &str) -> String {
+    let is_new_number = DECIMAL_TYPES.contains(&type_base(new_type).as_str());
+    let old_base = type_base(old_type);
+    let had_number_text =
+        TEXT_TYPES.contains(&old_base.as_str()) || DECIMAL_TYPES.contains(&old_base.as_str());
+    if !is_new_number || !had_number_text {
+        return String::new();
+    }
+    // WHY CASE: the server may work out the parts of an AND in any order, and a text that is no number is an error.
+    // WHY "C": a column whose collation is not deterministic takes no regular expression.
+    format!(
+        " AND NOT CASE WHEN {name}::text COLLATE \"C\" ~ '^-?(0|[1-9][0-9]*)([.][0-9]+)?$' \
+         THEN {name}::text::numeric = {name}::{new_type} ELSE false END"
+    )
+}
+
 /// A change of the type of a column: the query that counts the values the new type would change
 pub(crate) struct TypeGuard {
     sql: String,
@@ -987,8 +1025,9 @@ fn change_column_plan(
             guard = Some(TypeGuard {
                 sql: format!(
                     "SELECT count(*), min({name}::text) FROM {target} WHERE {name} IS NOT NULL \
-                     AND (({name}::{type_name})::{})::text IS DISTINCT FROM {name}::text",
-                    was.type_name
+                     AND (({name}::{type_name})::{})::text IS DISTINCT FROM {name}::text{}",
+                    was.type_name,
+                    same_number_exception(&name, &was.type_name, type_name)
                 ),
                 column: old.name.clone(),
                 type_name: type_name.to_string(),
@@ -1480,6 +1519,23 @@ mod tests {
             "SELECT count(*), min(\"note\"::text) FROM \"shop\".\"items\" WHERE \"note\" IS NOT NULL \
              AND ((\"note\"::varchar(10))::character varying(80))::text IS DISTINCT FROM \"note\"::text"
         );
+    }
+
+    #[test]
+    fn the_same_number_is_taken_only_where_a_number_may_have_other_zeros() {
+        let is_taken = |old: &str, new: &str| !same_number_exception("\"v\"", old, new).is_empty();
+        assert!(is_taken("character varying(80)", "Numeric (10, 2)"));
+        assert!(is_taken("text", "decimal"));
+        assert!(is_taken("numeric", "numeric(10,2)"));
+        for (old, new) in [
+            ("text", "integer"),
+            ("text", "varchar(5)"),
+            ("double precision", "numeric(10,2)"),
+            ("text[]", "numeric(10,2)[]"),
+            ("text[]", "numeric[]"),
+        ] {
+            assert!(!is_taken(old, new), "{old} as {new}");
+        }
     }
 
     #[test]
