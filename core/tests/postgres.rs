@@ -832,6 +832,58 @@ async fn a_session_keeps_its_transaction_until_it_ends() {
 }
 
 #[tokio::test]
+async fn a_commit_the_server_turns_into_a_rollback_is_said() {
+    let schema = "t_failed_commit";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE notes (id integer PRIMARY KEY, body text)",
+    )
+    .await;
+    let driver = driver.as_ref();
+    let run_in = |sql: &'static str| async move {
+        driver
+            .run_in_session("tab-1", schema, sql, false)
+            .await
+            .unwrap()
+    };
+    for commit in ["COMMIT", "-- the end\nend transaction"] {
+        let failed = run_in(
+            "BEGIN; INSERT INTO notes VALUES (1, 'one'); INSERT INTO notes VALUES (1, 'again')",
+        )
+        .await;
+        assert!(failed.error.unwrap().contains("23505"));
+        let ended = run_in(commit).await;
+        assert!(!ended.in_transaction);
+        assert_eq!(ended.error, None);
+        let notice = ended.notice.expect("the COMMIT that saved nothing is said");
+        assert!(notice.contains("rolled the transaction back"), "{notice}");
+    }
+    let left = first_value(driver, schema, "SELECT count(*) FROM notes").await;
+    assert_eq!(left, text("0"));
+    // the statements after it counted on its changes: they do not run
+    run_in("CREATE TABLE old_notes (id integer); INSERT INTO old_notes VALUES (1)").await;
+    run_in("BEGIN; INSERT INTO notes SELECT id FROM old_notes; SELECT missing").await;
+    let ended = run_in("COMMIT; DELETE FROM old_notes WHERE id = 1").await;
+    assert_eq!((ended.results.len(), ended.in_transaction), (1, false));
+    let notice = ended.notice.unwrap();
+    assert!(notice.contains("after it did not run"), "{notice}");
+    let old = first_value(driver, schema, "SELECT count(*) FROM old_notes").await;
+    assert_eq!(
+        old,
+        text("1"),
+        "the rows that were not copied are still there"
+    );
+    // a COMMIT that saves says nothing, also after an error taken back to a savepoint
+    run_in("BEGIN; INSERT INTO notes VALUES (1, 'one'); SAVEPOINT s").await;
+    let failed = run_in("INSERT INTO notes VALUES (1, 'again')").await;
+    assert!(failed.error.is_some());
+    let saved = run_in("ROLLBACK TO s; COMMIT").await;
+    assert_eq!((saved.error, saved.notice), (None, None));
+    let kept = first_value(driver, schema, "SELECT count(*) FROM notes").await;
+    assert_eq!(kept, text("1"));
+}
+
+#[tokio::test]
 async fn stop_ends_a_long_query() {
     let driver: Arc<dyn Driver> = Arc::from(open("shop").await);
     let running = {

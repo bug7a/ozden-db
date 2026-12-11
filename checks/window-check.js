@@ -1501,6 +1501,29 @@ WindowCheck.run = async function () {
     const pgSession = await Backend.runQuery(App.open.handle, "public", "BEGIN; UPDATE customers SET city = city WHERE id = 3", false, "check-pg");
     WindowCheck.expect(pgSession.inTransaction === true && !pgSession.error, "PostgreSQL: a session keeps its transaction open" + (pgSession.error ? ": " + pgSession.error : ""));
     await Backend.closeQuerySession(App.open.handle, "check-pg");
+    // A FAILED TRANSACTION: PostgreSQL turns its COMMIT into a ROLLBACK with no error. The Commit button and the question
+    // of a closing tab say that nothing is saved, and the tab stays open to be read
+    const pgFailedTab = openQueryTab("public");
+    const pgFailed = pgFailedTab.view;
+    const failATransaction = async function () {
+        pgFailed.editor.setValue("CREATE TEMPORARY TABLE IF NOT EXISTS check_once (id integer PRIMARY KEY);\nBEGIN;\nINSERT INTO check_once VALUES (1);\nINSERT INTO check_once VALUES (1);");
+        await pgFailed.run();
+        return pgFailed.inTransaction && (pgFailed.lastRun.error || "").includes("23505");
+    };
+    const isNotSavedShown = function () {
+        return pgFailed.lblSummary.elem.textContent.startsWith("Not saved") && pgFailed.lblError.elem.textContent.includes("rolled the transaction back") && pgFailed.transactionGroup.visible == 0;
+    };
+    const isFailed = await failATransaction();
+    const isSaved = await QueryTab.endTransaction(pgFailed, "COMMIT");
+    WindowCheck.expect(isFailed && !isSaved && isNotSavedShown(), "PostgreSQL: Commit of a failed transaction says nothing is saved: " + pgFailed.lblSummary.elem.textContent);
+    const isFailedAgain = await failATransaction();
+    bringTab(pgTab);
+    askToCloseTab(pgFailedTab.key);
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Commit the open transaction?"); }, "the question of the tab with a failed transaction");
+    WindowCheck.pressDialogButton("Commit");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the question closes when no transaction is left");
+    WindowCheck.expect(isFailedAgain && App.tabs.includes(pgFailedTab) && App.activeTab == pgFailedTab && isNotSavedShown(), "PostgreSQL: the closing tab stays and says nothing is saved: " + pgFailed.lblSummary.elem.textContent);
+    WindowCheck.expect(askToCloseTab(pgFailedTab.key) === true, "PostgreSQL: the tab closes then with no question");
     const pgStructure = await Backend.tableStructure(App.open.handle, "public", "customers");
     WindowCheck.expect(pgStructure.createSql.startsWith("CREATE TABLE \"public\".\"customers\"") && pgStructure.indexes[0].name == "PRIMARY", "PostgreSQL: the structure shows its CREATE statement and its primary key");
     closeAllTabs();

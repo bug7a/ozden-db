@@ -71,6 +71,8 @@ const APP_NAME: &str = "Ozden DB";
 const PUBLIC: &str = "public";
 // WHY UPDATE, DELETE and WITH: the statements that change the rows of a table they find (WITH ... DELETE)
 const FINDING_WORDS: &[&str] = &["UPDATE", "DELETE", "WITH"];
+// The statements that end a transaction to keep its changes (PREPARE TRANSACTION)
+const COMMIT_WORDS: &[&str] = &["COMMIT", "END", "PREPARE"];
 // The statements whose columns are read before they run (their types: a number, a date, bytes)
 const ROW_WORDS: &[&str] = &["SELECT", "WITH", "TABLE", "VALUES", "("];
 // The nodes of a plan between a change and the scan of its own table (the parts of a partitioned table)
@@ -85,6 +87,11 @@ const EVERY_ROW_TEXT: &str =
 const LEFT_OPEN_TEXT: &str =
     "The run left a transaction open (BEGIN without COMMIT): Ozden DB took it back, so \
      its changes are not saved. Write COMMIT in the same run to keep them.";
+
+const NOT_COMMITTED_TEXT: &str =
+    "COMMIT saved nothing: an error had stopped the transaction, so PostgreSQL rolled the transaction back. None of \
+     its changes are in the database.";
+const REST_NOT_RUN_TEXT: &str = " The statements after it did not run.";
 
 type Notices = Arc<Mutex<Vec<String>>>;
 
@@ -227,8 +234,9 @@ impl PostgresDriver {
         set_search_path(conn, schema).await;
         let statements = split_statements(sql);
         let is_alone = statements.len() == 1;
+        let last_place = statements.len().saturating_sub(1);
         let started = Instant::now();
-        for statement in statements {
+        for (place, statement) in statements.into_iter().enumerate() {
             if !allow_every_row && may_change_every_row(conn, statement).await {
                 run.every_row = is_alone;
                 run.error = Some(if is_alone {
@@ -238,6 +246,7 @@ impl PostgresDriver {
                 });
                 break;
             }
+            let saves_nothing = is_failed_commit(conn, statement).await;
             conn.take_notices();
             self.running.start(session, conn.client.cancel_token());
             let result = run_statement(conn, statement).await;
@@ -247,6 +256,17 @@ impl PostgresDriver {
                 Ok(mut result) => {
                     result.warnings = run.warnings.len().min(u16::MAX as usize) as u16;
                     run.results.push(result);
+                    if saves_nothing {
+                        // WHY the run ends: the statements after a COMMIT count on its changes (a DELETE of the rows
+                        // the transaction copied)
+                        let rest = if place < last_place {
+                            REST_NOT_RUN_TEXT
+                        } else {
+                            ""
+                        };
+                        run.notice = Some(format!("{NOT_COMMITTED_TEXT}{rest}"));
+                        break;
+                    }
                 }
                 Err(error) => {
                     run.error = Some(error);
@@ -782,22 +802,50 @@ async fn set_search_path(conn: &Conn, schema: &str) {
         .await;
 }
 
-/// true: a transaction is open on the connection (also one that failed). WHY a savepoint: PostgreSQL makes one only
-/// in a transaction, and says so; None: the connection did not answer.
-pub(crate) async fn is_in_transaction(client: &Client) -> Option<bool> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TransactionState {
+    Closed,
+    Open,
+    /// An error stopped it: the server takes no more statement in it, and its COMMIT is a ROLLBACK
+    Failed,
+}
+
+/// Whether a transaction is open on the connection. WHY a savepoint: PostgreSQL makes one only in a transaction, and
+/// says so; None: the connection did not answer.
+async fn transaction_state(client: &Client) -> Option<TransactionState> {
     match client.batch_execute("SAVEPOINT ozden_db_probe").await {
         Ok(()) => {
             let _ = client
                 .batch_execute("RELEASE SAVEPOINT ozden_db_probe")
                 .await;
-            Some(true)
+            Some(TransactionState::Open)
         }
         Err(error) => match error.code() {
-            Some(code) if *code == SqlState::NO_ACTIVE_SQL_TRANSACTION => Some(false),
-            Some(code) if *code == SqlState::IN_FAILED_SQL_TRANSACTION => Some(true),
+            Some(code) if *code == SqlState::NO_ACTIVE_SQL_TRANSACTION => {
+                Some(TransactionState::Closed)
+            }
+            Some(code) if *code == SqlState::IN_FAILED_SQL_TRANSACTION => {
+                Some(TransactionState::Failed)
+            }
             _ => None,
         },
     }
+}
+
+/// true: a transaction is open on the connection (also one that failed)
+async fn is_in_transaction(client: &Client) -> bool {
+    matches!(
+        transaction_state(client).await,
+        Some(TransactionState::Open | TransactionState::Failed)
+    )
+}
+
+/// true: statement is a COMMIT of a transaction an error stopped. WHY asked before it runs: PostgreSQL rolls such a
+/// transaction back and answers with no error, only with another word (ROLLBACK), which tokio-postgres does not give.
+async fn is_failed_commit(conn: &Conn, statement: &str) -> bool {
+    let word = first_word(statement).to_uppercase();
+    COMMIT_WORDS.contains(&word.as_str())
+        && transaction_state(&conn.client).await == Some(TransactionState::Failed)
 }
 
 /// true: an UPDATE or a DELETE (or a WITH that holds one) reads its whole table to find its rows. Its plan is asked
@@ -808,7 +856,7 @@ async fn may_change_every_row(conn: &Conn, statement: &str) -> bool {
         return false;
     }
     let client = &conn.client;
-    let in_transaction = is_in_transaction(client).await == Some(true);
+    let in_transaction = is_in_transaction(client).await;
     let (open, close) = if in_transaction {
         (
             "SAVEPOINT ozden_db_plan",
@@ -978,7 +1026,7 @@ async fn run_statement(conn: &Conn, statement: &str) -> DbResult<QueryResult> {
 /// A transaction a run without a session left open is taken back (as MySQL does when its connection goes back to
 /// the pool); the text says so
 async fn take_back_open_transaction(conn: &Conn) -> Option<String> {
-    if is_in_transaction(&conn.client).await != Some(true) {
+    if !is_in_transaction(&conn.client).await {
         return None;
     }
     let _ = conn.client.batch_execute("ROLLBACK").await;
@@ -1283,7 +1331,9 @@ impl Driver for PostgresDriver {
         // WHY a connection of its own: a SET or a temporary table of the run must not reach the pool
         let conn = open_conn(&self.pool.target).await?;
         let mut run = self.run_on(&conn, "", database, sql, allow_every_row).await;
-        run.notice = take_back_open_transaction(&conn).await;
+        if let Some(left_open) = take_back_open_transaction(&conn).await {
+            run.notice = Some(left_open);
+        }
         Ok(run)
     }
 
@@ -1332,7 +1382,7 @@ impl Driver for PostgresDriver {
             held.in_transaction = false;
             return Ok(run);
         }
-        held.in_transaction = is_in_transaction(&conn.client).await == Some(true);
+        held.in_transaction = is_in_transaction(&conn.client).await;
         run.in_transaction = held.in_transaction;
         Ok(run)
     }
