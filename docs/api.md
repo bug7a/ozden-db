@@ -257,8 +257,10 @@ closed or unknown gives the error "The connection is closed: open it again."
   connection, a database that is not there).
   It runs with `sql_safe_updates = 1`: an `UPDATE` or a `DELETE` with no key column in its `WHERE` and no `LIMIT`
   stops before it runs (`Error 1175`). When it is the one statement of the run, `everyRow` is true: the page asks
-  the person, and a yes runs it again with `allowEveryRow: true`. After another statement it is not asked about:
-  the error tells to run it alone.
+  the person, and a yes runs it again with `allowEveryRow: true` (a comment after its `;` is no statement of its
+  own). After another statement it is not asked about: the error tells to run it alone. The text goes to the server
+  as it is (its statements split there): `DELIMITER` of the `mysql` client is not known, and a Stop (`KILL QUERY`)
+  of `SLEEP()` or `BENCHMARK()`, which end with no error, lets the statements after them run.
   **An SQL tab has a session of its own** (`session`: its key, `"query-1"`...): a connection opened on its first
   run, not from the pool, kept until the tab closes (`close_query_session`) or the connection closes. A transaction
   a run leaves open (`START TRANSACTION`, or `autocommit = 0`) stays open for the next run (`inTransaction`), so
@@ -397,9 +399,12 @@ The same commands and shapes; what is not the same as MySQL:
   nothing is saved, and the error says why); each statement must change exactly one row. The `old` check compares the
   text of the cell (`"c"::text COLLATE "C" IS NOT DISTINCT FROM $n`), so a change of a number, a json or an array is
   seen, and one of case in a collation that takes `a` for `A`.
-- **`run_query`** has no `sql_safe_updates`: before an `UPDATE`, a `DELETE` or a `WITH` runs, Rust asks the plan of the
+- **`run_query`** has no `sql_safe_updates`: before an `UPDATE`, a `DELETE` or a `WITH` runs (or one of them after
+  `EXPLAIN ANALYZE`, which runs it), Rust asks the plan of the
   server (`EXPLAIN (FORMAT JSON)` with `enable_seqscan` off, in a transaction or a savepoint taken back: it runs
-  nothing); a scan of the whole table it changes stops it with `everyRow`. A session is a connection of its own; a
+  nothing); a scan of the whole table it changes stops it with `everyRow`. The statements are split in Rust
+  (`pg_sql.rs`) as PostgreSQL and psql read them: a comment in another one, a line comment that ends at a `\r`, a
+  `;` in parentheses or in the body of a function of SQL (`BEGIN ATOMIC ...; END`) ends nothing. A session is a connection of its own; a
   transaction left open by a run without a session is taken back, as in MySQL. **A COMMIT of a transaction an error
   stopped is a ROLLBACK** that PostgreSQL answers without an error: `notice` says that nothing was saved, and the run
   ends there (the statements after it count on the changes). The `NOTICE`s and `WARNING`s of a

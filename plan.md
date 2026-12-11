@@ -531,6 +531,22 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
       girilen uzun ondalığı JavaScript sayısına çevirir (kit'in `JsonEditor`'ü; Text görünümü tam korur).
     - Yanında görülen: CI'ın sunucu matrisi (PostgreSQL 14) `numeric(2,-3)` testinde 5. turdan beri kırmızıydı
       (negatif ölçek 15'te geldi): o kısım artık 15 ve sonrasında çalışır.
+  - **Yedinci tur** (2026-12-12): Codex'in turu (her satırı değiştiren sorguların sorulması, ifadelerin bölünmesi,
+    birden çok ifadeli çalıştırma ve işlem durumu) OpenAI'nin siber filtresine takıldı, rapor yazmadı; bıraktığı
+    denemeler üç sunucuda çalıştırıldı ve sonuçları tek tek doğrulandı.
+    - *Düzeltilen*: PostgreSQL ilk kelimeyi MySQL'in tarayıcısıyla okuyordu: iç içe bir yorumdan sonraki
+      `DELETE FROM t` sorulmadan çalışıyor, `COMMIT` notu susuyordu; `EXPLAIN ANALYZE DELETE FROM t` sorulmadan
+      siliyordu; `BEGIN ATOMIC ...; END` gövdeli bir fonksiyon ilk `;`'de bölündüğü için yazılamıyordu; `\r` ile biten
+      bir `--` yorumu arkasındaki ifadeleri sessizce yutuyordu. MySQL: `DELETE FROM t; -- not` sorulmak yerine
+      "tek başına çalıştır" diyordu.
+    - *Açık kalan*: MySQL metni sunucuya bir kerede verir: Stop, `SLEEP()` / `BENCHMARK()`'ı hatasız bitirir ve sunucu
+      arkasındaki ifadeleri (bir `COMMIT` de) çalıştırır (gerçek bir sorgu 1317 ile durur ve gerisi çalışmaz);
+      `DELIMITER` bilinmez (sözdizimi hatası). İkisinin çözümü ifadeleri tek tek göndermek (Workbench gibi). SQLite'ta
+      `INSERT OR ROLLBACK` ya da bir tetikleyicinin `RAISE(ROLLBACK)`'ı açık işlemi geri alır; hata görünür ama
+      işlemin gittiği ayrıca söylenmez.
+    - Tasarım gereği (değiştirilmedi): sunucunun kendi kuralı (`sql_safe_updates`: anahtarda aralık, `LIMIT`),
+      tetikleyici, prosedür ve fonksiyon içindeki silme, `TRUNCATE`, `REPLACE` / `ON CONFLICT DO UPDATE`, bir birleşmeyle
+      (`USING`, `FROM`) bulunan satırlar.
 
 ## Daha sonra
 
