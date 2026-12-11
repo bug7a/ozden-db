@@ -17,8 +17,10 @@
 
 use ozden_db_core::{ConnectionSettings, SshSettings, KINDS};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
@@ -32,6 +34,9 @@ const KEYCHAIN_SERVICE: &str = "io.github.bug7a.ozden-db";
 
 // WHY a lock: two connections saved at once would both read the list, and the second would write over the first
 static FILE_LOCK: Mutex<()> = Mutex::new(());
+// The number of the last part file (create_part_file), and how many names it tries that other files have
+static LAST_PART: AtomicU32 = AtomicU32::new(0);
+const PART_TRIES: u32 = 100;
 
 /// A connection in the list of the app
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -97,14 +102,34 @@ fn write_list(app: &AppHandle, list: &[SavedConnection]) -> Result<(), String> {
 /// Writes bytes to a file, all or nothing. WHY a ".part" file first: a write cut in the middle (a full disk) must not
 /// leave half a file that looks whole, and must not delete the file it was to replace
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut part_name = path.as_os_str().to_owned();
-    part_name.push(".part");
-    let part = PathBuf::from(part_name);
-    let written = fs::write(&part, bytes).and_then(|()| fs::rename(&part, path));
-    if written.is_err() {
+    let (part, mut file) = create_part_file(path)?;
+    let written = file.write_all(bytes);
+    drop(file);
+    let moved = written.and_then(|()| fs::rename(&part, path));
+    if moved.is_err() {
         let _ = fs::remove_file(&part);
     }
-    written
+    moved
+}
+
+/// A new file next to path, written before it takes the place of path: "rows.csv.4512-3.part". WHY a name of its own,
+/// made only when no file has it: a file of the name "rows.csv.part" may be another's (Firefox downloads into one),
+/// and two writes of one file at once (two exports) must not write into the same file
+pub fn create_part_file(path: &Path) -> std::io::Result<(PathBuf, File)> {
+    let mut tries = 0;
+    loop {
+        let number = LAST_PART.fetch_add(1, Ordering::Relaxed);
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{}-{number}.part", std::process::id()));
+        let part = PathBuf::from(name);
+        match OpenOptions::new().write(true).create_new(true).open(&part) {
+            Ok(file) => return Ok((part, file)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && tries < PART_TRIES => {
+                tries += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Reads the list, changes it and writes it again
@@ -339,17 +364,45 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_write_that_fails_leaves_the_file_it_was_to_replace() {
+        use std::os::unix::fs::PermissionsExt;
         let folder = std::env::temp_dir().join("ozden-db-write-whole-test");
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join(FILE_NAME);
         write_whole(&file, b"[1]").unwrap();
         write_whole(&file, b"[1, 2]").unwrap();
-        // a folder of that name: the new file can not be written
-        fs::create_dir_all(folder.join("connections.json.part")).unwrap();
-        assert!(write_whole(&file, b"[1, 2, 3]").is_err());
+        // a folder no file can be made in: the new file can not be written
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        let failed = write_whole(&file, b"[1, 2, 3]");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(failed.is_err());
         assert_eq!(fs::read(&file).unwrap(), b"[1, 2]");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_write_leaves_a_file_of_another_and_no_part_of_its_own() {
+        let folder = std::env::temp_dir().join("ozden-db-part-file-test");
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("rows.csv");
+        let download = folder.join("rows.csv.part");
+        fs::write(&download, b"a download of the browser").unwrap();
+        write_whole(&file, b"id\n1\n").unwrap();
+        assert_eq!(fs::read(&download).unwrap(), b"a download of the browser");
+        // two writes of one file at once: each has its own part file
+        let (first, _) = create_part_file(&file).unwrap();
+        let (second, _) = create_part_file(&file).unwrap();
+        assert_ne!(first, second);
+        fs::remove_file(first).unwrap();
+        fs::remove_file(second).unwrap();
+        let names: Vec<String> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
         fs::remove_dir_all(&folder).unwrap();
     }
 }

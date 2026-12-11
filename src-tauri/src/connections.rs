@@ -23,6 +23,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, State};
@@ -470,13 +471,12 @@ pub async fn export_query(
 struct ExportFile {
     out: BufWriter<File>,
     path: String,
-    part_path: String,
+    part_path: PathBuf,
 }
 
 impl ExportFile {
     fn create(path: &str) -> DbResult<Self> {
-        let part_path = format!("{path}.part");
-        let file = File::create(&part_path)
+        let (part_path, file) = settings::create_part_file(Path::new(path))
             .map_err(|error| format!("The file could not be made: {error}"))?;
         Ok(Self {
             out: BufWriter::new(file),
