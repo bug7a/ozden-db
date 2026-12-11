@@ -488,6 +488,23 @@ WindowCheck.run = async function () {
     TableTab.onMenuClick(view, "paste");
     const pastedByMenu = TableTab.getCellValue(view, 2, columnOf("external_id"));
     TableTab.discardChanges(view);
+    // Another window had the focus since the NULL was copied: "NULL" may be the word of another app, so it is asked
+    TableTab.copied = { text: "NULL", value: null };
+    window.dispatchEvent(new Event("blur"));
+    const whichNull = [];
+    for (const button of ["Cancel", "The word \"NULL\"", "NULL (no value)"]) {
+        const emailBefore = JSON.stringify(pasteInCell("email", "NULL"));
+        const isAsked = WindowCheck.dialogText().includes("Paste NULL or the word?");
+        WindowCheck.pressDialogButton(button);
+        await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the question of NULL closes");
+        const emailAfter = JSON.stringify(TableTab.getCellValue(view, 2, columnOf("email")));
+        whichNull.push(isAsked + " " + ((emailAfter == emailBefore) ? "as it was" : emailAfter));
+        TableTab.discardChanges(view);
+    }
+    const nullOfNumber = pasteInCell("balance", "NULL");
+    const isAskedForNumber = Dialog.getTop() != null;
+    TableTab.discardChanges(view);
+    WindowCheck.expect(whichNull.join() == 'true as it was,true "NULL",true null' && !isAskedForNumber, "a NULL copied before another window had the focus is asked about: " + whichNull.join() + "; not for a number: " + JSON.stringify(nullOfNumber));
     TableTab.copied = null;
     WindowCheck.expect(pastedLetters == balanceBefore && pastedNumber == "42.5" && pastedNull === null && pastedNullText == cityOfRow && pasteItem && pasteItem.text == "Paste NULL" && pastedByMenu === null && view.getChangeCount() == 0, "paste: letters do not go into a decimal (" + pastedLetters + "), a number does (" + pastedNumber + "), the NULL Ozden DB copied stays NULL (the keys and the menu: " + (pasteItem ? pasteItem.text : "no item") + "), not in a NOT NULL column");
 

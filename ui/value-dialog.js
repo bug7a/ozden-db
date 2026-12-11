@@ -326,6 +326,7 @@ ValueDialog.copy = function (dialog, state) {
     const text = ValueDialog.getText(state);
     if (text === null) return false;
     navigator.clipboard.writeText(text).then(function () {
+        TableTab.doubtCopied();
         dialog.setStatus("Copied", "success");
     }, function (error) {
         dialog.setStatus(String(error), "error");

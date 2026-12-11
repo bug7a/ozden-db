@@ -1732,8 +1732,14 @@ TableTab.findMenuRows = function (view, rowIndex) {
     return selected.includes(rowIndex) ? selected : [rowIndex];
 };
 
-// The last value of one cell copied: { text (what the clipboard got), value (a text, null or bytes) }, or null
+// The last value of one cell copied: { text (what the clipboard got), value (a text, null or bytes), mayBeOld (something
+// else may have gone to the clipboard since) }, or null
 TableTab.copied = null;
+
+// Another window had the focus, or a text of the page was copied: the clipboard may hold another thing now
+TableTab.doubtCopied = function () {
+    if (TableTab.copied) TableTab.copied.mayBeOld = true;
+};
 
 TableTab.sayCopied = function () {
     setStatus("Copied", "success", 2000);
@@ -2106,7 +2112,8 @@ TableTab.rememberCopy = function (text, dataTable, valueAt) {
 };
 
 // *** PASTE: the value of one cell Ozden DB copied (the menu, or Cmd / Ctrl + V while the clipboard still holds its
-// text: a NULL stays NULL), or a text of the clipboard; checked by the column it goes into, as a text written in it
+// text: a NULL stays NULL, asked when the text may be from somewhere else), or a text of the clipboard; checked by the
+// column it goes into, as a text written in it
 
 // "Paste "Ankara"", "Paste NULL"; "Paste" when no value of one cell was copied
 TableTab.describePaste = function () {
@@ -2126,9 +2133,38 @@ TableTab.onPasteEvent = function (view, event) {
     const rowIndex = view.dataTable.getSelectedId();
     if (rowIndex === null) return;
     const text = event.clipboardData.getData("text/plain");
+    const columnIndex = TableTab.findSelectedColumn(view);
     const copied = TableTab.copied;
-    const pasted = (copied && copied.text == text) ? { value: copied.value } : { text: text };
-    TableTab.pasteInto(view, rowIndex, TableTab.findSelectedColumn(view), pasted);
+    if (!copied || copied.text != text) return TableTab.pasteInto(view, rowIndex, columnIndex, { text: text });
+    if (TableTab.mayBeTheWordNull(view, rowIndex, columnIndex)) return TableTab.askWhichNull(view, rowIndex, columnIndex);
+    TableTab.pasteInto(view, rowIndex, columnIndex, { value: copied.value });
+};
+
+// A NULL cell copies the text "NULL", and another app may have copied that word since: true where both could be written
+TableTab.mayBeTheWordNull = function (view, rowIndex, columnIndex) {
+    const copied = TableTab.copied;
+    if (copied.value !== null || !copied.mayBeOld) return false;
+    if (!view.info.columns[columnIndex].isNullable || TableTab.whyNotEditable(view, rowIndex, columnIndex)) return false;
+    const read = TableTab.readPasted(view, columnIndex, { text: copied.text });
+    return !read.reason && read.value !== null;
+};
+
+TableTab.askWhichNull = function (view, rowIndex, columnIndex) {
+    const loadNumber = view.loadNumber;
+    const paste = function (pasted) {
+        // WHY: the rows may have been read again while the question was open
+        if (view.loadNumber == loadNumber) TableTab.pasteInto(view, rowIndex, columnIndex, pasted);
+    };
+    Dialog({
+        styleName: STYLE_NAME,
+        titleText: "Paste NULL or the word?",
+        messageText: "The clipboard holds the text NULL. It may be the empty cell you copied here, or the word NULL copied somewhere else.",
+        buttons: [
+            { key: "cancel", text: "Cancel", type: "secondary" },
+            { key: "word", text: "The word \"NULL\"", type: "secondary", onClick: function () { paste({ text: TableTab.copied.text }); } },
+            { key: "null", text: "NULL (no value)", type: "primary", onClick: function () { paste({ value: null }); } },
+        ],
+    });
 };
 
 // pasted: { value } (a value of a cell: a text, null or bytes) or { text } (the clipboard: read as a text written)

@@ -232,6 +232,10 @@ const start = function () {
 
     // WHY the capture phase: ⌘↵ must not reach CodeEditor first (it would write a new line)
     window.addEventListener("keydown", onShortcutKey, true);
+    // WHY the capture phase for a copy: a grid that answers it notes its new value after this
+    window.addEventListener("blur", TableTab.doubtCopied);
+    document.addEventListener("copy", TableTab.doubtCopied, true);
+    document.addEventListener("cut", TableTab.doubtCopied, true);
     Backend.onWindowClose(onWindowClose);
     paintConnectionState();
     startConnections();
