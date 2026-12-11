@@ -902,6 +902,13 @@ WindowCheck.run = async function () {
     const cleared = await Backend.listHistory(App.open.connection.id);
     WindowCheck.expect(cleared.length == 0, "Clear forgets the queries of the connection");
 
+    // A RESULT sorted by a long number: JavaScript would round both of these to the same one
+    query.editor.setValue("SELECT 9007199254740993 AS n UNION ALL SELECT 9007199254740992 UNION ALL SELECT 5");
+    await query.run();
+    query.resultTable.sortBy("c0", "asc");
+    const sortedNumbers = query.resultTable.shownRows.map(function (item) { return item.data[0]; }).join();
+    WindowCheck.expect(sortedNumbers == "5,9007199254740992,9007199254740993", "a result is sorted by all the digits of a number: " + sortedNumbers);
+
     // SAFE UPDATES: an UPDATE that may change every row stops before it runs, and runs after a yes
     query.editor.setValue("UPDATE products SET stock = stock;");
     await query.run();
