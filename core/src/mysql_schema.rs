@@ -64,7 +64,7 @@ const KNOWN_TYPES: &[&str] = &[
     "inet6",
 ];
 /// The types whose values are texts of a character set (they keep their CHARACTER SET and COLLATE)
-const TEXT_TYPES: &[&str] = &[
+pub(crate) const TEXT_TYPES: &[&str] = &[
     "char",
     "varchar",
     "tinytext",
@@ -111,7 +111,7 @@ pub(crate) struct SchemaContext<'a> {
 }
 
 #[derive(Debug, PartialEq)]
-enum TypeArgs {
+pub(crate) enum TypeArgs {
     None,
     /// "80", "12,2"
     Numbers(String),
@@ -120,10 +120,10 @@ enum TypeArgs {
 }
 
 #[derive(Debug, PartialEq)]
-struct ParsedType {
-    base: String,
-    args: TypeArgs,
-    words: Vec<String>,
+pub(crate) struct ParsedType {
+    pub base: String,
+    pub args: TypeArgs,
+    pub words: Vec<String>,
 }
 
 /// The statement of a change. table is the table it changes (createTable: the name of the new one).
@@ -469,7 +469,7 @@ fn now_expression(text: &str) -> DbResult<String> {
 
 /// A type as the person or the server writes it, read word by word: "varchar(80)", "decimal(12, 2) unsigned",
 /// "enum('a','b')"
-fn parse_type(text: &str) -> DbResult<ParsedType> {
+pub(crate) fn parse_type(text: &str) -> DbResult<ParsedType> {
     let text = text.trim();
     let unknown =
         || format!("\"{text}\" is not a type this editor writes: write it in the SQL tab.");

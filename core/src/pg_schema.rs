@@ -13,7 +13,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::grid::check_new_columns;
+use crate::grid::{changed_values_text, check_new_columns};
 use crate::pg_save::finish;
 use crate::postgres::{
     describe, find_relation, quote, read_columns, read_primary_key, PgColumn, Relation,
@@ -1214,11 +1214,11 @@ async fn check_guard(transaction: &Transaction<'_>, guard: &TypeGuard) -> DbResu
         return Ok(());
     }
     let example: Option<String> = row.get(1);
-    let example: String = example.unwrap_or_default().chars().take(40).collect();
-    Err(format!(
-        "As {} the values of \"{}\" would change ({count} of them, Ex: \"{example}\"). Nothing is changed: choose a \
-         type that keeps them.",
-        guard.type_name, guard.column
+    Err(changed_values_text(
+        &guard.type_name,
+        &guard.column,
+        count.unsigned_abs(),
+        &example.unwrap_or_default(),
     ))
 }
 

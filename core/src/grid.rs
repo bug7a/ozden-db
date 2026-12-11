@@ -19,6 +19,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 pub(crate) const STOPPED_TEXT: &str = "The query was stopped.";
+// The start of a value an error shows
+const EXAMPLE_MAX_CHARS: usize = 40;
 
 /// The queries that run now, by session or by the cancel key of a page, each with what stops it on the server (the
 /// connection id of MySQL, the cancel token of PostgreSQL) and whether Stop has come for it. WHY the mark: a cancel
@@ -285,6 +287,20 @@ pub(crate) fn changed_text(columns: &[String], row: &str) -> String {
 }
 
 /// Ex: "id = 7", "order_id = 1, product_id = 4" (a long value cut)
+/// The error of a new type that would change values of a column: their count and one of them
+pub(crate) fn changed_values_text(
+    type_name: &str,
+    column: &str,
+    count: u64,
+    value: &str,
+) -> String {
+    let start: String = value.chars().take(EXAMPLE_MAX_CHARS).collect();
+    format!(
+        "As {type_name} the values of \"{column}\" would change ({count} of them, Ex: \"{start}\"). Nothing is \
+         changed: choose a type that keeps them, or write the change in the SQL tab."
+    )
+}
+
 pub(crate) fn describe_row(info: &TableInfo, key: &[Option<String>]) -> String {
     let parts: Vec<String> = info
         .key

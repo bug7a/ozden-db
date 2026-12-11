@@ -350,3 +350,151 @@ async fn a_change_that_would_cut_a_value_fails_and_keeps_it() {
     run_safely(driver.as_ref(), "DROP TABLE cut_values").await;
     driver.close().await;
 }
+
+/// The value of the first row of a table of one column, as its text
+async fn only_value(driver: &dyn Driver, table: &str) -> String {
+    let run = run_safely(driver, &format!("SELECT v FROM `{table}`")).await;
+    match &run.results[0].rows[0][0] {
+        CellValue::Text(text) => text.clone(),
+        other => panic!("v is {other:?}"),
+    }
+}
+
+/// A table of one value (v of a type), and the change of its type
+async fn change_type(
+    driver: &dyn Driver,
+    table: &str,
+    (old, value, new): (&str, &str, &str),
+) -> Result<(), String> {
+    let made = run_safely(
+        driver,
+        &format!(
+            "DROP TABLE IF EXISTS {table}; CREATE TABLE {table} (v {old} NULL); \
+             INSERT INTO {table} VALUES ({value}), (NULL)"
+        ),
+    )
+    .await;
+    assert_eq!(made.error, None, "{old} {value}");
+    let change = SchemaChange::ChangeColumn {
+        name: "v".to_string(),
+        column: column("v", new),
+    };
+    driver.change_schema(SAFETY_DATABASE, table, &change).await
+}
+
+#[tokio::test]
+async fn a_new_type_that_would_change_a_value_is_refused() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, "lost_value", "InnoDB").await;
+    // WHY these: the server changes each of them with no error, in a strict sql_mode too
+    for (old, value, new) in [
+        ("DECIMAL(8,3)", "12.345", "decimal(8,2)"),
+        ("DECIMAL(8,3)", "12.345", "int"),
+        ("DOUBLE", "0.1234567891", "float"),
+        ("DOUBLE", "12.7", "int"),
+        ("BIGINT", "9007199254740993", "double"),
+        ("DATETIME(3)", "'2026-12-11 10:11:12.345'", "datetime"),
+        ("DATETIME", "'2026-12-11 10:11:12'", "date"),
+        ("VARCHAR(10)", "'0012'", "int"),
+        ("VARCHAR(10)", "'a '", "char(10)"),
+        ("VARCHAR(10)", "'ab  '", "varchar(2)"),
+        ("ENUM('small','big')", "'big'", "int"),
+        ("INT", "1", "enum('3','2','1')"),
+    ] {
+        let same = change_type(driver, "lost_value", (old, value, old)).await;
+        assert_eq!(same, Ok(()), "{old} as it is");
+        let before = only_value(driver, "lost_value").await;
+        let result = change_type(driver, "lost_value", (old, value, new)).await;
+        let after = only_value(driver, "lost_value").await;
+        assert!(result.is_err(), "{old} {value} as {new} became {after}");
+        assert_eq!(after, before, "{old} as {new}");
+        let error = result.unwrap_err();
+        assert!(error.contains("Nothing is changed"), "{error}");
+    }
+    run_safely(driver, "DROP TABLE lost_value").await;
+    opened.close().await;
+}
+
+#[tokio::test]
+async fn a_new_type_that_keeps_every_value_is_taken() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, "kept_value", "InnoDB").await;
+    for (old, value, new, kept) in [
+        ("DECIMAL(8,3)", "12.340", "decimal(8,2)", "12.34"),
+        ("DECIMAL(8,3)", "12.000", "int", "12"),
+        ("INT", "42", "varchar(20)", "42"),
+        ("INT", "42", "bigint unsigned", "42"),
+        ("VARCHAR(20)", "'12.5'", "decimal(8,2)", "12.50"),
+        ("VARCHAR(20)", "'-7'", "int", "-7"),
+        ("VARCHAR(20)", "'2026-12-11'", "date", "2026-12-11"),
+        ("VARCHAR(20)", "'{\"a\":1}'", "json", "{\"a\": 1}"),
+        ("VARCHAR(12000)", "'İzmir ✓'", "text", "İzmir ✓"),
+        ("TEXT", "'İzmir ✓'", "varchar(10)", "İzmir ✓"),
+        ("FLOAT", "0.1", "double", "0.10000000149011612"),
+        (
+            "DATETIME(3)",
+            "'2026-12-11 10:11:12.000'",
+            "datetime",
+            "2026-12-11 10:11:12",
+        ),
+        ("ENUM('a','b')", "'b'", "enum('b','a','c')", "b"),
+        ("ENUM('a','b')", "'b'", "varchar(5)", "b"),
+        ("TINYINT", "1", "boolean", "1"),
+    ] {
+        let result = change_type(driver, "kept_value", (old, value, new)).await;
+        assert_eq!(result, Ok(()), "{old} {value} as {new}");
+        let after = only_value(driver, "kept_value").await;
+        // WHY on MariaDB: its JSON is a text, kept letter by letter
+        let is_text_json = new == "json" && is_mariadb(driver);
+        let expected = if is_text_json { "{\"a\":1}" } else { kept };
+        assert_eq!(after, expected, "{old} {value} as {new}");
+    }
+    run_safely(driver, "DROP TABLE kept_value").await;
+    opened.close().await;
+}
+
+#[tokio::test]
+async fn a_type_changes_in_a_table_with_foreign_keys() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    run_safely(
+        driver,
+        "DROP TABLE IF EXISTS type_grandchild; DROP TABLE IF EXISTS type_child",
+    )
+    .await;
+    safety_table(driver, "type_parent", "InnoDB").await;
+    let made = run_safely(
+        driver,
+        "CREATE TABLE type_child (id INT PRIMARY KEY, parent_id INT, price DECIMAL(8,3), \
+         CONSTRAINT type_child_parent FOREIGN KEY (parent_id) REFERENCES type_parent (id)); \
+         CREATE TABLE type_grandchild (id INT PRIMARY KEY, child_id INT, \
+         CONSTRAINT type_grandchild_child FOREIGN KEY (child_id) REFERENCES type_child (id)); \
+         INSERT INTO type_child VALUES (1, 1, 1.250); INSERT INTO type_grandchild VALUES (1, 1)",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let change = |type_name: &str| SchemaChange::ChangeColumn {
+        name: "price".to_string(),
+        column: column("new price", type_name),
+    };
+    let refused = driver
+        .change_schema(SAFETY_DATABASE, "type_child", &change("decimal(8,1)"))
+        .await;
+    assert!(refused.unwrap_err().contains("Ex: \"1.250\""));
+    let changed = driver
+        .change_schema(SAFETY_DATABASE, "type_child", &change("decimal(8,2)"))
+        .await;
+    assert_eq!(changed, Ok(()));
+    assert_eq!(names_of_columns(driver, "type_child").await[2], "new price");
+    // the connection goes back to the pool with no lock and no table of the check
+    let left = run_safely(driver, "SELECT COUNT(*) FROM type_parent").await;
+    assert_eq!(left.error, None);
+    run_safely(
+        driver,
+        "DROP TABLE type_grandchild; DROP TABLE type_child; DROP TABLE type_parent",
+    )
+    .await;
+    opened.close().await;
+}

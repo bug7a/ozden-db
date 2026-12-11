@@ -25,6 +25,7 @@ use crate::mysql_schema::{
     definition_of, is_mariadb_json, read_mariadb_check, statement_of, ColumnRow, SchemaContext,
 };
 use crate::mysql_sessions::{end_session, make_ready, QuerySessions, LOST_IN_RUN_TEXT};
+use crate::mysql_type::TypeCheck;
 use crate::{
     check_condition, is_one_statement, one_statement, CellEdit, CellRequest, CellValue,
     ColumnDetail, ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat,
@@ -162,10 +163,30 @@ impl MySqlDriver {
             _ => Vec::new(),
         };
         let context = SchemaContext {
-            backslashes: !session_mode.to_uppercase().contains("NO_BACKSLASH_ESCAPES"),
+            backslashes: reads_backslashes(session_mode),
             columns: &columns,
         };
         statement_of(database, table, change, &context)
+    }
+
+    /// The check of a new type of a column (None: the change gives none that could lose something)
+    async fn type_check_for(
+        &self,
+        database: &str,
+        table: &str,
+        change: &SchemaChange,
+    ) -> DbResult<Option<TypeCheck>> {
+        let SchemaChange::ChangeColumn { name, column } = change else {
+            return Ok(None);
+        };
+        let structure = self.table_structure(database, table).await?;
+        let Some(old) = structure.columns.into_iter().find(|old| &old.name == name) else {
+            return Err(format!("The table has no column \"{name}\"."));
+        };
+        match old.definition {
+            Some(definition) => TypeCheck::of(database, table, &definition, column),
+            None => Err(old.locked_reason),
+        }
     }
 
     /// The statements of sql on conn, as run_query and run_in_session run them; an error of the server is in the run
@@ -480,6 +501,11 @@ async fn take_back_open_transaction(conn: &mut Conn) -> Option<String> {
     }
     let _ = conn.query_drop("ROLLBACK").await;
     Some(LEFT_OPEN_TEXT.to_string())
+}
+
+/// false: a backslash in a text of a statement is a backslash
+fn reads_backslashes(session_mode: &str) -> bool {
+    !session_mode.to_uppercase().contains("NO_BACKSLASH_ESCAPES")
 }
 
 async fn read_session_mode(conn: &mut Conn) -> DbResult<String> {
@@ -1336,6 +1362,7 @@ impl Driver for MySqlDriver {
         table: &str,
         change: &SchemaChange,
     ) -> DbResult<()> {
+        let check = self.type_check_for(database, table, change).await?;
         let mut conn = get_conn(&self.pool).await?;
         let session_mode = read_session_mode(&mut conn).await?;
         let sql = self
@@ -1344,7 +1371,17 @@ impl Driver for MySqlDriver {
         // WHY strict: a change of a type copies every value into the new type; out of a strict mode a value that does
         // not fit is cut or turned into 0 with only a warning, and the old value is lost
         conn.query_drop(STRICT_SESSION).await.map_err(describe)?;
-        let changed = conn.query_drop(sql).await.map_err(describe);
+        let checked = match &check {
+            Some(check) => check.run(&mut conn, reads_backslashes(&session_mode)).await,
+            None => Ok(()),
+        };
+        let changed = match checked {
+            Ok(()) => conn.query_drop(sql).await.map_err(describe),
+            Err(reason) => Err(reason),
+        };
+        if let Some(check) = &check {
+            check.end(&mut conn).await;
+        }
         let _ = conn
             .exec_drop("SET SESSION sql_mode = ?", (session_mode,))
             .await;
