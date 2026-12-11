@@ -807,12 +807,44 @@ async fn export_read_only(
             .await
             .map_err(describe)?;
     }
-    conn.query_drop("START TRANSACTION READ ONLY")
+    let zone = read_in_utc(conn, format).await?;
+    let exported = async {
+        conn.query_drop("START TRANSACTION READ ONLY")
+            .await
+            .map_err(describe)?;
+        let exported = export_result(conn, statement, format, out).await;
+        let _ = conn.query_drop("ROLLBACK").await;
+        exported
+    }
+    .await;
+    give_zone_back(conn, zone).await;
+    exported
+}
+
+/// Before the rows of an SQL file: the session reads its TIMESTAMPs in UTC, the zone the file sets before its rows
+/// (MYSQL_START of export.rs), as mysqldump. WHY: a TIMESTAMP is written in the zone of the session with no zone in its
+/// text, so a file run in another zone (another server, a SET of a tab) put other moments back. The zone the session
+/// had (give_zone_back); None for a CSV, which keeps the zone of its session as the grid shows it
+async fn read_in_utc(conn: &mut Conn, format: ExportFormat) -> DbResult<Option<String>> {
+    if format == ExportFormat::Csv {
+        return Ok(None);
+    }
+    let zone: Option<String> = conn
+        .query_first("SELECT @@SESSION.time_zone")
         .await
         .map_err(describe)?;
-    let exported = export_result(conn, statement, format, out).await;
-    let _ = conn.query_drop("ROLLBACK").await;
-    exported
+    conn.query_drop("SET time_zone = '+00:00'")
+        .await
+        .map_err(describe)?;
+    Ok(zone)
+}
+
+/// The session gets the zone read_in_utc kept (a tab keeps its own SET; a connection goes back to the pool as it was)
+async fn give_zone_back(conn: &mut Conn, zone: Option<String>) {
+    let Some(zone) = zone else {
+        return;
+    };
+    let _ = conn.exec_drop("SET time_zone = ?", (zone,)).await;
 }
 
 /// Exports the rows of the one statement of sql (export_query)
@@ -1778,11 +1810,17 @@ impl Driver for MySqlDriver {
             after_rows: String::new(),
         };
         let mut conn = get_conn(&self.pool).await?;
-        let mut result = conn.query_iter(sql).await.map_err(describe)?;
-        let mut writer = ExportWriter::start(out, format, &columns, names)?;
-        let floats: Vec<bool> = columns.iter().map(is_short_float).collect();
-        write_rows(&mut result, &mut writer, &floats).await?;
-        writer.finish()
+        let zone = read_in_utc(&mut conn, format).await?;
+        let written = async {
+            let mut result = conn.query_iter(sql).await.map_err(describe)?;
+            let mut writer = ExportWriter::start(out, format, &columns, names)?;
+            let floats: Vec<bool> = columns.iter().map(is_short_float).collect();
+            write_rows(&mut result, &mut writer, &floats).await?;
+            writer.finish()
+        }
+        .await;
+        give_zone_back(&mut conn, zone).await;
+        written
     }
 
     async fn import_csv(

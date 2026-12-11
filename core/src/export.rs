@@ -81,12 +81,15 @@ fn comment_text(text: &str) -> String {
 
 /// The start of an SQL file of MySQL after its comment. WHY its sql_mode, as mysqldump: the texts are written with the
 /// escapes of a backslash, which NO_BACKSLASH_ESCAPES of the session that runs the file would keep as letters ("\r\n"
-/// for a line break), and a 0 of an AUTO_INCREMENT column must stay 0, not become the next number
+/// for a line break), and a 0 of an AUTO_INCREMENT column must stay 0, not become the next number. WHY UTC: its
+/// TIMESTAMPs were read in UTC (read_in_utc of mysql.rs), and are the same moments in a session of another zone
 const MYSQL_START: &str = "\nSET NAMES utf8mb4;\nSET @OZDEN_DB_SQL_MODE = @@SESSION.sql_mode;\n\
      SET SESSION sql_mode = CONCAT_WS(',', NULLIF(TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @@SESSION.sql_mode, ','), \
-     ',NO_BACKSLASH_ESCAPES,', ',')), ''), 'NO_AUTO_VALUE_ON_ZERO');\n";
+     ',NO_BACKSLASH_ESCAPES,', ',')), ''), 'NO_AUTO_VALUE_ON_ZERO');\n\
+     SET @OZDEN_DB_TIME_ZONE = @@SESSION.time_zone;\nSET SESSION time_zone = '+00:00';\n";
 /// The end of an SQL file of MySQL: the session gets its sql_mode back
-const MYSQL_END: &str = "\nSET SESSION sql_mode = @OZDEN_DB_SQL_MODE;\n";
+const MYSQL_END: &str =
+    "\nSET SESSION sql_mode = @OZDEN_DB_SQL_MODE;\nSET SESSION time_zone = @OZDEN_DB_TIME_ZONE;\n";
 
 /// How the texts of an SQL file are written: for the kind of database it goes back into
 #[derive(Clone, Copy, Debug, PartialEq)]

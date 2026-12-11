@@ -574,7 +574,7 @@ async fn a_table_is_exported_whole_with_its_bytes() {
     assert!(sql.contains("X'89504E4700000006');\n"));
     assert!(sql
         .trim_end()
-        .ends_with("SET SESSION sql_mode = @OZDEN_DB_SQL_MODE;"));
+        .ends_with("SET SESSION time_zone = @OZDEN_DB_TIME_ZONE;"));
     driver.close().await;
 }
 
@@ -627,6 +627,82 @@ async fn a_float_keeps_its_digits_in_the_grid_and_the_file() {
         );
     }
     run_safely(driver, "DROP TABLE floats").await;
+    opened.close().await;
+}
+
+/// An SQL file puts the same moments in a TIMESTAMP when it runs in another time zone (a SET of a tab, another
+/// server), and the same text in a DATETIME; the tab that exported keeps its zone
+#[tokio::test]
+async fn an_sql_file_keeps_its_moments_in_another_time_zone() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, "moments", "InnoDB").await;
+    let made = run_safely(
+        driver,
+        "DROP TABLE moments; CREATE TABLE moments (id INT PRIMARY KEY, at TIMESTAMP(6) NULL, seen DATETIME(6)); \
+         SET time_zone = '+03:00'; \
+         INSERT INTO moments VALUES (1, '2026-12-11 12:34:56.654321', '2026-12-11 12:34:56.654321'), (2, NULL, NULL)",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let read = "SELECT GROUP_CONCAT(id, ':', IFNULL(UNIX_TIMESTAMP(at), '-'), ':', IFNULL(seen, '-') ORDER BY id) \
+                FROM moments";
+    let before = run_safely(driver, read).await;
+    let in_tab = async |session: &str, sql: &str| {
+        let run = driver
+            .run_in_session(session, SAFETY_DATABASE, sql, false)
+            .await
+            .unwrap();
+        assert_eq!(run.error, None, "{sql}");
+        run
+    };
+    in_tab("east", "SET time_zone = '+03:00'").await;
+    in_tab("west", "SET time_zone = '-05:00'").await;
+    let mut from_query: Vec<u8> = Vec::new();
+    driver
+        .export_query(
+            "east",
+            SAFETY_DATABASE,
+            "SELECT * FROM moments",
+            ExportFormat::Sql,
+            &mut from_query,
+        )
+        .await
+        .unwrap();
+    let mut request = page("moments", "", 0, 10);
+    request.database = SAFETY_DATABASE.to_string();
+    let mut from_table: Vec<u8> = Vec::new();
+    driver
+        .export_table(&request, ExportFormat::Sql, &mut from_table)
+        .await
+        .unwrap();
+    for out in [from_query, from_table] {
+        let file = String::from_utf8(out).unwrap();
+        let deleted = driver
+            .run_query(SAFETY_DATABASE, "DELETE FROM moments", true)
+            .await
+            .unwrap();
+        assert_eq!(deleted.error, None);
+        in_tab("west", &file).await;
+        assert_eq!(
+            run_safely(driver, read).await.results[0].rows,
+            before.results[0].rows,
+            "{file}"
+        );
+    }
+    let zones = in_tab("east", "SELECT @@SESSION.time_zone").await;
+    assert_eq!(
+        zones.results[0].rows[0][0],
+        CellValue::Text("+03:00".to_string())
+    );
+    let zones = in_tab("west", "SELECT @@SESSION.time_zone").await;
+    assert_eq!(
+        zones.results[0].rows[0][0],
+        CellValue::Text("-05:00".to_string())
+    );
+    driver.close_session("east").await;
+    driver.close_session("west").await;
+    run_safely(driver, "DROP TABLE moments").await;
     opened.close().await;
 }
 
