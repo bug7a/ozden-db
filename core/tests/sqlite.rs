@@ -1906,6 +1906,31 @@ async fn a_drop_changes_no_other_table() {
         .change_schema("main", "baskets", &drop_other)
         .await
         .unwrap();
+    // a unique index of another collation or a partial one does not serve the key: the first one stays
+    let others = driver
+        .run_query(
+            "",
+            "CREATE UNIQUE INDEX baskets_code_nocase ON baskets (code COLLATE NOCASE); \
+             CREATE UNIQUE INDEX baskets_code_some ON baskets (code) WHERE code > 'A'",
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(others.error, None);
+    let error = driver
+        .change_schema("main", "baskets", &drop_index)
+        .await
+        .unwrap_err();
+    assert!(error.contains("fruits_basket_code_fkey"), "{error}");
+    for name in ["baskets_code_nocase", "baskets_code_some"] {
+        let drop = SchemaChange::DropIndex {
+            name: name.to_string(),
+        };
+        driver
+            .change_schema("main", "baskets", &drop)
+            .await
+            .unwrap();
+    }
     assert_eq!(
         driver
             .run_query(

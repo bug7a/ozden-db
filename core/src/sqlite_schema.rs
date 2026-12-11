@@ -578,7 +578,7 @@ fn check_index_of_keys(conn: &Connection, database: &str, table: &str, name: &st
     else {
         return Ok(());
     };
-    if !dropped.is_unique {
+    if !dropped.is_unique || !serves_keys(conn, database, table, &dropped.name)? {
         return Ok(());
     }
     let is_same = |one: &[String], other: &[String]| {
@@ -592,11 +592,16 @@ fn check_index_of_keys(conn: &Connection, database: &str, table: &str, name: &st
         if !is_same(&key.referenced_columns, &dropped.columns) {
             continue;
         }
-        let has_another = indexes.iter().any(|index| {
-            !index.name.eq_ignore_ascii_case(name)
+        let mut has_another = false;
+        for index in &indexes {
+            let is_other = !index.name.eq_ignore_ascii_case(name)
                 && index.is_unique
-                && is_same(&index.columns, &key.referenced_columns)
-        });
+                && is_same(&index.columns, &key.referenced_columns);
+            if is_other && serves_keys(conn, database, table, &index.name)? {
+                has_another = true;
+                break;
+            }
+        }
         if !has_another {
             return Err(format!(
                 "The foreign key {} of {} finds its rows by this index: without it every write of {} fails \
@@ -609,6 +614,58 @@ fn check_index_of_keys(conn: &Connection, database: &str, table: &str, name: &st
         }
     }
     Ok(())
+}
+
+/// Can a unique index of table be the one a foreign key finds its rows by? SQLite takes only an index that is not
+/// partial, of columns (no expression), each with the collation of its column in the table: a unique index of
+/// code COLLATE NOCASE does not serve a key of a code that compares as BINARY (every write: foreign key mismatch).
+/// PRIMARY with no index of its own is the rowid: it serves.
+fn serves_keys(conn: &Connection, database: &str, table: &str, name: &str) -> DbResult<bool> {
+    let mut statement = conn
+        .prepare(
+            "SELECT name, partial FROM pragma_index_list(?1, ?2) WHERE origin = 'pk' OR name = ?3",
+        )
+        .map_err(describe)?;
+    let found: Vec<(String, bool)> = statement
+        .query_map((table, database, name), |row| {
+            Ok((row.get(0)?, row.get::<_, i64>(1)? == 1))
+        })
+        .map_err(describe)?
+        .collect::<Result<_, _>>()
+        .map_err(describe)?;
+    // WHY the index of origin pk: read_indexes names it PRIMARY
+    let index = found
+        .iter()
+        .find(|(index_name, _)| index_name.eq_ignore_ascii_case(name) || name == PRIMARY);
+    let Some((index_name, is_partial)) = index else {
+        return Ok(name == PRIMARY);
+    };
+    if *is_partial {
+        return Ok(false);
+    }
+    let mut statement = conn
+        .prepare("SELECT name, coll FROM pragma_index_xinfo(?1, ?2) WHERE key = 1 ORDER BY seqno")
+        .map_err(describe)?;
+    let columns: Vec<(Option<String>, String)> = statement
+        .query_map((index_name, database), |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(describe)?
+        .collect::<Result<_, _>>()
+        .map_err(describe)?;
+    for (column, collation) in columns {
+        let Some(column) = column else {
+            return Ok(false);
+        };
+        let (_, own_collation, ..) = conn
+            .column_metadata(Some(database), table, column.as_str())
+            .map_err(describe)?;
+        let own_collation = own_collation
+            .map(|text| text.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "BINARY".to_string());
+        if !own_collation.eq_ignore_ascii_case(&collation) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The statement of a change of the structure of table (createTable: the new table)
