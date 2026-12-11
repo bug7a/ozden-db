@@ -191,7 +191,9 @@ impl MySqlDriver {
             return Err(format!("The table has no column \"{name}\"."));
         };
         match old.definition {
-            Some(definition) => TypeCheck::of(database, table, &definition, column),
+            Some(definition) => {
+                TypeCheck::of(database, table, &definition, column, self.is_mariadb())
+            }
             None => Err(old.locked_reason),
         }
     }

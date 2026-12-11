@@ -5,7 +5,8 @@
 // of a text with no error, in a strict sql_mode too, and an ALTER TABLE can not be taken back. So each value is written
 // into the new type and back in two temporary tables (the server makes the change itself, no rule of it is copied
 // here), and a value that does not come back the same stops the change. PostgreSQL does the same in one query
-// (TypeGuard of pg_schema.rs).
+// (TypeGuard of pg_schema.rs). A text that becomes a JSON of MySQL is checked for its numbers: it keeps a number with
+// a dot as a DOUBLE, and 123456789.123456789 would be 123456789.12345679.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -43,6 +44,12 @@ const BYTE_TYPES: &[&str] = &[
 ];
 /// DECIMAL is DECIMAL(10,0)
 const DECIMAL_SIZE: (u64, u64) = (10, 0);
+/// A text of a JSON (a key or a value): its numbers are not numbers of the JSON
+const JSON_STRING: &str = r#""(?:[^"\\]|\\.)*""#;
+/// A number a DOUBLE may not keep: with a dot or an exponent and 16 digits or more, or a whole number past 64 bits.
+/// WHY only a sieve: most of them are kept (3.141592653589793 is the DOUBLE it names); is_changed_by_double decides.
+const LONG_NUMBER: &str =
+    r"(?<![0-9.])(?:(?=[0-9]*[.eE])(?=(?:[0-9][.]?){16})|[0-9]{20}|(?<=-)[0-9]{19})";
 
 /// A new type of a column, to be tried on its values before the column gets it
 #[derive(Debug)]
@@ -53,6 +60,8 @@ pub(crate) struct TypeCheck {
     new: ColumnDefinition,
     old_type: ParsedType,
     new_type: ParsedType,
+    /// A text that becomes a JSON of MySQL: its numbers are checked (MariaDB keeps a JSON as its text)
+    checks_json_numbers: bool,
 }
 
 impl TypeCheck {
@@ -62,10 +71,12 @@ impl TypeCheck {
         table: &str,
         old: &ColumnDefinition,
         new: &ColumnDefinition,
+        is_mariadb: bool,
     ) -> DbResult<Option<Self>> {
         let old_type = parse_type(&old.type_name)?;
         let new_type = parse_type(&new.type_name)?;
-        if keeps_every_value(&old_type, &new_type) {
+        let checks_json_numbers = new_type.base == "json" && is_text(&old_type) && !is_mariadb;
+        if !checks_json_numbers && keeps_every_value(&old_type, &new_type) {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -75,6 +86,7 @@ impl TypeCheck {
             new: new.clone(),
             old_type,
             new_type,
+            checks_json_numbers,
         }))
     }
 
@@ -157,6 +169,9 @@ impl TypeCheck {
     /// Stops a new type that would change a value of the column (a number rounded, a time cut, spaces lost). The table
     /// is locked after it, so no value comes between the check and the change: call end() after the change.
     pub(crate) async fn run(&self, conn: &mut Conn, backslashes: bool) -> DbResult<()> {
+        if self.checks_json_numbers {
+            return self.check_json_numbers(conn).await;
+        }
         let collation: Option<Option<String>> = conn
             .exec_first(
                 "SELECT TABLE_COLLATION FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
@@ -199,6 +214,43 @@ impl TypeCheck {
         ))
     }
 
+    /// Stops a text that would become a JSON with a number another one: the rows with a long number (LONG_NUMBER, on
+    /// the server) are read, and each long number of them is tried as a DOUBLE
+    async fn check_json_numbers(&self, conn: &mut Conn) -> DbResult<()> {
+        let table = self.name_of(&self.table);
+        let _ = conn.query_drop(format!("LOCK TABLES {table} WRITE")).await;
+        let name = quote(&self.old.name);
+        // WHY '""' for a text: the numbers in it go, and no number of the JSON comes next to another one
+        let sql = format!(
+            "SELECT CONVERT({name} USING utf8mb4) FROM {table} WHERE {name} IS NOT NULL \
+             AND REGEXP_REPLACE(CONVERT({name} USING utf8mb4), ?, '\"\"') REGEXP ?"
+        );
+        let (count, example) = conn
+            .exec_fold(
+                sql,
+                (JSON_STRING, LONG_NUMBER),
+                (0u64, String::new()),
+                |(count, example), (text,): (String,)| {
+                    if !json_numbers_of(&text).any(is_changed_by_double) {
+                        return (count, example);
+                    }
+                    let example = if count == 0 { text } else { example };
+                    (count + 1, example)
+                },
+            )
+            .await
+            .map_err(|error| format!("{} Nothing is changed.", describe(error)))?;
+        if count == 0 {
+            return Ok(());
+        }
+        Err(changed_values_text(
+            &self.new.type_name,
+            &self.old.name,
+            count,
+            &example,
+        ))
+    }
+
     /// The lock and the tables of the check go, whatever happened: the connection goes back to the pool
     pub(crate) async fn end(&self, conn: &mut Conn) {
         let _ = conn.query_drop("UNLOCK TABLES").await;
@@ -207,6 +259,79 @@ impl TypeCheck {
             let _ = conn.query_drop(sql).await;
         }
     }
+}
+
+/// The numbers of a JSON written as a text (not the ones in its texts), as they are written
+fn json_numbers_of(text: &str) -> impl Iterator<Item = &str> {
+    let bytes = text.as_bytes();
+    let mut place = 0;
+    std::iter::from_fn(move || {
+        while place < bytes.len() {
+            let letter = bytes[place];
+            if letter == b'"' {
+                place += 1;
+                while place < bytes.len() && bytes[place] != b'"' {
+                    place += if bytes[place] == b'\\' { 2 } else { 1 };
+                }
+                place += 1;
+                continue;
+            }
+            if letter == b'-' || letter.is_ascii_digit() {
+                let start = place;
+                place += 1;
+                while place < bytes.len()
+                    && (bytes[place].is_ascii_digit() || b".eE+-".contains(&bytes[place]))
+                {
+                    place += 1;
+                }
+                return Some(&text[start..place]);
+            }
+            place += 1;
+        }
+        None
+    })
+}
+
+/// true: a JSON of MySQL would keep another number than the one written: a number with a dot or past 64 bits is a
+/// DOUBLE, and the DOUBLE nearest to 123456789.123456789 is 123456789.12345679
+fn is_changed_by_double(written: &str) -> bool {
+    let is_whole = !written.contains(['.', 'e', 'E']);
+    if is_whole && (written.parse::<i64>().is_ok() || written.parse::<u64>().is_ok()) {
+        return false;
+    }
+    let Ok(number) = written.parse::<f64>() else {
+        return true;
+    };
+    // WHY {:e}: the shortest digits that name the same DOUBLE, the ones MySQL writes too
+    !number.is_finite() || decimal_parts(written) != decimal_parts(&format!("{number:e}"))
+}
+
+/// A number as its sign, its digits without the zeros at both ends, and the place of its dot: 0.digits x 10^power
+/// ("12.50" and "1.25e1" are (false, "125", 2)); None: it is no number
+fn decimal_parts(text: &str) -> Option<(bool, String, i64)> {
+    let (is_negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(place) => (
+            &unsigned[..place],
+            unsigned[place + 1..].parse::<i64>().ok()?,
+        ),
+        None => (unsigned, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    let without_leading = digits.trim_start_matches('0');
+    let significant = without_leading.trim_end_matches('0');
+    if significant.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    let leading = (digits.len() - without_leading.len()) as i64;
+    let power = exponent
+        .saturating_add(whole.len() as i64)
+        .saturating_sub(leading);
+    Some((is_negative, significant.to_string(), power))
 }
 
 /// A column with the type of another one and nothing else of it
@@ -308,6 +433,36 @@ mod tests {
 
     fn keeps(old: &str, new: &str) -> bool {
         keeps_every_value(&parse_type(old).unwrap(), &parse_type(new).unwrap())
+    }
+
+    #[test]
+    fn a_number_a_double_would_change_is_found() {
+        let text =
+            r#"{"a": 123456789.123456789, "b": "1.23456789123456789", "c\"": [-1.5e-3, 1e20]}"#;
+        let numbers: Vec<&str> = json_numbers_of(text).collect();
+        assert_eq!(numbers, vec!["123456789.123456789", "-1.5e-3", "1e20"]);
+        for written in [
+            "123456789.123456789",
+            "3.1415926535897932",
+            "12345678901234567890123",
+            "-9999999999999999999",
+            "1e400",
+        ] {
+            assert!(is_changed_by_double(written), "{written}");
+        }
+        for written in [
+            "3.141592653589793",
+            "0.30000000000000004",
+            "1234567890123456789",
+            "18446744073709551615",
+            "-9223372036854775808",
+            "100000000000000000000",
+            "12.50",
+            "-0.0",
+            "1.7976931348623157e308",
+        ] {
+            assert!(!is_changed_by_double(written), "{written}");
+        }
     }
 
     #[test]

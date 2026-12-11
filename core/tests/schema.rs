@@ -478,6 +478,37 @@ async fn a_new_type_that_would_change_a_value_is_refused() {
     opened.close().await;
 }
 
+/// A text that becomes a JSON of MySQL keeps its numbers: one a DOUBLE would change is refused; a number a DOUBLE
+/// keeps, and a long one in a text of the JSON, are taken. MariaDB keeps a JSON as its text: it takes both.
+#[tokio::test]
+async fn a_text_whose_number_a_json_would_change_is_refused() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, "json_numbers", "InnoDB").await;
+    let written = "{\"amount\": 123456789.123456789, \"s\": \"x\"}";
+    let result = change_type(
+        driver,
+        "json_numbers",
+        ("TEXT", &format!("'{written}'"), "json"),
+    )
+    .await;
+    if is_mariadb(driver) {
+        assert_eq!(result, Ok(()));
+    } else {
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("Nothing is changed") && error.contains("123456789.123456789"),
+            "{error}"
+        );
+    }
+    assert_eq!(only_value(driver, "json_numbers").await, written);
+    let kept = "'{\"pi\": 3.141592653589793, \"id\": 1234567890123456789, \"s\": \"123456789.123456789\"}'";
+    let result = change_type(driver, "json_numbers", ("TEXT", kept, "json")).await;
+    assert_eq!(result, Ok(()));
+    run_safely(driver, "DROP TABLE json_numbers").await;
+    opened.close().await;
+}
+
 #[tokio::test]
 async fn a_new_type_that_keeps_every_value_is_taken() {
     let opened = open().await;
