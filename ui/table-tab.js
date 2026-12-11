@@ -1438,7 +1438,8 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
     const count = ++search.count;
     const handle = App.open.handle;
     const keyColumn = search.link.referencedColumns[0];
-    const columns = search.labelColumn ? [keyColumn, search.labelColumn] : [keyColumn];
+    const isKeyAlone = !search.labelColumn;
+    const columns = isKeyAlone ? [keyColumn] : [keyColumn, search.labelColumn];
     let page = null;
     try {
         const filter = await Backend.searchFilter(handle, columns, text);
@@ -1458,10 +1459,16 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
         setStatus(String(error), "warn", EDIT_WARNING_MS);
         return;
     }
-    // (a newer search, or the list closed while the server answered)
-    if (view.editor !== editor || count != search.count) return;
-    const isFirstPage = !search.labelColumn;
-    if (isFirstPage) search.labelColumn = TableTab.findLabelColumn(page.info, keyColumn);
+    // (the list closed while the server answered)
+    if (view.editor !== editor) return;
+    // WHY of an older search too: it is known then before the answer of the newer one comes
+    if (!search.labelColumn) search.labelColumn = TableTab.findLabelColumn(page.info, keyColumn);
+    if (count != search.count) return;
+    // WHY again: a text written before the first list came was looked for in the keys alone, not in the names
+    if (isKeyAlone && search.labelColumn && text.trim()) {
+        TableTab.searchLinkedRows(view, editor, text);
+        return;
+    }
     editor.field.setOptions(TableTab.makeLinkOptions(view, editor, TableTab.readLinkedRows(page, keyColumn, search.labelColumn), text));
 };
 

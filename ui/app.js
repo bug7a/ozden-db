@@ -202,6 +202,7 @@ const App = {
     queryCount: 0,
     tabCount: 0,
     tabsTimer: null, // the waiting write of the open tabs (rememberTabs)
+    hasTabsToWrite: false, // a change of the tabs is not written yet
     isRestoringTabs: false, // the tabs of the connection come back: they are not written while they are made
     isClosingTabs: false, // the connection closes: its tabs were written before they close
     openedFiles: Promise.resolve(), // the files opened from the system, one after the other (startConnections)
@@ -860,6 +861,7 @@ const TABS_WRITE_MS = 800; // the tabs are written when the changes rest
 const rememberTabs = function () {
     if (!App.open || App.isRestoringTabs || App.isClosingTabs) return;
     const connectionId = App.open.connection.id;
+    App.hasTabsToWrite = true;
     App.tabsTimer = waitAndRun(App.tabsTimer, function () {
         if (App.open && App.open.connection.id == connectionId) writeTabs(connectionId);
     }, TABS_WRITE_MS);
@@ -867,6 +869,7 @@ const rememberTabs = function () {
 
 const writeTabs = function (connectionId) {
     clearTimeout(App.tabsTimer);
+    App.hasTabsToWrite = false;
     return Backend.saveTabs(connectionId, describeTabs()).catch(function (error) { console.error(error); });
 };
 
@@ -1289,11 +1292,14 @@ const onConnectionSaved = async function (connection) {
     await loadConnections(connection.id);
 };
 
-// WHY asked: closing the window loses the changed cells and takes back the open transactions without a word
+// WHY asked: closing the window loses the changed cells and takes back the open transactions without a word. The last
+// change of the tabs (the text of a query) is written first: its wait would end after the window.
 const onWindowClose = async function () {
     const changedTabs = getChangedTabs();
-    if (!changedTabs.length) return true;
-    return confirmLeave(changedTabs);
+    if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
+    // WHY only then: while a connection opens, its tabs are not here yet, and an empty list would be written over them
+    if (App.open && App.hasTabsToWrite) await writeTabs(App.open.connection.id);
+    return true;
 };
 
 const onConnectionDeleted = async function (id) {

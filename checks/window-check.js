@@ -919,6 +919,19 @@ WindowCheck.run = async function () {
     const cleared = await Backend.listHistory(App.open.connection.id);
     WindowCheck.expect(cleared.length == 0, "Clear forgets the queries of the connection");
 
+    // EXPORT OF A QUERY that uses a variable of its tab: it runs in the session of the tab, the choice of the
+    // file given by the check
+    query.editor.setValue("SET @last_id = 3;");
+    await query.run();
+    query.editor.setValue("SELECT id FROM customers WHERE id <= @last_id;");
+    await query.run();
+    const chooseSaveFile = Backend.chooseSaveFile;
+    Backend.chooseSaveFile = function () { return Promise.resolve(WindowCheck.exportPath("by-variable.csv")); };
+    QueryTab.exportRows(query, "csv");
+    await WindowCheck.until(function () { return App.statusBar.elem.textContent.includes("by-variable.csv") && !query.isExporting; }, "the export of the rows of a tab");
+    Backend.chooseSaveFile = chooseSaveFile;
+    WindowCheck.expect(App.statusBar.elem.textContent.includes("Exported 3 rows"), "Export of a query with a variable of its tab: " + App.statusBar.elem.textContent);
+
     // A RESULT sorted by a long number: JavaScript would round both of these to the same one
     query.editor.setValue("SELECT 9007199254740993 AS n UNION ALL SELECT 9007199254740992 UNION ALL SELECT 5");
     await query.run();
@@ -1143,6 +1156,18 @@ WindowCheck.run = async function () {
     const chosenCustomer = TableTab.getCellValue(ordersView, 0, customerColumn);
     TableTab.discardChanges(ordersView);
     WindowCheck.expect(firstCount >= 50 && labelColumn == "name" && hasOther && chosenCustomer == idToChoose, "the list of a foreign key: the first " + firstCount + " customers by their " + labelColumn + ", \"" + nameToFind + "\" found on the server, " + chosenCustomer + " chosen");
+    // a name typed before the first rows came is looked for in the names too
+    TableTab.startEdit(ordersView, 0, customerColumn);
+    const quickField = ordersView.editor.field;
+    quickField.searchInput.text = nameToFind;
+    quickField.searchInput.inputElement.dispatchEvent(new Event("input", { bubbles: true }));
+    const isEarly = !ordersView.editor.search.labelColumn;
+    await WindowCheck.until(function () {
+        return quickField.options.length > 0 && quickField.options.every(function (option) { return option.description == nameToFind; });
+    }, "the customers of a name typed at once");
+    quickField.close();
+    await WindowCheck.until(function () { return ordersView.editor == null; }, "the list closes without a choice");
+    WindowCheck.expect(isEarly, "the list of a foreign key: a name typed before its first rows finds its customers");
     ordersView.showStructure();
     await WindowCheck.until(function () { return Boolean(ordersView.structure) && !ordersView.isLoading(); }, "the structure of orders");
     WindowCheck.expect(ordersView.links.length == 2 && ordersView.linksTable.visible == 1 && ordersView.lblStructure.elem.textContent.includes("2 foreign keys"), "Links: the structure of orders lists its key and the one that points at it");
@@ -1191,6 +1216,12 @@ WindowCheck.run = async function () {
     // WHY the column, not the title: the table tab is not the shown one (a hidden title is 0 px wide)
     const cityBack = tabsBack[0].view.dataTable.columns.find(function (column) { return column.key == "city"; });
     WindowCheck.expect(cityBack.width == keptWidth, "Tabs: the width a drag gave to city comes back with the tab (" + cityBack.width + " px)");
+    // the last change of a text is written before the window closes, not 0.8 s later
+    tabsBack[1].view.editor.setValue("SELECT 'the last change';");
+    rememberTabs();
+    const isLeaving = await onWindowClose();
+    const lastTabs = await Backend.loadTabs(mainConnection.id);
+    WindowCheck.expect(isLeaving && lastTabs.tabs[1].sql == "SELECT 'the last change';", "Tabs: the last change is written before the window closes: " + lastTabs.tabs[1].sql);
     closeAllTabs();
 
     // AN SSH TUNNEL: the SSH server of the check (check.rs) reaches the test MySQL; the host of the database is then
