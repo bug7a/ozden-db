@@ -58,6 +58,11 @@ const TRANSACTIONAL_ENGINES: &[&str] = &["innodb", "ndbcluster", "ndb", "rocksdb
 const STRICT_SESSION: &str =
     "SET SESSION sql_mode = IF(@@SESSION.sql_mode = '', 'STRICT_ALL_TABLES', \
      CONCAT(@@SESSION.sql_mode, ',STRICT_ALL_TABLES'))";
+// WHY for an import: a 0 of a file in an AUTO_INCREMENT column would be the next number (a row 0 of the table it was
+// exported from gets another id); NULL and a column the file does not give still get the next number. A dump of
+// mysqldump sets it too.
+const KEEP_ZERO_SESSION: &str =
+    "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO')";
 // The error of sql_safe_updates: an UPDATE or a DELETE without a key in its WHERE and without a LIMIT
 const SAFE_UPDATE_ERROR: u16 = 1175;
 // WHY our own text: the one of the server tells to change a setting of MySQL Workbench
@@ -1639,6 +1644,7 @@ impl Driver for MySqlDriver {
         // WHY strict: out of a strict mode the server writes 0 for "abc" in a number and cuts a long text, with only a
         // warning; an import refuses such a value and writes nothing
         conn.query_drop(STRICT_SESSION).await.map_err(describe)?;
+        conn.query_drop(KEEP_ZERO_SESSION).await.map_err(describe)?;
         let imported = import_rows(&mut conn, &info, import, input).await;
         let _ = conn
             .exec_drop("SET SESSION sql_mode = ?", (session_mode,))

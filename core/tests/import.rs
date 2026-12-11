@@ -253,3 +253,37 @@ async fn a_value_its_column_would_round_stops_the_import() {
     run_safely(driver.as_ref(), "DROP TABLE import_round").await;
     driver.close().await;
 }
+
+/// A 0 of a file in an AUTO_INCREMENT column is kept (a table may hold a row 0, as a dump of mysqldump keeps it); an
+/// empty value and a column the file does not give still get the next number
+#[tokio::test]
+async fn a_zero_of_an_auto_increment_column_is_kept() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "import_zero", "InnoDB").await;
+    let made = run_safely(
+        driver.as_ref(),
+        "DROP TABLE import_zero; \
+         CREATE TABLE import_zero (id INT AUTO_INCREMENT PRIMARY KEY, v VARCHAR(20))",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let both = import_of("import_zero", &["id", "v"]);
+    let imported = import_text(driver.as_ref(), &both, "id,v\n0,original\n,empty id\n").await;
+    assert_eq!(imported, Ok(2));
+    let only_v = import_of("import_zero", &["v"]);
+    let imported = import_text(driver.as_ref(), &only_v, "v\nno id\n").await;
+    assert_eq!(imported, Ok(1));
+    // WHY "a next number" and not 2: InnoDB may keep numbers for the rows of a statement, and leave some unused
+    let run = run_safely(
+        driver.as_ref(),
+        "SELECT GROUP_CONCAT(IF(id > 1 AND v = 'no id', 'a next number', CONCAT(id, '=', v)) ORDER BY id \
+         SEPARATOR ' ') FROM import_zero",
+    )
+    .await;
+    assert_eq!(
+        run.results[0].rows[0][0],
+        CellValue::Text("0=original 1=empty id a next number".to_string())
+    );
+    run_safely(driver.as_ref(), "DROP TABLE import_zero").await;
+    driver.close().await;
+}
