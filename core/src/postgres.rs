@@ -22,9 +22,9 @@
 
 use crate::export::export_columns;
 use crate::grid::{
-    binary_cell, checked_cell, export_key, known_total, make_order, make_where, order_column,
-    page_sql_text, read_only_reason, value_filter, Running, EXPORT_IN_TRANSACTION_TEXT,
-    EXPORT_LOST_TEXT, NOT_ALONE_TEXT,
+    binary_cell, checked_cell, cut_cell, export_key, known_total, make_order, make_where,
+    order_column, page_sql_text, read_only_reason, takes_file, value_filter, Running,
+    EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
 };
 use crate::mysql_sessions::{LOST_IN_RUN_TEXT, LOST_TEXT};
 use crate::pg_save::{
@@ -56,7 +56,7 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::tls::MakeTlsConnect;
 use tokio_postgres::types::Type;
 use tokio_postgres::{
-    AsyncMessage, CancelToken, Client, Config, Connection, NoTls, SimpleQueryMessage, Socket,
+    AsyncMessage, CancelToken, Client, Config, Connection, NoTls, Row, SimpleQueryMessage, Socket,
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -705,34 +705,57 @@ fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
 /// columns: the ones of info that are read
 // WHY a name of its own for each value: a value keeps the name of its column ("id"::text is named id), and ORDER BY
 // "id" would then sort the texts of the result (1, 10, 100, 1000, 2...), not the column of the table
-fn make_select_sql(
-    request: &PageRequest,
-    info: &TableInfo,
-    read: &[ColumnInfo],
-) -> DbResult<String> {
+fn make_select_sql(request: &PageRequest, info: &TableInfo, read: &[ColumnInfo]) -> String {
+    let terms: Vec<String> = read.iter().map(|column| quote(&column.name)).collect();
+    select_sql(request, info, &terms)
+}
+
+/// The select of a page: the values of the columns, then the size of each one that is cut (takes_file): a page reads
+/// only its first bytes, all that it shows of it
+// WHY: a table of files (photos, PDFs) would send every file of the page, hundreds of megabytes
+fn make_page_sql(request: &PageRequest, info: &TableInfo) -> String {
+    let mut terms: Vec<String> = info
+        .columns
+        .iter()
+        .map(|column| match takes_file(column) {
+            // WHY encode: the text of a bytea is another one when the server writes it as escapes (bytea_output)
+            true => format!(
+                "encode(substring({} from 1 for {PREVIEW_BYTES}), 'hex')",
+                quote(&column.name)
+            ),
+            false => quote(&column.name),
+        })
+        .collect();
+    let sizes = info.columns.iter().filter(|column| takes_file(column));
+    terms.extend(sizes.map(|column| format!("octet_length({})", quote(&column.name))));
+    select_sql(request, info, &terms)
+}
+
+/// The SELECT of terms, each one as its text, from the rows of the condition, in the order of the request
+fn select_sql(request: &PageRequest, info: &TableInfo, terms: &[String]) -> String {
     let names: HashSet<&str> = info
         .columns
         .iter()
         .map(|column| column.name.as_str())
         .collect();
-    let columns: Vec<String> = read
+    let columns: Vec<String> = terms
         .iter()
         .enumerate()
-        .map(|(place, column)| {
+        .map(|(place, term)| {
             let mut value_name = format!("{VALUE_NAME}{place}");
             while names.contains(value_name.as_str()) {
                 value_name.push('_');
             }
-            format!("{}::text AS {}", quote(&column.name), quote(&value_name))
+            format!("{term}::text AS {}", quote(&value_name))
         })
         .collect();
-    Ok(format!(
+    format!(
         "SELECT {} FROM {}{}{}",
         columns.join(", "),
         table_name(info),
         make_where(&request.filter),
         make_order(request, info, order_term)
-    ))
+    )
 }
 
 // The types PostgreSQL can not order (no btree operator class), an array of them too: a page orders them by their text
@@ -774,6 +797,25 @@ pub(crate) fn bytea_bytes(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// The cells of a row of make_page_sql
+fn page_cells(row: &Row, info: &TableInfo) -> Vec<CellValue> {
+    let mut size_place = info.columns.len();
+    info.columns
+        .iter()
+        .enumerate()
+        .map(|(place, column)| {
+            let text = row.get::<_, Option<&str>>(place);
+            if !takes_file(column) {
+                return to_cell(text, &column.kind);
+            }
+            let size = row.get::<_, Option<&str>>(size_place);
+            size_place += 1;
+            let first = text.and_then(|hex| bytea_bytes(&format!("\\x{hex}")));
+            cut_cell(first.as_deref(), size.and_then(|size| size.parse().ok()))
+        })
+        .collect()
+}
+
 /// A page of a table; check_stop before each statement
 async fn read_page(
     client: &Client,
@@ -785,22 +827,13 @@ async fn read_page(
     let limit = request.limit.min(PAGE_LIMIT_MAX);
     let sql = format!(
         "{} LIMIT {limit} OFFSET {}",
-        make_select_sql(request, &info, &info.columns)?,
+        make_page_sql(request, &info),
         request.offset
     );
     // WHY query, not simple_query: the extended protocol runs one statement, whatever the condition holds
     check_stop()?;
     let rows = client.query(&sql, &[]).await.map_err(describe)?;
-    let cells: Vec<Vec<CellValue>> = rows
-        .iter()
-        .map(|row| {
-            info.columns
-                .iter()
-                .enumerate()
-                .map(|(place, column)| to_cell(row.get::<_, Option<&str>>(place), &column.kind))
-                .collect()
-        })
-        .collect();
+    let cells: Vec<Vec<CellValue>> = rows.iter().map(|row| page_cells(row, &info)).collect();
     let total = match known_total(request, cells.len(), limit) {
         Some(total) => total,
         None => {
@@ -1508,7 +1541,7 @@ impl Driver for PostgresDriver {
         let conn = open_conn(&self.pool.target).await?;
         let info = read_table_info(&conn.client, &request.database, &request.table).await?;
         let columns = export_columns(&info, format);
-        let select = make_select_sql(request, &info, &columns)?;
+        let select = make_select_sql(request, &info, &columns);
         let relation = find_relation(&conn.client, &request.database, &request.table).await?;
         let mut sequences = read_own_sequences(&conn.client, relation.oid).await?;
         let overrides_identity = sequences.iter().any(OwnSequence::is_always);

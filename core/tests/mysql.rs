@@ -619,6 +619,56 @@ async fn an_export_with_its_structure_starts_with_its_create_table() {
 }
 
 #[tokio::test]
+async fn a_page_reads_only_the_start_of_its_files() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "photo_holder", "InnoDB").await;
+    // 120 files of 2 MB: 240 MB when a page reads them whole
+    let made = run_safely(
+        driver.as_ref(),
+        "DROP TABLE IF EXISTS photos; \
+         CREATE TABLE photos (id INT PRIMARY KEY AUTO_INCREMENT, code BINARY(3), photo LONGBLOB, flags BIT(8)); \
+         INSERT INTO photos (code, photo, flags) SELECT X'00FF41', REPEAT(X'89504E47', 524288), b'101' \
+             FROM information_schema.COLUMNS LIMIT 120; \
+         UPDATE photos SET photo = NULL, code = NULL WHERE id = 2; UPDATE photos SET photo = '' WHERE id = 3",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let mut request = page("photos", "", 0, 120);
+    request.database = SAFETY_DATABASE.to_string();
+    let sent = async || {
+        let sql = "SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = 'Bytes_sent'";
+        let run = run_safely(driver.as_ref(), sql).await;
+        run.results.first().map(|result| text(&result.rows[0][0]))
+    };
+    let before = sent().await;
+    let shown = driver.table_page(&request).await.unwrap();
+    let after = sent().await;
+    let bytes = |binary: usize, hex: &str| CellValue::Binary {
+        binary,
+        hex: hex.to_string(),
+    };
+    assert_eq!(shown.rows.len(), 120);
+    assert_eq!(shown.rows[0][1], bytes(3, "00FF41"));
+    assert_eq!(shown.rows[0][2], bytes(2 << 20, &"89504E47".repeat(4)));
+    assert_eq!(shown.rows[0][3], bytes(1, "05"));
+    assert_eq!(shown.rows[1][1..3], [CellValue::Null, CellValue::Null]);
+    assert_eq!(shown.rows[2][2], bytes(0, ""));
+    // (MariaDB has no such table: the cells are checked there, not the bytes)
+    if let (Some(before), Some(after)) = (before, after) {
+        let sent = after.parse::<u64>().unwrap() - before.parse::<u64>().unwrap();
+        assert!(sent < 100 << 20, "the server sent {sent} bytes");
+    }
+    // a column of bytes is still sorted by its value
+    request.order_by = "code".to_string();
+    request.descending = true;
+    let last = driver.table_page(&request).await.unwrap();
+    assert_eq!(last.rows[119][1], CellValue::Null);
+    assert_eq!(last.rows[0][0], CellValue::Text("120".to_string()));
+    run_safely(driver.as_ref(), "DROP TABLE photos, photo_holder").await;
+    driver.close().await;
+}
+
+#[tokio::test]
 async fn a_name_with_a_new_line_stays_in_the_comment_of_an_sql_file() {
     let driver = open().await;
     safety_table(driver.as_ref(), "comment_holder", "InnoDB").await;

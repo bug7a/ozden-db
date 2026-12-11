@@ -117,7 +117,7 @@ pub(crate) const EXPORT_LOST_TEXT: &str =
     "The connection of this tab was lost: run the query again, then export its rows.";
 
 // The bytes of a binary value the page shows (as hex)
-const PREVIEW_BYTES: usize = 16;
+pub(crate) const PREVIEW_BYTES: usize = 16;
 // The letters of a value of a key an error shows (a long one is cut)
 const SHOWN_LETTERS: usize = 40;
 
@@ -140,6 +140,17 @@ pub(crate) fn make_where(filter: &str) -> String {
         return String::new();
     }
     format!(" WHERE (\n{filter}\n)")
+}
+
+/// A cell of bytes of a page: their count and their first bytes, as the server cut them (None: NULL)
+pub(crate) fn cut_cell(first: Option<&[u8]>, count: Option<usize>) -> CellValue {
+    match (first, count) {
+        (Some(first), Some(binary)) => CellValue::Binary {
+            binary,
+            hex: hex_of(&first[..first.len().min(PREVIEW_BYTES)]),
+        },
+        _ => CellValue::Null,
+    }
 }
 
 /// The column a page is ordered by: the one of the request, or "" when the table has it no more (a tab keeps the name

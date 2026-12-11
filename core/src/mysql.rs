@@ -14,10 +14,10 @@
 
 use crate::export::export_columns;
 use crate::grid::{
-    binary_cell, cell_sql, changed_text, check_editable, checked_cell, describe_row, export_key,
-    fill_marks, known_total, make_order, make_where, order_column, page_sql_text, read_only_reason,
-    row_gone_text, save_sql_text, shown_bytes, value_filter, Running, EXPORT_IN_TRANSACTION_TEXT,
-    EXPORT_LOST_TEXT, NOT_ADDED_TEXT, NOT_ALONE_TEXT,
+    binary_cell, cell_sql, changed_text, check_editable, checked_cell, cut_cell, describe_row,
+    export_key, fill_marks, known_total, make_order, make_where, order_column, page_sql_text,
+    read_only_reason, row_gone_text, save_sql_text, shown_bytes, takes_file, value_filter, Running,
+    EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT, NOT_ADDED_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
 };
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{literal_of, read_database_foreign_keys, read_foreign_keys, row_filter};
@@ -595,12 +595,49 @@ fn row_to_cells(row: mysql_async::Row, is_binary: &[bool]) -> Vec<CellValue> {
         .collect()
 }
 
-/// "SELECT `a`, `b` FROM `db`.`table` WHERE (...) ORDER BY ... LIMIT ... OFFSET ..."
+/// "SELECT `a`, LEFT(`b`, 16), LENGTH(`b`) FROM `db`.`table` WHERE (...) ORDER BY ... LIMIT ... OFFSET ...": the
+/// values of the columns, then the size of each one that is cut (is_cut)
 fn make_page_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
-    let mut sql = make_select_sql(request, info, &info.columns)?;
+    let mut terms: Vec<String> = info
+        .columns
+        .iter()
+        .map(|column| match is_cut(column) {
+            true => format!("LEFT({}, {PREVIEW_BYTES})", quote(&column.name)),
+            false => quote(&column.name),
+        })
+        .collect();
+    let sizes = info.columns.iter().filter(|column| is_cut(column));
+    terms.extend(sizes.map(|column| format!("LENGTH({})", quote(&column.name))));
+    let mut sql = select_sql(request, info, &terms);
     let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
     sql.push_str(&format!(" LIMIT {limit} OFFSET {}", request.offset));
     Ok(sql)
+}
+
+/// true: a page reads only the first bytes of the column and its size, all that it shows of it
+// WHY: a table of files (photos, PDFs) would send every file of the page, hundreds of megabytes
+fn is_cut(column: &ColumnInfo) -> bool {
+    takes_file(column)
+}
+
+/// The cells of a row of make_page_sql
+fn page_cells(row: mysql_async::Row, info: &TableInfo) -> Vec<CellValue> {
+    let mut values = row.unwrap();
+    let mut sizes = values.split_off(info.columns.len()).into_iter();
+    info.columns
+        .iter()
+        .zip(values)
+        .map(|(column, value)| {
+            if !is_cut(column) {
+                return to_cell(value, column.kind == "binary");
+            }
+            let size = sizes.next().and_then(bytes_of);
+            let count = size
+                .and_then(|text| String::from_utf8(text).ok())
+                .and_then(|text| text.parse().ok());
+            cut_cell(bytes_of(value).as_deref(), count)
+        })
+        .collect()
 }
 
 /// The rows of a page and the count of the rows of its condition (not counted again when the page knows it);
@@ -610,15 +647,11 @@ async fn read_page_rows(
     sql: &str,
     request: &PageRequest,
     info: &TableInfo,
-    is_binary: &[bool],
     check_stop: &(dyn Fn() -> DbResult<()> + Sync),
 ) -> DbResult<(Vec<Vec<CellValue>>, u64)> {
     check_stop()?;
     let found: Vec<mysql_async::Row> = conn.query(sql).await.map_err(describe)?;
-    let rows: Vec<Vec<CellValue>> = found
-        .into_iter()
-        .map(|row| row_to_cells(row, is_binary))
-        .collect();
+    let rows: Vec<Vec<CellValue>> = found.into_iter().map(|row| page_cells(row, info)).collect();
     let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
     if let Some(total) = known_total(request, rows.len(), limit) {
         return Ok((rows, total));
@@ -636,20 +669,21 @@ async fn read_page_rows(
 
 /// "SELECT `a`, `b` FROM `db`.`table` WHERE (...) ORDER BY ...": all the rows of the condition (an export).
 /// columns: the ones of info that are read
-fn make_select_sql(
-    request: &PageRequest,
-    info: &TableInfo,
-    columns: &[ColumnInfo],
-) -> DbResult<String> {
+fn make_select_sql(request: &PageRequest, info: &TableInfo, columns: &[ColumnInfo]) -> String {
+    select_sql(request, info, &quoted_names(columns))
+}
+
+/// The SELECT of terms from the rows of the condition, in the order of the request
+fn select_sql(request: &PageRequest, info: &TableInfo, terms: &[String]) -> String {
     let mut sql = format!(
         "SELECT {} FROM {}.{}{}",
-        quoted_names(columns).join(", "),
+        terms.join(", "),
         quote(&info.database),
         quote(&info.table),
         make_where(&request.filter)
     );
     sql.push_str(&make_order(request, info, |column| quote(&column.name)));
-    Ok(sql)
+    sql
 }
 
 /// EXTRA of a generated column: "VIRTUAL GENERATED", "STORED GENERATED" ("DEFAULT_GENERATED" is a default that is an
@@ -1404,11 +1438,6 @@ impl Driver for MySqlDriver {
         check_condition(&request.filter)?;
         let info = self.table_info(&request.database, &request.table).await?;
         let sql = make_page_sql(request, &info)?;
-        let is_binary: Vec<bool> = info
-            .columns
-            .iter()
-            .map(|column| column.kind == "binary")
-            .collect();
         let started = Instant::now();
         let mut conn = get_conn(&self.pool).await?;
         let key = &request.cancel_key;
@@ -1420,7 +1449,7 @@ impl Driver for MySqlDriver {
             true => self.running_queries.check(key),
             false => Ok(()),
         };
-        let read = read_page_rows(&mut conn, &sql, request, &info, &is_binary, &check_stop).await;
+        let read = read_page_rows(&mut conn, &sql, request, &info, &check_stop).await;
         if has_key {
             self.running_queries.end(key);
         }
@@ -1576,7 +1605,7 @@ impl Driver for MySqlDriver {
         check_condition(&request.filter)?;
         let info = self.table_info(&request.database, &request.table).await?;
         let columns = export_columns(&info, format);
-        let sql = make_select_sql(request, &info, &columns)?;
+        let sql = make_select_sql(request, &info, &columns);
         let names = SqlNames {
             table: quote(&info.table),
             columns: quoted_names(&columns),
@@ -1732,7 +1761,7 @@ mod tests {
         let sql = make_page_sql(&request("", ""), &customers()).unwrap();
         assert_eq!(
             sql,
-            "SELECT `id`, `city`, `email`, `avatar` FROM `shop`.`odd ``name` ORDER BY `id` DESC LIMIT 1000 OFFSET 200"
+            "SELECT `id`, `city`, `email`, LEFT(`avatar`, 16), LENGTH(`avatar`) FROM `shop`.`odd ``name` ORDER BY `id` DESC LIMIT 1000 OFFSET 200"
         );
     }
 

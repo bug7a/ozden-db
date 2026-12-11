@@ -369,6 +369,37 @@ async fn a_value_reaches_the_page_as_the_server_writes_it() {
 }
 
 #[tokio::test]
+async fn a_page_reads_only_the_start_of_its_files() {
+    let schema = "t_photos";
+    // 60 files of 2 MB that do not become smaller in the table; a server may write a bytea as escapes too
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE photos (id int PRIMARY KEY, octet_length int, photo bytea); \
+         INSERT INTO photos SELECT g, 60 - g, decode(repeat('89504e47', 524288), 'hex') \
+             FROM generate_series(1, 60) g; \
+         UPDATE photos SET photo = NULL WHERE id = 2; UPDATE photos SET photo = '' WHERE id = 3",
+    )
+    .await;
+    let mut page = request(schema, "photos", "");
+    let read = driver.table_page(&page).await.unwrap();
+    let bytes = |binary: usize, hex: &str| CellValue::Binary {
+        binary,
+        hex: hex.to_string(),
+    };
+    assert_eq!(read.rows.len(), 60);
+    assert_eq!(read.rows[0][2], bytes(2 << 20, &"89504E47".repeat(4)));
+    assert_eq!(read.rows[1][2], CellValue::Null);
+    assert_eq!(read.rows[2][2], bytes(0, ""));
+    // a column named as the size of the file is still the one of the table
+    page.order_by = "octet_length".to_string();
+    let sorted = driver.table_page(&page).await.unwrap();
+    assert_eq!(sorted.rows[0][..2], [text("60"), text("0")]);
+    page.order_by = "photo".to_string();
+    let by_photo = driver.table_page(&page).await.unwrap();
+    assert_eq!(by_photo.rows[0][2], bytes(0, ""));
+}
+
+#[tokio::test]
 async fn the_condition_of_the_rows_runs_no_second_statement() {
     let driver = open("shop").await;
     let second = driver
