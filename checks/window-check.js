@@ -535,6 +535,27 @@ WindowCheck.run = async function () {
     TableTab.discardChanges(view);
     WindowCheck.expect(whichNull.join() == 'true as it was,true "NULL",true null' && !isAskedForNumber, "a NULL copied before another window had the focus is asked about: " + whichNull.join() + "; not for a number: " + JSON.stringify(nullOfNumber));
     TableTab.copied = null;
+    // COPY OF THE VALUE WINDOW: a value it shows unchanged goes as the grid copies it, so a paste writes a NULL and
+    // the "\r\n" it had (the field shows "" and "\n")
+    const clipboardWrites = [];
+    const writeText = navigator.clipboard.writeText;
+    navigator.clipboard.writeText = function (text) {
+        clipboardWrites.push(text);
+        return Promise.resolve();
+    };
+    const pastedOfWindow = [];
+    for (const value of [null, "a\r\nb"]) {
+        ValueDialog.open({ titleText: "check", value: value, onApply: function () { return ""; } });
+        WindowCheck.pressDialogButton("Copy");
+        await WindowCheck.until(function () { return clipboardWrites.length > pastedOfWindow.length && Boolean(TableTab.copied); }, "the copy of the value window");
+        WindowCheck.pressDialogButton("Cancel");
+        await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the value window closes");
+        pastedOfWindow.push(JSON.stringify(clipboardWrites[pastedOfWindow.length]) + " " + JSON.stringify(pasteInCell("email", clipboardWrites[pastedOfWindow.length])));
+        TableTab.discardChanges(view);
+        TableTab.copied = null;
+    }
+    navigator.clipboard.writeText = writeText;
+    WindowCheck.expect(pastedOfWindow.join() == '"NULL" null,"a\\r\\nb" "a\\r\\nb"', "Copy of the value window: an unchanged NULL and \\r\\n are pasted as they were: " + pastedOfWindow.join());
     WindowCheck.expect(pastedLetters == balanceBefore && pastedNumber == "42.5" && pastedNull === null && pastedNullText == cityOfRow && pasteItem && pasteItem.text == "Paste NULL" && pastedByMenu === null && view.getChangeCount() == 0, "paste: letters do not go into a decimal (" + pastedLetters + "), a number does (" + pastedNumber + "), the NULL Ozden DB copied stays NULL (the keys and the menu: " + (pasteItem ? pasteItem.text : "no item") + "), not in a NOT NULL column");
 
     // A CELL OF YES / NO (tinyint(1)) is chosen from a list (SelectBox): a value chosen is kept, Escape keeps the cell
@@ -1390,8 +1411,8 @@ WindowCheck.run = async function () {
     await WindowCheck.until(function () { return App.tablesOf.has("main"); }, "main, empty, in the tree");
     WindowCheck.expect(askedForFile == 0 && App.statusBar.elem.textContent.includes("SQLite 3."), "SQLite: it opens without a question of a password, the status bar says SQLite: " + App.statusBar.elem.textContent);
     const madeTables = await Backend.runQuery(App.open.handle, "main",
-        "CREATE TABLE fruits (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price REAL);" +
-        " INSERT INTO fruits (name, price) VALUES ('Apple', 1.5), ('Pear', 2.25), ('Fig', 0.1);" +
+        "CREATE TABLE fruits (id INTEGER PRIMARY KEY, name TEXT NOT NULL, price REAL, picked DATE);" +
+        " INSERT INTO fruits (name, price, picked) VALUES ('Apple', 1.5, ' 2026-12-11 '), ('Pear', 2.25, NULL), ('Fig', 0.1, NULL);" +
         " CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('first'), ('second');");
     const madeError = madeTables.results.find(function (result) { return result.error; });
     WindowCheck.expect(!madeError, "SQLite: a query of four statements makes two tables" + (madeError ? ": " + madeError.error : ""));
@@ -1411,6 +1432,13 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(fruits, function () { return fruits.save(); });
     const savedName = await WindowCheck.firstValueIn("main", "SELECT name FROM fruits WHERE id = 2;");
     WindowCheck.expect(savedName == "Pear (check)" && fruits.getChangeCount() == 0, "SQLite: Save writes the cell into the file: " + savedName);
+    // A DATE WITH SPACES (an old file): opened and closed in its cell it is no change, so a Save keeps its spaces
+    TableTab.startEdit(fruits, 0, fruits.info.columns.findIndex(function (column) { return column.name == "picked"; }));
+    const isDateOpened = Boolean(fruits.editor);
+    TableTab.finishEdit(fruits, 1);
+    const dateChanges = fruits.getChangeCount();
+    TableTab.discardChanges(fruits);
+    WindowCheck.expect(isDateOpened && dateChanges == 0, "SQLite: a date with spaces opened and closed in its cell is no change: " + dateChanges + " change(s)");
     // A column of the order that gets a new name: the rows come in the order of the key, the arrow goes
     fruits.dataTable.sortBy("price", "desc");
     await WindowCheck.reload(fruits, function () { return TableTab.onSort(fruits, fruits.dataTable); });

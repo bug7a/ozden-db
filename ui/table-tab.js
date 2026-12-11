@@ -1585,6 +1585,9 @@ TableTab.readEditor = function (view, editor) {
     const typed = editor.textElem.value;
     const text = editor.lineBreak ? typed.split("\n").join(editor.lineBreak) : typed;
     const old = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
+    // WHY before readTypedValue: opened and closed is no change, also when the spaces around a date or a number would
+    // go (an old SQLite file keeps " 2026-12-11 ", and a Save of its row would write it without them)
+    if (text === old) return { isSame: true, value: old, reason: "" };
     // WHY: an empty field over a NULL (or a value a new row takes) keeps it (NULL is set with the menu)
     if ((old === null || old === undefined) && text == "") return { isSame: true, value: old, reason: "" };
     return Object.assign({ isSame: false }, TableTab.readTypedValue(view, editor.columnIndex, text));
