@@ -575,6 +575,69 @@ async fn a_table_is_exported_whole_with_its_bytes() {
     driver.close().await;
 }
 
+/// An SQL file run in a session of NO_BACKSLASH_ESCAPES gives the same texts back (its escapes are read as escapes),
+/// keeps a 0 of an AUTO_INCREMENT column, and leaves the session its own sql_mode
+#[tokio::test]
+async fn an_sql_file_reads_the_same_in_any_sql_mode() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, "sql_file", "InnoDB").await;
+    let made = run_safely(
+        driver,
+        "DROP TABLE sql_file; \
+         CREATE TABLE sql_file (id INT PRIMARY KEY AUTO_INCREMENT, note TEXT); \
+         INSERT INTO sql_file VALUES (5, CONCAT('a', CHAR(13), CHAR(10), 'b', CHAR(92), 'c''d', CHAR(9), 'e')); \
+         SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO'); \
+         INSERT INTO sql_file VALUES (0, 'zero')",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let read = "SELECT GROUP_CONCAT(id, ':', HEX(note) ORDER BY id) FROM sql_file";
+    let before = run_safely(driver, read).await;
+    let mut request = page("sql_file", "", 0, 1);
+    request.database = SAFETY_DATABASE.to_string();
+    let mut out: Vec<u8> = Vec::new();
+    driver
+        .export_table(&request, ExportFormat::Sql, &mut out)
+        .await
+        .unwrap();
+    let file = String::from_utf8(out).unwrap();
+    let deleted = driver
+        .run_query(SAFETY_DATABASE, "DELETE FROM sql_file", true)
+        .await
+        .unwrap();
+    assert_eq!(deleted.error, None);
+    let session = "sql-file";
+    let strange = "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_BACKSLASH_ESCAPES')";
+    let run = driver
+        .run_in_session(session, SAFETY_DATABASE, strange, false)
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    let run = driver
+        .run_in_session(session, SAFETY_DATABASE, &file, false)
+        .await
+        .unwrap();
+    assert_eq!(run.error, None, "{file}");
+    assert_eq!(
+        run_safely(driver, read).await.results[0].rows,
+        before.results[0].rows
+    );
+    let mode = driver
+        .run_in_session(
+            session,
+            SAFETY_DATABASE,
+            "SELECT @@SESSION.sql_mode LIKE '%NO_BACKSLASH_ESCAPES%'",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(mode.results[0].rows[0][0], CellValue::Text("1".to_string()));
+    driver.close_session(session).await;
+    run_safely(driver, "DROP TABLE sql_file").await;
+    opened.close().await;
+}
+
 #[tokio::test]
 async fn an_export_with_its_structure_starts_with_its_create_table() {
     let driver = open().await;

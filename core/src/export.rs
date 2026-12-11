@@ -79,6 +79,15 @@ fn comment_text(text: &str) -> String {
     text.replace(char::is_control, " ")
 }
 
+/// The start of an SQL file of MySQL after its comment. WHY its sql_mode, as mysqldump: the texts are written with the
+/// escapes of a backslash, which NO_BACKSLASH_ESCAPES of the session that runs the file would keep as letters ("\r\n"
+/// for a line break), and a 0 of an AUTO_INCREMENT column must stay 0, not become the next number
+const MYSQL_START: &str = "\nSET NAMES utf8mb4;\nSET @OZDEN_DB_SQL_MODE = @@SESSION.sql_mode;\n\
+     SET SESSION sql_mode = CONCAT_WS(',', NULLIF(TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @@SESSION.sql_mode, ','), \
+     ',NO_BACKSLASH_ESCAPES,', ',')), ''), 'NO_AUTO_VALUE_ON_ZERO');\n";
+/// The end of an SQL file of MySQL: the session gets its sql_mode back
+const MYSQL_END: &str = "\nSET SESSION sql_mode = @OZDEN_DB_SQL_MODE;\n";
+
 /// How the texts of an SQL file are written: for the kind of database it goes back into
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SqlDialect {
@@ -175,7 +184,7 @@ impl<'a> ExportWriter<'a> {
                 let source = comment_text(&writer.names.source);
                 let mut top = format!("-- Exported by Ozden DB from {source}\n");
                 match writer.names.dialect {
-                    SqlDialect::MySql => top.push_str("\nSET NAMES utf8mb4;\n"),
+                    SqlDialect::MySql => top.push_str(MYSQL_START),
                     SqlDialect::Postgres => top.push_str("\nSET client_encoding = 'UTF8';\n"),
                     SqlDialect::Sqlite => {}
                 }
@@ -233,6 +242,9 @@ impl<'a> ExportWriter<'a> {
         if !self.names.after_rows.is_empty() {
             let after_rows = format!("\n{}", self.names.after_rows);
             self.write_text(&after_rows)?;
+        }
+        if self.format != ExportFormat::Csv && self.names.dialect == SqlDialect::MySql {
+            self.write_text(MYSQL_END)?;
         }
         self.out.flush().map_err(|error| error.to_string())?;
         Ok(self.rows)
@@ -444,13 +456,14 @@ mod tests {
             .map(|_| vec![Some(&b"7"[..]), Some("it's \\ a\nline".as_bytes()), None])
             .collect();
         let text = export(ExportFormat::Sql, &rows);
-        assert!(text
-            .starts_with("-- Exported by Ozden DB from `shop`.`people`\n\nSET NAMES utf8mb4;\n"));
+        assert!(text.starts_with(&format!(
+            "-- Exported by Ozden DB from `shop`.`people`\n{MYSQL_START}"
+        )));
         assert!(text.contains(
             "\nINSERT INTO `people` (`id`, `name, full`, `photo`) VALUES\n(7, 'it\\'s \\\\ a\\nline', NULL),\n"
         ));
         assert_eq!(text.matches("INSERT INTO").count(), 2);
-        assert!(text.ends_with("NULL);\n\nINSERT INTO `people` (`id`, `name, full`, `photo`) VALUES\n(7, 'it\\'s \\\\ a\\nline', NULL);\n"));
+        assert!(text.ends_with(&format!("NULL);\n\nINSERT INTO `people` (`id`, `name, full`, `photo`) VALUES\n(7, 'it\\'s \\\\ a\\nline', NULL);\n{MYSQL_END}")));
         let mysql = SqlDialect::MySql;
         assert_eq!(sql_value(Some(&[0x00, 0xFF]), "binary", mysql), "X'00FF'");
         assert_eq!(sql_value(Some(b"12.50"), "number", mysql), "12.50");
@@ -496,7 +509,7 @@ mod tests {
     fn an_empty_export_is_a_valid_file() {
         assert_eq!(
             export(ExportFormat::Sql, &[]),
-            "-- Exported by Ozden DB from `shop`.`people`\n\nSET NAMES utf8mb4;\n"
+            format!("-- Exported by Ozden DB from `shop`.`people`\n{MYSQL_START}{MYSQL_END}")
         );
         assert!(ExportFormat::parse("xls").is_err());
     }
