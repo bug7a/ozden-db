@@ -100,16 +100,17 @@ def main():
 
     with open(OUT, "w", encoding="utf-8") as out:
         out.write("THIRD-PARTY NOTICES OF OZDEN DB\n\n")
-        out.write("Ozden DB is free and open source (Apache License 2.0: LICENSE). It is made with the open source parts\n")
-        out.write("below; each keeps its own license. This file is made by tools/make-notices.py from Cargo.lock.\n\n")
+        # WHY one line a paragraph: the window of the licenses (About) wraps it at its own width
+        out.write("Ozden DB is free and open source (Apache License 2.0: LICENSE). It is made with the open source parts below; "
+                  "each keeps its own license. This file is made by tools/make-notices.py from Cargo.lock.\n\n")
         out.write("THE PARTS OF THE WINDOW\n\n")
         for name, what, license_id, _ in PAGE_PARTS:
             out.write("- " + name + " (" + what + "): " + license_id + "\n")
         out.write("\nTHE RUST CRATES (" + str(len(packages)) + "; SQLite itself, bundled by libsqlite3-sys, is in the public domain)\n\n")
         out.write("\n".join(lines) + "\n")
         if without_file:
-            out.write("\nThese crates have no license file of their own: their license is the standard text of the\n")
-            out.write("license named above (the MIT and Apache-2.0 texts below):\n" + ", ".join(without_file) + "\n")
+            out.write("\nThese crates have no license file of their own: their license is the standard text of the license named "
+                      "above (the MIT and Apache-2.0 texts below):\n" + ", ".join(without_file) + "\n")
         out.write("\nTHE TEXTS OF THE LICENSES\n")
         ordered = sorted(users_of_text.values(), key=lambda entry: -len(entry["users"]))
         for number, entry in enumerate(ordered, 1):
