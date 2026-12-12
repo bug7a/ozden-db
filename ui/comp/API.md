@@ -675,6 +675,7 @@ Params:
 - `showTitleBar: "auto"`: "auto": when there is a title, a note or a table opened in a cell. 1: always
 - `showHint: 1`: The keys of the cells at the bottom
 - `showViewSwitch: 1`: Table | JSON and the copy of the JSON at the top right. 0: the page shows the text itself (a Text view of its own)
+- `exactNumbers: 0`: 1: a number JavaScript keeps another way (0.123456789012345678, 9007199254740993) is not taken from a cell, a paste or the JSON view: the cell keeps its value, the status and the next getValue() say why (a page that saves the JSON of a database)
 - `pictureBase: ""`: The address the relative pictures of the cells are read from. "": the page
 - `ariaLabel: ""`: "": the titleText
 - `texts: { list, object, name, value, addRow, addColumn, a… }`

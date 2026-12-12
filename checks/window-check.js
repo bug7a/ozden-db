@@ -616,8 +616,8 @@ WindowCheck.run = async function () {
     const savedJson = await preferencesOfRow();
     WindowCheck.expect(savedJson == '{"big": 9007199254740993, "list": [2]}', "Save writes it, its big number whole: " + savedJson);
 
-    // A JSON THAT JAVASCRIPT KEEPS LETTER FOR LETTER opens as a table too; a number longer than it keeps is refused
-    // there; what the table wrote comes back to Text, and Apply and Save write it
+    // A JSON THAT JAVASCRIPT KEEPS LETTER FOR LETTER opens as a table too; a number it would round (a long decimal, a long
+    // whole number) is not taken there; what the table wrote comes back to Text, and Apply and Save write it
     await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET preferences = '{\"lang\": \"tr\", \"mails\": true}' WHERE id = " + rowId + ";");
     await WindowCheck.reload(view, function () { return TableTab.loadPage(view); });
     TableTab.startEdit(view, 2, preferencesIndex);
@@ -630,9 +630,14 @@ WindowCheck.run = async function () {
         jsonTable.setView("json");
         jsonTable.elem.querySelectorAll("textarea")[1].value = text;
     };
-    if (jsonTable) writeInJsonOfTable('{"lang": "en", "mails": true, "id": 9007199254740993}');
-    if (tableWindow) tableWindow.viewTabs.setValue("text");
-    WindowCheck.expect(Boolean(jsonTable) && tableWindow.view == "table" && WindowCheck.dialogText().includes("up to 9007199254740991"), "Table: a number longer than JavaScript keeps is refused, the table stays and the window says why");
+    const refusedOfTable = [];
+    for (const number of ["9007199254740993", "0.123456789012345678"]) {
+        if (jsonTable) writeInJsonOfTable('{"lang": "en", "mails": true, "id": ' + number + '}');
+        if (tableWindow) tableWindow.viewTabs.setValue("text");
+        const isKept = Boolean(jsonTable) && tableWindow.view == "table" && WindowCheck.dialogText().includes(number + " is not taken: the table would keep it as " + String(Number(number)));
+        refusedOfTable.push(isKept);
+    }
+    WindowCheck.expect(refusedOfTable.join() == "true,true", "Table: a number JavaScript would round is not taken, the table stays and the window says why: " + refusedOfTable.join());
     if (jsonTable) writeInJsonOfTable('{"lang": "en", "mails": true}');
     if (tableWindow) tableWindow.viewTabs.setValue("text");
     const textOfTable = tableWindow ? tableWindow.field.getText() : "";

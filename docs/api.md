@@ -217,8 +217,9 @@ closed or unknown gives the error "The connection is closed: open it again."
   would write 0 for `"abc"` in a number or cut a long text with only a warning; a Save refuses such a value.
   A `JSON` of MySQL keeps a number with a dot or past 64 bits as a `DOUBLE`, with no error: a Save (and an import) of
   a JSON with a number it would change (`123456789.123456789`, kept as `123456789.12345679`) is refused, with the
-  number and what MySQL would keep (a text, `"123456789.123456789"`, keeps all its digits). MariaDB keeps a JSON as
-  its text.
+  number and what MySQL would keep (a text, `"123456789.123456789"`, keeps all its digits). The Table view of the value
+  window does not take a number JavaScript would round (`exactNumbers` of the kit's JsonEditor): it is written in Text.
+  MariaDB keeps a JSON as its text.
   On a table that can not take changes back (`isTransactional` false: MyISAM, MEMORY...) each change is written at
   once: the page asks before a Save of more than one, and the error of a failed one tells how many stay written.
   On a table whose triggers write into such a table (`keptByTriggers`) the error and Show SQL say that what they
