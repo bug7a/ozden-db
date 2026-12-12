@@ -47,6 +47,7 @@ mod restore;
 mod sql;
 mod sqlite;
 mod sqlite_dump;
+mod sqlite_names;
 mod sqlite_plan;
 mod sqlite_restore;
 mod sqlite_save;

@@ -2239,3 +2239,112 @@ async fn a_database_file_is_counted_and_never_dropped() {
     }
     assert_eq!(driver.database_content("main").await.unwrap(), content);
 }
+
+// *** A NAME IN DOUBLE QUOTES: SQLite reads one that is no column as a text, so a name with a mistake gives no error
+
+const QUOTED: &str = "
+    CREATE TABLE tasks (id INTEGER PRIMARY KEY, \"the state\" TEXT, who TEXT, place TEXT);
+    INSERT INTO tasks VALUES (1, 'done', 'Ada', 'x'), (2, 'done', 'Can', 'y'), (3, 'open', 'Ada', 'z');
+    CREATE TABLE log (what TEXT);
+    CREATE VIEW who_does AS SELECT who, \"place\" FROM tasks;
+    CREATE TRIGGER moved AFTER UPDATE OF \"the state\" ON tasks BEGIN
+        INSERT INTO log SELECT \"place\" FROM tasks WHERE id = new.id;
+    END;
+";
+
+#[tokio::test]
+async fn a_wrong_name_in_double_quotes_changes_and_shows_nothing() {
+    let driver = file_of(QUOTED).await;
+    let driver = driver.as_ref();
+    // (the key finds the rows, so nobody is asked about every row)
+    let wrong = "DELETE FROM tasks WHERE id > 1 AND \"the stat\" <> 'done'";
+    let run = driver.run_query("", wrong, false).await.unwrap();
+    assert!(
+        run.error.as_deref().unwrap_or("").contains("the stat"),
+        "{run:?}"
+    );
+    assert_eq!(rows(driver, "tasks", "").await.len(), 3);
+
+    let condition = "\"the stat\" <> 'done'";
+    let page = driver.table_page(&request("tasks", condition)).await;
+    assert!(page.is_err_and(|error| error.contains("the stat")));
+    let mut out = Vec::new();
+    let exported = driver
+        .export_table(&request("tasks", condition), ExportFormat::Csv, &mut out)
+        .await;
+    assert!(exported.is_err_and(|error| error.contains("the stat")));
+    let read = "SELECT \"the stat\" FROM tasks";
+    let exported = driver
+        .export_query("", "", read, ExportFormat::Csv, &mut out)
+        .await;
+    assert!(exported.is_err_and(|error| error.contains("the stat")));
+
+    let right = rows(driver, "tasks", "\"the state\" <> 'done'").await;
+    assert_eq!(right.len(), 1);
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_column_a_view_or_a_trigger_uses_is_not_dropped() {
+    let driver = file_of(QUOTED).await;
+    let driver = driver.as_ref();
+    let drop = SchemaChange::DropColumn {
+        name: "place".to_string(),
+    };
+    let dropped = driver.change_schema("", "tasks", &drop).await;
+    assert!(
+        dropped
+            .as_ref()
+            .is_err_and(|error| error.contains("who_does") || error.contains("moved")),
+        "{dropped:?}"
+    );
+    assert_eq!(
+        rows(driver, "who_does", "").await[0],
+        [text("Ada"), text("x")]
+    );
+    // the same by hand, in an SQL tab
+    let by_hand = "ALTER TABLE tasks DROP COLUMN place";
+    let run = driver.run_query("", by_hand, false).await.unwrap();
+    assert!(run.error.is_some(), "{run:?}");
+    driver.close().await;
+}
+
+/// The views and the triggers of an older program may hold their texts in double quotes: they work as before
+#[tokio::test]
+async fn a_schema_with_texts_in_double_quotes_still_works() {
+    let file = new_file();
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "CREATE TABLE tasks (id INTEGER PRIMARY KEY, who TEXT, spare TEXT);
+         INSERT INTO tasks VALUES (1, 'Ada', 's'), (2, 'Can', 's');
+         CREATE TABLE log (what TEXT);
+         CREATE VIEW marked AS SELECT who, \"a text\" AS mark FROM tasks WHERE who <> \"nobody\";
+         CREATE TRIGGER moved AFTER UPDATE ON tasks BEGIN INSERT INTO log VALUES (\"changed\"); END;",
+    )
+    .unwrap();
+    drop(db);
+    let driver = open(&file).await;
+    let driver = driver.as_ref();
+    assert_eq!(
+        rows(driver, "marked", "who = 'Can'").await,
+        [[text("Can"), text("a text")]]
+    );
+    let update =
+        "UPDATE tasks SET who = 'Ada L.' WHERE id = 1; SELECT mark FROM marked WHERE who = 'Can'";
+    let run = driver.run_query("", update, false).await.unwrap();
+    assert_eq!(run.error, None);
+    assert_eq!(run.results[1].rows, [[text("a text")]]);
+    let edits = change(
+        &["2"],
+        vec![edit("who", Some("Can B."))],
+        vec![edit("who", Some("Can"))],
+    );
+    assert_eq!(driver.save_changes("", "tasks", &edits).await, Ok(1));
+    assert_eq!(rows(driver, "log", "").await.len(), 2);
+    let drop = SchemaChange::DropColumn {
+        name: "spare".to_string(),
+    };
+    assert_eq!(driver.change_schema("", "tasks", &drop).await, Ok(()));
+    assert_eq!(rows(driver, "marked", "").await.len(), 2);
+    driver.close().await;
+}
