@@ -557,10 +557,15 @@ impl ExportFile {
     }
 
     pub(crate) fn finish<T>(self, exported: DbResult<T>) -> DbResult<T> {
-        drop(self.out);
+        // WHY the file is closed before its new name: Windows does not rename an open one
+        let written = match self.out.into_inner() {
+            Ok(file) => ozden_db_core::write_to_disk(&file),
+            Err(error) => Err(error.into_error()),
+        };
         let moved = exported.and_then(|answer| {
-            fs::rename(&self.part_path, &self.path)
-                .map(|_| answer)
+            written
+                .and_then(|()| fs::rename(&self.part_path, &self.path))
+                .map(|()| answer)
                 .map_err(|error| format!("The file could not be saved: {error}"))
         });
         if moved.is_err() {

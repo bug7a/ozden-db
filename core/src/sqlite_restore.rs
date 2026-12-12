@@ -12,7 +12,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::dump::{DumpContent, DumpPart, Progress, COLUMNS_PART, ROWS_PART};
-use crate::new_file::{check_no_log, create_part_file};
+use crate::new_file::{check_no_log, create_part_file, write_to_disk};
 use crate::restore::{
     check_columns, check_part, named, note_triggers, refused, stopped_at, unnamed,
     DatabaseImported, ImportFile, PartRule,
@@ -144,7 +144,7 @@ fn fill_file(
         .write(true)
         .open(part_file)
         .map_err(written)?;
-    file.sync_all().map_err(written)?;
+    write_to_disk(&file).map_err(written)?;
     Ok(opened.finish(Vec::new()))
 }
 

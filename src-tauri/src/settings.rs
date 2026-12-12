@@ -15,7 +15,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use ozden_db_core::{create_part_file, ConnectionSettings, SshSettings, KINDS};
+use ozden_db_core::{create_part_file, write_to_disk, ConnectionSettings, SshSettings, KINDS};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -95,10 +95,11 @@ fn write_list(app: &AppHandle, list: &[SavedConnection]) -> Result<(), String> {
 }
 
 /// Writes bytes to a file, all or nothing. WHY a ".part" file first: a write cut in the middle (a full disk) must not
-/// leave half a file that looks whole, and must not delete the file it was to replace
+/// leave half a file that looks whole, and must not delete the file it was to replace. WHY on the disk before it takes the
+/// name: after a power cut the new name may stand over bytes that were never written
 pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let (part, mut file) = create_part_file(path)?;
-    let written = file.write_all(bytes);
+    let written = file.write_all(bytes).and_then(|()| write_to_disk(&file));
     drop(file);
     let moved = written.and_then(|()| fs::rename(&part, path));
     if moved.is_err() {
