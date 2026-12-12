@@ -409,6 +409,139 @@ async fn a_save_in_doubt_is_asked_about_before_it_is_written_again() {
     futures::future::join_all(checks).await;
 }
 
+/// A table open in two tabs (a link of a foreign key opens the second): what one saves must not end the doubt of the
+/// other
+#[tokio::test]
+async fn a_save_of_another_tab_does_not_end_a_doubt() {
+    for kind in SERVERS {
+        for at in [CutAt::BeforeCommit, CutAt::AfterCommit] {
+            let place = make_place(kind, "two_tabs").await;
+            make_notes(&place).await;
+            let (cable, driver) = place.open_by_cable().await;
+            let new_row = |title: &str, is_again: bool| TableEdits {
+                key_columns: names(&["id"]),
+                inserts: vec![vec![cell("title", title)]],
+                is_again,
+                ..Default::default()
+            };
+            let save = |edits: TableEdits| {
+                let (driver, name) = (&driver, &place.name);
+                async move { driver.save_changes(name, "notes", &edits).await }
+            };
+            cable.cut_at_commit(at, true);
+            let error = save(new_row("first", false)).await.unwrap_err();
+            assert!(error.starts_with(IN_DOUBT), "{kind}: {error}");
+            cable.mend();
+            assert_eq!(save(new_row("second", false)).await, Ok(1), "{kind}");
+            assert_eq!(save(new_row("first", true)).await, Ok(1), "{kind}");
+            let held = place.rows(TITLES).await;
+            assert_eq!(held, ["first", "one", "second", "two"], "{kind}: once");
+            // The same changes a second time: nothing is known of them any more, so they are not written
+            let error = save(new_row("first", true)).await.unwrap_err();
+            assert!(error.contains("may be written or not"), "{kind}: {error}");
+            assert_eq!(place.rows(TITLES).await.len(), 4, "{kind}");
+            driver.close().await;
+            place.close().await;
+        }
+    }
+}
+
+/// What a lost answer is settled by: a row of the Save. It must not be taken for written, or for not written, when the
+/// row can not tell
+#[tokio::test]
+async fn a_row_that_can_not_tell_does_not_settle_a_lost_answer() {
+    const NOT_KNOWN: &str = "may be written or not";
+    let with_key = |id: &str, title: &str| vec![cell("id", id), cell("title", title)];
+    let new_row = |id: &str| TableEdits {
+        key_columns: names(&["id"]),
+        inserts: vec![with_key(id, "new")],
+        ..Default::default()
+    };
+    for kind in SERVERS {
+        // A trigger gives the new row another key
+        let place = make_place(kind, "other_key").await;
+        make_notes(&place).await;
+        let body = match *kind {
+            "mysql" => {
+                "CREATE TRIGGER far BEFORE INSERT ON notes FOR EACH ROW SET NEW.id = NEW.id + 100"
+            }
+            _ => {
+                "CREATE FUNCTION far() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN NEW.id := NEW.id + 100; RETURN NEW; END $$; \
+                 CREATE TRIGGER far BEFORE INSERT ON notes FOR EACH ROW EXECUTE FUNCTION far()"
+            }
+        };
+        place.run(body).await;
+        // (1: another row has the key the person wrote)
+        for (id, at) in [
+            ("5", CutAt::AfterCommit),
+            ("1", CutAt::AfterCommit),
+            ("1", CutAt::BeforeCommit),
+        ] {
+            place.run("DELETE FROM notes WHERE id > 100").await;
+            let (cable, driver) = place.open_by_cable().await;
+            cable.cut_at_commit(at, false);
+            let saved = driver
+                .save_changes(&place.name, "notes", &new_row(id))
+                .await;
+            let is_written = at == CutAt::AfterCommit;
+            assert_eq!(place.rows(TITLES).await.len() == 3, is_written, "{kind}");
+            let is_true = match &saved {
+                Ok(_) => is_written,
+                Err(error) if error.contains(NOT_KNOWN) => true,
+                Err(_) => !is_written,
+            };
+            assert!(is_true, "{kind}, {id}, written {is_written}: {saved:?}");
+            driver.close().await;
+        }
+
+        // A row deleted and one with the same key added, in one Save
+        make_notes(&place).await;
+        let replaced = TableEdits {
+            deletes: vec![texts(&["2"])],
+            deleted_old: vec![with_key("2", "two")],
+            ..new_row("2")
+        };
+        let (cable, driver) = place.open_by_cable().await;
+        cable.cut_at_commit(CutAt::BeforeCommit, false);
+        let saved = driver.save_changes(&place.name, "notes", &replaced).await;
+        assert!(saved.is_err(), "{kind}: it is not written");
+        assert_eq!(place.rows(TITLES).await, BEFORE, "{kind}");
+        driver.close().await;
+
+        // Another session changes the same row while the answer is missing
+        let changed = cases().swap_remove(2).1;
+        for (edits, other) in [
+            (changed, "UPDATE notes SET title = 'theirs' WHERE id = 1"),
+            (new_row("5"), "INSERT INTO notes VALUES (5, 'theirs')"),
+        ] {
+            make_notes(&place).await;
+            let (cable, driver) = place.open_by_cable().await;
+            cable.cut_at_commit(CutAt::BeforeCommit, true);
+            let error = driver
+                .save_changes(&place.name, "notes", &edits)
+                .await
+                .unwrap_err();
+            assert!(error.starts_with(IN_DOUBT), "{kind}: {error}");
+            place.run(other).await;
+            cable.mend();
+            let again = TableEdits {
+                is_again: true,
+                ..edits
+            };
+            let saved = driver.save_changes(&place.name, "notes", &again).await;
+            assert!(saved.is_err(), "{kind}, {other}: it is not written");
+            let held = place.rows(TITLES).await;
+            assert!(
+                held.contains(&"theirs".to_string()),
+                "{kind}, {other}: {held:?}"
+            );
+            driver.close().await;
+        }
+        place.close().await;
+    }
+}
+
 /// A table without transactions keeps the changes before the failed one: the page reads its rows again only then, else
 /// the changes of the person would be lost for an error in the first one
 #[tokio::test]
@@ -475,6 +608,7 @@ async fn a_commit_of_an_sql_tab_without_an_answer_is_not_called_lost() {
             "{kind}: {said}"
         );
         assert!(!cut.in_transaction, "{kind}: no transaction is open");
+        assert!(cut.answer_lost && !begun.answer_lost, "{kind}");
         driver.close().await;
         place.close().await;
     }

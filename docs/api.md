@@ -146,12 +146,15 @@ CsvImport       { database, table, options: { delimiter, hasHeader }, columns: [
 HistoryItem     { connectionId, database, sql, ranAt }       ranAt: milliseconds since 1970
 QueryResult     { hasRows, columns: [Column], rows: [[Cell]], rowCount, affectedRows, lastInsertId, warnings }
                   rows: the first 1000; rowCount: all the rows the server sent; warnings: their count
-QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, notice, sessionNote, inTransaction }
+QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, notice, answerLost, sessionNote,
+                  inTransaction }
                   error: null, or the error of the statement that stopped the run (the results before it are kept)
                   everyRow: the run stopped before its one statement, which may change every row (see run_query)
                   warnings: ["Warning 1292: ..."], the texts of the warnings of the last statement
                   notice: null, or what happened to the whole run (a transaction it left open was taken back; the
                           connection of the session was lost; PostgreSQL: a COMMIT that saved nothing)
+                  answerLost: the connection was lost before the last statement was answered: it may be done or not (a
+                          COMMIT too, so the page does not say that nothing is saved)
                   sessionNote: null, or that the run went on in a new session, as the old one was lost since the last
                           run (not an error: the run did its work)
                   inTransaction: a run in a session leaves a transaction open in it (false for a run of the pool)
@@ -254,7 +257,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   and bytes the page has only the first of (more than 16), point at no row it can find: an error.
 - **SQLite reads a name in double quotes that is no column as a text**; a statement or a condition the person writes does not
   (`core/src/sqlite_names.rs`, as the `sqlite3` program since 3.41): `WHERE "stauts" <> 'done'` is an error, not every
-  row, and a column a view or a trigger uses is not dropped. A view or a trigger of the file with such a text works.
+  row, and a column a view or a trigger uses is not dropped. A view or a trigger of the file with such a text works;
+  the names of the statement that reads it stay names, and before an ALTER TABLE such texts are written in single quotes.
 - `save_changes` writes **all the edits or none** (one transaction): the changed cells, then the deleted rows, then
   the new rows. A row is found by the values of its primary key; when one is not found (changed or deleted since it
   was read), or a new row is refused (a value it needs), nothing is saved and the error says so. Each changed cell is
@@ -297,9 +301,11 @@ closed or unknown gives the error "The connection is closed: open it again."
   would find another row.
   **A Save whose COMMIT had no answer** (`core/src/doubt.rs`) is not an error like the others: saved again, its new rows
   would be there twice. The driver asks on a new connection whether it is written (PostgreSQL: the status of its
-  transaction; MySQL: a row of the Save, looked for as it was before and as it is after) and the answer is the count or
-  a plain error. While the server can not be asked, the error begins with **`SAVE_IN_DOUBT `**: the page keeps the
-  changes, lets nobody change them, and the next Save (`isAgain: true`) asks first. An error that begins with
+  transaction; MySQL, `core/src/mysql_witness.rs`: a row of the Save, read right before it and right before its COMMIT)
+  and the answer is the count or a plain error. While the server can not be asked, the error begins with
+  **`SAVE_IN_DOUBT `**: the page keeps the changes, lets nobody change them, and the next Save of the same changes
+  (`isAgain: true`) asks first; a Save of other changes (the table in another tab) does not end the doubt. When nothing
+  can tell (another session changed the row since), the error says so and nothing is written. An error that begins with
   **`SAVE_PART_WRITTEN `** (a table that can not take changes back) tells that a part of the changes is written: the
   page reads the rows again. The page shows neither of the two words.
 - `save_sql` checks the edits as `save_changes` does (a NULL its column can not take, a view, a table with no

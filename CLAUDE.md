@@ -109,6 +109,8 @@ core/src/written.rs      THE ONE GATE OF A WRITTEN VALUE: what each type of the 
 core/src/mysql_exact.rs  a result with a FLOAT read in the binary protocol (the text one gives 6 digits)
 core/src/mysql_type.rs   a new type of a column tried on its values before the change (ALTER TABLE can not be taken back): the
                          same ALTER on a temporary copy, there and back
+core/src/mysql_witness.rs  the row that tells whether a Save without an answer was written: as it was before the Save, as it
+                         is before its COMMIT, as it is now
 core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one transaction, a strict sql_mode (fewer rows
                          when they are long: a statement stays under max_allowed_packet)
 core/src/mysql_sql.rs    the statements of a run, one by one as the mysql client sends them (DELIMITER, the body of a routine)
@@ -120,7 +122,8 @@ core/src/mysql_sessions.rs  the session of an SQL tab: its own connection, kept 
 core/src/sqlite.rs       the SQLite driver (rusqlite, SQLite bundled in the app): the file, the tree, the pages, the
                          runs, the sessions, Stop (interrupt), export
 core/src/sqlite_names.rs a name in double quotes that is no column is an error, not a text (a statement or a condition of the
-                         person, a dropped column a view uses); the texts of an old view or trigger still work
+                         person, a dropped column a view uses); the texts of an old view or trigger still work, and the
+                         names of the statement that reads it stay names
 core/src/sqlite_plan.rs  the every-row ask of a run: does its plan find the table it changes by a key
 core/src/sqlite_save.rs  a Save (BEGIN IMMEDIATE, each statement exactly one row, the old-value check) and an import
 core/src/sqlite_schema.rs  the structure, the indexes, the foreign keys, row_filter and the changes of the structure
@@ -167,7 +170,8 @@ core/tests/packet.rs     a server with a small max_allowed_packet: an import of 
 core/tests/sessions.rs   the session of an SQL tab: a transaction over two runs, Commit, Roll back, a closed tab, a
                          lost session, a Stop (common/cable.rs: a network the test cuts and mends, also right before or
                          after a COMMIT)
-core/tests/saves.rs      a Save that meets another session or a cut network: nothing twice, nothing lost without a word
+core/tests/saves.rs      a Save that meets another session or a cut network: nothing twice, nothing lost without a word (a new
+                         way a lost answer may be told wrong gets its case there)
 core/examples/bridge.rs  the page without its window: ui/ and the commands over HTTP, for checks/random-user/
 core/tests/sqlite.rs     the SQLite driver on a file of its own (no server): values, Save, rowid, conflicts, every
                          row, sessions, Stop, structure, export and import

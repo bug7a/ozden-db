@@ -70,6 +70,7 @@ const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const JOIN_ITEMS_MAX = 20;
 const TRANSACTION_DONE_MS = 5000;
 const NOT_SAVED_TEXT = "Not saved: the transaction was taken back";
+const COMMIT_NOT_KNOWN_TEXT = "The answer of the COMMIT was lost: it may be saved or not. Look at the data before you run it again";
 
 const QueryTab = function (database) {
 
@@ -378,7 +379,7 @@ QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
     try {
         run = await Backend.runQuery(handle, view.database, sql, allowEveryRow, view.sessionId);
     } catch (error) {
-        run = { results: [], error: String(error), millis: 0, everyRow: false, warnings: [], notice: null, sessionNote: null, inTransaction: view.inTransaction };
+        run = { results: [], error: String(error), millis: 0, everyRow: false, warnings: [], notice: null, answerLost: false, sessionNote: null, inTransaction: view.inTransaction };
     }
 
     if (view.isClosed || runNumber != view.runNumber || !isOpenHandle(handle)) return;
@@ -464,7 +465,9 @@ QueryTab.endTransaction = async function (view, sql, dialog = null) {
     // WHY the notice too: PostgreSQL answers the COMMIT of a failed transaction with no error, and saves nothing
     if (run.error || run.notice) {
         QueryTab.showRun(view, run);
-        setStatus(NOT_SAVED_TEXT, "error");
+        // WHY: the server may have done the COMMIT, and a person who reads "Not saved" runs the changes a second time
+        const isNotKnown = (run.answerLost && sql == "COMMIT");
+        setStatus(isNotKnown ? COMMIT_NOT_KNOWN_TEXT : NOT_SAVED_TEXT, "error");
         // WHY: the tab may be closed from behind another one
         if (dialog) bringTab(App.tabs.find(function (tab) { return tab.view == view; }));
         return false;

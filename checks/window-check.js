@@ -1407,6 +1407,18 @@ WindowCheck.run = async function () {
     await QueryTab.endTransaction(query, "COMMIT");
     const cityCommitted = await WindowCheck.firstValue("SELECT city FROM customers WHERE id = 7");
     WindowCheck.expect(!query.inTransaction && cityCommitted == "Committed", "Session: Commit writes it: " + cityCommitted);
+    // (the answer of the COMMIT is lost: core/tests/saves.rs cuts a real network at it)
+    query.editor.setValue("START TRANSACTION;");
+    await query.run();
+    const runQueryOfRust = Backend.runQuery;
+    Backend.runQuery = async function (...params) {
+        const run = await runQueryOfRust(...params);
+        return Object.assign(run, { error: "connection closed", notice: "It may be done or not.", answerLost: true });
+    };
+    const isCommitDone = await QueryTab.endTransaction(query, "COMMIT");
+    Backend.runQuery = runQueryOfRust;
+    const commitText = App.statusBar.elem.textContent;
+    WindowCheck.expect(!isCommitDone && !query.inTransaction && commitText.includes("may be saved or not"), "Session: a COMMIT without an answer is not called lost: " + commitText);
     await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET city = '" + cityBefore.replace(/'/g, "''") + "' WHERE id = 7;");
 
     // A TAB, THE CONNECTION, THE WINDOW closed with a transaction open: asked first; Cancel keeps it, Roll back ends it

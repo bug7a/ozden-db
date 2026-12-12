@@ -13,7 +13,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::databases::{DatabaseChange, DatabaseContent};
-use crate::doubt::{Doubts, SaveError, NOT_SAVED_TEXT};
+use crate::doubt::{Answer, Doubts, SaveError, NOT_SAVED_TEXT};
 use crate::dump::{DatabaseExport, DatabaseExported, DumpContent, Progress, STOPPED_TEXT};
 use crate::export::export_columns;
 use crate::filter::{read_filter, write_filter};
@@ -43,6 +43,7 @@ use crate::mysql_sessions::{
 };
 use crate::mysql_sql::Script;
 use crate::mysql_type::TypeCheck;
+use crate::mysql_witness::{BeforeSave, Witness};
 use crate::read_only::{check_statement, READ_ONLY_TEXT};
 use crate::restore::{DatabaseImport, DatabaseImported};
 use crate::sql::first_word;
@@ -190,7 +191,7 @@ impl MySqlDriver {
         })
     }
 
-    async fn ask_witness(&self, witness: Witness) -> Option<bool> {
+    async fn ask_witness(&self, witness: Witness) -> Option<Answer> {
         let mut conn = open_alone(&self.opts).await.ok()?;
         let answer = witness.ask(&mut conn).await;
         let _ = conn.disconnect().await;
@@ -413,6 +414,7 @@ fn empty_run() -> QueryRun {
         every_row: false,
         warnings: Vec::new(),
         notice: None,
+        answer_lost: false,
         session_note: None,
         in_transaction: false,
     }
@@ -485,9 +487,6 @@ fn make_options(
     }
     options
 }
-
-/// How long the question about a Save in doubt waits for the server to end its transaction (Witness)
-const WITNESS_WAIT: Duration = Duration::from_secs(4);
 
 async fn get_conn(pool: &Pool) -> DbResult<Conn> {
     in_time(pool.get_conn()).await
@@ -916,7 +915,7 @@ pub(crate) fn is_short_float(column: &ColumnInfo) -> bool {
 }
 
 /// The term of a column in a SELECT that reads its values: a FLOAT as a DOUBLE (every digit; shortest_float writes it)
-fn read_term(column: &ColumnInfo) -> String {
+pub(crate) fn read_term(column: &ColumnInfo) -> String {
     match is_short_float(column) {
         true => format!("({} * 1E0)", quote(&column.name)),
         false => quote(&column.name),
@@ -1278,7 +1277,7 @@ fn float_keys(info: &TableInfo) -> impl Iterator<Item = bool> + '_ {
 }
 
 /// "`id` = ?" of each column of the key (its values: key_values)
-fn key_conditions(info: &TableInfo) -> Vec<String> {
+pub(crate) fn key_conditions(info: &TableInfo) -> Vec<String> {
     info.key
         .iter()
         .zip(float_keys(info))
@@ -1289,7 +1288,7 @@ fn key_conditions(info: &TableInfo) -> Vec<String> {
         .collect()
 }
 
-fn key_values(info: &TableInfo, key: &[Option<String>]) -> Vec<Value> {
+pub(crate) fn key_values(info: &TableInfo, key: &[Option<String>]) -> Vec<Value> {
     key.iter()
         .zip(float_keys(info))
         .map(|(value, is_float)| {
@@ -1451,95 +1450,6 @@ fn make_delete(
     Ok((sql, marks))
 }
 
-/// The last row a Save wrote, which tells on another connection whether the Save was committed (doubt.rs): a statement
-/// that finds it
-#[derive(Clone, Debug)]
-pub(crate) struct Witness {
-    find_sql: String,
-    values: Vec<Value>,
-    /// true: the row is there only after the Save (a new one); false: only before it (a deleted one, the old values)
-    is_new: bool,
-}
-
-impl Witness {
-    fn new(info: &TableInfo, key: &[Option<String>], is_new: bool) -> Self {
-        Self {
-            find_sql: find_row_sql(info),
-            values: key_values(info, key),
-            is_new,
-        }
-    }
-
-    /// The one of a Save: a new row (the Save that must not run twice), else a deleted one, else a changed one with the
-    /// values from before. None: nothing tells (the key of the new row is made by the server)
-    fn of(info: &TableInfo, edits: &TableEdits, new_id: Option<u64>) -> Option<Self> {
-        if let Some(values) = edits.inserts.last() {
-            let key: Vec<Option<String>> = info
-                .key
-                .iter()
-                .map(|name| given_key(info, values, name, new_id))
-                .collect();
-            return (!key.iter().any(Option::is_none)).then(|| Self::new(info, &key, true));
-        }
-        if let Some(key) = edits.deletes.last() {
-            return Some(Self::new(info, key, false));
-        }
-        let change = edits.updates.last()?;
-        let mut marks = Marks::default();
-        let (conditions, _) =
-            read_conditions(info, &change.old, Some(&change.values), &mut marks).ok()?;
-        if conditions.is_empty() {
-            return None;
-        }
-        let mut witness = Self::new(info, &change.key, false);
-        witness.find_sql = format!(
-            "SELECT 1 FROM {}.{} WHERE {} AND {} LIMIT 1",
-            quote(&info.database),
-            quote(&info.table),
-            key_conditions(info).join(" AND "),
-            conditions.join(" AND ")
-        );
-        witness.values.extend(marks.values);
-        Some(witness)
-    }
-
-    /// true: the Save was committed; false: it was not; None: the server does not say
-    async fn ask(&self, conn: &mut Conn) -> Option<bool> {
-        let wait = format!(
-            "SET SESSION innodb_lock_wait_timeout = {}",
-            WITNESS_WAIT.as_secs()
-        );
-        conn.query_drop(wait).await.ok()?;
-        // WHY LOCK IN SHARE MODE: while the server still ends the transaction its row is locked, so the answer waits for
-        // the end of it (a plain SELECT would say what was there before)
-        let locking_sql = format!("{} LOCK IN SHARE MODE", self.find_sql);
-        let found: Option<u8> = conn
-            .exec_first(locking_sql, self.values.clone())
-            .await
-            .ok()?;
-        Some(found.is_some() == self.is_new)
-    }
-}
-
-/// A value of the key of a new row: the one the person gave, else the number the server gave it
-fn given_key(
-    info: &TableInfo,
-    values: &[CellEdit],
-    name: &str,
-    new_id: Option<u64>,
-) -> Option<String> {
-    let given = values.iter().find(|edit| edit.column == name);
-    let is_auto = info
-        .columns
-        .iter()
-        .any(|column| column.is_auto && column.name == name);
-    match given.and_then(|edit| edit.value.clone()) {
-        Some(value) => Some(value),
-        None if is_auto => new_id.map(|id| id.to_string()),
-        None => None,
-    }
-}
-
 /// Runs the statements of a Save in one transaction: all of them, or (an error, a row that is gone) none of them
 async fn write_statements(
     conn: &mut Conn,
@@ -1547,10 +1457,13 @@ async fn write_statements(
     edits: &TableEdits,
     statements: Vec<SaveStatement>,
 ) -> Result<(), SaveError<Witness>> {
+    let before = BeforeSave::read(conn, info, edits).await;
+    let count = statements.len();
     let mut transaction = conn
         .start_transaction(TxOpts::default())
         .await
         .map_err(describe)?;
+    let mut new_id = None;
     for (done, statement) in statements.into_iter().enumerate() {
         let written = transaction.exec_drop(statement.sql, statement.values).await;
         let error = match written {
@@ -1571,12 +1484,16 @@ async fn write_statements(
             let _ = transaction.rollback().await;
             return Err(SaveError::Failed(with_written_part(info, error, done)));
         }
+        new_id = transaction.last_insert_id();
     }
-    let new_id = transaction.last_insert_id();
+    let witness = before
+        .find_witness(&mut transaction, info, edits, new_id)
+        .await
+        .map_err(|error| SaveError::Failed(with_written_part(info, describe(error), count)))?;
     match transaction.commit().await {
         Ok(()) => Ok(()),
         Err(error) if is_of_server(&error) => Err(SaveError::Failed(describe(error))),
-        Err(_) => Err(SaveError::NoAnswer(Witness::of(info, edits, new_id))),
+        Err(_) => Err(SaveError::NoAnswer(witness)),
     }
 }
 
@@ -2270,16 +2187,13 @@ impl Driver for MySqlDriver {
     }
 
     async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64> {
-        let doubt = self.doubts.take(database, table).filter(|_| edits.is_again);
         let ask = |witness| self.ask_witness(witness);
-        if let Some(witness) = doubt {
-            if self
-                .doubts
-                .settle(database, table, Some(witness), ask)
-                .await?
-            {
-                return Ok(edits.count() as u64);
-            }
+        let is_written = self
+            .doubts
+            .is_written_already(database, table, edits, ask)
+            .await?;
+        if is_written {
+            return Ok(edits.count() as u64);
         }
         let info = self.table_info(database, table).await?;
         if !info.can_edit {
@@ -2300,7 +2214,11 @@ impl Driver for MySqlDriver {
             Ok(()) => Ok(edits.count() as u64),
             Err(SaveError::Failed(error)) => Err(error),
             Err(SaveError::NoAnswer(witness)) => {
-                match self.doubts.settle(database, table, witness, ask).await? {
+                let is_written = self
+                    .doubts
+                    .settle(database, table, edits, witness, ask)
+                    .await?;
+                match is_written {
                     true => Ok(edits.count() as u64),
                     false => Err(NOT_SAVED_TEXT.to_string()),
                 }
@@ -2408,6 +2326,7 @@ impl Driver for MySqlDriver {
             }
             None => {
                 run.notice = Some(open.state.lost_text(LOST_IN_RUN_TEXT));
+                run.answer_lost = true;
                 // WHY the session is dropped: the next run opens a new one (the notice has said so)
                 held.open = None;
                 held.lost = None;

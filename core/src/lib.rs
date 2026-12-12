@@ -34,6 +34,7 @@ mod mysql_schema;
 mod mysql_sessions;
 mod mysql_sql;
 mod mysql_type;
+mod mysql_witness;
 mod new_file;
 mod pg_databases;
 mod pg_dump;
@@ -469,7 +470,7 @@ pub struct TablePage {
 }
 
 /// The changed cells of one row, found by the values of its primary key
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RowChange {
     /// The values of TableInfo::key, in its order, as the page got them
@@ -482,7 +483,7 @@ pub struct RowChange {
     pub old: Vec<CellEdit>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CellEdit {
     pub column: String,
@@ -515,7 +516,7 @@ pub struct Exported {
 }
 
 /// The size of a value of bytes and the hex of its first bytes (CellValue::Binary)
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct BytesStart {
     pub binary: u64,
     pub hex: String,
@@ -572,6 +573,14 @@ impl TableEdits {
         self.updates.len() + self.inserts.len() + self.deletes.len()
     }
 
+    pub(crate) fn has_same_changes(&self, other: &Self) -> bool {
+        self.key_columns == other.key_columns
+            && self.updates == other.updates
+            && self.inserts == other.inserts
+            && self.deletes == other.deletes
+            && self.deleted_old == other.deleted_old
+    }
+
     /// WHY: the values of a key go without their names, so a key with its columns in another order (or other columns)
     /// would find another row
     pub(crate) fn check_key(&self, info: &TableInfo) -> DbResult<()> {
@@ -625,6 +634,9 @@ pub struct QueryRun {
     /// What happened to the whole run: a transaction it left open was taken back (a run with no session), the
     /// connection of the session was lost
     pub notice: Option<String>,
+    /// A run in a session: its connection was lost before the answer of the last statement came, which may be done or
+    /// not (a COMMIT too)
+    pub answer_lost: bool,
     /// A run in a session: it went on in a new connection, as the old one was lost since the last run (what was SET in
     /// it, its variables and its temporary tables are gone)
     pub session_note: Option<String>,

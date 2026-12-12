@@ -665,12 +665,16 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     Her bulgu önce kırmızı bir testle gösterildi, sonra düzeltildi. En ciddileri:
     - Değer penceresi, sayfa arkada yenilenince değeri **başka bir satıra** yazıyordu.
     - COMMIT'in cevabı yolda kaybolunca Save "olmadı" diyordu; ikinci Save yeni satırları **iki kez** yazıyordu
-      (`core/src/doubt.rs`: artık önce sunucuya sorulur).
+      (`core/src/doubt.rs`: artık önce sunucuya sorulur). Bu düzeltmenin de açıkları vardı: aynı tabloyu açan ikinci bir
+      sekmenin Save'i soruyu unutturuyordu; MySQL'de yeni satırın anahtarını değiştiren bir trigger ya da aynı Save'de silinip
+      yeniden eklenen bir anahtar yanlış cevap veriyordu (`core/src/mysql_witness.rs`); SQL sekmesinin Commit düğmesi
+      cevap kaybolunca "Not saved" diyordu.
     - ⌘S, sütunun kabul etmediği bir metni sessizce atıp "Saved" diyordu; Discard açık alanın metnini geri dönüşsüz
       siliyordu.
     - SQLite'ta çift tırnaklı yanlış bir sütun adı metin sayılıyordu: `DELETE ... WHERE id > 1 AND "stauts" <> 'done'`
       sorulmadan yanlış satırları siliyordu, bir view'un kullandığı sütun sessizce silinebiliyordu
-      (`core/src/sqlite_names.rs`; `core/tests/random_database/` buldu).
+      (`core/src/sqlite_names.rs`; `core/tests/random_database/` buldu). Dosyada çift tırnaklı metni olan eski bir view varsa
+      aynı iki hata sürüyordu: kullanıcının yazdığı adlar artık o zaman da ad. `;;DELETE FROM t` sorulmadan çalışıyordu.
     - Silinen satır karşılaştırılmıyordu: başka bir oturumun o satırdaki değişikliği de gidiyordu.
     - Açık sekmelerin dosyası (`tabs.json`) bir an okunamazsa bütün bağlantıların SQL metinlerinin üzerine yazılıyordu;
       saklanmayan bir SQL metni (içinde "password" geçen, çok uzun) kapanışta sessizce gidiyordu: artık sorulur.

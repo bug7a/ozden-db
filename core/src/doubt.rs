@@ -12,7 +12,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::HashMap;
+use crate::{DbResult, TableEdits};
 use std::future::Future;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -51,26 +51,78 @@ impl<W> From<String> for SaveError<W> {
     }
 }
 
-/// What the last Save in doubt of each table left
-pub(crate) struct Doubts<W>(Mutex<HashMap<String, W>>);
+/// What the server says of a Save whose answer was lost
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Answer {
+    Written,
+    NotWritten,
+    /// Nothing can tell any more (another session changed the row since)
+    NotKnown,
+}
 
-impl<W> Default for Doubts<W> {
-    fn default() -> Self {
-        Self(Mutex::new(HashMap::new()))
+impl From<bool> for Answer {
+    fn from(is_written: bool) -> Self {
+        match is_written {
+            true => Self::Written,
+            false => Self::NotWritten,
+        }
     }
 }
 
-impl<W> Doubts<W> {
+/// A Save in doubt: its changes, and what tells whether they were written
+struct Doubt<W> {
+    database: String,
+    table: String,
+    edits: TableEdits,
+    witness: W,
+}
+
+/// The Saves in doubt of a connection. WHY each with its changes: a table may be open in two tabs, and a Save of one
+/// says nothing of the changes of the other
+pub(crate) struct Doubts<W>(Mutex<Vec<Doubt<W>>>);
+
+impl<W> Default for Doubts<W> {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+impl<W: Clone> Doubts<W> {
     // WHY into_inner: a panic in another thread must not stop every later Save
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, W>> {
+    fn list(&self) -> std::sync::MutexGuard<'_, Vec<Doubt<W>>> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The doubt of a table, which is over for the map: a Save of other changes does not ask for an older one
-    pub(crate) fn take(&self, database: &str, table: &str) -> Option<W> {
-        self.map().remove(&name_of(database, table))
+    /// true: edits are the same changes again (TableEdits::is_again), and the server says they are written. Err: it
+    /// does not answer, or nothing is known of them: they are not written a second time
+    pub(crate) async fn is_written_already<F>(
+        &self,
+        database: &str,
+        table: &str,
+        edits: &TableEdits,
+        ask: impl Fn(W) -> F,
+    ) -> DbResult<bool>
+    where
+        F: Future<Output = Option<Answer>>,
+    {
+        if !edits.is_again {
+            return Ok(false);
+        }
+        let witness = self.take(database, table, edits);
+        self.settle(database, table, edits, witness, ask).await
+    }
+
+    /// WHY the last one: the same changes may have been in doubt before, and let go by the person
+    fn take(&self, database: &str, table: &str, edits: &TableEdits) -> Option<W> {
+        let mut list = self.list();
+        let place = list.iter().rposition(|doubt| {
+            doubt.database == database
+                && doubt.table == table
+                && doubt.edits.has_same_changes(edits)
+        })?;
+        Some(list.remove(place).witness)
     }
 
     /// Asks until the server says whether the Save was written: true (it was), false (it was not). Err: it does not
@@ -79,41 +131,45 @@ impl<W> Doubts<W> {
         &self,
         database: &str,
         table: &str,
+        edits: &TableEdits,
         witness: Option<W>,
         ask: impl Fn(W) -> F,
-    ) -> Result<bool, String>
+    ) -> DbResult<bool>
     where
-        W: Clone,
-        F: Future<Output = Option<bool>>,
+        F: Future<Output = Option<Answer>>,
     {
         let Some(witness) = witness else {
             return Err(NOT_KNOWN_TEXT.to_string());
         };
-        if let Some(is_written) = ask_again(|| ask(witness.clone())).await {
-            return Ok(is_written);
+        match ask_again(|| ask(witness.clone())).await {
+            Some(Answer::Written) => return Ok(true),
+            Some(Answer::NotWritten) => return Ok(false),
+            Some(Answer::NotKnown) => return Err(NOT_KNOWN_TEXT.to_string()),
+            None => {}
         }
-        self.map().insert(name_of(database, table), witness);
+        self.list().push(Doubt {
+            database: database.to_string(),
+            table: table.to_string(),
+            edits: edits.clone(),
+            witness,
+        });
         Err(format!("{SAVE_IN_DOUBT}{IN_DOUBT_TEXT}"))
     }
 }
 
 /// WHY more than once: the server may be starting again, or may not have seen yet that the old connection is gone
-async fn ask_again<F>(ask: impl Fn() -> F) -> Option<bool>
+async fn ask_again<F>(ask: impl Fn() -> F) -> Option<Answer>
 where
-    F: Future<Output = Option<bool>>,
+    F: Future<Output = Option<Answer>>,
 {
     for attempt in 0..ASKS {
         if attempt > 0 {
             tokio::time::sleep(ASK_PAUSE).await;
         }
         let answer = tokio::time::timeout(ASK_TIME, ask()).await;
-        if let Ok(Some(is_written)) = answer {
-            return Some(is_written);
+        if let Ok(Some(answer)) = answer {
+            return Some(answer);
         }
     }
     None
-}
-
-fn name_of(database: &str, table: &str) -> String {
-    format!("{database}\u{0}{table}")
 }

@@ -21,7 +21,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::databases::{DatabaseChange, DatabaseContent};
-use crate::doubt::{Doubts, SaveError, IMPORT_IN_DOUBT_TEXT, NOT_SAVED_TEXT};
+use crate::doubt::{Answer, Doubts, SaveError, IMPORT_IN_DOUBT_TEXT, NOT_SAVED_TEXT};
 use crate::dump::{DatabaseExport, DatabaseExported, DumpWriter, Progress};
 use crate::export::export_columns;
 use crate::filter::{read_filter, write_filter};
@@ -246,9 +246,9 @@ impl PostgresDriver {
     }
 
     /// Asks the server on a new connection whether a transaction was committed (None: it does not say)
-    async fn ask_committed(&self, id: TransactionId) -> Option<bool> {
+    async fn ask_committed(&self, id: TransactionId) -> Option<Answer> {
         let conn = open_conn(&self.pool.target).await.ok()?;
-        was_committed(&conn.client, &id).await
+        was_committed(&conn.client, &id).await.map(Answer::from)
     }
 
     fn slot(&self, session: &str) -> Slot {
@@ -385,6 +385,7 @@ impl PostgresDriver {
         }
         if conn.client.is_closed() {
             run.notice = Some(LOST_IN_RUN_TEXT.to_string());
+            run.answer_lost = true;
             *held = Session::default();
             return Ok(run);
         }
@@ -1716,16 +1717,13 @@ impl Driver for PostgresDriver {
     }
 
     async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64> {
-        let doubt = self.doubts.take(database, table).filter(|_| edits.is_again);
         let ask = |id| self.ask_committed(id);
-        if let Some(witness) = doubt {
-            if self
-                .doubts
-                .settle(database, table, Some(witness), ask)
-                .await?
-            {
-                return Ok(edits.count() as u64);
-            }
+        let is_written = self
+            .doubts
+            .is_written_already(database, table, edits, ask)
+            .await?;
+        if is_written {
+            return Ok(edits.count() as u64);
         }
         let mut conn = self.pool.get().await?;
         let saved = async {
@@ -1743,7 +1741,11 @@ impl Driver for PostgresDriver {
             Ok(()) => Ok(edits.count() as u64),
             Err(SaveError::Failed(error)) => Err(error),
             Err(SaveError::NoAnswer(witness)) => {
-                match self.doubts.settle(database, table, witness, ask).await? {
+                let is_written = self
+                    .doubts
+                    .settle(database, table, edits, witness, ask)
+                    .await?;
+                match is_written {
                     true => Ok(edits.count() as u64),
                     false => Err(NOT_SAVED_TEXT.to_string()),
                 }
