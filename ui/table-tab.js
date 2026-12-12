@@ -5,9 +5,12 @@
 table-tab.js - Ozden DB v0.3
 
 A TAB OF A TABLE: the rows of a table, a page of TABLE_PAGE_SIZE at a time, asked from the server in its order.
-- WHERE: a condition of the rows (Enter applies it, Escape clears it). A click on a title orders by that column.
+- WHERE: a condition of the rows (Enter applies it, Escape clears it; the two buttons at the end of its field do the
+  same, the first in the main color while the text is not applied). A click on a title orders by that column.
 - A double click on a cell writes it (Enter keeps it, Escape leaves it); the right click: write, NULL, copy, undo.
   A changed cell is yellow until Save (⌘S) writes all the changes in one transaction, found by the primary key.
+- The cell of a foreign key opens the rows it may point at: the key in a round pill, the column that names the row
+  beside it; what is typed there is searched on the server.
 - The grid: the arrows and Tab go from cell to cell (Enter / F2 write the selected cell); Shift and ⌘ / Ctrl select
   more rows (⌘A all of them), Delete marks them; ⌘C copies the rows as TSV (one row: its cell); the edge of a title
   changes the width of its column (kept with the tab).
@@ -39,6 +42,8 @@ const TABLE_STOP = { attempts: 20, wait: 100 }; // the asks to stop a page (ms b
 const COLUMN_WIDTHS = { number: 110, date: 160, json: 220, binary: 180 }; // a text column takes what is left
 const COLUMN_MIN_WIDTH = 120;
 const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
+// The field of the condition: where its text starts, and the buttons over its right end (room: what the text leaves them)
+const WHERE_BUTTONS = { textLeft: 10, size: 22, gap: 2, margin: 3, room: 54 };
 const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8, narrowGap: 4 }; // narrowGap: a narrow tab (BUTTON_ICONS_WIDTH)
 // Under this width of the tab its named buttons (Open as SQL above, Add row, Import and Export below) show only their
 // icons, their names in a bubble: the field of the condition keeps its room, and in the footer a change not saved and
@@ -54,6 +59,9 @@ const EDIT_WARNING_MS = 6000;
 const LINK_LIST_LIMIT = 50; // the rows of the list of a foreign key (a search finds the others)
 const LINK_SEARCH_WAIT_MS = 200; // ms after the last letter typed in the list of a foreign key
 const LINK_LABEL_LENGTH = 60; // the letters of the column that names a row, in that list
+// The key of a row in that list: a round pill, as wide as the longest key of the list up to maxWidth (a UUID is cut
+// when a name stands beside it). listWidth: the list is at least so wide
+const LINK_PILL = { height: 20, paddingX: 7, maxWidth: 150, listWidth: 300 };
 const LABEL_COLUMN_NAMES = ["name", "title", "label", "full_name", "fullname", "username", "email", "code"];
 const NEEDS_VALUE_TEXT = "The column needs a value (it takes no NULL)."; // ms: why a text of a cell is not kept, in the status bar
 const CELL_AREA = { minWidth: 360, height: 120 }; // px: the field of a value of more lines (about 6 lines)
@@ -118,6 +126,7 @@ const TableTab = function (database, table, filter = "") {
         shown: null, // what the rows shown were read with: { filter, orderBy, descending, offset } (null: none yet)
         mode: "rows", // "rows" or "structure"
         isNarrow: 0, // 1: the tab is narrower than BUTTON_ICONS_WIDTH (its named buttons are icons)
+        footerMeasuredWith: "", // what the footer was fitted for (fitFooter): the same is not measured again
         structureNumber: 0,
         waitedStructure: 0, // the number of the structure that is asked and not come yet (0: none)
         structureTable: null, // the view of the structure, made the first time it is shown
@@ -167,11 +176,14 @@ const TableTab = function (database, table, filter = "") {
     endBox();
 
     view.namedButtons = [view.btnOpenSql, view.btnAddRow, view.btnShowSql, view.btnImport, view.btnExport];
-    view.namedButtons.forEach(function (button) { button.ariaLabel = button.labelText; });
-    view.box.onResize(function () { TableTab.fitButtons(view); });
+    view.namedButtons.concat(view.btnDiscard, view.btnSave).forEach(function (button) { button.ariaLabel = button.labelText; });
+    view.box.onResize(function () {
+        TableTab.fitButtons(view);
+        TableTab.fitFooter(view);
+    });
 
     view.menu = TableTab.createCellMenu(view);
-    view.txtWhere.value = filter;
+    TableTab.setWhereText(view, filter);
 
     // *** WHAT app.js CALLS
 
@@ -242,10 +254,14 @@ TableTab.createWhereBar = function (view) {
 
         view.lblWhere = Label({ text: "WHERE", fontSize: SIZE.small, fontFamily: CODE_FONT, textColor: COLORS.keyword });
 
+        // BOX: The field of the condition, its buttons over its right end
+        view.whereBox = startBox({ width: "auto", height: SIZE.control, grow: 1, color: "transparent" });
+        view.whereBox.css = { minWidth: "0px" };
         view.txtWhere = Input({
-            width: "auto",
+            left: 0,
+            top: 0,
+            width: "100%",
             height: SIZE.control,
-            grow: 1,
             placeholder: "a condition, Ex: city = 'İzmir' AND email IS NOT NULL",
             fontSize: SIZE.small,
             fontFamily: CODE_FONT,
@@ -254,15 +270,16 @@ TableTab.createWhereBar = function (view) {
             border: SIZE.line,
             borderColor: COLORS.edge,
             round: 4,
-            padding: [8, 0],
         });
+        // WHY the element: the padding of an Input is around its field, not around its text
+        view.txtWhere.inputElement.style.padding = "0px " + WHERE_BUTTONS.room + "px 0px " + WHERE_BUTTONS.textLeft + "px";
         view.txtWhere.on("keydown", function (self, event) {
             if (event.key == "Enter") TableTab.applyFilter(view, view.txtWhere.value);
-            if (event.key == "Escape") {
-                view.txtWhere.value = "";
-                TableTab.applyFilter(view, "");
-            }
+            if (event.key == "Escape") TableTab.clearFilter(view);
         });
+        view.txtWhere.on("input", function () { TableTab.paintWhereButtons(view); });
+        TableTab.createWhereButtons(view);
+        endBox();
 
         // BUTTON: The SELECT of the rows shown, in a new SQL tab (WHY here: the field of the condition gives it its room)
         view.btnOpenSql = createQuietButton("Open as SQL", "query", function () { TableTab.openAsSql(view); });
@@ -291,6 +308,51 @@ TableTab.createWhereBar = function (view) {
 
 };
 
+// GROUP: The buttons in the field of the condition: clear (seen when there is a text), then apply at the end
+TableTab.createWhereButtons = function (view) {
+    const group = HGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "right center", gap: WHERE_BUTTONS.gap, padding: [WHERE_BUTTONS.margin, 0] });
+        view.btnClearWhere = TableTab.createWhereButton("cross", "Clear (Esc)", function () {
+            TableTab.clearFilter(view);
+            view.txtWhere.focus();
+        });
+        view.btnApplyWhere = TableTab.createWhereButton("enter", "Apply (Enter)", function () { TableTab.applyFilter(view, view.txtWhere.value); });
+    endGroup();
+    return group;
+};
+
+TableTab.createWhereButton = function (iconName, name, onClick) {
+    const button = SmartButton({
+        styleName: STYLE_NAME,
+        width: WHERE_BUTTONS.size,
+        height: WHERE_BUTTONS.size,
+        labelText: "",
+        iconFile: lineIcon(iconName),
+        ariaLabel: name,
+        style: { box: { borderColor: "transparent" } },
+        onClick: onClick,
+    });
+    button.tooltip = Tooltip({ target: button, hintText: name, hintPosition: "bottom", styleName: STYLE_NAME });
+    return button;
+};
+
+// Apply takes the main color while the text is not the condition of the rows yet
+TableTab.paintWhereButtons = function (view) {
+    const text = view.txtWhere.value;
+    const tone = (text.trim() == view.filter) ? "" : INK_TONE;
+    view.btnClearWhere.visible = text ? 1 : 0;
+    if (tone != view.btnApplyWhere.tone) view.btnApplyWhere.setTone(tone);
+};
+
+TableTab.setWhereText = function (view, text) {
+    view.txtWhere.value = text;
+    TableTab.paintWhereButtons(view);
+};
+
+TableTab.clearFilter = function (view) {
+    view.txtWhere.value = "";
+    TableTab.applyFilter(view, "");
+};
+
 // GROUP: The changes and Save at the left, the pages at the right
 TableTab.createFooter = function (view) {
 
@@ -305,9 +367,13 @@ TableTab.createFooter = function (view) {
             Box({ width: SIZE.dot, height: SIZE.dot, round: SIZE.dot / 2, color: COLORS.changedDot });
             view.lblChanges = Label({ text: "", fontSize: SIZE.text, textColor: COLORS.text });
             view.btnShowSql = createQuietButton("Show SQL", "query", function () { TableTab.showSaveSql(view); });
-            createQuietButton("Discard", "", function () { TableTab.discardChanges(view); });
-            view.btnSave = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Save", onClick: function () { TableTab.saveChanges(view); } });
+            // (their icons are seen only when their names do not fit: fitFooter)
+            view.btnDiscard = createQuietButton("Discard", "cross", function () { TableTab.discardChanges(view); });
+            view.btnDiscard.icon.visible = 0;
+            view.btnSave = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Save", iconFile: lineIcon("save"), onClick: function () { TableTab.saveChanges(view); } });
         endGroup();
+        view.btnSave.icon.visible = 0;
+        view.changeGroup.shrink = 0;
 
         // GROUP: Why the rows can not be changed
         view.readOnlyGroup = HGroup({ hug: 1, align: "left center", gap: 6, visible: 0 });
@@ -332,9 +398,12 @@ TableTab.createFooter = function (view) {
         view.btnFirst = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsLeft"), ariaLabel: "The first page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, 0); } });
         view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
         // WHY nowrap: "1–500 of 1,284" in two lines made the footer taller and pushed its buttons
-        view.lblPage = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText, css: { whiteSpace: "nowrap" } });
+        view.lblPage = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText, shrink: 0, css: { whiteSpace: "nowrap" } });
         view.btnNext = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronRight"), ariaLabel: "The next page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset + TABLE_PAGE_SIZE); } });
         view.btnLast = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsRight"), ariaLabel: "The last page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, TableTab.lastPageOffset(view.total)); } });
+
+        // WHY: a button gives no width away, so a footer without room is wider than its place (fitFooter measures it)
+        [view.btnAddRow, view.btnStopLoad, view.btnImport, view.btnExport, view.btnFirst, view.btnPrevious, view.btnNext, view.btnLast].forEach(function (button) { button.shrink = 0; });
 
     endGroup();
 
@@ -429,7 +498,7 @@ TableTab.showMode = function (view, mode) {
     view.mode = mode;
     const isStructure = (mode == "structure");
     view.lblWhere.visible = isStructure ? 0 : 1;
-    view.txtWhere.visible = isStructure ? 0 : 1;
+    view.whereBox.visible = isStructure ? 0 : 1;
     view.btnOpenSql.visible = isStructure ? 0 : 1;
     view.lblStructure.visible = isStructure ? 1 : 0;
     view.btnChange.visible = (isStructure && view.info && view.info.kind == "table") ? 1 : 0;
@@ -788,6 +857,7 @@ TableTab.stopLoad = function (view) {
         return;
     }
     view.filter = shown.filter;
+    TableTab.paintWhereButtons(view);
     view.orderBy = shown.orderBy;
     view.descending = shown.descending;
     view.offset = shown.offset;
@@ -843,11 +913,12 @@ TableTab.applyFilter = async function (view, filter) {
     const oldFilter = view.filter;
     view.filter = filter.trim();
     view.knownTotal = null;
+    TableTab.paintWhereButtons(view);
     const isLeft = await TableTab.leavePage(view, 0);
     if (isLeft) return;
     view.filter = oldFilter;
     // WHY: the field shows the condition of the rows (and of Export), not the one that was let go
-    view.txtWhere.value = oldFilter;
+    TableTab.setWhereText(view, oldFilter);
 };
 
 // DataTable ordered the rows of the page itself; the server orders all the pages (a page of the order from the first)
@@ -879,24 +950,54 @@ TableTab.fitButtons = function (view) {
     // WHY: in the narrowest window (820 px) the footer had 11 px too few and cut "1–500 of 1,284"
     view.footer.gap = isNarrow ? TABLE_FOOTER.narrowGap : TABLE_FOOTER.gap;
     view.namedButtons.forEach(function (button) {
-        button.setLabelText(isNarrow ? "" : button.ariaLabel);
-        if (isNarrow) {
-            // WHY below: the WHERE bar is at the top of the tab, a bubble above it would cover the names of the tabs
-            const hintPosition = (button == view.btnOpenSql) ? "bottom" : "top";
-            button.tooltip = createIn(button, function () {
-                return Tooltip({ target: button, hintText: button.ariaLabel, hintPosition: hintPosition, styleName: STYLE_NAME });
-            });
-            return;
-        }
-        if (button.tooltip) button.tooltip.remove();
-        button.tooltip = null;
+        // WHY below: the WHERE bar is at the top of the tab, a bubble above it would cover the names of the tabs
+        TableTab.showButtonName(button, !isNarrow, (button == view.btnOpenSql) ? "bottom" : "top");
     });
+};
+
+// A button with its name in it, or only its icon and its name in a bubble
+TableTab.showButtonName = function (button, isNamed, hintPosition) {
+    if (isNamed == Boolean(button.labelText)) return;
+    button.setLabelText(isNamed ? button.ariaLabel : "");
+    if (button.tooltip) button.tooltip.remove();
+    button.tooltip = isNamed ? null : createIn(button, function () {
+        return Tooltip({ target: button, hintText: button.ariaLabel, hintPosition: hintPosition, styleName: STYLE_NAME });
+    });
+};
+
+// The steps that give room to the footer, one after the other, until it fits: 1: Discard is an icon, 2: Save too, 3: only
+// the number of the changes, and no arrow to the first and to the last page. WHY measured, not a width of the tab: the
+// count of the changes and the numbers of the page are as long as the table is big
+const FOOTER_STEP_COUNT = 3;
+
+TableTab.fitFooter = function (view) {
+    const footerElem = view.footer.elem;
+    // WHY not in a Save: its button waits (its clock), and the footer is painted again after it
+    if (!view.info || !footerElem.clientWidth || view.isSaving) return;
+    const measuredWith = [footerElem.clientWidth, view.isNarrow, view.getChangeCount(), view.lblPage.text, view.btnStopLoad.visible].join(" ");
+    if (view.footerMeasuredWith == measuredWith) return;
+    view.footerMeasuredWith = measuredWith;
+    for (let step = 0; step <= FOOTER_STEP_COUNT; step++) {
+        TableTab.setFooterStep(view, step);
+        if (footerElem.scrollWidth <= footerElem.clientWidth) return;
+    }
+};
+
+TableTab.setFooterStep = function (view, step) {
+    const count = view.getChangeCount();
+    const countText = (count == 1) ? "1 change" : formatCount(count) + " changes";
+    TableTab.showButtonName(view.btnDiscard, step < 1, "top");
+    TableTab.showButtonName(view.btnSave, step < 2, "top");
+    view.btnDiscard.icon.visible = (step < 1) ? 0 : 1;
+    view.btnSave.icon.visible = (step < 2) ? 0 : 1;
+    view.lblChanges.text = (step < 3) ? countText : formatCount(count);
+    view.btnFirst.visible = (step < 3) ? 1 : 0;
+    view.btnLast.visible = (step < 3) ? 1 : 0;
 };
 
 TableTab.paintFooter = function (view) {
     const count = view.getChangeCount();
     view.changeGroup.visible = (count > 0) ? 1 : 0;
-    view.lblChanges.text = (count == 1) ? "1 change" : count + " changes";
     view.readOnlyGroup.visible = view.info.canEdit ? 0 : 1;
     view.btnAddRow.visible = view.info.canEdit ? 1 : 0;
     view.btnImport.visible = (view.info.kind == "table") ? 1 : 0;
@@ -908,6 +1009,7 @@ TableTab.paintFooter = function (view) {
     view.btnPrevious.setEnabled(view.offset > 0 ? 1 : 0);
     view.btnNext.setEnabled(last < view.total ? 1 : 0);
     view.btnLast.setEnabled(last < view.total ? 1 : 0);
+    TableTab.fitFooter(view);
 };
 
 // *** THE CELLS
@@ -1440,11 +1542,13 @@ TableTab.findLinkOfColumn = function (view, columnIndex) {
 };
 
 // SELECTBOX: the rows a foreign key can point at, found by the server while a person types (onSearch): the value of
-// their key, and a column that names them (name, title...) under it. A row chosen is kept, as in the list of an ENUM.
+// their key in a pill, and a column that names them (name, title...) beside it. A row chosen is kept, as in the list of
+// an ENUM.
 TableTab.openLinkField = function (view, place, rowIndex, columnIndex, link) {
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
     const editor = { kind: "choice", rowIndex: rowIndex, columnIndex: columnIndex, lineBreak: "", chosen: undefined };
-    editor.search = { link: link, labelColumn: "", count: 0, timer: null };
+    // rows, text: the rows found and their text; valueLabel: the name of the row of the cell when it is not one of them
+    editor.search = { link: link, labelColumn: "", count: 0, timer: null, rows: [], text: "", valueLabel: "", isValueAsked: false, pillWidth: LINK_PILL.height };
     editor.field = createIn(page, function () {
         return SelectBox({
             left: place.left,
@@ -1453,8 +1557,11 @@ TableTab.openLinkField = function (view, place, rowIndex, columnIndex, link) {
             height: place.height,
             styleName: STYLE_NAME,
             style: { field: { color: COLORS.ground } },
-            options: TableTab.makeLinkOptions(view, editor, []),
+            options: TableTab.makeLinkOptions(view, editor),
             value: (value === null) ? NULL_CHOICE : value,
+            panelMinWidth: LINK_PILL.listWidth,
+            createItemView: function (option) { TableTab.createLinkedView(option, editor.search.pillWidth); },
+            createValueView: function (option) { TableTab.createLinkedView(option, LINK_PILL.height); },
             searchPlaceholder: "Search " + link.referencedTable + "...",
             emptyText: "No rows",
             ariaLabel: view.info.columns[columnIndex].name,
@@ -1484,18 +1591,7 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
     let page = null;
     try {
         const filter = await Backend.searchFilter(handle, columns, text);
-        page = await Backend.tablePage(handle, {
-            database: search.link.referencedDatabase,
-            table: search.link.referencedTable,
-            filter: filter,
-            orderBy: search.labelColumn,
-            descending: false,
-            offset: 0,
-            limit: LINK_LIST_LIMIT,
-            knownTotal: null,
-            cancelKey: "",
-            skipCount: true,
-        });
+        page = await TableTab.askLinkedPage(handle, search, filter, LINK_LIST_LIMIT);
     } catch (error) {
         setStatus(String(error), "warn", EDIT_WARNING_MS);
         return;
@@ -1510,7 +1606,46 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
         TableTab.searchLinkedRows(view, editor, text);
         return;
     }
-    editor.field.setOptions(TableTab.makeLinkOptions(view, editor, TableTab.readLinkedRows(page, keyColumn, search.labelColumn), text));
+    search.rows = TableTab.readLinkedRows(page, keyColumn, search.labelColumn);
+    search.text = text;
+    editor.field.setOptions(TableTab.makeLinkOptions(view, editor));
+    TableTab.readValueLabel(view, editor, handle);
+};
+
+TableTab.askLinkedPage = function (handle, search, filter, limit) {
+    return Backend.tablePage(handle, {
+        database: search.link.referencedDatabase,
+        table: search.link.referencedTable,
+        filter: filter,
+        orderBy: search.labelColumn,
+        descending: false,
+        offset: 0,
+        limit: limit,
+        knownTotal: null,
+        cancelKey: "",
+        skipCount: true,
+    });
+};
+
+// The name of the row the cell points at, asked by its key once, when that row is not one of the first rows
+TableTab.readValueLabel = async function (view, editor, handle) {
+    const search = editor.search;
+    const value = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
+    const isListed = search.rows.some(function (row) { return row.key === value; });
+    if (search.isValueAsked || !search.labelColumn || typeof value != "string" || isListed) return;
+    search.isValueAsked = true;
+    const keyColumn = search.link.referencedColumns[0];
+    let page = null;
+    try {
+        page = await TableTab.askLinkedPage(handle, search, await Backend.rowFilter(handle, [keyColumn], [value]), 1);
+    } catch (error) {
+        console.error(error); // WHY no word: the list works without the name
+        return;
+    }
+    const row = TableTab.readLinkedRows(page, keyColumn, search.labelColumn)[0];
+    if (view.editor !== editor || !row) return;
+    search.valueLabel = row.label;
+    editor.field.setOptions(TableTab.makeLinkOptions(view, editor));
 };
 
 // The column that names a row: a text column with a name a person reads (name, title...), else the first text
@@ -1540,13 +1675,45 @@ TableTab.shortenLabel = function (value) {
 
 // The options of the list: the rows found, the value of the cell first when no text was searched (it may be past the
 // first rows), NULL last when the column takes it
-TableTab.makeLinkOptions = function (view, editor, rows, text = "") {
+TableTab.makeLinkOptions = function (view, editor) {
+    const search = editor.search;
     const value = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
-    const options = rows.map(function (row) { return { value: row.key, label: row.key, description: row.label }; });
+    const options = search.rows.map(function (row) { return { value: row.key, label: row.key, description: row.label }; });
     const isValueListed = options.some(function (option) { return option.value === value; });
-    if (typeof value == "string" && !isValueListed && !text.trim()) options.unshift({ value: value, label: value });
+    if (typeof value == "string" && !isValueListed && !search.text.trim()) options.unshift({ value: value, label: value, description: search.valueLabel });
+    search.pillWidth = TableTab.findPillWidth(options);
     if (view.info.columns[editor.columnIndex].isNullable) options.push({ value: NULL_CHOICE, label: "NULL" });
     return options;
+};
+
+// WHY one width for every key of the list: the names start at the same place
+TableTab.findPillWidth = function (options) {
+    const widths = options.map(function (option) { return Math.ceil(measureText(option.label, SIZE.small)) + 2 * LINK_PILL.paddingX; });
+    return Math.min(LINK_PILL.maxWidth, Math.max(LINK_PILL.height, ...widths));
+};
+
+// A row of the other table: its key in a pill and its name (a row of the list, or the chosen one in the field)
+TableTab.createLinkedView = function (option, pillWidth) {
+    if (option.value == NULL_CHOICE) {
+        Label({ text: "NULL", fontSize: SIZE.text, textColor: COLORS.faintText, italic: 1 });
+        return;
+    }
+    const pill = Label({
+        plainText: option.label,
+        height: LINK_PILL.height,
+        padding: [LINK_PILL.paddingX, 0],
+        round: LINK_PILL.height / 2,
+        color: COLORS.hover,
+        fontSize: SIZE.small,
+        textColor: COLORS.text,
+        textAlign: "center",
+        lineHeight: LINK_PILL.height + "px",
+        ellipsis: 1,
+        shrink: 0,
+    });
+    // WHY the whole width with no name: a key is all there is to choose by
+    pill.css = { minWidth: pillWidth + "px", maxWidth: option.description ? LINK_PILL.maxWidth + "px" : "100%" };
+    Label({ plainText: option.description, width: 1, grow: 1, fontSize: SIZE.text, textColor: COLORS.text, ellipsis: 1 });
 };
 
 TableTab.finishChoice = function (view, editor) {
@@ -2164,6 +2331,10 @@ TableTab.filterByValue = async function (view, cell) {
         return;
     }
     if (!isOpenHandle(handle)) return;
+    if (filter == view.filter) {
+        setStatus("The rows are already filtered by this value.", "info", BUSY_NOTE_MS);
+        return;
+    }
     view.txtWhere.value = filter;
     TableTab.applyFilter(view, filter);
 };
