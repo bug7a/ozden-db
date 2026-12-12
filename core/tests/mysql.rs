@@ -634,6 +634,110 @@ async fn a_json_whose_number_would_change_is_not_saved() {
     opened.close().await;
 }
 
+/// A value the server would take for another one is not saved: a JSON with a key written twice (one of its values would
+/// be lost), a number an ENUM or a SET takes for a place in its list. A number that is a value of the list is written
+#[tokio::test]
+async fn a_value_its_column_would_change_is_not_saved() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    let is_mariadb = driver.server_version().to_lowercase().contains("mariadb");
+    safety_table(driver, "kept_values", "InnoDB").await;
+    let made = run_safely(
+        driver,
+        "DROP TABLE kept_values; CREATE TABLE kept_values (id INT PRIMARY KEY, doc JSON, \
+         state ENUM('new','done'), size ENUM('2','1'), flags SET('a','b','c')); \
+         INSERT INTO kept_values VALUES (1, '{}', 'new', '2', 'c')",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let save = async |column: &str, value: &str| {
+        let edits = updates(vec![RowChange {
+            key: vec![Some("1".to_string())],
+            values: vec![edit(column, value)],
+            old: Vec::new(),
+        }]);
+        driver
+            .save_changes(SAFETY_DATABASE, "kept_values", &edits)
+            .await
+    };
+    for (column, value, reason) in [
+        ("state", "2", "2 is none of its values (new, done)"),
+        ("state", "0", "0 is none of its values"),
+        ("flags", "3", "3 is none of its values (a, b, c)"),
+    ] {
+        let error = save(column, value).await.unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+    let twice = save("doc", r#"{"status": "pending", "status": "shipped"}"#).await;
+    if is_mariadb {
+        assert_eq!(twice, Ok(1));
+    } else {
+        let error = twice.unwrap_err();
+        assert!(error.contains("the key \"status\""), "{error}");
+    }
+    for (column, value) in [
+        ("state", "done"),
+        ("size", "1"),
+        ("flags", "a,b"),
+        ("doc", r#"[{"a": 1}, {"a": 2}]"#),
+    ] {
+        assert_eq!(save(column, value).await, Ok(1), "{column} {value}");
+    }
+    let kept = run_safely(
+        driver,
+        "SELECT CONCAT_WS(' ', state, size, flags) FROM kept_values",
+    )
+    .await;
+    assert_eq!(text(&kept.results[0].rows[0][0]), "done 1 a,b");
+    run_safely(driver, "DROP TABLE kept_values").await;
+    opened.close().await;
+}
+
+/// A 0 typed as the id of a new row is written as 0, not as the next number (the row would get another id than the
+/// one given); a row with no id gets the next number, and Show SQL writes the mode that keeps the 0
+#[tokio::test]
+async fn a_zero_given_as_the_id_of_a_new_row_is_kept() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, "zero_ids", "InnoDB").await;
+    let made = run_safely(
+        driver,
+        "DROP TABLE zero_ids; CREATE TABLE zero_ids (id INT AUTO_INCREMENT PRIMARY KEY, v VARCHAR(9)); \
+         INSERT INTO zero_ids VALUES (17, 'last')",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let added = |row: Vec<CellEdit>| TableEdits {
+        inserts: vec![row],
+        ..TableEdits::default()
+    };
+    let with_zero = added(vec![edit("id", "0"), edit("v", "zero")]);
+    let without_id = added(vec![edit("v", "next")]);
+    for edits in [&with_zero, &without_id] {
+        let saved = driver
+            .save_changes(SAFETY_DATABASE, "zero_ids", edits)
+            .await;
+        assert_eq!(saved, Ok(1));
+    }
+    let ids = run_safely(
+        driver,
+        "SELECT GROUP_CONCAT(id, '=', v ORDER BY id) FROM zero_ids",
+    )
+    .await;
+    assert_eq!(text(&ids.results[0].rows[0][0]), "0=zero,17=last,18=next");
+    let mut shows_mode = Vec::new();
+    for edits in [&with_zero, &without_id] {
+        let sql = driver
+            .save_sql(SAFETY_DATABASE, "zero_ids", edits)
+            .await
+            .unwrap();
+        shows_mode.push(sql.contains("NO_AUTO_VALUE_ON_ZERO"));
+    }
+    assert_eq!(shows_mode, [true, false]);
+    run_safely(driver, "DROP TABLE zero_ids").await;
+    opened.close().await;
+}
+
 /// A FLOAT shows, exports and comes back with all its digits (the text protocol writes 6: 16777217 as 16777200)
 #[tokio::test]
 async fn a_float_keeps_its_digits_in_the_grid_and_the_file() {

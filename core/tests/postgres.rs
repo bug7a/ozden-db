@@ -2489,6 +2489,122 @@ async fn a_default_the_type_would_round_is_refused() {
     assert!(error.contains("keeps whole seconds"), "{error}");
 }
 
+/// A default that does not fit its column is refused: PostgreSQL takes it with no error, and then every new row
+/// without a value of that column fails
+#[tokio::test]
+async fn a_default_that_does_not_fit_its_column_is_refused() {
+    let schema = "t_default_size";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE parts (id integer PRIMARY KEY, code varchar(10) DEFAULT 'ABCDEFGHIJ', \
+         box integer DEFAULT 100000, note char(8) DEFAULT 'ok'); \
+         INSERT INTO parts (id, code, box) VALUES (1, 'okay', 1)",
+    )
+    .await;
+    let structure = driver.table_structure(schema, "parts").await.unwrap();
+    let of = |place: usize| structure.columns[place].definition.clone().unwrap();
+    let change = async |name: &str, column: ColumnDefinition| {
+        let change = SchemaChange::ChangeColumn {
+            name: name.to_string(),
+            column,
+        };
+        driver.change_schema(schema, "parts", &change).await
+    };
+    let mut code = of(1);
+    code.type_name = "varchar(5)".to_string();
+    let error = change("code", code.clone()).await.unwrap_err();
+    assert!(
+        error.contains("The default ABCDEFGHIJ of \"code\" does not fit varchar(5)"),
+        "{error}"
+    );
+    let mut size = of(2);
+    size.type_name = "smallint".to_string();
+    let error = change("box", size).await.unwrap_err();
+    assert!(error.contains("The default 100000"), "{error}");
+    let mut long = column("extra", "varchar(3)");
+    long.default = ColumnDefault::Text("long".to_string());
+    for (table, added) in [
+        (
+            "parts",
+            SchemaChange::AddColumn {
+                column: long.clone(),
+                after: None,
+            },
+        ),
+        (
+            "new_parts",
+            SchemaChange::CreateTable {
+                columns: vec![long.clone()],
+            },
+        ),
+    ] {
+        let error = driver
+            .change_schema(schema, table, &added)
+            .await
+            .unwrap_err();
+        assert!(error.contains("does not fit varchar(3)"), "{error}");
+    }
+    // a default that fits, in the same change: the next new row gets it
+    code.default = ColumnDefault::Text("ABC".to_string());
+    assert_eq!(change("code", code).await, Ok(()));
+    let mut note = of(3);
+    note.type_name = "char(4)".to_string();
+    assert_eq!(change("note", note).await, Ok(()));
+    let run = driver
+        .run_query(schema, "INSERT INTO parts (id) VALUES (2)", false)
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    let added = "SELECT concat_ws(' ', code, box, note::text) FROM parts WHERE id = 2";
+    assert_eq!(
+        first_value(driver.as_ref(), schema, added).await,
+        text("ABC 100000 ok")
+    );
+}
+
+/// A jsonb keeps only one value of a key written twice: such a JSON is not saved and stops an import; a json keeps
+/// its text
+#[tokio::test]
+async fn a_jsonb_loses_no_value_of_a_key_written_twice() {
+    let schema = "t_json_keys";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE docs (id integer PRIMARY KEY, b jsonb, j json); INSERT INTO docs VALUES (1, '{}', '{}')",
+    )
+    .await;
+    let twice = r#"{"a": 1, "a": 2}"#;
+    let save = async |name: &str| {
+        let edits = change(&["1"], vec![edit(name, Some(twice))], Vec::new());
+        driver.save_changes(schema, "docs", &edits).await
+    };
+    let error = save("b").await.unwrap_err();
+    assert!(error.contains("a jsonb keeps only one value"), "{error}");
+    assert_eq!(save("j").await, Ok(1));
+    let import = CsvImport {
+        database: schema.to_string(),
+        table: "docs".to_string(),
+        options: CsvOptions {
+            delimiter: ";".to_string(),
+            has_header: false,
+        },
+        columns: vec![Some("id".to_string()), Some("b".to_string())],
+    };
+    let file = "2;{}\n3;\"{\"\"a\"\": 1, \"\"a\"\": 2}\"\n";
+    let error = driver
+        .import_csv(&import, &mut file.as_bytes())
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("Line 2: a value of \"b\" would change"),
+        "{error}"
+    );
+    let kept = "SELECT concat(count(*), ' ', min(j::text)) FROM docs";
+    assert_eq!(
+        first_value(driver.as_ref(), schema, kept).await,
+        text(&format!("1 {twice}"))
+    );
+}
+
 /// A column of one value, and the value after a change of its type (Err: the change was refused)
 async fn value_as_new_type(
     driver: &dyn Driver,

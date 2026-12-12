@@ -975,10 +975,39 @@ pub(crate) struct TypeGuard {
     type_name: String,
 }
 
-/// The statements of a change, and the check of a new type that runs before them
+/// A default written as a text, tried in the type of its column before the change. WHY: PostgreSQL takes
+/// varchar(5) DEFAULT 'ABCDEFGHIJ' with no error, and then every new row without a value of that column fails
+struct DefaultGuard {
+    column: String,
+    type_name: String,
+    text: String,
+}
+
+impl DefaultGuard {
+    fn of(column: &ColumnDefinition) -> Option<Self> {
+        let ColumnDefault::Text(text) = &column.default else {
+            return None;
+        };
+        Some(Self {
+            column: column.name.clone(),
+            type_name: column.type_name.trim().to_string(),
+            text: text.clone(),
+        })
+    }
+
+    fn refused(&self, reason: &str) -> String {
+        format!(
+            "The default {} of \"{}\" does not fit {}: {reason}. Write one that fits; nothing is changed.",
+            self.text, self.column, self.type_name
+        )
+    }
+}
+
+/// The statements of a change, and the checks of a new type and of the defaults that run before them
 pub(crate) struct ChangePlan {
     statements: Vec<String>,
     guard: Option<TypeGuard>,
+    defaults: Vec<DefaultGuard>,
 }
 
 impl ChangePlan {
@@ -986,7 +1015,18 @@ impl ChangePlan {
         ChangePlan {
             statements,
             guard: None,
+            defaults: Vec::new(),
         }
+    }
+
+    /// The same plan with the defaults of its columns tried first
+    fn with_defaults<'a>(
+        mut self,
+        columns: impl IntoIterator<Item = &'a ColumnDefinition>,
+    ) -> Self {
+        self.defaults
+            .extend(columns.into_iter().filter_map(DefaultGuard::of));
+        self
     }
 }
 
@@ -1013,7 +1053,8 @@ fn change_column_plan(
     let type_name = column.type_name.trim();
     let is_new_type = type_key(type_name) != type_key(&was.type_name);
     // WHY with a new type too: the default stays as it was written, and a new row gets it rounded to the new type
-    if is_new_type || column.default != was.default {
+    let is_default_tried = is_new_type || column.default != was.default;
+    if is_default_tried {
         check_default_digits(column, true)?;
     }
     if is_new_type || column.collation != was.collation {
@@ -1065,7 +1106,12 @@ fn change_column_plan(
     if column.comment != was.comment {
         statements.push(comment_sql(target, &column.name, &column.comment));
     }
-    Ok(ChangePlan { statements, guard })
+    let plan = ChangePlan {
+        statements,
+        guard,
+        defaults: Vec::new(),
+    };
+    Ok(plan.with_defaults(is_default_tried.then_some(column)))
 }
 
 /// The statement that makes the next number of a new auto increment one more than the greatest value of the column
@@ -1106,7 +1152,7 @@ fn add_column_plan(
     if !column.comment.is_empty() {
         statements.push(comment_sql(target, &column.name, &column.comment));
     }
-    Ok(ChangePlan::of(statements))
+    Ok(ChangePlan::of(statements).with_defaults([column]))
 }
 
 /// "name type COLLATE ... NOT NULL DEFAULT ...": a column in ADD COLUMN or in CREATE TABLE (checked before)
@@ -1145,7 +1191,7 @@ fn create_table_plan(target: &str, columns: &[ColumnDefinition]) -> DbResult<Cha
     }
     let mut statements = vec![format!("CREATE TABLE {target} ({})", parts.join(", "))];
     statements.extend(comments);
-    Ok(ChangePlan::of(statements))
+    Ok(ChangePlan::of(statements).with_defaults(columns))
 }
 
 fn add_index_sql(
@@ -1303,6 +1349,9 @@ async fn run_plan(transaction: &Transaction<'_>, target: &str, plan: &ChangePlan
         &format!("SET LOCAL lock_timeout = '{LOCK_WAIT}'"),
     )
     .await?;
+    for default in &plan.defaults {
+        check_default(transaction, default).await?;
+    }
     if let Some(guard) = &plan.guard {
         // WHY the lock first: no row may change between the check and the new type
         run(
@@ -1331,6 +1380,28 @@ fn describe_change(error: tokio_postgres::Error) -> String {
         return LOCKED_TEXT.to_string();
     }
     describe(error)
+}
+
+/// Stops a default its column would refuse (or cut) in the next new row
+async fn check_default(transaction: &Transaction<'_>, default: &DefaultGuard) -> DbResult<()> {
+    let sql = format!(
+        "SELECT ({}::{})::text",
+        literal_of(&default.text),
+        default.type_name
+    );
+    let kept: Option<String> = transaction
+        .query_one(&sql, &[])
+        .await
+        .map_err(|error| default.refused(describe(error).trim_end_matches('.')))?
+        .get(0);
+    // WHY only the texts: a number, a date or a JSON is written back in other letters (12.50, 2026-01-02). WHY the
+    // spaces: a character(5) gives its value back without the ones at its end
+    let is_text = TEXT_TYPES.contains(&type_base(&default.type_name).as_str());
+    let kept = kept.unwrap_or_default();
+    if is_text && kept.trim_end_matches(' ') != default.text.trim_end_matches(' ') {
+        return Err(default.refused(&format!("it would be \"{kept}\"")));
+    }
+    Ok(())
 }
 
 /// Stops a new type that would change a value of the column (a text cut, a number rounded, a time lost)

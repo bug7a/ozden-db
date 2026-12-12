@@ -20,9 +20,10 @@ use crate::grid::{
 use crate::import::{
     check_rounding, hex_bytes, not_taken_text, CsvImport, CsvReader, CsvRecord, RoundingColumn,
 };
+use crate::json_text::repeated_key_reason;
 use crate::pg_schema::literal_of;
 use crate::postgres::{describe, quote, table_name};
-use crate::{CellEdit, CellRequest, DbResult, RowChange, TableEdits, TableInfo};
+use crate::{CellEdit, CellRequest, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo};
 use bytes::BytesMut;
 use std::error::Error;
 use std::io::BufRead;
@@ -158,6 +159,29 @@ fn check_key(info: &TableInfo, key: &[Option<String>], what: &str) -> DbResult<(
     Ok(())
 }
 
+/// Why a jsonb column would lose a value of the JSON with no error (None: it keeps it; a json is kept as its text)
+fn lost_key(column: &ColumnInfo, text: &str) -> Option<String> {
+    match column.type_name.as_str() {
+        "jsonb" => repeated_key_reason(text, "a jsonb"),
+        _ => None,
+    }
+}
+
+/// Refuses a value its column would keep as another one
+fn check_kept(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
+    let column = info
+        .columns
+        .iter()
+        .find(|column| column.name == edit.column);
+    let (Some(column), Some(text)) = (column, &edit.value) else {
+        return Ok(());
+    };
+    match lost_key(column, text) {
+        Some(reason) => Err(format!("\"{}\": {reason}.", column.name)),
+        None => Ok(()),
+    }
+}
+
 /// The UPDATE of a changed row, and the names of the cells it compares with the values the page read
 fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Params, Vec<String>)> {
     check_key(info, &change.key, "changed")?;
@@ -166,6 +190,7 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Params
     }
     for edit in &change.values {
         check_editable(info, edit)?;
+        check_kept(info, edit)?;
     }
     let mut params = Params::default();
     let set_part: Vec<String> = change
@@ -214,6 +239,7 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Params
 fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Params)> {
     for edit in values {
         check_editable(info, edit)?;
+        check_kept(info, edit)?;
     }
     // WHY DEFAULT VALUES: a new row the person gave no value keeps every default
     if values.is_empty() {
@@ -417,14 +443,22 @@ async fn why_not_written(transaction: &Transaction<'_>, statement: &SaveStatemen
     }
 }
 
-/// The INSERT of a row of a file, the columns its values go into (the place of the value in a row of the file, is it
-/// binary), and the ones that would round a value
-type ImportTarget = (String, Vec<(usize, bool)>, Vec<RoundingColumn>);
+/// The INSERT of a row of a file and the columns its values go into
+struct ImportTarget {
+    sql: String,
+    /// The place of each value in a row of the file, is it binary
+    places: Vec<(usize, bool)>,
+    /// The columns that would round a value
+    rounding: Vec<RoundingColumn>,
+    /// The jsonb columns (lost_key) and the place of their value
+    jsons: Vec<(usize, ColumnInfo)>,
+}
 
 fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<ImportTarget> {
     let mut names = Vec::new();
     let mut places = Vec::new();
     let mut rounding = Vec::new();
+    let mut jsons = Vec::new();
     for (place, column) in import.columns.iter().enumerate() {
         let Some(name) = column else {
             continue;
@@ -440,6 +474,9 @@ fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<ImportTarget> {
         names.push(quote(name));
         places.push((place, found.kind == "binary"));
         rounding.extend(RoundingColumn::of(place, found, true));
+        if found.type_name == "jsonb" {
+            jsons.push((place, found.clone()));
+        }
     }
     if names.is_empty() {
         return Err(
@@ -453,7 +490,12 @@ fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<ImportTarget> {
         names.join(", "),
         marks.join(", ")
     );
-    Ok((sql, places, rounding))
+    Ok(ImportTarget {
+        sql,
+        places,
+        rounding,
+        jsons,
+    })
 }
 
 /// The text of bytes as bytea reads it: \x and their hex
@@ -517,20 +559,37 @@ pub(crate) async fn import_rows(
     finish(transaction, written).await
 }
 
+/// Stops at a JSON of a row its jsonb column would lose a value of
+fn check_keys(jsons: &[(usize, ColumnInfo)], record: &CsvRecord) -> DbResult<()> {
+    for (place, column) in jsons {
+        let Some(Some(text)) = record.values.get(*place) else {
+            continue;
+        };
+        if let Some(reason) = lost_key(column, text) {
+            return Err(format!(
+                "Line {}: a value of \"{}\" would change ({reason}).",
+                record.line, column.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn write_rows(
     transaction: &Transaction<'_>,
-    (sql, places, rounding): &ImportTarget,
+    target: &ImportTarget,
     import: &CsvImport,
     reader: &mut CsvReader<'_>,
 ) -> DbResult<u64> {
-    let statement = transaction.prepare(sql).await.map_err(describe)?;
+    let statement = transaction.prepare(&target.sql).await.map_err(describe)?;
     let mut count: u64 = 0;
     while let Some(record) = reader.next_record()? {
         let line = record.line;
         if record.values.len() == import.columns.len() {
-            check_rounding(rounding, &record)?;
+            check_rounding(&target.rounding, &record)?;
+            check_keys(&target.jsons, &record)?;
         }
-        let values = row_values(places, import.columns.len(), record)?;
+        let values = row_values(&target.places, import.columns.len(), record)?;
         let written = transaction
             .execute(&statement, &params_of(&values))
             .await
@@ -547,7 +606,6 @@ async fn write_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ColumnInfo;
 
     fn column(name: &str, kind: &str, is_key: bool) -> ColumnInfo {
         ColumnInfo {

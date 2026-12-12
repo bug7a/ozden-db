@@ -325,14 +325,15 @@ pub(crate) fn read_foreign_keys(
         .map_err(describe)?
         .collect::<Result<_, _>>()
         .map_err(describe)?;
-    // WHY the names of the tree: a key may write the name of its table in other letters ("Customers")
+    // WHY the names of the tree: a key may write the name of its table in other letters ("Customers"). WHY only the
+    // ASCII ones: SQLite takes "Ürün" and "ürün" as two tables, and the keys of one would be shown as keys of the other
     let names: HashMap<String, String> = read_table_names(conn, database)?
         .into_iter()
-        .map(|(name, _)| (name.to_lowercase(), name))
+        .map(|(name, _)| (name.to_ascii_lowercase(), name))
         .collect();
     let real_name = |name: &str| {
         names
-            .get(&name.to_lowercase())
+            .get(&name.to_ascii_lowercase())
             .cloned()
             .unwrap_or_else(|| name.to_string())
     };

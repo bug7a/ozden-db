@@ -289,6 +289,54 @@ async fn a_json_whose_number_would_change_stops_the_import() {
     driver.close().await;
 }
 
+/// A number a file gives an ENUM or a SET is a value of its list or stops the import: the server would take "2" for the
+/// second value. A JSON with a key written twice stops it too (one of its values would be lost)
+#[tokio::test]
+async fn a_value_its_column_would_change_stops_the_import() {
+    let driver = open().await;
+    let is_mariadb = driver.server_version().to_lowercase().contains("mariadb");
+    safety_table(driver.as_ref(), "import_states", "InnoDB").await;
+    let made = run_safely(
+        driver.as_ref(),
+        "DROP TABLE import_states; CREATE TABLE import_states (id INT PRIMARY KEY, \
+         state ENUM('new','done'), size ENUM('2','1'), flags SET('a','b'), doc JSON)",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    for (column, value) in [("state", "2"), ("flags", "3")] {
+        let import = import_of("import_states", &["id", column]);
+        let file = format!("id,{column}\n1,\n2,{value}\n");
+        let error = import_text(driver.as_ref(), &import, &file)
+            .await
+            .unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "Line 3: a value of \"{column}\" would change ({value} is none of its values"
+            )),
+            "{error}"
+        );
+        assert_eq!(count_of(driver.as_ref(), "import_states").await, "0");
+    }
+    let import = import_of("import_states", &["id", "state", "size"]);
+    let file = "id,state,size\n1,done,1\n2,new,2\n";
+    assert_eq!(import_text(driver.as_ref(), &import, file).await, Ok(2));
+    let run = run_safely(
+        driver.as_ref(),
+        "SELECT GROUP_CONCAT(state, size ORDER BY id) FROM import_states",
+    )
+    .await;
+    assert_eq!(
+        run.results[0].rows[0][0],
+        CellValue::Text("done1,new2".to_string())
+    );
+    let import = import_of("import_states", &["id", "doc"]);
+    let file = "id,doc\n3,\"{\"\"a\"\": 1, \"\"a\"\": 2}\"\n";
+    let imported = import_text(driver.as_ref(), &import, file).await;
+    assert_eq!(imported.is_ok(), is_mariadb, "{imported:?}");
+    run_safely(driver.as_ref(), "DROP TABLE import_states").await;
+    driver.close().await;
+}
+
 /// A 0 of a file in an AUTO_INCREMENT column is kept (a table may hold a row 0, as a dump of mysqldump keeps it); an
 /// empty value and a column the file does not give still get the next number
 #[tokio::test]

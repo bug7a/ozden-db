@@ -16,6 +16,7 @@
 mod export;
 mod grid;
 mod import;
+mod json_text;
 mod mysql;
 mod mysql_import;
 mod mysql_links;

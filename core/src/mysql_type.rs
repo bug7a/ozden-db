@@ -5,8 +5,9 @@
 // of a text with no error, in a strict sql_mode too, and an ALTER TABLE can not be taken back. So each value is written
 // into the new type and back in two temporary tables (the server makes the change itself, no rule of it is copied
 // here), and a value that does not come back the same stops the change. PostgreSQL does the same in one query
-// (TypeGuard of pg_schema.rs). A text that becomes a JSON of MySQL is checked for its numbers: it keeps a number with
-// a dot as a DOUBLE, and 123456789.123456789 would be 123456789.12345679.
+// (TypeGuard of pg_schema.rs). A text that becomes a JSON of MySQL is read here: it keeps a number with a dot as a
+// DOUBLE (123456789.123456789 would be 123456789.12345679) and only one value of a key written twice. A Save and an
+// import ask changed_value before they write into such a column, or into an ENUM or a SET.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -19,7 +20,8 @@ use mysql_async::prelude::Queryable;
 use mysql_async::Conn;
 
 use crate::grid::changed_values_text;
-use crate::mysql::{describe, quote};
+use crate::json_text::repeated_key_reason;
+use crate::mysql::{describe, enum_values, quote};
 use crate::mysql_schema::{column_sql, parse_type, ParsedType, TypeArgs, TEXT_TYPES};
 use crate::{ColumnDefault, ColumnDefinition, ColumnInfo, DbResult};
 
@@ -44,18 +46,6 @@ const BYTE_TYPES: &[&str] = &[
 ];
 /// DECIMAL is DECIMAL(10,0)
 const DECIMAL_SIZE: (u64, u64) = (10, 0);
-/// A number a DOUBLE may not keep: with a dot or an exponent and 16 digits or more, or a whole number past 64 bits.
-/// WHY only a sieve: most of them are kept (3.141592653589793 is the DOUBLE it names), and a number in a text of the
-/// JSON is no number of it; json_numbers_of and is_changed_by_double decide.
-const LONG_NUMBER: &str =
-    r"(?<![0-9.])(?:(?=[0-9]*[.eE])(?=(?:[0-9][.]?){16})|[0-9]{20}|(?<=-)[0-9]{19})";
-/// The longest text LONG_NUMBER sieves on the server (bytes); a longer one is read whole. WHY: MySQL stops a regular
-/// expression after regexp_time_limit (32 by default): LONG_NUMBER ran out of it at 50,000 letters, a REGEXP of
-/// [0-9]{8} at 8 MB (Error 3699), and the change of a valid JSON with a long text in it was refused
-const SIEVED_BYTES: u64 = 8192;
-/// The errors of a regular expression that ran out of its time or of its stack (regexp_stack_limit)
-const REGEXP_LIMIT_ERRORS: [u16; 2] = [3698, 3699];
-
 /// A new type of a column, to be tried on its values before the column gets it
 #[derive(Debug)]
 pub(crate) struct TypeCheck {
@@ -65,8 +55,8 @@ pub(crate) struct TypeCheck {
     new: ColumnDefinition,
     old_type: ParsedType,
     new_type: ParsedType,
-    /// A text that becomes a JSON of MySQL: its numbers are checked (MariaDB keeps a JSON as its text)
-    checks_json_numbers: bool,
+    /// A text that becomes a JSON of MySQL: its numbers and its keys are checked (MariaDB keeps a JSON as its text)
+    becomes_json: bool,
 }
 
 impl TypeCheck {
@@ -80,8 +70,8 @@ impl TypeCheck {
     ) -> DbResult<Option<Self>> {
         let old_type = parse_type(&old.type_name)?;
         let new_type = parse_type(&new.type_name)?;
-        let checks_json_numbers = new_type.base == "json" && is_text(&old_type) && !is_mariadb;
-        if !checks_json_numbers && keeps_every_value(&old_type, &new_type) {
+        let becomes_json = new_type.base == "json" && is_text(&old_type) && !is_mariadb;
+        if !becomes_json && keeps_every_value(&old_type, &new_type) {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -91,7 +81,7 @@ impl TypeCheck {
             new: new.clone(),
             old_type,
             new_type,
-            checks_json_numbers,
+            becomes_json,
         }))
     }
 
@@ -174,8 +164,8 @@ impl TypeCheck {
     /// Stops a new type that would change a value of the column (a number rounded, a time cut, spaces lost). The table
     /// is locked after it, so no value comes between the check and the change: call end() after the change.
     pub(crate) async fn run(&self, conn: &mut Conn, backslashes: bool) -> DbResult<()> {
-        if self.checks_json_numbers {
-            return self.check_json_numbers(conn).await;
+        if self.becomes_json {
+            return self.check_json_values(conn).await;
         }
         let collation: Option<Option<String>> = conn
             .exec_first(
@@ -219,26 +209,25 @@ impl TypeCheck {
         ))
     }
 
-    /// Stops a text that would become a JSON with a number another one: the rows with a long number (LONG_NUMBER, on
-    /// the server) and the long texts are read, and each long number of them is tried as a DOUBLE
-    async fn check_json_numbers(&self, conn: &mut Conn) -> DbResult<()> {
+    /// Stops a text that would become a JSON with another number, or without a value of a key written twice. WHY every
+    /// row is read: no expression of the server finds such a key, and ALTER TABLE reads every row as well
+    async fn check_json_values(&self, conn: &mut Conn) -> DbResult<()> {
         let table = self.name_of(&self.table);
         let _ = conn.query_drop(format!("LOCK TABLES {table} WRITE")).await;
         let name = quote(&self.old.name);
-        let every_row =
+        let sql =
             format!("SELECT CONVERT({name} USING utf8mb4) FROM {table} WHERE {name} IS NOT NULL");
-        // WHY OR in this order: MySQL tries the REGEXP only on a text that is not long
-        let sieved = format!(
-            "{every_row} AND (LENGTH({name}) > {SIEVED_BYTES} OR CONVERT({name} USING utf8mb4) REGEXP ?)"
-        );
-        let found = match changed_json_numbers(conn, sieved, (LONG_NUMBER,)).await {
-            Err(mysql_async::Error::Server(error)) if REGEXP_LIMIT_ERRORS.contains(&error.code) => {
-                changed_json_numbers(conn, every_row, ()).await
+        let count_changed = |(count, example): (u64, String), (text,): (String,)| {
+            if changed_json(&text).is_none() {
+                return (count, example);
             }
-            other => other,
+            let example = if count == 0 { text } else { example };
+            (count + 1, example)
         };
-        let (count, example) =
-            found.map_err(|error| format!("{} Nothing is changed.", describe(error)))?;
+        let (count, example) = conn
+            .exec_fold(sql, (), (0u64, String::new()), count_changed)
+            .await
+            .map_err(|error| format!("{} Nothing is changed.", describe(error)))?;
         if count == 0 {
             return Ok(());
         }
@@ -260,34 +249,53 @@ impl TypeCheck {
     }
 }
 
-/// The rows of sql (one text each) with a number a JSON would change: their count and the first of them
-async fn changed_json_numbers(
-    conn: &mut Conn,
-    sql: String,
-    params: impl Into<mysql_async::Params> + Send,
-) -> Result<(u64, String), mysql_async::Error> {
-    conn.exec_fold(
-        sql,
-        params,
-        (0u64, String::new()),
-        |(count, example), (text,): (String,)| {
-            if !json_numbers_of(&text).any(is_changed_by_double) {
-                return (count, example);
-            }
-            let example = if count == 0 { text } else { example };
-            (count + 1, example)
-        },
-    )
-    .await
+/// true: a column changed_value looks at: a JSON of MySQL (the one of MariaDB is a text), an ENUM, a SET
+pub(crate) fn may_change(column: &ColumnInfo) -> bool {
+    column.type_name.eq_ignore_ascii_case("json") || is_choice_type(&column.type_name)
 }
 
-/// Why a JSON column of MySQL would keep another number than one of the JSON text (None: it keeps them all; a JSON of
-/// MariaDB is a text and keeps them too). WHY: a number with a dot or past 64 bits is a DOUBLE there, with no error
-/// in a strict sql_mode: a Save or an import would say it wrote 123456789.123456789 and keep 123456789.12345679
-pub(crate) fn changed_json_number(column: &ColumnInfo, text: &str) -> Option<String> {
-    if !column.type_name.eq_ignore_ascii_case("json") {
+/// Why the column would keep another value than the text, with no error in a strict sql_mode (None: it keeps it, or
+/// the server refuses it). WHY: a Save or an import would say it wrote what the person gave
+pub(crate) fn changed_value(column: &ColumnInfo, text: &str) -> Option<String> {
+    if column.type_name.eq_ignore_ascii_case("json") {
+        return changed_json(text);
+    }
+    if is_choice_type(&column.type_name) {
+        return read_as_place(&column.type_name, text);
+    }
+    None
+}
+
+fn is_choice_type(type_name: &str) -> bool {
+    let lower = type_name.to_lowercase();
+    lower.starts_with("enum(") || lower.starts_with("set(")
+}
+
+/// A number an ENUM or a SET takes for a place in its list: "2" in an ENUM('new','done') is 'done', "0" is ''
+fn read_as_place(type_name: &str, text: &str) -> Option<String> {
+    let written = text.trim();
+    let digits = written.strip_prefix(['+', '-']).unwrap_or(written);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
+    let values = enum_values(type_name);
+    // WHY the end: the server leaves out the spaces at the end of a value of the list
+    if values.iter().any(|value| value == text.trim_end()) {
+        return None;
+    }
+    Some(format!(
+        "{written} is none of its values ({}): MySQL would take it for a place in that list",
+        values.join(", ")
+    ))
+}
+
+/// Why a JSON column of MySQL would keep another JSON than the text: a number, or a key written twice
+fn changed_json(text: &str) -> Option<String> {
+    changed_json_number(text).or_else(|| repeated_key_reason(text, "a JSON of MySQL"))
+}
+
+/// A number with a dot or past 64 bits is a DOUBLE in a JSON of MySQL: 123456789.123456789 is 123456789.12345679
+fn changed_json_number(text: &str) -> Option<String> {
     let written = json_numbers_of(text).find(|number| is_changed_by_double(number))?;
     let kept = match written.parse::<f64>() {
         Ok(number) if number.is_finite() => number,

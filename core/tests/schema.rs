@@ -532,6 +532,68 @@ async fn a_text_whose_number_a_json_would_change_is_refused() {
     opened.close().await;
 }
 
+/// A text with a key written twice in one object does not become a JSON of MySQL, which keeps only one of its values
+#[tokio::test]
+async fn a_text_with_a_key_twice_does_not_become_a_json() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, "json_keys", "InnoDB").await;
+    for written in [
+        r#"{"status":"pending","status":"shipped"}"#,
+        r#"{"order":[{"lines":{"x":1,"x":2}}]}"#,
+    ] {
+        let change = ("TEXT", format!("'{written}'"), "json");
+        let result = change_type(driver, "json_keys", (change.0, &change.1, change.2)).await;
+        if is_mariadb(driver) {
+            assert_eq!(result, Ok(()));
+        } else {
+            let error = result.unwrap_err();
+            assert!(error.contains("Nothing is changed"), "{error}");
+        }
+        assert_eq!(only_value(driver, "json_keys").await, written);
+    }
+    run_safely(driver, "DROP TABLE json_keys").await;
+    opened.close().await;
+}
+
+/// A column that becomes AUTO_INCREMENT keeps its values, a 0 too (ALTER TABLE would give the row the next number)
+#[tokio::test]
+async fn a_new_auto_increment_keeps_the_row_0() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, "auto_zero", "InnoDB").await;
+    let made = run_safely(
+        driver,
+        "DROP TABLE auto_zero; CREATE TABLE auto_zero (id INT NOT NULL PRIMARY KEY); \
+         INSERT INTO auto_zero VALUES (0), (5)",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let mut id = column("id", "int");
+    id.is_nullable = false;
+    id.is_auto = true;
+    id.default = ColumnDefault::None;
+    let change = SchemaChange::ChangeColumn {
+        name: "id".to_string(),
+        column: id,
+    };
+    let changed = driver
+        .change_schema(SAFETY_DATABASE, "auto_zero", &change)
+        .await;
+    assert_eq!(changed, Ok(()));
+    let ids = run_safely(
+        driver,
+        "INSERT INTO auto_zero VALUES (NULL); SELECT GROUP_CONCAT(id ORDER BY id) FROM auto_zero",
+    )
+    .await;
+    assert_eq!(
+        ids.results.last().unwrap().rows[0][0],
+        CellValue::Text("0,5,6".to_string())
+    );
+    run_safely(driver, "DROP TABLE auto_zero").await;
+    opened.close().await;
+}
+
 #[tokio::test]
 async fn a_new_type_that_keeps_every_value_is_taken() {
     let opened = open().await;

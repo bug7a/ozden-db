@@ -2046,6 +2046,37 @@ async fn a_drop_changes_no_other_table() {
     assert_eq!(drop_sql, "DROP TABLE \"main\".\"baskets\"");
 }
 
+/// SQLite takes "Ürün" and "ürün" as two tables (only the ASCII letters have no case), so a key of one is not shown as a
+/// key of the other, and the rows that point at the one to be dropped are found
+#[tokio::test]
+async fn a_key_belongs_to_the_table_of_its_own_letters() {
+    let driver = file_of(
+        "CREATE TABLE \"Ürün\" (id INTEGER PRIMARY KEY, name TEXT);
+         CREATE TABLE \"ürün\" (id INTEGER PRIMARY KEY, name TEXT);
+         CREATE TABLE sales (id INTEGER PRIMARY KEY, product_id INTEGER REFERENCES \"Ürün\" ON DELETE CASCADE,
+             other_id INTEGER REFERENCES SALES (id));
+         INSERT INTO \"Ürün\" VALUES (1, 'a'); INSERT INTO \"ürün\" VALUES (1, 'b');
+         INSERT INTO sales VALUES (1, 1, NULL);",
+    )
+    .await;
+    let info = driver.table_info("main", "sales").await.unwrap();
+    let mut referenced: Vec<&str> = info
+        .foreign_keys
+        .iter()
+        .map(|key| key.referenced_table.as_str())
+        .collect();
+    referenced.sort();
+    assert_eq!(referenced, ["sales", "Ürün"]);
+    for table in ["Ürün", "ürün"] {
+        let refused = driver
+            .change_schema("main", table, &SchemaChange::DropTable)
+            .await;
+        assert_eq!(refused.is_err(), table == "Ürün", "{table}: {refused:?}");
+    }
+    let sales = first_value(driver.as_ref(), "SELECT count(*) FROM sales").await;
+    assert_eq!(sales, text("1"));
+}
+
 /// tools/sample-shop-sqlite.sql (the file of tools/test-sqlite.sh) runs on the SQLite of the app and makes the shop of
 /// the test servers: its rows, their links, a number over 2^53 kept whole
 #[test]

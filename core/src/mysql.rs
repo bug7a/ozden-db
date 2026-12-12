@@ -28,7 +28,7 @@ use crate::mysql_sessions::{
     answers, end_session, make_ready, read_state, say_new_session, QuerySessions, LOST_IN_RUN_TEXT,
 };
 use crate::mysql_sql::Script;
-use crate::mysql_type::{changed_json_number, TypeCheck};
+use crate::mysql_type::{changed_value, TypeCheck};
 use crate::{
     check_condition, one_statement, CellEdit, CellRequest, CellValue, ColumnDetail, ColumnInfo,
     ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter, Exported,
@@ -59,9 +59,9 @@ const TRANSACTIONAL_ENGINES: &[&str] = &["innodb", "ndbcluster", "ndb", "rocksdb
 const STRICT_SESSION: &str =
     "SET SESSION sql_mode = IF(@@SESSION.sql_mode = '', 'STRICT_ALL_TABLES', \
      CONCAT(@@SESSION.sql_mode, ',STRICT_ALL_TABLES'))";
-// WHY for an import: a 0 of a file in an AUTO_INCREMENT column would be the next number (a row 0 of the table it was
-// exported from gets another id); NULL and a column the file does not give still get the next number. A dump of
-// mysqldump sets it too.
+// WHY for every write of the app: a 0 given to an AUTO_INCREMENT column (a new row, a line of a file, a column that
+// becomes AUTO_INCREMENT) would be the next number, another id than the one given; NULL and a column with no value
+// still get the next number. A dump of mysqldump sets it too.
 const KEEP_ZERO_SESSION: &str =
     "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO')";
 // The error of sql_safe_updates: an UPDATE or a DELETE without a key in its WHERE and without a LIMIT
@@ -1026,8 +1026,8 @@ fn read_value_condition(column: &ColumnInfo) -> Option<String> {
     Some(format!("{name} <=> ?"))
 }
 
-/// Refuses a JSON whose column would keep another number than one it has (changed_json_number)
-fn check_json_numbers(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
+/// Refuses a value its column would keep as another one (changed_value)
+fn check_kept(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
     let column = info
         .columns
         .iter()
@@ -1035,7 +1035,7 @@ fn check_json_numbers(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
     let (Some(column), Some(text)) = (column, &edit.value) else {
         return Ok(());
     };
-    match changed_json_number(column, text) {
+    match changed_value(column, text) {
         Some(reason) => Err(format!("\"{}\": {reason}.", column.name)),
         None => Ok(()),
     }
@@ -1051,7 +1051,7 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Marks,
     }
     for edit in &change.values {
         check_editable(info, edit)?;
-        check_json_numbers(info, edit)?;
+        check_kept(info, edit)?;
     }
     let set_part: Vec<String> = change
         .values
@@ -1099,7 +1099,7 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Marks,
 fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Marks)> {
     for edit in values {
         check_editable(info, edit)?;
-        check_json_numbers(info, edit)?;
+        check_kept(info, edit)?;
     }
     let names: Vec<String> = values.iter().map(|edit| quote(&edit.column)).collect();
     let marks: Vec<&str> = values.iter().map(|_| "?").collect();
@@ -1113,6 +1113,19 @@ fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Marks
     let mut written = Marks::default();
     values.iter().for_each(|edit| written.add_edit(edit));
     Ok((sql, written))
+}
+
+/// true: the new row gives its AUTO_INCREMENT column a 0 (KEEP_ZERO_SESSION)
+fn gives_zero_id(info: &TableInfo, values: &[CellEdit]) -> bool {
+    let is_auto = |name: &str| {
+        info.columns
+            .iter()
+            .any(|column| column.is_auto && column.name == name)
+    };
+    let is_zero = |text: &String| text.trim().parse::<f64>() == Ok(0.0);
+    values
+        .iter()
+        .any(|edit| is_auto(&edit.column) && edit.value.as_ref().is_some_and(is_zero))
 }
 
 /// "DELETE FROM `db`.`table` WHERE `id` = ? LIMIT 1" and the values of the key
@@ -1685,6 +1698,7 @@ impl Driver for MySqlDriver {
         // WHY strict: a change of a type copies every value into the new type; out of a strict mode a value that does
         // not fit is cut or turned into 0 with only a warning, and the old value is lost
         conn.query_drop(STRICT_SESSION).await.map_err(describe)?;
+        conn.query_drop(KEEP_ZERO_SESSION).await.map_err(describe)?;
         let checked = match &check {
             Some(check) => check.run(&mut conn, reads_backslashes(&session_mode)).await,
             None => Ok(()),
@@ -1743,6 +1757,7 @@ impl Driver for MySqlDriver {
         let mut conn = get_conn(&self.pool).await?;
         let session_mode = read_session_mode(&mut conn).await?;
         conn.query_drop(STRICT_SESSION).await.map_err(describe)?;
+        conn.query_drop(KEEP_ZERO_SESSION).await.map_err(describe)?;
         let written = write_statements(&mut conn, &info, statements).await;
         // WHY back: the connection goes back to the pool, and the next query runs as the server is set
         let _ = conn
@@ -1803,11 +1818,11 @@ impl Driver for MySqlDriver {
                 info.engine
             )
         };
-        Ok(save_sql_text(
-            &["START TRANSACTION".to_string()],
-            &texts,
-            &note,
-        ))
+        let mut begin = vec!["START TRANSACTION".to_string()];
+        if edits.inserts.iter().any(|row| gives_zero_id(&info, row)) {
+            begin.insert(0, KEEP_ZERO_SESSION.to_string());
+        }
+        Ok(save_sql_text(&begin, &texts, &note))
     }
 
     async fn run_query(
