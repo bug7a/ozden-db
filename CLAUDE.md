@@ -254,8 +254,8 @@ To add one or to take a newer copy, change that list and run, from the root of j
 
 The window uses the `minimal` / `minimalDark` packages (`STYLE_NAME` in `app.js`), chosen once at the start from the
 look of the system or from Settings. The colored themes (Night blue, Warm brown, Forest green: `COLORED_THEMES`) are
-packages of MinimalAccent made at the start: `MinimalAccent.addPackages(name, light, dark, darkGround, darkFocus)` puts
-every component on their ground with the accent of the theme; the colors of meaning (`MEANING_COLORS`,
+packages of MinimalAccent made at the start: `MinimalAccent.addPackages(name, { dark: { accent, ground, focus, code } })`
+puts every component on their ground with the accent of the theme (`danger` there changes the red too); the colors of meaning (`MEANING_COLORS`,
 `getMeaningColor`) are the app's own. **A color says one thing:** a theme moves what is near its accent (`meaning`,
 `code`, `colors` of its entry). Their draft: `_designs/ozden-db.htm` of js-components. A new component needs nothing for
 them (it is in `MinimalAccent.COMPONENTS` of the kit); a new color of the page reads on their grounds (4.5:1). A new

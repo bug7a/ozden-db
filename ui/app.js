@@ -95,7 +95,6 @@ const DARK_COLORS = {
 // grounds (4.5:1 at least). The title bar of macOS takes its own color from Rust (preferences.rs).
 // WHY a theme moves some colors: a color says one thing. What was near its accent takes another color, in the grid
 // (meaning), in the code (code: the kinds of CodeEditor) and in the states (colors).
-const LIGHT_ACCENT = "#2A78D6"; // not drawn: MinimalAccent asks for the color of a light window too
 const MEANING_COLORS = {
     number: "#F0B56A", // a number in the grid (the color of a number in the code)
     date: "#6FC6CD", // a date or a time (the color of a function in the code)
@@ -132,12 +131,11 @@ const makeColoredTheme = function (colored) {
     }, colored.colors);
 };
 
-// The packages of the components in the colors of the theme: { light, dark }, their names
+// The packages of the components in the colors of the theme: { light: "", dark: their name }
 const addColoredLook = function (colored) {
-    const look = MinimalAccent.addPackages(colored.packageName, LIGHT_ACCENT, colored.accent, colored.ground, colored.ring);
-    const codeLook = CodeEditor.styles[look.dark];
-    codeLook.kinds = Object.assign({}, codeLook.kinds, colored.code);
-    return look;
+    return MinimalAccent.addPackages(colored.packageName, {
+        dark: { accent: colored.accent, ground: colored.ground, focus: colored.ring, code: colored.code },
+    });
 };
 
 const COLORED = COLORED_THEMES[THEME] || null;
