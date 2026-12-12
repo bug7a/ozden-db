@@ -99,7 +99,11 @@ core/src/dump.rs         A DATABASE AS A FILE: its form (each statement under a 
 core/src/restore.rs      THE FILE READ BACK: read whole and checked before a statement runs (a new part of a file gets its line in
                          the RULES of its kind), the columns of only the rows compared; mysql_restore.rs, pg_restore.rs,
                          sqlite_restore.rs: an error or a Stop leaves nothing, each kind its own way
+core/src/new_file.rs     a file of the app is written under a name no other file has, and no SQLite file beside an old log
+core/src/mysql_kept.rs   what MySQL does not give as it is for a file: the exact default of a FLOAT, the rows that will differ counted
 core/src/import.rs       a CSV file read row by row (RFC 4180, UTF-8), its preview
+core/src/doubt.rs        A SAVE WITHOUT AN ANSWER (its COMMIT was sent, the network went): the server is asked whether it is written
+                         before anything is saved again; a new way of committing the person's data ends in it
 core/src/written.rs      THE ONE GATE OF A WRITTEN VALUE: what each type of the three kinds keeps of a text as it is, else an
                          error (a Save, a row of a CSV file, a default); a new type gets its Rule and its row in CASES
 core/src/mysql_exact.rs  a result with a FLOAT read in the binary protocol (the text one gives 6 digits)
@@ -153,13 +157,16 @@ core/tests/databases.rs  a new database and the drop of one, in databases of the
 core/tests/dump/         a database written into a file, run into a new one and written again: the same file (three kinds);
                          the chosen tables, the notes, one moment, Stop (OZDEN_DB_KEEP_DUMPS=<folder> keeps the files);
                          restore.rs: the file read back by the app, the files and the rows it refuses; samples.rs: the
-                         databases (a new sort of thing in a file gets its line there)
+                         databases (a new sort of thing in a file gets its line there); losses.rs: what a file once lost
 core/tests/import.rs     a table exported and imported again is the same; a bad row writes nothing
 core/tests/links.rs      the foreign keys of the sample tables; a link finds exactly its row (a quote, a backslash...)
 core/tests/strict.rs     a server set otherwise (no strict sql_mode, NO_BACKSLASH_ESCAPES): the data is kept
 core/tests/packet.rs     a server with a small max_allowed_packet: an import of long rows is written whole
 core/tests/sessions.rs   the session of an SQL tab: a transaction over two runs, Commit, Roll back, a closed tab, a
-                         lost session, a Stop (common/cable.rs: a network the test cuts and mends)
+                         lost session, a Stop (common/cable.rs: a network the test cuts and mends, also right before or
+                         after a COMMIT)
+core/tests/saves.rs      a Save that meets another session or a cut network: nothing twice, nothing lost without a word
+core/examples/bridge.rs  the page without its window: ui/ and the commands over HTTP, for checks/random-user/
 core/tests/sqlite.rs     the SQLite driver on a file of its own (no server): values, Save, rowid, conflicts, every
                          row, sessions, Stop, structure, export and import
 core/tests/postgres.rs   the PostgreSQL driver on its test server: the tree of schemas, values and their order,
@@ -172,6 +179,9 @@ core/tests/read_only.rs  nothing writes through a read-only connection (MySQL; t
 core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is not written over, and a cell saved with
                          the value read never meets a conflict (a float, a collation, a zero date...)
 checks/window-check.js   the page played in its real window
+checks/random-user/      THE RANDOM USER: a person without a plan plays the grid with real keys and a real mouse (edit, paste, undo,
+                         Save, tabs, another session, a network that fails), and after every act the model (model.js), the
+                         screen and the table must be one; acts.js: the acts, user.js: the hands and eyes, run.js: the start
 tools/test-mysql.sh      the test server (test-mysql.ps1 on Windows); tools/sample-shop.sql its data
 tools/test-postgres.sh   the test server of PostgreSQL (test-postgres.ps1 on Windows); tools/sample-shop-postgres.sql its data
 msix/                    the MSIX package of the Microsoft Store (Store ID 9PLJ5MVM6JXT): AppxManifest.xml with the
@@ -206,6 +216,11 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   connections in a folder of its own (`OZDEN_DB_CONFIG_DIR`), so the person's list is not touched. A new feature gets
   a step in `checks/window-check.js`: `await WindowCheck.until(() => ..., "what it waits for")`, then
   `WindowCheck.expect(isTrue, "what it saw")`. A step must not open a dialog of the system (it would wait for a person).
+- **The random user** (`checks/random-user/`, no window: a Chrome of its own, the two test servers, a SQLite file of its
+  own) is run after a change of the grid, of Save or of a load: `cargo build -p ozden-db-core --example bridge`, then
+  `node checks/random-user/run.js --seeds 1-20 --steps 150` (about 5 min). A failure names its seed, which plays the same
+  acts again (`--kind mysql --seeds 37 --steps 240 --verbose`). First ask which of the two is wrong, the page or the model;
+  a new way of changing a cell gets its act in `acts.js`.
 - The look: the page in a browser with the sample answers. From the root of js-components (Live Server, port 5505):
   `node test/screenshot.js __projects/ozden-db/ui/index.html` (`?dark` / `?light` force the theme, `?empty` no
   connection; `--run` code is the body of an async function: `await` at the top level, no IIFE).

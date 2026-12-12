@@ -110,10 +110,12 @@ CellEdit        { column, value, file, bytesStart, isText }  value: a text, null
                   a copied value of numberTexts: SQLite keeps it a text (a column with a type makes of it its kind)
 CellRequest     { key: [the values of info.key], column, bytesStart: { binary, hex } }  a cell of bytes whose whole
                   value is read; it must still have the size and the first bytes the page shows
-TableEdits      { updates: [RowChange], inserts: [[CellEdit]], deletes: [[the values of info.key]],
+TableEdits      { keyColumns: [the names of info.key as the page read them; may be empty: not checked],
+                  updates: [RowChange], inserts: [[CellEdit]], deletes: [[the values of info.key]],
                   deletedOld: [[CellEdit]: the cells of each deleted row as the page read them, in the
-                  order of deletes; may be empty: only SQLite compares them, for a table found by its rowid] }
-                  a new row names only the columns it was given (the others take their defaults)
+                  order of deletes; may be empty: then nothing is compared], isAgain }
+                  a new row names only the columns it was given (the others take their defaults). isAgain: the same
+                  changes again after an error that began with SAVE_IN_DOUBT
 TableStructure  { database, table, kind, columns: [{ name, typeName, isNullable, isKey, defaultValue, extra,
                   comment, definition, lockedReason }], indexes: [Index], foreignKeys, referencedBy, createSql,
                   engine }  foreignKeys, referencedBy: as TableInfo has them
@@ -287,6 +289,16 @@ closed or unknown gives the error "The connection is closed: open it again."
   wrote there stays.
   When `referencedBy` has a key whose `onDelete` (a deleted row) or `onUpdate` (a changed key column) is CASCADE, SET
   NULL or SET DEFAULT, the page says what the server will do to the rows of that table and asks before the Save.
+  **A deleted row is compared too** (`deletedOld`, as the cells of `old`): a row another session changed since it was
+  read is not deleted with that change. A key whose columns are not `keyColumns` any more stops the Save: its values
+  would find another row.
+  **A Save whose COMMIT had no answer** (`core/src/doubt.rs`) is not an error like the others: saved again, its new rows
+  would be there twice. The driver asks on a new connection whether it is written (PostgreSQL: the status of its
+  transaction; MySQL: a row of the Save, looked for as it was before and as it is after) and the answer is the count or
+  a plain error. While the server can not be asked, the error begins with **`SAVE_IN_DOUBT `**: the page keeps the
+  changes, lets nobody change them, and the next Save (`isAgain: true`) asks first. An error that begins with
+  **`SAVE_PART_WRITTEN `** (a table that can not take changes back) tells that a part of the changes is written: the
+  page reads the rows again. The page shows neither of the two words.
 - `save_sql` checks the edits as `save_changes` does (a NULL its column can not take, a view, a table with no
   primary key in PostgreSQL: the same error) and writes the statements it would run, between the begin of its
   transaction (`START TRANSACTION`, `BEGIN` with its `lock_timeout`, `BEGIN IMMEDIATE`) and `COMMIT`, with a comment
@@ -336,6 +348,11 @@ closed or unknown gives the error "The connection is closed: open it again."
     rows, then the keys, indexes, triggers and policies; SQLite: the tables, the rows, then the indexes, views and
     triggers; MySQL: the tables with their keys (the file turns `foreign_key_checks` off), the rows, the functions, views,
     triggers and events. A trigger is made after the rows, so it does not run for them.
+  - **A value the file can not carry as it is is counted and said in `notes`** (`mysql_kept.rs`): a stored column that was
+    worked out in another time zone, a JSON of MySQL with an exact decimal, a date or bytes in it. The default of a
+    `FLOAT`, which MySQL shows with 6 digits, is read exactly.
+  - **The partitions of a table** of PostgreSQL come with it, also the ones that stand in another schema (made in the
+    schema of the file, and said), each with its own defaults. A parent of an old inheritance has only its own rows.
   - **What is not in it is in `notes`**, a sentence each: users and permissions always; a broken view; a thing that needs a
     table that was not chosen; the virtual tables of SQLite (a copy of the file has them); an aggregate, an operator or a
     policy that names a role in PostgreSQL. MySQL: the `DEFINER` is left out (the one who reads the file in is the
@@ -360,10 +377,14 @@ closed or unknown gives the error "The connection is closed: open it again."
     table that points at itself, with a query after the rows; PostgreSQL takes the rows of a table that points at itself in
     one statement (from a temporary table), and the next numbers of its sequences come after the new rows.
   - The extensions a PostgreSQL file needs are asked for, not made (they are of the whole database).
+  - What can not be taken back is said: a trigger that writes into a MyISAM table keeps its rows after an error or a Stop,
+    and an import whose last COMMIT had no answer says that its rows may be there. A rule `INSTEAD` on a table of
+    PostgreSQL refuses the import of only the rows (it would take them somewhere else).
   - `core/tests/dump/restore.rs`, and the path `database_file` of `core/tests/round_trip/`: every type.
 - `copy_database` copies a SQLite file page by page with the backup of SQLite (a program that writes meanwhile is not
   stopped). It refuses a target with a log beside it (`-wal`, `-journal`): SQLite would read that log into the copy. Both
-  commands write `<path>.part` and move it at the end, and refuse the file of the open database itself.
+  commands write into a file of its own name beside it (`<path>.<number>.part`, `core/src/new_file.rs`: a file that is
+  there is never taken) and move it at the end, and refuse the file of the open database itself.
 - A change of the structure and the drop of a database wait 5 s for a table another session uses (an SQL tab with a transaction
   left open is enough), then say so: the wait of MySQL itself is a year.
 - `run_query` runs the statements of `sql` one after the other in `database` (`""`: the default of the connection).
@@ -403,8 +424,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   tables its foreign keys point at; no `DROP TABLE`; the triggers of a SQLite table after its rows, so they do not
   run for the rows read back in; a view is refused). An SQL file of a table leaves the generated columns out: the
   server works them out again and refuses a value for them (a CSV file has them). The rows are streamed: a table of
-  millions of rows is not held in memory. The file is written as `<path>.part` and moved at the end, so an export cut
-  in the middle leaves no half file.
+  millions of rows is not held in memory. The file is written under a name no other file has and moved at the end
+  (`core/src/new_file.rs`), so an export cut in the middle leaves no half file.
   An SQL file of MySQL sets the `sql_mode` of its session without `NO_BACKSLASH_ESCAPES` and with
   `NO_AUTO_VALUE_ON_ZERO`, and `time_zone` `'+00:00'` (its `TIMESTAMP`s are read in UTC), as mysqldump, and gives both
   back at its end: it puts the same texts, the same 0 of an `AUTO_INCREMENT` column and the same moments back in any

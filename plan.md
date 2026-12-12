@@ -659,6 +659,19 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     "No table found, but 2 of 5 databases were not read". Okunamayan biri atlanır, üçüncü hatada durur. Yalnız adı tutan
     veritabanı tablolarının hepsini gösterir (boş açılıyordu); 500 tablodan sonra bulunanlar kapalı durur. Sistem
     veritabanları da aranır (`user`, `mysql`'de de bulunur).
+23. **Veri kaybettiren hatalar: rastgele kullanıcı ve Codex** (2026-12-12, Buğra: "data kaybettirebilecek hatalar tamamen
+    düzeltilmiş olmalı"). İki yol birlikte: **rastgele kullanıcı testi** (`checks/random-user/`: tohumlu, gerçek tuş ve
+    fareyle ızgarayı kullanır; her adımda model, ekran ve tablo karşılaştırılır) ve **Codex** (gpt-6.3-astra) raporları.
+    Her bulgu önce kırmızı bir testle gösterildi, sonra düzeltildi. En ciddileri:
+    - Değer penceresi, sayfa arkada yenilenince değeri **başka bir satıra** yazıyordu.
+    - COMMIT'in cevabı yolda kaybolunca Save "olmadı" diyordu; ikinci Save yeni satırları **iki kez** yazıyordu
+      (`core/src/doubt.rs`: artık önce sunucuya sorulur).
+    - ⌘S, sütunun kabul etmediği bir metni sessizce atıp "Saved" diyordu; Discard açık alanın metnini geri dönüşsüz
+      siliyordu.
+    - Silinen satır karşılaştırılmıyordu: başka bir oturumun o satırdaki değişikliği de gidiyordu.
+    - Veritabanı dosyası: PostgreSQL'de başka şemadaki partition'ların satırları eksikti, kalıtımlı tabloların satırları iki
+      kez yazılıyordu; MySQL'de FLOAT varsayılanı 6 basamağa iniyordu; Stop'tan sonra trigger'ların yazdıkları
+      söylenmiyordu.
 
 ## Daha sonra
 
