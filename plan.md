@@ -337,7 +337,7 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
      Table | JSON düğmesini gizler). Table, metin JavaScript'te harf harf geri yazılamıyorsa açılmaz ve nedenini
      durum satırında söyler (2^53'ten uzun sayı, `1.0`, sırası değişen ya da iki kez yazılan anahtar); tabloda
      9007199254740991'den uzun bir tam sayı reddedilir. Tablonun yazdığı Text'e döner, Apply ve Save onu yazar.
-   - **macOS CI takılması: nedeni bulundu, WebKit'te** (2026-12-08; 7a2048a'da "bulundu ve düzeltildi" erken
+   - **macOS CI takılması: nedeni bulundu, WebKit'te** (asıl neden ve düzeltme: "Sıradaki işler (2026-12-12)" 21) (2026-12-08; 7a2048a'da "bulundu ve düzeltildi" erken
      yazılmıştı). 261422e'den beri macOS işi kabaca iki koşudan birinde düşüyordu (öncesinde 25 yeşil; runner imajı
      aynı). Sonsuz animasyonlar kalkınca seyrekleşti (sonraki koşularda kabaca dörtte bir), bitmedi. 11ceece'nin
      bütün iş parçacıklarının yığını gösterdi: ana iş parçacığı WebKit'in ekran yenilemesinde
@@ -645,6 +645,14 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     sona okunur: kesik, değiştirilmiş, başka türden ya da dışa aktarmanın yazmadığı bir deyim içeren dosya hiç başlamaz.
     İlk sürüm yalnız Ozden DB'nin yazdığı dosyaları alır (başka bir `.sql` dosyasının içinde `DROP DATABASE` bile
     olabilir). PostgreSQL'de dosyanın istediği eklenti kurulmaz, kuracak satır söylenir (bütün veritabanını ilgilendirir).
+21. **macOS CI takılması: asıl neden ve düzeltme** (bitti, 2026-12-12): macOS zamanlayıcıları topluca çalıştırıyor
+    (timer coalescing); GitHub'ın macOS 26 makinesinde 8 ms'lik bir bekleme 30 ms sürüyor (bu Mac'te 10 ms). WebKit çizdiği
+    her karede ana iş parçacığında böyle süreli bekler: beklemeler bir kareden uzun olunca kuyrukta birikiyor, komutların
+    cevapları arkalarında kalıyordu. `tests.yml` bu toplamayı kapatıyor (`sysctl kern.timer.coalescing_enabled=0`).
+    Ölçüm (geçici bir dalda): eski ayarla 30 denemenin 22'si takıldı, yeni ayarla 48 denemenin hiçbiri. Üç deneme hakkı
+    kalktı: kontrol bir kez koşar. Yanıp sönen imleç (WebKit, her yazı alanı) ekran yenilemesini sürekli çalıştırıyor, ama
+    yalnız onu durdurmak takılmayı bitirmedi (18 denemenin 11'i yine takıldı). Pencere kontrolü "ResizeObserver loop"
+    bildirimini artık hata saymıyor (48 denemenin birini düşürmüştü); beşten çok gelirse sayıyor.
 
 ## Daha sonra
 

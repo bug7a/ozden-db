@@ -6,8 +6,8 @@
 # The tests of the database need the test servers (tools/test-mysql.sh, port 3307, the data of tools/sample-shop.sql;
 # tools/test-postgres.sh, port 5433, the data of tools/sample-shop-postgres.sql):
 # - Linux: MySQL 8.4 and PostgreSQL 18 in containers of GitHub, filled with the sample data; everything runs.
-# - macOS: MySQL 8.4 and PostgreSQL 18 of Homebrew, started by the two scripts; everything runs. The window check
-#   runs up to three times (WebKit on a VM without a graphics card: see its step).
+# - macOS: MySQL 8.4 and PostgreSQL 18 of Homebrew, started by the two scripts; everything runs. The timers of the
+#   machine are set to come when they are asked for (see the step before the window check).
 # - Windows: no MySQL (GitHub gives no container there); the PostgreSQL of the runner (an older version, its service
 #   off) started on port 5433 by tools/test-postgres.ps1: the tests of the code, of SQLite (a file), of PostgreSQL and
 #   of the project; the window of Windows is tried by hand.
@@ -134,23 +134,15 @@ jobs:
       - name: The tests
         run: cargo test --workspace
 
-      # WHY up to three times: on the macOS VM of GitHub (no graphics card) WebKit sometimes stops (its display refresh
-      # and its scrolling thread wait for each other, the answer of a command never reaches the page: plan.md), about
-      # one run in four, and now and then twice in a row; the app on a real Mac does not. A real mistake fails every
-      # time. The data of shop (MySQL and PostgreSQL) is loaded again before a new try: the check changes rows and puts
-      # them back, a stop in the middle leaves them changed
+      # WHY: macOS puts the timers of a program together, and on this machine a wait of 8 ms took 30. WebKit waits so
+      # in every frame it draws: its waits got longer than a frame, they queued up on the main thread, and the answers
+      # of the commands stood behind them (the window check hung in 22 of 30 runs, in none with this setting: plan.md)
+      - name: Timers that come when they are asked for
+        run: sudo sysctl -w kern.timer.coalescing_enabled=0
+
       - name: The window check
         working-directory: src-tauri
-        run: |
-          for try in 1 2 3; do
-            if [ "$try" -gt 1 ]; then
-              echo "::warning title=Window check::Try $((try - 1)) failed (its FAIL and STACK lines are above); it runs again with the sample data loaded again"
-              ../tools/test-mysql.sh seed
-              ../tools/test-postgres.sh seed
-            fi
-            if cargo run --features window-check; then exit 0; fi
-          done
-          exit 1
+        run: cargo run --features window-check
 
   windows:
     name: Windows

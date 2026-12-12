@@ -68,8 +68,18 @@ static SAMPLED_AT_FAIL: AtomicBool = AtomicBool::new(false);
 // policy stops, a mistake in a script) comes before window-check.js runs.
 const PAGE_ERRORS_SCRIPT: &str = r#"
 window.CHECK_PAGE_ERRORS = [];
+// WHY: the browser says it when a ResizeObserver changed a size again in the same frame; the rest comes in the next
+// frame, so one is no error (a slow runner of macOS had it once in many runs). More of them are a loop
+const RESIZE_NOTICE_LIMIT = 5;
+let resizeNoticeCount = 0;
+function isResizeNotice(message) {
+    if (!String(message).startsWith("ResizeObserver loop")) return false;
+    resizeNoticeCount += 1;
+    return resizeNoticeCount <= RESIZE_NOTICE_LIMIT;
+}
 // WHY true (the capture phase): the error of a file (a script, a picture) does not reach the window otherwise
 window.addEventListener("error", function (event) {
+    if (isResizeNotice(event.message)) return;
     const file = event.target && (event.target.src || event.target.href);
     window.CHECK_PAGE_ERRORS.push(file ? "a file did not load: " + file : String(event.message));
 }, true);

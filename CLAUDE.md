@@ -306,12 +306,13 @@ their grounds (4.5:1), and the red of an error on the fill of a new row too ("re
 entry, `THEME_NAMES`, `THEMES` (settings-dialog.js), `Theme` (preferences.rs: its title bar and its ground, which a test
 compares with the page's).
 
-**No animation without end** in the page (a spinner, a busy ring, dots): it keeps the display link of WebKit running,
-and on a slow Mac (a VM, a macOS runner of CI) the main thread then never rests, so the events of Tauri stop coming
-(the answer of an async command too) and the page waits for ever. Something that waits shows a text that changes once
-a second ("Reading the rows… 3 s", `TABLE_LOAD_COUNT_STEP`); `StatusBar.setBusy()` is not used. The window check fails
-when one runs while a page is read. Even without one, WebKit on the macOS VM of CI sometimes stops (plan.md): its job
-runs the window check up to three times, with a warning after a failure; a real mistake fails every time.
+**No animation without end** in the page (a spinner, a busy ring, dots): WebKit then draws a frame after the other, and
+in each the main thread waits a few milliseconds. Where the timers of macOS come late (a VM, a runner of CI: 30 ms in
+place of 8), the waits are longer than a frame and queue up: the events of Tauri and the answers of the async commands
+stand behind them. Something that waits shows a text that changes once a second ("Reading the rows… 3 s",
+`TABLE_LOAD_COUNT_STEP`); `StatusBar.setBusy()` is not used. The window check fails when one runs while a page is read. A
+blinking caret does the same (WebKit, every text field), so the macOS job of `tests.yml` turns the late timers off
+(`kern.timer.coalescing_enabled=0`) and runs the window check once: a failure there is a real one.
 
 ## Reading the files of the project
 
