@@ -2,6 +2,8 @@
 
 **2026-12-12 · v0.4.2 · İncelenen commit `bac6da6`**
 
+**Durum (12 Aralık 2026):** sekiz bulgunun sekizi de doğrulandı ve düzeltildi. Sürücüdekilerin test sunucusunda testi var, sayfadakilerin pencere kontrolünde adımı; hepsi eski kodda kırmızı. Aynı kayıpların başka yolları da kapandı (Save'de `SET` ve çift anahtarlı JSON, PostgreSQL `jsonb`, sonradan AUTO_INCREMENT yapılan sütun, büyük PostgreSQL tablosunda sıralamasız sayfalar). Ne yapıldığı: [plan.md](plan.md), "Codex'in sekizinci hata raporu". Aşağıdaki satır numaraları incelenen commit'e aittir.
+
 Yapı değişikliği, CSV içe aktarma ve tablo sayfalarında dört P0 ve dört P1 hata doğrulandı. En ciddi bulgu, SQLite'ta bir tablo silinirken uygulamanın korumasının bağlı tablodaki kayıt kaybını engelleyememesi.
 
 ## P0 — İlk düzeltilmesi gerekenler

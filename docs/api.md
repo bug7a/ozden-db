@@ -70,6 +70,9 @@ TablePage       { info: TableInfo, rows: [[Cell]], total, offset, orderBy, milli
                   orderBy: the column of the order: the one of the request, or "" when the table has it no more (a
                   tab keeps the name of a column renamed or dropped since: the key, ascending); json, xml and the
                   geometric types of PostgreSQL are ordered by their text
+                  Rows with the same value of it follow the key, so each row is on one page. A table with no key:
+                  PostgreSQL orders them by their place (ctid), MySQL by all their values (the numbers and the dates,
+                  then a hash of the others); the rows of a page without an order come as they are stored
                   numberTexts: only SQLite, left out when empty: [[row, column]] the texts that read as a number
                   in a column without a type ('5' beside 5; the grid shows both as 5)
 RowChange       { key: [the values of info.key, as the page got them], values: [CellEdit],
@@ -184,7 +187,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `close_query_session` | `handle`, `session` | nothing: the session ends, a transaction still open in it is taken back |
 | `export_table` | `handle`, `request: PageRequest`, `format`, `path` | `{ rows, retyped }`: the count of the rows written; `retyped`: the columns of a CSV file of SQLite whose values an import of it would give another type (empty for the others) |
 | `export_query` | `handle`, `session` (default `""`: no session), `database`, `sql`, `format`, `path` | `{ rows, retyped }` (`retyped` is empty) |
-| `preview_csv` | `path`, `delimiter` (`""`: found from the first line), `hasHeader` | `CsvPreview` |
+| `preview_csv` | `path`, `delimiter` (`""`: found from the first row that has a value, quotes counted), `hasHeader` | `CsvPreview` (an error: the dialog opens all the same, to choose another delimiter) |
 | `import_csv` | `handle`, `import: CsvImport`, `path` | the count of the rows written |
 | `keep_cell_file` | `path` | `{ token, name, binary, hex }`: the app reads the file (at most 64 MB) and keeps it until a Save writes it into a cell (`CellEdit.file`); the page gets its name, its size and the hex of its first 16 bytes, never its bytes |
 | `save_cell_file` | `handle`, `database`, `table`, `cell: CellRequest`, `path` | the size written: the whole value of the cell into the file (a `.part` file first, then its name) |
@@ -222,7 +225,11 @@ closed or unknown gives the error "The connection is closed: open it again."
   a JSON with a number it would change (`123456789.123456789`, kept as `123456789.12345679`) is refused, with the
   number and what MySQL would keep (a text, `"123456789.123456789"`, keeps all its digits). The Table view of the value
   window does not take a number JavaScript would round (`exactNumbers` of the kit's JsonEditor): it is written in Text.
-  MariaDB keeps a JSON as its text.
+  MariaDB keeps a JSON as its text. A JSON of MySQL and a `jsonb` keep only one value of **a key written twice** in an
+  object: such a JSON is refused too (`json_text.rs`; a `json` of PostgreSQL keeps its text). A number that is no value
+  of an `ENUM` or a `SET` is refused: MySQL would take `2` in an `ENUM('new','done')` for its second value, `'done'`.
+  A Save (an import and a change of the structure too) adds `NO_AUTO_VALUE_ON_ZERO`: a 0 given as the id of a new row
+  stays 0, no id still gets the next number; Show SQL writes that mode when a new row has a 0 there.
   On a table that can not take changes back (`isTransactional` false: MyISAM, MEMORY...) each change is written at
   once: the page asks before a Save of more than one, and the error of a failed one tells how many stay written.
   On a table whose triggers write into such a table (`keptByTriggers`) the error and Show SQL say that what they
@@ -249,10 +256,9 @@ closed or unknown gives the error "The connection is closed: open it again."
   of a text in a `CHAR`), so **a new type that may lose something is tried first** (`core/src/mysql_type.rs`): the
   values go into the new type and back in two temporary tables, and one that does not come back the same stops the
   change. A text that is the same number (`12.5` in a `DECIMAL(8,2)`) is taken, `0012` in a number is not. A text
-  that becomes a `JSON` keeps its numbers: MySQL keeps a number with a dot as a `DOUBLE`, so a row with a long number
-  (found on the server; a text longer than 8 KB is read whole, a regular expression of MySQL runs out of its time on
-  it) is read, and one that a `DOUBLE` would change (`123456789.123456789`, not
-  `3.141592653589793`) stops the change (MariaDB keeps a JSON as its text). The table is locked from the check to the
+  that becomes a `JSON` keeps its numbers and its keys: every row is read, and a number a `DOUBLE` would change
+  (`123456789.123456789`, not `3.141592653589793`) or a key written twice in an object (MySQL keeps one of its values)
+  stops the change (MariaDB keeps a JSON as its text). The table is locked from the check to the
   change (`LOCK TABLES`, when the user may). A default its type would round (`DEFAULT 12.345` in a `DECIMAL(8,2)`) is
   refused in the statement the dialog shows; the dialog runs only the change of the statement it shows.
 - `run_query` runs the statements of `sql` one after the other in `database` (`""`: the default of the connection).
@@ -321,7 +327,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   the server writes `12.345` into a `DECIMAL(8,2)` as `12.35`, `12.5` into an `INT` as `13`, `10:00:00.6` into a
   `DATETIME` as `10:00:01`, with no error (MySQL in a strict mode too); a time of digits only too
   (`20261211123456.6`, `123456.6` in a `TIME`), and a `numeric(2,-3)` of PostgreSQL rounds `12500` to `13000`.
-  `12.500` and `1.2e1` are kept. A JSON of MySQL with a number its column would change stops it too (as a Save).
+  `12.500` and `1.2e1` are kept. A value a Save refuses stops it too: a JSON with a number or a key twice its column
+  would change, a number that is no value of an `ENUM` or a `SET`.
   MySQL: the
   session adds `NO_AUTO_VALUE_ON_ZERO`, so a 0 of the file in an `AUTO_INCREMENT` column stays 0 (an empty value
   still gets the next number). SQLite writes with `INSERT OR ABORT` (Save too: `UPDATE OR ABORT`): a
@@ -433,7 +440,9 @@ The same commands and shapes; what is not the same as MySQL:
   values that would not come back the same through it (a text cut, a number rounded) stop the change, with their
   count and one of them. A text that is the same number is taken (`10` in a `numeric(10,2)` is `10.00`), `0012` is
   not, as in MySQL. Texts are compared `COLLATE "C"`: a collation that is not deterministic takes `AB-` for `AB`. A
-  default its new type would round is refused (PostgreSQL keeps `12.345` and rounds it into each new row). An auto
+  default its new type would round is refused (PostgreSQL keeps `12.345` and rounds it into each new row), and so is
+  one that does not fit its type (`varchar(5) DEFAULT 'ABCDEFGHIJ'`: PostgreSQL takes it, then each new row without a
+  value there fails); a new table and a new column are checked the same way. An auto
   increment is an identity column (`GENERATED BY DEFAULT AS IDENTITY`; a serial is read as one too); a new one starts
   after the greatest value. `dropIndex` of a unique constraint drops the
   constraint; `createTable` makes `"id" integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`. A default that is not

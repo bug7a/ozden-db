@@ -526,9 +526,10 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
       (`SET LOCAL`); sonuç kaçışlı bytea'yı da bayt olarak okur.
     - *Sayfa*: boşluklu bir tarih (`' 2026-12-11 '`) hücrede açılıp kapanınca boşluksuz bir değişiklik oluyordu; değer
       penceresinin Copy'si NULL'u boş metin, `\r\n`'yi `\n` yapıyordu. Pencere kontrolünde iki adım.
-    - *Açık kalan*: SQLite'ta CSV bir sütundaki karışık türleri (`'5'` / `5`, metin / BLOB) taşıyamaz (SQL dosyası
-      taşır); türsüz sütunda metin `'5'` kopyalanıp yapıştırılınca tam sayı olur; JSON penceresinin Table görünümü
-      girilen uzun ondalığı JavaScript sayısına çevirir (kit'in `JsonEditor`'ü; Text görünümü tam korur).
+    - *Açık kalan üçü de kapandı* (aynı gün, sekizinci turla): SQLite'ta tür taşımayan CSV'nin yazımından sonra
+      hangi sütunların türünün kaybolacağı söylenir (`retyped`); türsüz sütunda kopyalanan metin `'5'` metin kalır
+      (`numberTexts`, `isText`); JSON penceresinin Table görünümü JavaScript'in yuvarlayacağı sayıyı almaz (kit'in
+      `JsonEditor`'üne `exactNumbers`), Text'te yazılır.
     - Yanında görülen: CI'ın sunucu matrisi (PostgreSQL 14) `numeric(2,-3)` testinde 5. turdan beri kırmızıydı
       (negatif ölçek 15'te geldi): o kısım artık 15 ve sonrasında çalışır.
   - **Yedinci tur** (2026-12-12): Codex'in turu (her satırı değiştiren sorguların sorulması, ifadelerin bölünmesi,
@@ -539,14 +540,30 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
       siliyordu; `BEGIN ATOMIC ...; END` gövdeli bir fonksiyon ilk `;`'de bölündüğü için yazılamıyordu; `\r` ile biten
       bir `--` yorumu arkasındaki ifadeleri sessizce yutuyordu. MySQL: `DELETE FROM t; -- not` sorulmak yerine
       "tek başına çalıştır" diyordu.
-    - *Açık kalan*: MySQL metni sunucuya bir kerede verir: Stop, `SLEEP()` / `BENCHMARK()`'ı hatasız bitirir ve sunucu
-      arkasındaki ifadeleri (bir `COMMIT` de) çalıştırır (gerçek bir sorgu 1317 ile durur ve gerisi çalışmaz);
-      `DELIMITER` bilinmez (sözdizimi hatası). İkisinin çözümü ifadeleri tek tek göndermek (Workbench gibi). SQLite'ta
-      `INSERT OR ROLLBACK` ya da bir tetikleyicinin `RAISE(ROLLBACK)`'ı açık işlemi geri alır; hata görünür ama
-      işlemin gittiği ayrıca söylenmez.
+    - *Sonra kapandı*: MySQL metni sunucuya bir kerede veriyordu: Stop, `SLEEP()` / `BENCHMARK()`'ı hatasız bitiriyor ve
+      sunucu arkasındaki ifadeleri (bir `COMMIT` de) çalıştırıyordu; `DELIMITER` bilinmiyordu. Artık ifadeler tek tek
+      gönderilir (`mysql_sql.rs`); bedeli ifade başına bir gidiş geliş.
+    - *Açık kalan*: SQLite'ta `INSERT OR ROLLBACK` ya da bir tetikleyicinin `RAISE(ROLLBACK)`'ı açık işlemi geri alır;
+      hata görünür ama işlemin gittiği ayrıca söylenmez.
     - Tasarım gereği (değiştirilmedi): sunucunun kendi kuralı (`sql_safe_updates`: anahtarda aralık, `LIMIT`),
       tetikleyici, prosedür ve fonksiyon içindeki silme, `TRUNCATE`, `REPLACE` / `ON CONFLICT DO UPDATE`, bir birleşmeyle
       (`USING`, `FROM`) bulunan satırlar.
+
+  - **Codex'in sekizinci hata raporu** (2026-12-12, `git show 817e925:hata-rapor-codex.md`): kapsam günlük
+    yollardı (yapı penceresi, büyük dosya aktarma, binlerce satırlı tabloda sayfalar). Sekiz bulgunun sekizi de
+    doğrulandı ve düzeltildi; her birinin testi ya da pencere adımı eski kodda kırmızı. 100.003 satırlık (220 MB) aktarma
+    üç motorda da çalıştı (en fazla 42 MB bellek).
+    - *Veri kaybı*: SQLite'ta `Ürün` ve `ürün` ayrı tablolardır, anahtar yanlışına bağlanınca silme denetimi susuyor ve
+      CASCADE satırları siliyordu; MySQL'de yeni satıra yazılan 0 kimliği sıradaki sayı oluyordu (sütun sonradan
+      AUTO_INCREMENT yapılırken de); CSV'deki `2`, `ENUM`'un ikinci değeri oluyordu (Save'de `SET` de); TEXT → JSON'da
+      iki kez yazılmış anahtarın bir değeri kayboluyordu (Save ve aktarmada, PostgreSQL `jsonb`'de de).
+    - *Sayfalar*: anahtarsız tabloda eşit değerli satırlar iki sayfada görünüyor, bazıları hiç görünmüyordu.
+      PostgreSQL'de büyük tablo (`shared_buffers`'ın dörtte birinden fazla) hiç sıralanmadan da karışıyordu: tarama
+      öncekinin kaldığı yerden başlıyor.
+    - *Öbürleri*: PostgreSQL sütununa sığmayan varsayılan kabul ediliyor, sonraki yeni satır yazılamıyordu; boş satırla ya
+      da 8 KB'tan uzun tırnaklı alanla başlayan CSV ayraç seçilemeden reddediliyordu; yeniden adlandırılan tablonun açık
+      bağlı sekmesi eski adı açıyordu.
+    - Yanında görülen: test sunucusunun MySQL'i ikili günlükle 5,6 GB biriktirip diski doldurmuştu (`--skip-log-bin`).
 
 ## Daha sonra
 

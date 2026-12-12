@@ -74,9 +74,12 @@ core/src/mysql_schema.rs the statements of a change of the structure (a type rea
 core/src/sql.rs          the check of a WHERE condition (one expression, no ";") and of the statement of an export
 core/src/export.rs       the rows into a CSV file or SQL INSERT statements, one row at a time
 core/src/import.rs       a CSV file read row by row (RFC 4180, UTF-8), its preview
-core/src/mysql_type.rs   a new type of a column tried on its values before the change (ALTER TABLE can not be taken back)
+core/src/mysql_type.rs   a new type of a column tried on its values before the change (ALTER TABLE can not be taken back), and
+                         the values a JSON, an ENUM or a SET would change (changed_value: a Save, an import)
 core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one transaction, a strict sql_mode (fewer rows
                          when they are long: a statement stays under max_allowed_packet)
+core/src/mysql_sql.rs    the statements of a run, one by one as the mysql client sends them (DELIMITER, the body of a routine)
+core/src/json_text.rs    a JSON as it is written: a key twice in one object (JSON of MySQL and jsonb lose a value)
 core/src/mysql_links.rs  the foreign keys of a table (both sides) and the condition of a linked row (row_filter)
 core/src/mysql_sessions.rs  the session of an SQL tab: its own connection, kept from one run to the next
 core/src/sqlite.rs       the SQLite driver (rusqlite, SQLite bundled in the app): the file, the tree, the pages, the
