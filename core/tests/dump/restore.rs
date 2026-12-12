@@ -20,6 +20,7 @@ use ozden_db_core::{
     DbResult, Driver, DumpContent, DumpedTable, Progress,
 };
 use sha2::{Digest, Sha256};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -220,8 +221,7 @@ async fn a_file_of_mysql_is_a_new_database() {
 
     let (source, sqlite) = make_sqlite("CREATE TABLE t (id INTEGER PRIMARY KEY)").await;
     let (of_sqlite, _) = export(sqlite.as_ref(), "main", DumpContent::All).await;
-    sqlite.close().await;
-    std::fs::remove_file(source).unwrap();
+    end_sqlite(sqlite, source).await;
     let one_table = {
         let sql = "CREATE TABLE no_key (n INT); INSERT INTO no_key VALUES (1)";
         new_mysql(driver, NAME).await;
@@ -402,8 +402,7 @@ async fn a_file_of_postgresql_is_a_new_schema() {
     let (one_table, _) = export(driver, NAME, DumpContent::All).await;
     let (source, sqlite) = make_sqlite("CREATE TABLE t (id INTEGER PRIMARY KEY)").await;
     let (of_sqlite, _) = export(sqlite.as_ref(), "main", DumpContent::All).await;
-    sqlite.close().await;
-    std::fs::remove_file(source).unwrap();
+    end_sqlite(sqlite, source).await;
     check_refused_files(driver, COPY, &one_table, &of_sqlite).await;
     for (old, new, reason) in [
         (
@@ -621,6 +620,13 @@ async fn the_rows_of_postgresql_go_into_the_same_tables() {
 
 // *** SQLITE
 
+/// WHY the driver is dropped first: Windows does not delete a file that is open
+async fn end_sqlite(driver: impl Deref<Target = dyn Driver>, file: PathBuf) {
+    driver.close().await;
+    drop(driver);
+    std::fs::remove_file(file).unwrap();
+}
+
 fn import_to_file(text: &str, new_file: &Path) -> DbResult<DatabaseImported> {
     let file = TextFile::new(text);
     import_to_new_sqlite_file(&file.0, new_file, &Progress::default())
@@ -637,6 +643,7 @@ async fn a_file_of_sqlite_is_a_new_file() {
     let (again, _) = export(second.as_ref(), "main", DumpContent::All).await;
     assert_same_files(&dump, &again);
     second.close().await;
+    drop(second);
 
     let before = std::fs::read(&copy.0).unwrap();
     let error = import_to_file(&dump, &copy.0).unwrap_err();
@@ -648,8 +655,7 @@ async fn a_file_of_sqlite_is_a_new_file() {
     let nowhere = new_file();
     let error = import_to_file(&rows, &nowhere).unwrap_err();
     assert!(error.contains("only the rows"), "{error}");
-    driver.close().await;
-    std::fs::remove_file(source).unwrap();
+    end_sqlite(driver, source).await;
 
     let sql = "CREATE TABLE t (n INT); INSERT INTO t VALUES (1); CREATE INDEX i ON t (n)";
     let (source, driver) = make_sqlite(sql).await;
@@ -677,8 +683,7 @@ async fn a_file_of_sqlite_is_a_new_file() {
     let mut part = nowhere.clone().into_os_string();
     part.push(".part");
     assert!(!nowhere.exists() && !Path::new(&part).exists());
-    driver.close().await;
-    std::fs::remove_file(source).unwrap();
+    end_sqlite(driver, source).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -707,8 +712,7 @@ async fn a_stopped_import_of_sqlite_leaves_nothing() {
         rows_of(driver.as_ref(), "main", "SELECT count(*) FROM many").await,
         ["0"]
     );
-    driver.close().await;
-    std::fs::remove_file(source).unwrap();
+    end_sqlite(driver, source).await;
 }
 
 #[tokio::test]
@@ -716,8 +720,8 @@ async fn the_rows_of_sqlite_go_into_the_same_tables() {
     let structure =
         structure("INTEGER PRIMARY KEY").replace("best INT", "best INT REFERENCES a_likes (id)");
     let (source, driver) = make_sqlite(&structure).await;
-    let (into, other) = make_sqlite(&structure).await;
-    let other = other.as_ref();
+    let (into, filled) = make_sqlite(&structure).await;
+    let other = filled.as_ref();
     run(driver.as_ref(), "main", ROWS).await;
     run(other, "main", OWN_ROWS).await;
     run(
@@ -761,9 +765,6 @@ async fn the_rows_of_sqlite_go_into_the_same_tables() {
     let error = refusal(other, "main", &file).await;
     assert!(error.contains("BLOB here and TEXT in the file"), "{error}");
     assert_eq!(rows_of(other, "main", COUNTS).await, ["0 0 0"]);
-    driver.close().await;
-    other.close().await;
-    for file in [source, into] {
-        std::fs::remove_file(file).unwrap();
-    }
+    end_sqlite(driver, source).await;
+    end_sqlite(filled, into).await;
 }
