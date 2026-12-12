@@ -674,6 +674,8 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     - Silinen satır karşılaştırılmıyordu: başka bir oturumun o satırdaki değişikliği de gidiyordu.
     - Açık sekmelerin dosyası (`tabs.json`) bir an okunamazsa bütün bağlantıların SQL metinlerinin üzerine yazılıyordu;
       saklanmayan bir SQL metni (içinde "password" geçen, çok uzun) kapanışta sessizce gidiyordu: artık sorulur.
+    - PostgreSQL 14 ve öncesinde bir sütun silinince ondan hesaplanan (generated) sütun da sessizce siliniyordu (rastgele
+      veritabanı testi eski sunucuda buldu).
     - Veritabanı dosyası: PostgreSQL'de başka şemadaki partition'ların satırları eksikti, kalıtımlı tabloların satırları iki
       kez yazılıyordu; MySQL'de FLOAT varsayılanı 6 basamağa iniyordu; Stop'tan sonra trigger'ların yazdıkları
       söylenmiyordu.

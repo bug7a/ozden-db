@@ -92,7 +92,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       # WHY --no-fail-fast: every test file runs, so one run shows all that a server does differently
+      # WHY more seeds of random_database: what only an older server does is seen nowhere else (PostgreSQL 14 dropped a
+      # generated column without a word)
       - name: The tests of the core
+        env:
+          OZDEN_DB_SEEDS: 1-60
         run: cargo test -p ozden-db-core --no-fail-fast
 
       # The window check, as in the Linux job of tests.yml

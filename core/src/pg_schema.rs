@@ -1568,6 +1568,41 @@ fn add_index_sql(
     ))
 }
 
+/// WHY: PostgreSQL 14 and older drop the generated columns of a column with it, without a word (a newer one refuses). The
+/// older ones keep the tie on the column itself, the newer ones on its expression (pg_attrdef)
+async fn check_not_computed_from(
+    client: &Client,
+    relation: &Relation,
+    column: &str,
+) -> DbResult<()> {
+    let rows = client
+        .query(
+            "SELECT DISTINCT made.attname::text FROM pg_depend d \
+             JOIN pg_attribute used ON used.attrelid = d.refobjid AND used.attnum = d.refobjsubid \
+             LEFT JOIN pg_attrdef e ON d.classid = 'pg_attrdef'::regclass AND e.oid = d.objid \
+             JOIN pg_attribute made ON made.attrelid = d.refobjid AND made.attgenerated <> '' \
+              AND made.attnum = CASE WHEN d.classid = 'pg_class'::regclass AND d.objid = d.refobjid THEN d.objsubid \
+                                     WHEN e.adrelid = d.refobjid THEN e.adnum END \
+             WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = $1 AND used.attname = $2 \
+              AND made.attnum <> used.attnum ORDER BY 1",
+            &[&relation.oid, &column],
+        )
+        .await
+        .map_err(describe)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = rows
+        .iter()
+        .map(|row| quote(&row.get::<_, String>(0)))
+        .collect();
+    Err(format!(
+        "The column {} is used by a generated column of the table: {}. Drop that one first.",
+        quote(column),
+        names.join(", ")
+    ))
+}
+
 /// DROP INDEX, or the DROP CONSTRAINT of a unique key whose index it is (PostgreSQL drops the index with it)
 async fn drop_index_sql(
     client: &Client,
@@ -1640,10 +1675,13 @@ async fn plan_of(
             };
             change_column_plan(&target, old, column)
         }
-        SchemaChange::DropColumn { name } => Ok(ChangePlan::of(vec![format!(
-            "ALTER TABLE {target} DROP COLUMN {}",
-            quote(name)
-        )])),
+        SchemaChange::DropColumn { name } => {
+            check_not_computed_from(client, &relation, name).await?;
+            Ok(ChangePlan::of(vec![format!(
+                "ALTER TABLE {target} DROP COLUMN {}",
+                quote(name)
+            )]))
+        }
         SchemaChange::AddIndex {
             name,
             columns,

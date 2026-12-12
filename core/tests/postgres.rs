@@ -1747,6 +1747,34 @@ async fn an_sql_file_leaves_the_generated_columns_to_postgresql() {
     assert_eq!(found[1], [text("2"), text("7"), text("14"), text("b")]);
 }
 
+// (PostgreSQL 14 and older drop it without a word: servers.yml has one)
+#[tokio::test]
+async fn a_column_another_one_is_computed_from_is_not_dropped() {
+    let schema = "t_computed";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE areas (id integer PRIMARY KEY, x integer, \"Two x\" integer GENERATED ALWAYS AS (x * 2) STORED, \
+         note text DEFAULT 'a'); INSERT INTO areas (id, x) VALUES (1, 5)",
+    )
+    .await;
+    let drop = |name: &str| SchemaChange::DropColumn {
+        name: name.to_string(),
+    };
+    let refused = "The column \"x\" is used by a generated column of the table: \"Two x\". Drop that one first.";
+    let shown = driver.schema_sql(schema, "areas", &drop("x")).await;
+    assert_eq!(shown, Err(refused.to_string()));
+    let run = driver.change_schema(schema, "areas", &drop("x")).await;
+    assert_eq!(run, Err(refused.to_string()));
+    for name in ["note", "Two x", "x"] {
+        let run = driver.change_schema(schema, "areas", &drop(name)).await;
+        assert_eq!(run, Ok(()), "{name}");
+    }
+    assert_eq!(
+        rows(driver.as_ref(), schema, "areas", "").await,
+        [[text("1")]]
+    );
+}
+
 #[tokio::test]
 async fn an_sql_file_brings_the_numbers_of_its_rows_back() {
     let schema = "t_numbers";
