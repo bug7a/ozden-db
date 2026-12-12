@@ -834,12 +834,23 @@ TableTab.loadPage = async function (view) {
         return TableTab.loadPage(view);
     }
     TableTab.showError(view, error);
-    if (!page && view.isWritten) TableTab.dropWrittenRows(view, error);
-    if (!page) return;
+    if (!page && view.isWritten) return TableTab.dropWrittenRows(view, error);
+    if (!page) return TableTab.keepShownPlace(view);
     TableTab.showPage(view, page);
     const isOrderKept = (page.orderBy == request.orderBy);
     view.shown = { filter: request.filter, orderBy: page.orderBy, descending: isOrderKept && request.descending, offset: page.offset };
 
+};
+
+// A page that could not be read: the rows before it stay, and so does their place. WHY: the footer would tell another place
+// than the one of the rows shown, and the next press of a page button would pass over the page that did not come. (With
+// another condition or order the asked one stays: Refresh asks for it again)
+TableTab.keepShownPlace = function (view) {
+    const shown = view.shown;
+    const isSameList = Boolean(shown) && shown.filter == view.filter && shown.orderBy == view.orderBy && shown.descending == view.descending;
+    if (!isSameList) return;
+    view.offset = shown.offset;
+    TableTab.paintFooter(view);
 };
 
 // WHY later: a page that comes at once shows no cover (no flash)

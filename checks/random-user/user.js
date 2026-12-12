@@ -386,6 +386,11 @@ const User = class {
         this.expect(seen.tabs == this.tabs.length, seen.tabs + " tabs are open, not " + this.tabs.length);
         if (!model || model.isStale) return;
         const rows = model.shownRows();
+        // The footer tells the place of the rows shown: "501–1,000 of 1,284"
+        if (model.total && model.isSameList() && model.offset == model.shownWith.offset) {
+            const first = Number(seen.page.split("–")[0].replace(/,/g, ""));
+            this.expect(first == model.offset + 1, "the footer says " + seen.page + ", the rows shown begin at " + (model.offset + 1));
+        }
         this.expect(seen.rows.length == rows.length, "the grid shows " + seen.rows.length + " rows, not " + rows.length);
         rows.forEach((row, index) => {
             const texts = model.shownTexts(row);

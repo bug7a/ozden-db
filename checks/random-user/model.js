@@ -98,6 +98,13 @@ const makeModel = function (table, kindName) {
         return model.pending.cells.find(function (cell) { return cell.row == row && cell.column == name; }) || null;
     };
 
+    // Only the page of the list may be another one than the rows shown were read with
+    model.isSameList = function () {
+        const shown = model.shownWith;
+        const nameOf = function (sort) { return sort ? sort.column.name + " " + sort.isDescending : ""; };
+        return Boolean(shown) && shown.filter == model.filter && nameOf(shown.sort) == nameOf(model.sort);
+    };
+
     // The value of a cell as the person sees it now
     model.valueOf = function (row, name) {
         const cell = model.findCell(row, name);

@@ -80,6 +80,7 @@ const finishLoad = async function (user, model, rule, isAfterSave = false) {
         const seen = await user.screen();
         user.expect(seen.error != "", "the rows were not read, and the grid does not say it");
         if (isAfterSave) model.empty();
+        else if (model.isSameList()) model.offset = model.shownWith.offset;
         return;
     }
     await readNow(user, model, user.table[model.table]);
