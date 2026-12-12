@@ -29,10 +29,11 @@ const INTERRUPTED_ERROR: u16 = 1317;
 pub(crate) const LOST_TEXT: &str = "The connection of this tab was lost (the server or the network closed it) while a \
      transaction was open: the server took it back, so its changes are not saved. Run again to start a new session: \
      the SETs, the variables and the temporary tables of this one are gone too.";
+// WHY "may be done": the server may have done the statement (a COMMIT, an INSERT) whose answer did not come
 pub(crate) const LOST_IN_RUN_TEXT: &str =
-    "The connection of this tab was lost during the run. A transaction it had \
-     open is taken back by the server: its changes are not saved. The next run starts a new session: the SETs, the \
-     variables and the temporary tables of this one are gone too.";
+    "The connection of this tab was lost during the run. The last statement may be done or not, a COMMIT too: look at \
+     the data before you run it again. The server takes back a transaction that got no COMMIT. The next run starts a \
+     new session: the SETs, the variables and the temporary tables of this one are gone.";
 /// A run that went on in a new session (QueryRun::session_note)
 pub(crate) const NEW_SESSION_TEXT: &str =
     "New session: the connection of this tab was lost since its last run. Its SETs, \

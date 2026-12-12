@@ -438,3 +438,44 @@ async fn a_save_without_transactions_says_whether_a_part_is_written() {
     );
     place.close().await;
 }
+
+/// WHY: "its changes are not saved" after a COMMIT that was done sends the person to run the INSERT again
+#[tokio::test]
+async fn a_commit_of_an_sql_tab_without_an_answer_is_not_called_lost() {
+    for kind in SERVERS {
+        let place = make_place(kind, "tab_commit").await;
+        place.run("CREATE TABLE place (id int PRIMARY KEY)").await;
+        let (cable, driver) = place.open_by_cable().await;
+        let begin = "BEGIN; INSERT INTO place VALUES (1)";
+        let begun = driver
+            .run_in_session("tab-1", &place.name, begin, false)
+            .await
+            .unwrap();
+        assert!(
+            begun.error.is_none() && begun.in_transaction,
+            "{kind}: {begun:?}"
+        );
+        cable.cut_at_commit(CutAt::AfterCommit, false);
+        let cut = driver
+            .run_in_session("tab-1", &place.name, "COMMIT", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            place.rows("SELECT id FROM place").await,
+            ["1"],
+            "{kind}: the server did the COMMIT"
+        );
+        let said = format!(
+            "{} {}",
+            cut.error.unwrap_or_default(),
+            cut.notice.unwrap_or_default()
+        );
+        assert!(
+            said.contains("may be done or not") && !said.contains("its changes are not saved"),
+            "{kind}: {said}"
+        );
+        assert!(!cut.in_transaction, "{kind}: no transaction is open");
+        driver.close().await;
+        place.close().await;
+    }
+}
