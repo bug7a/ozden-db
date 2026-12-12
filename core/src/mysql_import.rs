@@ -15,10 +15,10 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::import::{check_rounding, hex_bytes, CsvImport, CsvReader, CsvRecord, RoundingColumn};
+use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
 use crate::mysql::{describe, kept_by_triggers_text, quote};
-use crate::mysql_type::{changed_value, may_change};
-use crate::{ColumnInfo, DbResult, TableInfo};
+use crate::written::{check_record, ColumnRule, Keeper};
+use crate::{DbResult, TableInfo};
 use mysql_async::prelude::*;
 use mysql_async::{Conn, Value};
 use std::io::BufRead;
@@ -34,9 +34,8 @@ const AT_ROW: &str = " at row ";
 struct Target {
     insert_sql: String,
     places: Vec<(usize, bool)>,
-    rounding: Vec<RoundingColumn>,
-    /// The columns that may keep another value (changed_value: a JSON, an ENUM, a SET) and the place of their value
-    changing: Vec<(usize, ColumnInfo)>,
+    /// What its columns keep, and the place of their value
+    rules: Vec<(usize, ColumnRule)>,
     field_count: usize,
     rows_per_insert: usize,
     /// The bytes of the values of one statement: fewer rows when they are long (a row longer goes alone)
@@ -47,12 +46,12 @@ struct Target {
 fn make_target(
     info: &TableInfo,
     import: &CsvImport,
+    keeper: Keeper,
     max_allowed_packet: usize,
 ) -> DbResult<Target> {
     let mut names = Vec::new();
     let mut places = Vec::new();
-    let mut rounding = Vec::new();
-    let mut changing = Vec::new();
+    let mut rules = Vec::new();
     for (place, column) in import.columns.iter().enumerate() {
         let Some(name) = column else {
             continue;
@@ -67,10 +66,7 @@ fn make_target(
         }
         names.push(quote(name));
         places.push((place, found.kind == "binary"));
-        rounding.extend(RoundingColumn::of(place, found, false));
-        if may_change(found) {
-            changing.push((place, found.clone()));
-        }
+        rules.extend(ColumnRule::of(found, keeper).map(|rule| (place, rule)));
     }
     if names.is_empty() {
         return Err(
@@ -92,8 +88,7 @@ fn make_target(
             names.join(", ")
         ),
         places,
-        rounding,
-        changing,
+        rules,
         field_count: import.columns.len(),
         rows_per_insert,
         // WHY half: the server refuses a statement longer than its max_allowed_packet, and the bytes of the values are
@@ -122,18 +117,7 @@ fn row_values(target: &Target, record: CsvRecord) -> DbResult<Vec<Value>> {
             target.field_count
         ));
     }
-    check_rounding(&target.rounding, &record)?;
-    for (place, column) in &target.changing {
-        let Some(Some(text)) = record.values.get(*place) else {
-            continue;
-        };
-        if let Some(reason) = changed_value(column, text) {
-            return Err(format!(
-                "Line {}: a value of \"{}\" would change ({reason}).",
-                record.line, column.name
-            ));
-        }
-    }
+    check_record(&target.rules, &record)?;
     let mut values: Vec<Option<String>> = record.values;
     Ok(target
         .places
@@ -181,6 +165,7 @@ pub(crate) async fn import_rows(
     conn: &mut Conn,
     info: &TableInfo,
     import: &CsvImport,
+    keeper: Keeper,
     input: &mut (dyn BufRead + Send),
 ) -> DbResult<u64> {
     if info.kind != "table" {
@@ -194,7 +179,7 @@ pub(crate) async fn import_rows(
         .await
         .map_err(describe)?
         .unwrap_or_default();
-    let target = make_target(info, import, max_allowed_packet as usize)?;
+    let target = make_target(info, import, keeper, max_allowed_packet as usize)?;
     let mut reader = CsvReader::new(
         input,
         import.options.delimiter_byte()?,

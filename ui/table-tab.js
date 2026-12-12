@@ -2154,10 +2154,11 @@ TableTab.canFilterByValue = function (view, rowIndex, columnIndex) {
 // The rows whose column has the value the server sent for this cell, in the condition of the rows shown
 TableTab.filterByValue = async function (view, cell) {
     const handle = App.open.handle;
-    const column = view.info.columns[cell.columnIndex].name;
+    const column = view.info.columns[cell.columnIndex];
+    const value = view.rows[cell.rowIndex][cell.columnIndex];
     let filter = "";
     try {
-        filter = await Backend.valueFilter(handle, view.filter, column, view.rows[cell.rowIndex][cell.columnIndex]);
+        filter = await Backend.valueFilter(handle, view.filter, column.name, column.typeName, value);
     } catch (error) {
         showError(error);
         return;

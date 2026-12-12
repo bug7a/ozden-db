@@ -27,7 +27,7 @@ use crate::sqlite_save::{
 };
 use crate::sqlite_schema::{
     read_database_foreign_keys, read_export_structure, read_foreign_keys, read_structure,
-    row_filter, statement_of,
+    row_filter, statement_of, try_default, value_condition,
 };
 use crate::tunnel::expand_home;
 use crate::{
@@ -285,7 +285,7 @@ pub(crate) fn schema_of(database: &str) -> &str {
 }
 
 /// The kind of a column from its declared type, by the rules of the affinity of SQLite (and the words of a date)
-fn kind_of_type(declared: &str) -> &'static str {
+pub(crate) fn kind_of_type(declared: &str) -> &'static str {
     let upper = declared.to_uppercase();
     if upper.contains("BLOB") {
         return "binary";
@@ -313,8 +313,16 @@ fn kind_of_value(value: ValueRef) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// The two numbers without an end, as SQLite reads them back (it has no word for them: inf is a text)
+pub(crate) const ENDLESS: &str = "1e999";
+pub(crate) const MINUS_ENDLESS: &str = "-1e999";
+
 // WHY {:?}: the shortest text that reads back as the same number, and a REAL keeps its point ("3.0", "1e20")
 pub(crate) fn real_text(number: f64) -> String {
+    if number.is_infinite() {
+        let text = if number > 0.0 { ENDLESS } else { MINUS_ENDLESS };
+        return text.to_string();
+    }
     format!("{number:?}")
 }
 
@@ -355,7 +363,7 @@ pub(crate) fn value_of(text: &Option<String>) -> Value {
         }
     }
     if let Ok(number) = text.parse::<f64>() {
-        if number.is_finite() && real_text(number) == *text {
+        if !number.is_nan() && real_text(number) == *text {
             return Value::Real(number);
         }
     }
@@ -414,6 +422,20 @@ pub(crate) fn held_values(type_name: &str, text: &Option<String>) -> Vec<Value> 
         return vec![value, text_value(text)];
     }
     vec![value]
+}
+
+pub(crate) fn is_any(type_name: &str) -> bool {
+    type_name.trim().eq_ignore_ascii_case("ANY")
+}
+
+/// true: a text that is a number becomes the number in the column
+pub(crate) fn is_number_column(type_name: &str) -> bool {
+    affinity_of(type_name) == Affinity::Number
+}
+
+/// true: the column keeps every value as it is given
+pub(crate) fn is_unchanged_column(type_name: &str) -> bool {
+    affinity_of(type_name) == Affinity::Unchanged
 }
 
 pub(crate) fn is_text_column(type_name: &str) -> bool {
@@ -477,25 +499,39 @@ pub(crate) fn read_table_names(
     rows.collect::<Result<Vec<_>, _>>().map_err(describe)
 }
 
-/// "table" or "view", and whether a table has a rowid (None: there is no such table)
-fn read_table_kind(
-    conn: &Connection,
-    database: &str,
-    table: &str,
-) -> DbResult<Option<(String, bool)>> {
+/// Makes the connection see the tables as they are now. WHY: SQLite checks a new column against the tables it has in
+/// memory, so one another session dropped (the SQL tab) is still a "duplicate column name"; a statement that reads
+/// finds the change first
+fn read_schema_again(conn: &Connection, database: &str) -> DbResult<()> {
+    let sql = format!("SELECT count(*) FROM {}.sqlite_master", quote(database));
+    conn.query_row(&sql, [], |_| Ok(())).map_err(describe)
+}
+
+/// What PRAGMA table_list says of a table
+struct TableKind {
+    /// "table" or "view"
+    name: &'static str,
+    has_rowid: bool,
+    /// Its columns take only the values of their types (STRICT)
+    is_strict: bool,
+}
+
+/// None: there is no such table
+fn read_table_kind(conn: &Connection, database: &str, table: &str) -> DbResult<Option<TableKind>> {
     let found = conn.query_row(
-        "SELECT type, wr FROM pragma_table_list(?1) WHERE schema = ?2",
+        "SELECT type, wr, strict FROM pragma_table_list(?1) WHERE schema = ?2",
         (table, database),
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        |row| {
+            let is_view = row.get::<_, String>(0)? == "view";
+            Ok(TableKind {
+                name: if is_view { "view" } else { "table" },
+                has_rowid: !is_view && row.get::<_, i64>(1)? == 0,
+                is_strict: row.get::<_, i64>(2)? != 0,
+            })
+        },
     );
     match found {
-        Ok((kind, without_rowid)) => {
-            let kind = if kind == "view" { "view" } else { "table" };
-            Ok(Some((
-                kind.to_string(),
-                kind == "table" && without_rowid == 0,
-            )))
-        }
+        Ok(kind) => Ok(Some(kind)),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(error) => Err(describe(error)),
     }
@@ -525,9 +561,16 @@ pub(crate) fn read_table_info(
     database: &str,
     table: &str,
 ) -> DbResult<TableInfo> {
-    let Some((kind, has_rowid)) = read_table_kind(conn, database, table)? else {
+    let Some(TableKind {
+        name: kind,
+        has_rowid,
+        is_strict,
+    }) = read_table_kind(conn, database, table)?
+    else {
         return Err(format!("There is no table \"{table}\" in \"{database}\"."));
     };
+    // WHY: ANY keeps a value as it is only in a STRICT table; in another one a text that is a number becomes it
+    let base_of_any = if is_strict { "BLOB" } else { "NUMERIC" };
     let rows = read_columns(conn, database, table)?;
     let mut places: Vec<(i64, String)> = rows
         .iter()
@@ -562,6 +605,7 @@ pub(crate) fn read_table_info(
             choices: Vec::new(),
             default_value: row.default_value.as_deref().map(default_text),
             name: row.name,
+            base_type: is_any(&row.type_name).then(|| base_of_any.to_string()),
             type_name: row.type_name,
             is_nullable: row.is_nullable,
         })
@@ -570,7 +614,7 @@ pub(crate) fn read_table_info(
         columns.insert(0, rowid_column(name));
         key = vec![name.to_string()];
     }
-    let reason = read_only_reason(&kind, &key, &columns);
+    let reason = read_only_reason(kind, &key, &columns);
     let (foreign_keys, referenced_by) = if kind == "table" {
         read_foreign_keys(conn, database, table)?
     } else {
@@ -579,7 +623,7 @@ pub(crate) fn read_table_info(
     Ok(TableInfo {
         database: database.to_string(),
         table: table.to_string(),
-        kind,
+        kind: kind.to_string(),
         columns,
         key,
         can_edit: reason.is_empty(),
@@ -597,6 +641,7 @@ fn rowid_column(name: &str) -> ColumnInfo {
         name: name.to_string(),
         kind: "number".to_string(),
         type_name: ROWID_TYPE.to_string(),
+        base_type: None,
         is_key: true,
         is_nullable: false,
         default_value: None,
@@ -861,6 +906,7 @@ fn column_of_result(
         name,
         kind: kind.to_string(),
         type_name,
+        base_type: None,
         is_key: false,
         is_nullable: true,
         default_value: None,
@@ -931,17 +977,16 @@ fn end_session(slot: &Slot) {
 }
 
 /// Writes the rows of a statement one by one, as their bytes are (the cells of the page keep only 16 bytes of a BLOB).
-/// of_table: a CSV file of a table says the columns an import of it would give another type
+/// A CSV file says the columns whose values an import of it would give another type
 fn export_rows(
     statement: &mut Statement,
     columns: &[ColumnInfo],
     names: SqlNames,
     format: ExportFormat,
     out: &mut (dyn Write + Send),
-    of_table: bool,
 ) -> DbResult<Exported> {
     let count = statement.column_count();
-    let checks_types = of_table && format == ExportFormat::Csv;
+    let checks_types = format == ExportFormat::Csv;
     let mut retyped = vec![false; count];
     let mut writer = ExportWriter::start(out, format, columns, names)?;
     let mut found = statement.raw_query();
@@ -970,13 +1015,14 @@ fn export_rows(
     })
 }
 
-/// true: an import of the CSV file gives the value back with its type
+/// true: an import of the CSV file gives the value back with its type (and a text with its letters: one that is not
+/// UTF-8 is in the file as the hex of its bytes)
 fn comes_back_as_it_is(column: &ColumnInfo, value: &StoredValue) -> bool {
     let back = imported_value(column, csv_cell(value, &column.kind));
     match value {
         StoredValue::Null => back == Value::Null,
         StoredValue::Number(_) => matches!(back, Value::Integer(_) | Value::Real(_)),
-        StoredValue::Text(_) => matches!(back, Value::Text(_)),
+        StoredValue::Text(bytes) => matches!(back, Value::Text(text) if text.as_bytes() == *bytes),
         StoredValue::Blob(_) => matches!(back, Value::Blob(_)),
     }
 }
@@ -1029,7 +1075,7 @@ fn export_statement(
         structure: String::new(),
         after_rows: String::new(),
     };
-    export_rows(&mut statement, &columns, names, format, out, false)
+    export_rows(&mut statement, &columns, names, format, out)
 }
 
 #[async_trait]
@@ -1084,13 +1130,18 @@ impl Driver for SqliteDriver {
         )
     }
 
-    fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String> {
+    fn value_filter(
+        &self,
+        filter: &str,
+        column: &str,
+        type_name: &str,
+        value: &CellValue,
+    ) -> DbResult<String> {
         value_filter(
             filter,
-            column,
+            &quote(column),
             value,
-            quote,
-            row_filter,
+            || value_condition(column, type_name, value),
             crate::sql::without_line_comments,
         )
     }
@@ -1264,7 +1315,13 @@ impl Driver for SqliteDriver {
         let (database, table) = (schema_of(database).to_string(), table.to_string());
         let change = change.clone();
         self.with_main(move |conn| {
+            read_schema_again(conn, &database)?;
             let sql = statement_of(conn, &database, &table, &change)?;
+            let is_strict =
+                read_table_kind(conn, &database, &table)?.is_some_and(|kind| kind.is_strict);
+            if let (SchemaChange::AddColumn { column, .. }, true) = (&change, is_strict) {
+                try_default(conn, column)?;
+            }
             // WHY execute: it runs one statement, never a second one a name or a type could hide
             conn.execute(&sql, []).map(|_| ()).map_err(describe)
         })
@@ -1308,7 +1365,7 @@ impl Driver for SqliteDriver {
                 after_rows,
             };
             let mut statement = conn.prepare(&sql).map_err(describe)?;
-            export_rows(&mut statement, &columns, names, format, out, true)
+            export_rows(&mut statement, &columns, names, format, out)
         })
     }
 

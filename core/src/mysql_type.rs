@@ -2,12 +2,12 @@
 //
 // mysql_type.rs - Ozden DB v0.4
 // A NEW TYPE OF A MYSQL COLUMN IS TRIED FIRST: the server rounds a number, cuts a time or drops the spaces at the end
-// of a text with no error, in a strict sql_mode too, and an ALTER TABLE can not be taken back. So each value is written
-// into the new type and back in two temporary tables (the server makes the change itself, no rule of it is copied
-// here), and a value that does not come back the same stops the change. PostgreSQL does the same in one query
-// (TypeGuard of pg_schema.rs). A text that becomes a JSON of MySQL is read here: it keeps a number with a dot as a
-// DOUBLE (123456789.123456789 would be 123456789.12345679) and only one value of a key written twice. A Save and an
-// import ask changed_value before they write into such a column, or into an ENUM or a SET.
+// of a text with no error, in a strict sql_mode too, and an ALTER TABLE can not be taken back. So the values go into a
+// temporary table, the same ALTER TABLE turns them there into the new type and back, and a value that does not come
+// back the same stops the change. WHY an ALTER and not an INSERT ... SELECT: the two do not write a FLOAT, a DECIMAL
+// or a JSON in the same way. PostgreSQL does the same in one query (TypeGuard of pg_schema.rs). A text that becomes a
+// JSON of MySQL is read here: it keeps a number with a dot as a DOUBLE (123456789.123456789 would be
+// 123456789.12345679) and only one value of a key written twice.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -21,16 +21,17 @@ use mysql_async::Conn;
 
 use crate::grid::changed_values_text;
 use crate::json_text::repeated_key_reason;
-use crate::mysql::{describe, enum_values, quote};
+use crate::mysql::{describe, quote};
 use crate::mysql_schema::{column_sql, parse_type, ParsedType, TypeArgs, TEXT_TYPES};
-use crate::{ColumnDefault, ColumnDefinition, ColumnInfo, DbResult};
+use crate::{ColumnDefault, ColumnDefinition, DbResult};
 
-// The tables of the check, seen only by the connection that makes them, and their columns
-const NEW_TABLE: &str = "ozden_db_new_type";
-const BACK_TABLE: &str = "ozden_db_old_type";
+// The table of the check, seen only by the connection that makes it, and its columns: the text of each value as it was,
+// the same number (a FLOAT, a DOUBLE), and the value itself
+const TRY_TABLE: &str = "ozden_db_new_type";
 const ROW: &str = "`ozden_db_row`";
 const READ: &str = "`ozden_db_read`";
-const BACK: &str = "`ozden_db_back`";
+const NUMBER: &str = "`ozden_db_number`";
+const VALUE: &str = "ozden_db_value";
 
 /// The whole numbers, from the smallest
 const WHOLE_TYPES: &[&str] = &["tinyint", "smallint", "mediumint", "int", "bigint"];
@@ -44,6 +45,8 @@ const BYTE_TYPES: &[&str] = &[
     "mediumblob",
     "longblob",
 ];
+/// The types with a day
+const DAY_TYPES: &[&str] = &["date", "datetime", "timestamp"];
 /// DECIMAL is DECIMAL(10,0)
 const DECIMAL_SIZE: (u64, u64) = (10, 0);
 /// A new type of a column, to be tried on its values before the column gets it
@@ -89,76 +92,126 @@ impl TypeCheck {
         format!("{}.{}", quote(&self.database), quote(table))
     }
 
-    /// The tables of the check: each value as the new type keeps it, and that one read back by the old type
-    // WHY two: the two texts of a long VARCHAR do not fit into one row of a table (65 535 bytes). WHY a key: a server
-    // may refuse a table without one (sql_require_primary_key).
-    fn table_statements(&self, collation: &str, backslashes: bool) -> DbResult<Vec<String>> {
-        let new_column = plain_column(&self.new, &self.old.name);
-        let back_column = plain_column(&self.old, BACK.trim_matches('`'));
+    /// The table of the check with the values of the column in their own type
+    // WHY a key: a server may refuse a table without one (sql_require_primary_key)
+    fn table_statement(&self, collation: &str, backslashes: bool) -> DbResult<String> {
         let collate = if collation.is_empty() {
             String::new()
         } else {
             format!(" COLLATE = {collation}")
         };
-        Ok(vec![
-            format!(
-                "CREATE TEMPORARY TABLE {} ({ROW} BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, \
-                 {READ} LONGBLOB NULL, {}){collate}",
-                self.name_of(NEW_TABLE),
-                column_sql(&new_column, backslashes)?
-            ),
-            format!(
-                "CREATE TEMPORARY TABLE {} ({ROW} BIGINT UNSIGNED NOT NULL PRIMARY KEY, {}){collate}",
-                self.name_of(BACK_TABLE),
-                column_sql(&back_column, backslashes)?
-            ),
-        ])
+        Ok(format!(
+            "CREATE TEMPORARY TABLE {} ({ROW} BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, \
+             {READ} LONGBLOB NULL, {NUMBER} DOUBLE NULL, {}){collate}",
+            self.name_of(TRY_TABLE),
+            column_sql(&plain_column(&self.old, VALUE), backslashes)?
+        ))
     }
 
-    /// Every value written into the new type (a value it can not take is an error, as in the change itself), then back
-    // WHY IGNORE on the way back: a value the old type does not take is only a value that does not come back the same
-    fn fill_statements(&self) -> Vec<String> {
+    fn fill_statement(&self) -> String {
         let name = quote(&self.old.name);
-        let new_table = self.name_of(NEW_TABLE);
-        vec![
-            format!(
-                "INSERT INTO {new_table} ({READ}, {name}) SELECT {}, {name} FROM {} WHERE {name} IS NOT NULL",
-                text_of(&name, &self.old_type),
-                self.name_of(&self.table)
-            ),
-            format!(
-                "INSERT IGNORE INTO {} ({ROW}, {BACK}) SELECT {ROW}, {name} FROM {new_table}",
-                self.name_of(BACK_TABLE)
-            ),
-        ]
+        let number = if is_double(&self.old_type) {
+            name.as_str()
+        } else {
+            "NULL"
+        };
+        format!(
+            "INSERT INTO {} ({READ}, {NUMBER}, {}) SELECT {}, {number}, {name} FROM {} WHERE {name} IS NOT NULL",
+            self.name_of(TRY_TABLE),
+            quote(VALUE),
+            text_of(&name, &self.old_type),
+            self.name_of(&self.table)
+        )
     }
 
-    /// The count of the values that do not come back the same, and one of them
-    fn count_sql(&self) -> String {
-        let new_value = format!("n.{}", quote(&self.old.name));
-        let read = format!("n.{READ}");
-        let back = format!("b.{BACK}");
-        let mut is_changed = format!("NOT ({} <=> {read})", text_of(&back, &self.old_type));
-        // WHY the new value too: a number made of an ENUM is the place of its value, and it comes back as the value
+    /// The change itself, on the table of the check
+    fn turn_statement(&self, column: &ColumnDefinition, backslashes: bool) -> DbResult<String> {
+        Ok(format!(
+            "ALTER TABLE {} MODIFY COLUMN {}",
+            self.name_of(TRY_TABLE),
+            column_sql(&plain_column(column, VALUE), backslashes)?
+        ))
+    }
+
+    /// The condition that a value in its new type is not the one it was, where the way back would not tell it or would
+    /// be too strict (None: the way back tells it)
+    fn changed_in_new_type(&self) -> Option<String> {
+        let value = quote(VALUE);
+        // WHY: a number made of an ENUM is the place of its value, and it comes back as the value
         if is_choice(&self.old_type) || is_choice(&self.new_type) {
-            let shown = text_of(&new_value, &self.new_type);
-            is_changed = format!("({is_changed} OR NOT ({shown} <=> {read}))");
+            return Some(format!(
+                "NOT ({} <=> {READ})",
+                text_of(&value, &self.new_type)
+            ));
+        }
+        // WHY: a JSON keeps every digit of a DECIMAL, but the server writes a very small one through a DOUBLE
+        // (-9.999999999999999e-31), and so does everything that reads it
+        let is_exact = DECIMAL_TYPES.contains(&self.old_type.base.as_str());
+        if self.new_type.base == "json" && is_exact {
+            return Some(format!(
+                "NOT ({} <=> {READ})",
+                text_of(&value, &self.new_type)
+            ));
         }
         // WHY: "12.5" in a DECIMAL(8,2) is 12.50, the same number; "0012" is not, its zeros would be lost
-        let is_exact_number = DECIMAL_TYPES.contains(&self.new_type.base.as_str())
-            || WHOLE_TYPES.contains(&self.new_type.base.as_str());
-        if is_exact_number && is_text(&self.old_type) && !is_choice(&self.old_type) {
-            let text = format!("CONVERT({read} USING utf8mb4)");
-            is_changed = format!(
-                "{is_changed} AND NOT ({text} REGEXP '^-?(0|[1-9][0-9]*)([.][0-9]{{1,30}})?$' \
-                 AND CAST({text} AS DECIMAL(65,30)) = {new_value})"
-            );
+        self.is_text_to_number().then(|| {
+            let text = format!("CONVERT({READ} USING utf8mb4)");
+            format!(
+                "NOT CASE WHEN {text} REGEXP '^-?(0|[1-9][0-9]*)([.][0-9]{{1,30}})?$' \
+                 THEN CAST({text} AS DECIMAL(65,30)) = {value} ELSE 0 END"
+            )
+        })
+    }
+
+    fn is_text_to_number(&self) -> bool {
+        let base = self.new_type.base.as_str();
+        let is_exact_number = DECIMAL_TYPES.contains(&base) || WHOLE_TYPES.contains(&base);
+        is_exact_number && is_text(&self.old_type) && !is_choice(&self.old_type)
+    }
+
+    /// The condition that a value did not come back the same
+    fn changed_on_way_back(&self) -> String {
+        let value = quote(VALUE);
+        // WHY the number: the server writes the text of a DOUBLE with fewer digits than it has
+        if is_double(&self.old_type) {
+            return format!("NOT ({value} <=> {NUMBER})");
         }
-        format!(
-            "SELECT COUNT(*), MIN({read}) FROM {} n JOIN {} b ON b.{ROW} = n.{ROW} WHERE {is_changed}",
-            self.name_of(NEW_TABLE),
-            self.name_of(BACK_TABLE)
-        )
+        format!("NOT ({} <=> {READ})", text_of(&value, &self.old_type))
+    }
+
+    /// true: the value comes back the same and is still another one in the new type: a TIME gets the day of today (and a
+    /// DATETIME of today loses only that), and the bits of a BIT are the codes of letters in a text
+    fn is_never_the_same(&self) -> bool {
+        let (old, new) = (self.old_type.base.as_str(), self.new_type.base.as_str());
+        let is_pair = |one: &dyn Fn(&str) -> bool, other: &dyn Fn(&str) -> bool| {
+            (one(old) && other(new)) || (one(new) && other(old))
+        };
+        let is_text_type = |base: &str| TEXT_TYPES.contains(&base) || base == "json";
+        is_pair(&|base| base == "time", &|base| DAY_TYPES.contains(&base))
+            || is_pair(&|base| base == "bit", &is_text_type)
+    }
+
+    /// Refuses the change when a row of a table meets the condition
+    async fn check_count(
+        &self,
+        conn: &mut Conn,
+        table: &str,
+        read: &str,
+        is_changed: &str,
+    ) -> DbResult<()> {
+        let sql = format!("SELECT COUNT(*), MIN({read}) FROM {table} WHERE {is_changed}");
+        let found: Option<(u64, Option<Vec<u8>>)> =
+            conn.query_first(sql).await.map_err(describe)?;
+        let (count, example) = found.unwrap_or_default();
+        if count == 0 {
+            return Ok(());
+        }
+        Err(changed_values_text(
+            &self.new.type_name,
+            &self.old.name,
+            count,
+            &String::from_utf8_lossy(&example.unwrap_or_default()),
+        ))
     }
 
     /// Stops a new type that would change a value of the column (a number rounded, a time cut, spaces lost). The table
@@ -175,38 +228,63 @@ impl TypeCheck {
             .await
             .map_err(describe)?;
         let collation = collation.flatten().unwrap_or_default();
-        for statement in self.table_statements(&collation, backslashes)? {
-            conn.query_drop(statement).await.map_err(|error| {
+        conn.query_drop(self.table_statement(&collation, backslashes)?)
+            .await
+            .map_err(|error| {
                 format!(
                     "The values of \"{}\" could not be checked before the change: {} Nothing is changed.",
                     self.old.name,
                     describe(error)
                 )
             })?;
-        }
         // WHY an error of it is not one of the change: a user without the right to lock (or a cluster that has no
         // LOCK TABLES) changes the table as before, only the short time between the check and the change is open
         let _ = conn
             .query_drop(format!("LOCK TABLES {} WRITE", self.name_of(&self.table)))
             .await;
-        for statement in self.fill_statements() {
+        let name = quote(&self.old.name);
+        if self.is_never_the_same() {
+            let (table, read) = (self.name_of(&self.table), text_of(&name, &self.old_type));
+            return self
+                .check_count(conn, &table, &read, &format!("{name} IS NOT NULL"))
+                .await;
+        }
+        let table = self.name_of(TRY_TABLE);
+        for statement in [
+            self.fill_statement(),
+            self.turn_statement(&self.new, backslashes)?,
+        ] {
             conn.query_drop(statement)
                 .await
-                .map_err(|error| format!("{} Nothing is changed.", describe(error)))?;
+                .map_err(|error| self.try_error(error))?;
         }
-        let found: Option<(u64, Option<Vec<u8>>)> =
-            conn.query_first(self.count_sql()).await.map_err(describe)?;
-        let (count, example) = found.unwrap_or_default();
-        if count == 0 {
+        if let Some(is_changed) = self.changed_in_new_type() {
+            self.check_count(conn, &table, READ, &is_changed).await?;
+        }
+        if self.is_text_to_number() {
             return Ok(());
         }
-        let example = example.unwrap_or_default();
-        Err(changed_values_text(
-            &self.new.type_name,
-            &self.old.name,
-            count,
-            &String::from_utf8_lossy(&example),
-        ))
+        conn.query_drop(self.turn_statement(&self.old, backslashes)?)
+            .await
+            .map_err(|error| {
+                format!(
+                    "\"{}\" can not become {}: a value of it would be another one ({}). Nothing is changed.",
+                    self.old.name,
+                    self.new.type_name,
+                    self.in_own_words(describe(error)).trim_end_matches('.')
+                )
+            })?;
+        self.check_count(conn, &table, READ, &self.changed_on_way_back())
+            .await
+    }
+
+    /// An error of the server about the table of the check, with the name of the column of the person
+    fn in_own_words(&self, error: String) -> String {
+        error.replace(VALUE, &self.old.name)
+    }
+
+    fn try_error(&self, error: mysql_async::Error) -> String {
+        format!("{} Nothing is changed.", self.in_own_words(describe(error)))
     }
 
     /// Stops a text that would become a JSON with another number, or without a value of a key written twice. WHY every
@@ -239,58 +317,16 @@ impl TypeCheck {
         ))
     }
 
-    /// The lock and the tables of the check go, whatever happened: the connection goes back to the pool
+    /// The lock and the table of the check go, whatever happened: the connection goes back to the pool
     pub(crate) async fn end(&self, conn: &mut Conn) {
         let _ = conn.query_drop("UNLOCK TABLES").await;
-        for table in [NEW_TABLE, BACK_TABLE] {
-            let sql = format!("DROP TEMPORARY TABLE IF EXISTS {}", self.name_of(table));
-            let _ = conn.query_drop(sql).await;
-        }
+        let sql = format!("DROP TEMPORARY TABLE IF EXISTS {}", self.name_of(TRY_TABLE));
+        let _ = conn.query_drop(sql).await;
     }
-}
-
-/// true: a column changed_value looks at: a JSON of MySQL (the one of MariaDB is a text), an ENUM, a SET
-pub(crate) fn may_change(column: &ColumnInfo) -> bool {
-    column.type_name.eq_ignore_ascii_case("json") || is_choice_type(&column.type_name)
-}
-
-/// Why the column would keep another value than the text, with no error in a strict sql_mode (None: it keeps it, or
-/// the server refuses it). WHY: a Save or an import would say it wrote what the person gave
-pub(crate) fn changed_value(column: &ColumnInfo, text: &str) -> Option<String> {
-    if column.type_name.eq_ignore_ascii_case("json") {
-        return changed_json(text);
-    }
-    if is_choice_type(&column.type_name) {
-        return read_as_place(&column.type_name, text);
-    }
-    None
-}
-
-fn is_choice_type(type_name: &str) -> bool {
-    let lower = type_name.to_lowercase();
-    lower.starts_with("enum(") || lower.starts_with("set(")
-}
-
-/// A number an ENUM or a SET takes for a place in its list: "2" in an ENUM('new','done') is 'done', "0" is ''
-fn read_as_place(type_name: &str, text: &str) -> Option<String> {
-    let written = text.trim();
-    let digits = written.strip_prefix(['+', '-']).unwrap_or(written);
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let values = enum_values(type_name);
-    // WHY the end: the server leaves out the spaces at the end of a value of the list
-    if values.iter().any(|value| value == text.trim_end()) {
-        return None;
-    }
-    Some(format!(
-        "{written} is none of its values ({}): MySQL would take it for a place in that list",
-        values.join(", ")
-    ))
 }
 
 /// Why a JSON column of MySQL would keep another JSON than the text: a number, or a key written twice
-fn changed_json(text: &str) -> Option<String> {
+pub(crate) fn changed_json(text: &str) -> Option<String> {
     changed_json_number(text).or_else(|| repeated_key_reason(text, "a JSON of MySQL"))
 }
 
@@ -349,11 +385,16 @@ fn is_changed_by_double(written: &str) -> bool {
     if is_whole && (written.parse::<i64>().is_ok() || written.parse::<u64>().is_ok()) {
         return false;
     }
+    !has_digits_of_double(written)
+}
+
+/// true: the DOUBLE nearest to a number is written with the same digits
+pub(crate) fn has_digits_of_double(written: &str) -> bool {
     let Ok(number) = written.parse::<f64>() else {
-        return true;
+        return false;
     };
     // WHY {:e}: the shortest digits that name the same DOUBLE, the ones MySQL writes too
-    !number.is_finite() || decimal_parts(written) != decimal_parts(&format!("{number:e}"))
+    number.is_finite() && decimal_parts(written) == decimal_parts(&format!("{number:e}"))
 }
 
 /// A number as its sign, its digits without the zeros at both ends, and the place of its dot: 0.digits x 10^power
@@ -403,6 +444,10 @@ fn is_text(parsed: &ParsedType) -> bool {
     TEXT_TYPES.contains(&parsed.base.as_str())
 }
 
+fn is_double(parsed: &ParsedType) -> bool {
+    ["float", "double", "real"].contains(&parsed.base.as_str())
+}
+
 /// An ENUM or a SET: a value of a list, kept as its place in it
 fn is_choice(parsed: &ParsedType) -> bool {
     matches!(parsed.args, TypeArgs::Values(_))
@@ -442,8 +487,8 @@ fn decimal_size(parsed: &ParsedType) -> (u64, u64) {
 /// true: every value of the old type is the same one in the new type, so a long table is not read for nothing. false
 /// when it is not sure: the values are then tried.
 fn keeps_every_value(old: &ParsedType, new: &ParsedType) -> bool {
-    // WHY JSON: the server writes it with its own spaces, the same JSON, and refuses a text that is not one
-    if old == new || new.base == "json" {
+    // WHY a text as JSON: the server writes it with its own spaces, the same JSON, and refuses a text that is not one
+    if old == new || (new.base == "json" && is_text(old) && !is_choice(old)) {
         return true;
     }
     if old.words != new.words {

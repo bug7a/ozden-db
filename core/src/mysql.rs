@@ -19,8 +19,11 @@ use crate::grid::{
     read_only_reason, row_gone_text, save_sql_text, shown_bytes, takes_file, value_filter, Running,
     EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT, NOT_ADDED_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
 };
+use crate::mysql_exact::{as_sent_text, float_as_double, float_text, is_float_type, prepare_exact};
 use crate::mysql_import::import_rows;
-use crate::mysql_links::{literal_of, read_database_foreign_keys, read_foreign_keys, row_filter};
+use crate::mysql_links::{
+    literal_of, read_database_foreign_keys, read_foreign_keys, row_filter, value_condition,
+};
 use crate::mysql_schema::{
     definition_of, is_mariadb_json, read_mariadb_check, statement_of, ColumnRow, SchemaContext,
 };
@@ -28,7 +31,8 @@ use crate::mysql_sessions::{
     answers, end_session, make_ready, read_state, say_new_session, QuerySessions, LOST_IN_RUN_TEXT,
 };
 use crate::mysql_sql::Script;
-use crate::mysql_type::{changed_value, TypeCheck};
+use crate::mysql_type::TypeCheck;
+use crate::written::Keeper;
 use crate::{
     check_condition, one_statement, CellEdit, CellRequest, CellValue, ColumnDetail, ColumnInfo,
     ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter, Exported,
@@ -40,12 +44,16 @@ use async_trait::async_trait;
 use mysql_async::consts::ColumnType;
 use mysql_async::prelude::*;
 use mysql_async::{
-    Column, Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, TxOpts, Value,
+    Column, Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, Statement, TxOpts,
+    Value,
 };
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the pool keeps a connection nobody uses. WHY: without it every request of the window logs in again (a page
+/// of rows more than once), slow on a server far away
+const IDLE_TIME: Duration = Duration::from_secs(30);
 // WHY 4: a query that runs, the page of a table and a cancel at the same time
 const MAX_CONNECTIONS: usize = 4;
 // The character set number of the bytes (not a text) in the columns of a result
@@ -148,6 +156,12 @@ impl MySqlDriver {
             sessions: QuerySessions::default(),
             _tunnel: tunnel,
         })
+    }
+
+    fn keeper(&self) -> Keeper {
+        Keeper::MySql {
+            is_mariadb: self.is_mariadb(),
+        }
     }
 
     fn is_mariadb(&self) -> bool {
@@ -354,7 +368,11 @@ fn make_options(
         .client_found_rows(true)
         // WHY: on "localhost" the pool would move to the socket of the server, which may be another server's
         .prefer_socket(false)
-        .pool_opts(PoolOpts::default().with_constraints(constraints));
+        .pool_opts(
+            PoolOpts::default()
+                .with_constraints(constraints)
+                .with_inactive_connection_ttl(IDLE_TIME),
+        );
     if !settings.database.is_empty() {
         options = options.db_name(Some(settings.database.clone()));
     }
@@ -479,6 +497,7 @@ fn column_of_result(column: &Column) -> ColumnInfo {
         type_name: format!("{:?}", column.column_type())
             .trim_start_matches("MYSQL_TYPE_")
             .to_lowercase(),
+        base_type: None,
         is_key: false,
         is_nullable: true,
         default_value: None,
@@ -513,6 +532,12 @@ async fn read_results(
     conn: &mut Conn,
     sql: &str,
 ) -> (Vec<QueryResult>, Option<mysql_async::Error>) {
+    if let Some(statement) = prepare_exact(conn, sql).await {
+        return match read_exact_rows(conn, statement).await {
+            Ok(result) => (vec![result], None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+    }
     let mut results = Vec::new();
     let mut result = match conn.query_iter(sql).await {
         Ok(result) => result,
@@ -633,8 +658,21 @@ async fn read_indexes(conn: &mut Conn, database: &str, table: &str) -> DbResult<
     Ok(indexes)
 }
 
-async fn read_rows(
-    result: &mut mysql_async::QueryResult<'_, '_, mysql_async::TextProtocol>,
+/// The rows of a statement with a FLOAT in them (prepare_exact)
+async fn read_exact_rows(
+    conn: &mut Conn,
+    statement: Statement,
+) -> Result<QueryResult, mysql_async::Error> {
+    let mut result = conn.exec_iter(statement, ()).await?;
+    let columns = result
+        .columns()
+        .map(|columns| columns.to_vec())
+        .unwrap_or_default();
+    read_rows(&mut result, &columns).await
+}
+
+async fn read_rows<P: Protocol>(
+    result: &mut mysql_async::QueryResult<'_, '_, P>,
     columns: &[Column],
 ) -> Result<QueryResult, mysql_async::Error> {
     let is_binary: Vec<bool> = columns
@@ -646,7 +684,7 @@ async fn read_rows(
     while let Some(row) = result.next().await? {
         row_count += 1;
         if rows.len() < QUERY_ROW_LIMIT {
-            rows.push(row_to_cells(row, &is_binary));
+            rows.push(row_to_cells(row, columns, &is_binary));
         }
     }
     Ok(QueryResult {
@@ -661,11 +699,11 @@ async fn read_rows(
     })
 }
 
-fn row_to_cells(row: mysql_async::Row, is_binary: &[bool]) -> Vec<CellValue> {
+fn row_to_cells(row: mysql_async::Row, columns: &[Column], is_binary: &[bool]) -> Vec<CellValue> {
     row.unwrap()
         .into_iter()
-        .zip(is_binary.iter())
-        .map(|(value, is_binary)| to_cell(value, *is_binary))
+        .zip(columns.iter().zip(is_binary))
+        .map(|(value, (column, is_binary))| to_cell(as_sent_text(value, column), *is_binary))
         .collect()
 }
 
@@ -757,23 +795,12 @@ fn read_term(column: &ColumnInfo) -> String {
     }
 }
 
-/// Smaller than this or from this on, a FLOAT is written with an exponent ("1e-20", "3.4e38"), as the server does
-const FLOAT_PLAIN_FROM: f32 = 1e-15;
-const FLOAT_PLAIN_BELOW: f32 = 1e15;
-
 /// "1.2345678806304932" (a FLOAT read as a DOUBLE) as the shortest text of the same FLOAT ("1.2345679"); None for a
 /// text that is not a number
 fn shortest_float(text: &str) -> Option<String> {
     // WHY as f32: the DOUBLE of a FLOAT is that FLOAT exactly, and the shortest text of an f32 gives it back
     let value = text.trim().parse::<f64>().ok()? as f32;
-    if !value.is_finite() {
-        return None;
-    }
-    let size = value.abs();
-    if size != 0.0 && !(FLOAT_PLAIN_FROM..FLOAT_PLAIN_BELOW).contains(&size) {
-        return Some(format!("{value:e}"));
-    }
-    Some(format!("{value}"))
+    value.is_finite().then(|| float_text(value))
 }
 
 /// The cell of a value of column read by read_term
@@ -881,15 +908,21 @@ fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
 
 /// Writes the rows of a result one by one, as their bytes came (the cells of the page keep only 16 bytes of a binary);
 /// floats: the places of the columns read by read_term as a FLOAT ([] for a result of a query)
-async fn write_rows(
-    result: &mut mysql_async::QueryResult<'_, '_, mysql_async::TextProtocol>,
+async fn write_rows<P: Protocol>(
+    result: &mut mysql_async::QueryResult<'_, '_, P>,
     writer: &mut ExportWriter<'_>,
     floats: &[bool],
 ) -> DbResult<()> {
+    let columns = result
+        .columns()
+        .map(|columns| columns.to_vec())
+        .unwrap_or_default();
     while let Some(row) = result.next().await.map_err(describe)? {
         let values: Vec<Option<Vec<u8>>> = row
             .unwrap()
             .into_iter()
+            .zip(&columns)
+            .map(|(value, column)| as_sent_text(value, column))
             .enumerate()
             .map(|(place, value)| match floats.get(place) {
                 Some(true) => bytes_of(value).map(float_bytes),
@@ -977,7 +1010,19 @@ async fn export_result(
     format: ExportFormat,
     out: &mut (dyn Write + Send),
 ) -> DbResult<Exported> {
+    if let Some(statement) = prepare_exact(conn, sql).await {
+        let mut result = conn.exec_iter(statement, ()).await.map_err(describe)?;
+        return write_result(&mut result, format, out).await;
+    }
     let mut result = conn.query_iter(sql).await.map_err(describe)?;
+    write_result(&mut result, format, out).await
+}
+
+async fn write_result<P: Protocol>(
+    result: &mut mysql_async::QueryResult<'_, '_, P>,
+    format: ExportFormat,
+    out: &mut (dyn Write + Send),
+) -> DbResult<Exported> {
     let columns = result
         .columns()
         .map(|columns| columns.to_vec())
@@ -996,7 +1041,7 @@ async fn export_result(
         after_rows: String::new(),
     };
     let mut writer = ExportWriter::start(out, format, &infos, names)?;
-    write_rows(&mut result, &mut writer, &[]).await?;
+    write_rows(result, &mut writer, &[]).await?;
     writer.finish()
 }
 
@@ -1064,6 +1109,41 @@ fn read_bytes_condition(
 }
 
 /// "UPDATE `db`.`table` SET `a` = ?, `b` = ? WHERE `id` = ? LIMIT 1" and its values (the new ones, then the key)
+/// true for each column of the key that is a FLOAT. WHY: its text is the shortest one of the FLOAT (0.1), and the server
+/// compares it as a DOUBLE, which that FLOAT is not (0.10000000149011612): the row would not be found
+fn float_keys(info: &TableInfo) -> impl Iterator<Item = bool> + '_ {
+    info.key.iter().map(|name| {
+        info.columns
+            .iter()
+            .any(|column| &column.name == name && is_float_type(&column.type_name))
+    })
+}
+
+/// "`id` = ?" of each column of the key (its values: key_values)
+fn key_conditions(info: &TableInfo) -> Vec<String> {
+    info.key
+        .iter()
+        .zip(float_keys(info))
+        .map(|(name, is_float)| match is_float {
+            true => format!("({} * 1E0) = ?", quote(name)),
+            false => format!("{} = ?", quote(name)),
+        })
+        .collect()
+}
+
+fn key_values(info: &TableInfo, key: &[Option<String>]) -> Vec<Value> {
+    key.iter()
+        .zip(float_keys(info))
+        .map(|(value, is_float)| {
+            let exact = value
+                .as_deref()
+                .filter(|_| is_float)
+                .and_then(float_as_double);
+            exact.map_or_else(|| to_value(value), |text| Value::Bytes(text.into_bytes()))
+        })
+        .collect()
+}
+
 /// How a cell is compared with the value the page read, so a change of another session is found. None: it can not be
 /// compared exactly (the server writes a float rounded, a JSON is compared as JSON, the page has only the first bytes)
 fn read_value_condition(column: &ColumnInfo) -> Option<String> {
@@ -1083,23 +1163,12 @@ fn read_value_condition(column: &ColumnInfo) -> Option<String> {
     Some(format!("{name} <=> ?"))
 }
 
-/// Refuses a value its column would keep as another one (changed_value)
-fn check_kept(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
-    let column = info
-        .columns
-        .iter()
-        .find(|column| column.name == edit.column);
-    let (Some(column), Some(text)) = (column, &edit.value) else {
-        return Ok(());
-    };
-    match changed_value(column, text) {
-        Some(reason) => Err(format!("\"{}\": {reason}.", column.name)),
-        None => Ok(()),
-    }
-}
-
 /// The UPDATE of a changed row, and the names of the cells it compares with the values the page read
-fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Marks, Vec<String>)> {
+fn make_update(
+    info: &TableInfo,
+    change: &RowChange,
+    keeper: Keeper,
+) -> DbResult<(String, Marks, Vec<String>)> {
     if change.key.len() != info.key.len() || change.key.iter().any(Option::is_none) {
         return Err("A changed row has no key: nothing is saved.".to_string());
     }
@@ -1107,22 +1176,19 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Marks,
         return Err("A changed row has no changed cell: nothing is saved.".to_string());
     }
     for edit in &change.values {
-        check_editable(info, edit)?;
-        check_kept(info, edit)?;
+        check_editable(info, edit, keeper)?;
     }
     let set_part: Vec<String> = change
         .values
         .iter()
         .map(|edit| format!("{} = ?", quote(&edit.column)))
         .collect();
-    let mut where_part: Vec<String> = info
-        .key
-        .iter()
-        .map(|name| format!("{} = ?", quote(name)))
-        .collect();
+    let mut where_part = key_conditions(info);
     let mut marks = Marks::default();
     change.values.iter().for_each(|edit| marks.add_edit(edit));
-    change.key.iter().for_each(|key| marks.add(to_value(key)));
+    key_values(info, &change.key)
+        .into_iter()
+        .for_each(|key| marks.add(key));
     let mut compared = Vec::new();
     for old in &change.old {
         let is_changed = change.values.iter().any(|edit| edit.column == old.column);
@@ -1153,10 +1219,9 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Marks,
 }
 
 /// "INSERT INTO `db`.`table` (`a`, `b`) VALUES (?, ?)": the columns the person gave; the others take their defaults
-fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Marks)> {
+fn make_insert(info: &TableInfo, values: &[CellEdit], keeper: Keeper) -> DbResult<(String, Marks)> {
     for edit in values {
-        check_editable(info, edit)?;
-        check_kept(info, edit)?;
+        check_editable(info, edit, keeper)?;
     }
     let names: Vec<String> = values.iter().map(|edit| quote(&edit.column)).collect();
     let marks: Vec<&str> = values.iter().map(|_| "?").collect();
@@ -1190,18 +1255,14 @@ fn make_delete(info: &TableInfo, key: &[Option<String>]) -> DbResult<(String, Ve
     if key.len() != info.key.len() || key.iter().any(Option::is_none) {
         return Err("A deleted row has no key: nothing is saved.".to_string());
     }
-    let where_part: Vec<String> = info
-        .key
-        .iter()
-        .map(|name| format!("{} = ?", quote(name)))
-        .collect();
+    let where_part = key_conditions(info);
     let sql = format!(
         "DELETE FROM {}.{} WHERE {} LIMIT 1",
         quote(&info.database),
         quote(&info.table),
         where_part.join(" AND ")
     );
-    Ok((sql, key.iter().map(to_value).collect()))
+    Ok((sql, key_values(info, key)))
 }
 
 /// Runs the statements of a Save in one transaction: all of them, or (an error, a row that is gone) none of them
@@ -1346,18 +1407,18 @@ struct SaveStatement {
     changed: Option<(String, Vec<Value>, String)>,
 }
 
-fn make_statements(info: &TableInfo, edits: &TableEdits) -> DbResult<Vec<SaveStatement>> {
+fn make_statements(
+    info: &TableInfo,
+    edits: &TableEdits,
+    keeper: Keeper,
+) -> DbResult<Vec<SaveStatement>> {
     let mut statements = Vec::new();
     for change in &edits.updates {
-        let (sql, marks, compared) = make_update(info, change)?;
+        let (sql, marks, compared) = make_update(info, change, keeper)?;
         let row = describe_row(info, &change.key);
         let changed = (!compared.is_empty()).then(|| {
             let text = changed_text(&compared, &row);
-            (
-                find_row_sql(info),
-                change.key.iter().map(to_value).collect(),
-                text,
-            )
+            (find_row_sql(info), key_values(info, &change.key), text)
         });
         statements.push(SaveStatement {
             sql,
@@ -1378,7 +1439,7 @@ fn make_statements(info: &TableInfo, edits: &TableEdits) -> DbResult<Vec<SaveSta
         });
     }
     for values in &edits.inserts {
-        let (sql, marks) = make_insert(info, values)?;
+        let (sql, marks) = make_insert(info, values, keeper)?;
         statements.push(SaveStatement {
             sql,
             values: marks.values,
@@ -1411,11 +1472,7 @@ fn save_literal(value: &Value) -> String {
 }
 
 fn find_row_sql(info: &TableInfo) -> String {
-    let where_part: Vec<String> = info
-        .key
-        .iter()
-        .map(|name| format!("{} = ?", quote(name)))
-        .collect();
+    let where_part = key_conditions(info);
     format!(
         "SELECT 1 FROM {}.{} WHERE {} LIMIT 1",
         quote(&info.database),
@@ -1524,6 +1581,7 @@ impl Driver for MySqlDriver {
                     },
                     name,
                     type_name: column_type,
+                    base_type: None,
                     is_nullable: nullable == "YES",
                     default_value,
                     is_auto: extra.to_lowercase().contains("auto_increment"),
@@ -1572,13 +1630,18 @@ impl Driver for MySqlDriver {
         crate::grid::search_filter(columns, text, term, "LIKE", crate::mysql_links::literal_of)
     }
 
-    fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String> {
+    fn value_filter(
+        &self,
+        filter: &str,
+        column: &str,
+        type_name: &str,
+        value: &CellValue,
+    ) -> DbResult<String> {
         value_filter(
             filter,
-            column,
+            &quote(column),
             value,
-            quote,
-            row_filter,
+            || value_condition(column, type_name, value),
             crate::sql::without_line_comments,
         )
     }
@@ -1817,7 +1880,7 @@ impl Driver for MySqlDriver {
         if !info.can_edit {
             return Err(info.read_only_reason);
         }
-        let statements = make_statements(&info, edits)?;
+        let statements = make_statements(&info, edits, self.keeper())?;
         let mut conn = get_conn(&self.pool).await?;
         let session_mode = read_session_mode(&mut conn).await?;
         conn.query_drop(STRICT_SESSION).await.map_err(describe)?;
@@ -1840,14 +1903,9 @@ impl Driver for MySqlDriver {
         let info = self.table_info(database, table).await?;
         let table_name = format!("{}.{}", quote(&info.database), quote(&info.table));
         let sql = cell_sql(&info, cell, &table_name, quote, || {
-            let parts: Vec<String> = info
-                .key
-                .iter()
-                .map(|name| format!("{} = ?", quote(name)))
-                .collect();
-            parts.join(" AND ")
+            key_conditions(&info).join(" AND ")
         })?;
-        let values: Vec<Value> = cell.key.iter().map(to_value).collect();
+        let values = key_values(&info, &cell.key);
         let mut conn = get_conn(&self.pool).await?;
         let rows: Vec<Option<Vec<u8>>> = conn.exec(sql, values).await.map_err(describe)?;
         checked_cell(&info, cell, rows)
@@ -1858,7 +1916,7 @@ impl Driver for MySqlDriver {
         if !info.can_edit {
             return Err(info.read_only_reason);
         }
-        let texts: Vec<String> = make_statements(&info, edits)?
+        let texts: Vec<String> = make_statements(&info, edits, self.keeper())?
             .iter()
             .map(|statement| {
                 let literals: Vec<String> = statement
@@ -1998,7 +2056,7 @@ impl Driver for MySqlDriver {
         // warning; an import refuses such a value and writes nothing
         conn.query_drop(STRICT_SESSION).await.map_err(describe)?;
         conn.query_drop(KEEP_ZERO_SESSION).await.map_err(describe)?;
-        let imported = import_rows(&mut conn, &info, import, input).await;
+        let imported = import_rows(&mut conn, &info, import, self.keeper(), input).await;
         let _ = conn
             .exec_drop("SET SESSION sql_mode = ?", (session_mode,))
             .await;
@@ -2064,6 +2122,8 @@ impl Driver for MySqlDriver {
 mod tests {
     use super::*;
 
+    const MYSQL: Keeper = Keeper::MySql { is_mariadb: false };
+
     #[test]
     fn a_float_is_written_with_the_digits_that_give_it_back() {
         assert_eq!(
@@ -2104,6 +2164,7 @@ mod tests {
             name: name.to_string(),
             kind: kind.to_string(),
             type_name: String::new(),
+            base_type: None,
             is_key,
             is_nullable,
             default_value: None,
@@ -2197,7 +2258,7 @@ mod tests {
             ],
             old: Vec::new(),
         };
-        let (sql, marks, compared) = make_update(&customers(), &change).unwrap();
+        let (sql, marks, compared) = make_update(&customers(), &change, MYSQL).unwrap();
         assert_eq!(
             sql,
             "UPDATE `shop`.`odd ``name` SET `city` = ?, `email` = ? WHERE `id` = ? LIMIT 1"
@@ -2229,7 +2290,7 @@ mod tests {
                 edit("email", None),
             ],
         };
-        let (sql, marks, compared) = make_update(&info, &change).unwrap();
+        let (sql, marks, compared) = make_update(&info, &change, MYSQL).unwrap();
         assert_eq!(
             sql,
             "UPDATE `shop`.`odd ``name` SET `city` = ?, `score` = ? WHERE `id` = ? AND \
@@ -2244,7 +2305,7 @@ mod tests {
             deletes: vec![vec![Some("9".to_string())]],
             ..TableEdits::default()
         };
-        let statements = make_statements(&info, &edits).unwrap();
+        let statements = make_statements(&info, &edits, MYSQL).unwrap();
         let (find_sql, _, text) = statements[0].changed.clone().unwrap();
         assert_eq!(
             find_sql,
@@ -2270,15 +2331,15 @@ mod tests {
             }],
             old: Vec::new(),
         };
-        assert!(make_update(&customers(), &change("avatar", Some("x"))).is_err());
-        assert!(make_update(&customers(), &change("city", None)).is_err());
-        assert!(make_update(&customers(), &change("nothing", Some("x"))).is_err());
+        assert!(make_update(&customers(), &change("avatar", Some("x")), MYSQL).is_err());
+        assert!(make_update(&customers(), &change("city", None), MYSQL).is_err());
+        assert!(make_update(&customers(), &change("nothing", Some("x")), MYSQL).is_err());
         let no_key = RowChange {
             key: vec![None],
             values: change("city", Some("x")).values,
             old: Vec::new(),
         };
-        assert!(make_update(&customers(), &no_key).is_err());
+        assert!(make_update(&customers(), &no_key, MYSQL).is_err());
     }
 
     #[test]
@@ -2288,17 +2349,17 @@ mod tests {
             value: Some("Bursa".to_string()),
             ..Default::default()
         }];
-        let (sql, written) = make_insert(&customers(), &values).unwrap();
+        let (sql, written) = make_insert(&customers(), &values, MYSQL).unwrap();
         assert_eq!(sql, "INSERT INTO `shop`.`odd ``name` (`city`) VALUES (?)");
         assert_eq!(written.values.len(), 1);
-        let (sql, _) = make_insert(&customers(), &[]).unwrap();
+        let (sql, _) = make_insert(&customers(), &[], MYSQL).unwrap();
         assert_eq!(sql, "INSERT INTO `shop`.`odd ``name` () VALUES ()");
         let bytes = vec![CellEdit {
             column: "avatar".to_string(),
             value: Some("x".to_string()),
             ..Default::default()
         }];
-        assert!(make_insert(&customers(), &bytes).is_err());
+        assert!(make_insert(&customers(), &bytes, MYSQL).is_err());
     }
 
     #[test]
@@ -2325,7 +2386,7 @@ mod tests {
             deletes: vec![vec![Some("9".to_string())]],
             ..TableEdits::default()
         };
-        let order: Vec<String> = make_statements(&customers(), &edits)
+        let order: Vec<String> = make_statements(&customers(), &edits, MYSQL)
             .unwrap()
             .into_iter()
             .map(|statement| {

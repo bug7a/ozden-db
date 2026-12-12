@@ -15,8 +15,10 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::grid::{check_default_digits, check_new_columns};
+use crate::grid::check_new_columns;
+use crate::import::hex_bytes;
 use crate::mysql::quote;
+use crate::written::{check_default, Keeper};
 use crate::{ColumnDefault, ColumnDefinition, DbResult, SchemaChange};
 
 /// The longest name of a table, a column or an index
@@ -76,6 +78,8 @@ pub(crate) const TEXT_TYPES: &[&str] = &[
 ];
 /// A default of these types is written by the server in a form of its own (b'1', 0x61): it is changed in the SQL tab
 const RAW_DEFAULT_TYPES: &[&str] = &["bit", "binary", "varbinary"];
+/// The digits the server writes of a default of a FLOAT
+const FLOAT_SHOWN_DIGITS: usize = 6;
 /// The collation MariaDB gives a JSON column (another one would change if it were written as JSON again)
 const MARIADB_JSON_COLLATION: &str = "utf8mb4_bin";
 const TYPE_WORDS: &[&str] = &["unsigned", "signed", "zerofill"];
@@ -249,6 +253,9 @@ fn split_prefix(text: &str) -> Option<(&str, u32)> {
     Some((inner[..open].trim_end(), length))
 }
 
+/// The default of a column is checked by the rules both servers have (a JSON of MySQL takes no default)
+const DEFAULT_KEEPER: Keeper = Keeper::MySql { is_mariadb: true };
+
 /// The definition of a column in a statement: `name` type ... NULL DEFAULT ... COMMENT '...'
 pub(crate) fn column_sql(column: &ColumnDefinition, backslashes: bool) -> DbResult<String> {
     check_name(&column.name, "column")?;
@@ -282,8 +289,14 @@ pub(crate) fn column_sql(column: &ColumnDefinition, backslashes: bool) -> DbResu
         }
         ColumnDefault::Null => sql.push_str(" DEFAULT NULL"),
         ColumnDefault::Text(value) => {
-            check_default_digits(column, false)?;
-            sql.push_str(&format!(" DEFAULT {}", text_literal(value, backslashes)))
+            check_default(column, DEFAULT_KEEPER)?;
+            let is_bytes = RAW_DEFAULT_TYPES.contains(&parsed.base.as_str());
+            // WHY: 0x41 is how the page writes bytes; in quotes it would be the four letters
+            let literal = match is_bytes && hex_bytes(value).is_some() {
+                true => value.clone(),
+                false => text_literal(value, backslashes),
+            };
+            sql.push_str(&format!(" DEFAULT {literal}"))
         }
         ColumnDefault::Expression(expression) => {
             sql.push_str(&format!(" DEFAULT {}", now_expression(expression)?))
@@ -299,12 +312,43 @@ pub(crate) fn column_sql(column: &ColumnDefinition, backslashes: bool) -> DbResu
         ));
     }
     if !column.comment.is_empty() {
+        check_comment(&column.comment)?;
         sql.push_str(&format!(
             " COMMENT {}",
             text_literal(&column.comment, backslashes)
         ));
     }
     Ok(sql)
+}
+
+// WHY: the server keeps a comment in letters of 3 bytes at most and writes a "?" for the others with no error
+fn check_comment(comment: &str) -> DbResult<()> {
+    match comment.chars().find(|letter| letter.len_utf8() > 3) {
+        Some(letter) => Err(format!(
+            "The comment can not be used: the server would keep {letter} as \"?\"."
+        )),
+        None => Ok(()),
+    }
+}
+
+/// true: the server may show another value than the one it keeps, so written back it would be a new one
+fn is_shown_as_another(parsed: &ParsedType, row: &ColumnRow) -> bool {
+    let value = row.default_value.as_deref().unwrap_or_default();
+    // WHY "?": it stands for every letter of 4 bytes (an emoji) in the names of an ENUM and in a default
+    let is_text = TEXT_TYPES.contains(&parsed.base.as_str());
+    if is_text && (value.contains('?') || row.column_type.contains('?')) {
+        return true;
+    }
+    // WHY: a FLOAT is shown with 6 digits (16777216 as 16777200)
+    let is_float = parsed.base == "float" && matches!(parsed.args, TypeArgs::None);
+    is_float && significant_digits(value) >= FLOAT_SHOWN_DIGITS
+}
+
+/// The digits of a number without the zeros at both ends ("0.0150": 2)
+fn significant_digits(number: &str) -> usize {
+    let mantissa = number.split(['e', 'E']).next().unwrap_or_default();
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    digits.trim_matches('0').len()
 }
 
 /// MariaDB keeps a JSON column as a LONGTEXT with CHECK (json_valid(`name`)), the CHECK named after its column
@@ -349,6 +393,11 @@ pub(crate) fn definition_of(
     };
     if RAW_DEFAULT_TYPES.contains(&parsed.base.as_str()) && has_default {
         return Err(locked(&format!("A default of a {} column", parsed.base)));
+    }
+    if is_shown_as_another(&parsed, row) {
+        return Err(locked(
+            "The server may show its default or its values with other letters or digits than it keeps",
+        ));
     }
     let extra = row.extra.trim().to_ascii_lowercase();
     let (words, on_update) = match extra.find(ON_UPDATE) {
@@ -870,6 +919,31 @@ mod tests {
     }
 
     #[test]
+    fn a_default_of_bytes_is_written_as_bytes_and_a_comment_keeps_its_letters() {
+        for (type_name, value, literal) in [
+            ("varbinary(4)", "0x41", "0x41"),
+            ("varbinary(4)", "0x4", "'0x4'"),
+            ("bit(8)", "0x05", "0x05"),
+            ("varchar(9)", "0x41", "'0x41'"),
+        ] {
+            let mut bytes = column("b", type_name);
+            bytes.default = ColumnDefault::Text(value.to_string());
+            assert_eq!(
+                column_sql(&bytes, true).unwrap(),
+                format!("`b` {type_name} NOT NULL DEFAULT {literal}")
+            );
+        }
+        let mut noted = column("n", "int");
+        noted.comment = "Fiyat: ₺, ş".to_string();
+        assert!(column_sql(&noted, true).is_ok());
+        noted.comment = "Boat 😀".to_string();
+        assert!(column_sql(&noted, true).unwrap_err().contains('😀'));
+        for shown in ["0", "1.5", "0.0150", "1e-7"] {
+            assert!(definition_of_row(&row("float", Some(shown), ""), false).is_ok());
+        }
+    }
+
+    #[test]
     fn a_column_of_the_server_is_read_back_or_locked() {
         let mysql = definition_of_row(&row("int unsigned", Some("7"), ""), false).unwrap();
         assert_eq!(mysql.default, ColumnDefault::Text("7".to_string()));
@@ -911,6 +985,10 @@ mod tests {
             row("point", None, ""),
             row("bit(1)", Some("b'1'"), ""),
             row("varbinary(4)", Some("0x61"), ""),
+            // The server shows an emoji as "?", and a FLOAT with 6 digits (16777216)
+            row("varchar(9)", Some("a?b"), ""),
+            row("enum('?','b')", None, ""),
+            row("float", Some("16777200"), ""),
             row(
                 "date",
                 Some("(curdate() + interval 1 day)"),

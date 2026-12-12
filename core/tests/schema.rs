@@ -412,7 +412,7 @@ async fn a_default_the_type_would_round_is_refused() {
         .await
         .unwrap_err();
     assert!(
-        error.contains("The default 12.345 of \"amount\" would be rounded"),
+        error.contains("default") && error.contains("\"amount\" would not keep 12.345 as it is"),
         "{error}"
     );
     let type_and_default = format!(

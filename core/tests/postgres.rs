@@ -2489,7 +2489,8 @@ async fn a_value_its_column_would_round_stops_the_import() {
             .await
             .unwrap_err();
         assert!(
-            error.starts_with(&format!("Line 3: {rounded} of ")),
+            error.starts_with("Line 3: ")
+                && error.contains(&format!("would not keep {rounded} as it is")),
             "{error}"
         );
         assert_eq!(
@@ -2531,7 +2532,7 @@ async fn a_value_its_column_would_round_stops_the_import() {
         .unwrap_err();
     assert!(
         error.starts_with(
-            "Line 3: 12500 of \"total\" would be rounded (numeric(2,-3) keeps multiples of 1000)"
+            "Line 3: \"total\" would not keep 12500 as it is: numeric(2,-3) keeps multiples of 1000."
         ),
         "{error}"
     );
@@ -2565,7 +2566,7 @@ async fn a_default_the_type_would_round_is_refused() {
         .await
         .unwrap_err();
     assert!(
-        error.contains("The default 12.345 of \"amount\" would be rounded"),
+        error.contains("default") && error.contains("\"amount\" would not keep 12.345 as it is"),
         "{error}"
     );
     amount.default = ColumnDefault::Text("12.34".to_string());
@@ -2698,7 +2699,7 @@ async fn a_jsonb_loses_no_value_of_a_key_written_twice() {
         .await
         .unwrap_err();
     assert!(
-        error.starts_with("Line 2: a value of \"b\" would change"),
+        error.starts_with("Line 2: \"b\" would not keep "),
         "{error}"
     );
     let kept = "SELECT concat(count(*), ' ', min(j::text)) FROM docs";

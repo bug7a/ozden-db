@@ -233,7 +233,8 @@ async fn a_value_its_column_would_round_stops_the_import() {
             .await
             .unwrap_err();
         assert!(
-            error.starts_with(&format!("Line 3: {rounded} of ")),
+            error.starts_with("Line 3: ")
+                && error.contains(&format!("would not keep {rounded} as it is")),
             "{error}"
         );
         assert!(error.ends_with("Nothing is imported."), "{error}");
@@ -280,7 +281,8 @@ async fn a_json_whose_number_would_change_stops_the_import() {
     } else {
         let error = imported.unwrap_err();
         assert!(
-            error.starts_with("Line 3: a value of \"doc\" would change (a JSON of MySQL keeps the number 123456789.123456789"),
+            error.starts_with("Line 3: \"doc\" would not keep ")
+                && error.contains("a JSON of MySQL keeps the number 123456789.123456789"),
             "{error}"
         );
         assert_eq!(count_of(driver.as_ref(), "import_json").await, "0");
@@ -311,8 +313,8 @@ async fn a_value_its_column_would_change_stops_the_import() {
             .unwrap_err();
         assert!(
             error.starts_with(&format!(
-                "Line 3: a value of \"{column}\" would change ({value} is none of its values"
-            )),
+                "Line 3: \"{column}\" would not keep {value} as it is"
+            )) && error.contains("none of its values"),
             "{error}"
         );
         assert_eq!(count_of(driver.as_ref(), "import_states").await, "0");

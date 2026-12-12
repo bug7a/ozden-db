@@ -18,6 +18,7 @@ mod grid;
 mod import;
 mod json_text;
 mod mysql;
+mod mysql_exact;
 mod mysql_import;
 mod mysql_links;
 mod mysql_schema;
@@ -36,6 +37,7 @@ mod sqlite_schema;
 #[cfg(any(test, feature = "test-ssh-server"))]
 pub mod ssh_test_server;
 mod tunnel;
+mod written;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -147,6 +149,10 @@ pub struct ColumnInfo {
     pub kind: String,
     /// The type as the server names it (Ex: "int unsigned", "decimal(12,2)")
     pub type_name: String,
+    /// The type that keeps its values when type_name only names it: the base of a domain of PostgreSQL, what ANY is in a
+    /// table of SQLite that is STRICT or not
+    #[serde(skip)]
+    pub base_type: Option<String>,
     pub is_key: bool,
     pub is_nullable: bool,
     /// The value a new row takes when it gets none (None: no default; a column of a result has none)
@@ -564,8 +570,15 @@ pub trait Driver: Send + Sync {
     /// links. It means the same in every sql_mode of the server.
     fn row_filter(&self, columns: &[String], values: &[CellValue]) -> DbResult<String>;
     /// The condition of the rows whose column has this value (NULL: IS NULL), after filter (the condition of the rows
-    /// shown) when it has one: "Filter by this value" of the menu of a cell
-    fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String>;
+    /// shown) when it has one: "Filter by this value" of the menu of a cell. type_name: of the column, as its
+    /// ColumnInfo has it
+    fn value_filter(
+        &self,
+        filter: &str,
+        column: &str,
+        type_name: &str,
+        value: &CellValue,
+    ) -> DbResult<String>;
     /// The condition of the rows whose columns hold a text (a part of one of their values): the list of the rows a
     /// foreign key can point at. "": no text, every row
     fn search_filter(&self, columns: &[String], text: &str) -> DbResult<String>;

@@ -275,9 +275,11 @@ pub fn value_filter(
     handle: u32,
     filter: String,
     column: String,
+    type_name: String,
     value: CellValue,
 ) -> Result<String, String> {
-    open.get(handle)?.value_filter(&filter, &column, &value)
+    open.get(handle)?
+        .value_filter(&filter, &column, &type_name, &value)
 }
 
 /// Writes the edits of a table, all or nothing; the bytes of a chosen file go into its cell (cell_files.rs)

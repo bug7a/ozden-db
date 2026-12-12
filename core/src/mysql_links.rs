@@ -13,6 +13,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::mysql::{describe, quote};
+use crate::mysql_exact::{float_as_double, is_float_type};
 use crate::{CellValue, DbResult, ForeignKey};
 use mysql_async::prelude::*;
 use mysql_async::Conn;
@@ -147,6 +148,35 @@ pub(crate) fn row_filter(columns: &[String], values: &[CellValue]) -> DbResult<S
         parts.push(format!("{} = {}", quote(column), literal_of(value)?));
     }
     Ok(parts.join(" AND "))
+}
+
+/// The condition that a column of a type has the value the grid shows of it ("Filter by this value")
+pub(crate) fn value_condition(
+    column: &str,
+    type_name: &str,
+    value: &CellValue,
+) -> DbResult<String> {
+    let name = quote(column);
+    if let CellValue::Text(text) = value {
+        if let Some(number) = float_as_double(text).filter(|_| is_float_type(type_name)) {
+            return Ok(format!("({name} * 1E0) = {number}"));
+        }
+        // WHY: a JSON is never equal to a text
+        if type_name.eq_ignore_ascii_case("json") {
+            return Ok(format!("{name} = CAST({} AS JSON)", literal_of(value)?));
+        }
+        // WHY as a text: a strict session does not read 0000-00-00 as a date (Error 1525)
+        let has_zero_day = text.starts_with("0000") || text.contains("-00");
+        if has_zero_day && has_day(type_name) {
+            return Ok(format!("CAST({name} AS CHAR) = {}", literal_of(value)?));
+        }
+    }
+    row_filter(&[column.to_string()], std::slice::from_ref(value))
+}
+
+fn has_day(type_name: &str) -> bool {
+    let lower = type_name.to_lowercase();
+    lower.starts_with("date") || lower.starts_with("timestamp")
 }
 
 /// A value written so that it means the same in every sql_mode: a text in quotes (a quote written twice), a text with

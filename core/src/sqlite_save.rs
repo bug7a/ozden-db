@@ -22,6 +22,7 @@ use crate::sqlite::{
     ROWID_TYPE,
 };
 use crate::sqlite_schema::text_literal;
+use crate::written::{check_record, ColumnRule, Keeper};
 use crate::{CellEdit, CellRequest, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{params_from_iter, Connection, Transaction, TransactionBehavior};
@@ -74,11 +75,17 @@ fn read_value_condition(
     let name = quote(&column.name);
     if let Some(start) = &cell.bytes_start {
         let first = start.first_bytes()?;
+        // WHY alone: substr() of an empty blob is NULL, which is equal to nothing
+        if start.binary == 0 {
+            return Ok(format!("(typeof({name}) = 'blob' AND length({name}) = 0)"));
+        }
         values.push(Value::Integer(start.binary as i64));
         values.push(Value::Integer(first.len() as i64));
         values.push(Value::Blob(first));
+        // WHY a text too: the page shows the bytes of a text that is not UTF-8
         return Ok(format!(
-            "(typeof({name}) = 'blob' AND length({name}) = ? AND substr({name}, 1, ?) = ?)"
+            "(typeof({name}) IN ('blob', 'text') AND length(CAST({name} AS BLOB)) = ? \
+             AND substr(CAST({name} AS BLOB), 1, ?) = ?)"
         ));
     }
     values.push(column_value(&column.type_name, &cell.value));
@@ -165,7 +172,7 @@ fn make_update(
         return Err("A changed row has no changed cell: nothing is saved.".to_string());
     }
     for edit in &change.values {
-        check_editable(info, edit)?;
+        check_editable(info, edit, Keeper::Sqlite)?;
     }
     let set_part: Vec<String> = change
         .values
@@ -193,7 +200,7 @@ fn make_update(
 /// would delete the row that has the same value (and with ON DELETE CASCADE the rows of other tables) without a word
 fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<Value>)> {
     for edit in values {
-        check_editable(info, edit)?;
+        check_editable(info, edit, Keeper::Sqlite)?;
     }
     let names: Vec<String> = values.iter().map(|edit| quote(&edit.column)).collect();
     let marks: Vec<&str> = values.iter().map(|_| "?").collect();
@@ -272,7 +279,8 @@ pub(crate) fn read_cell(
     let rows = statement
         .query_map(params_from_iter(values.iter()), |row| {
             Ok(match row.get_ref(0)? {
-                ValueRef::Blob(bytes) => Some(bytes.to_vec()),
+                // A text that is not UTF-8 is bytes on the page too
+                ValueRef::Blob(bytes) | ValueRef::Text(bytes) => Some(bytes.to_vec()),
                 _ => None,
             })
         })
@@ -482,6 +490,10 @@ pub(crate) fn import_rows(
         ));
     }
     let (sql, targets) = make_target(info, import)?;
+    let rules: Vec<(usize, ColumnRule)> = targets
+        .iter()
+        .filter_map(|target| Some((target.place, ColumnRule::of(target.column, Keeper::Sqlite)?)))
+        .collect();
     let mut reader = CsvReader::new(
         input,
         import.options.delimiter_byte()?,
@@ -496,6 +508,9 @@ pub(crate) fn import_rows(
         let mut statement = transaction.prepare(&sql).map_err(describe)?;
         while let Some(record) = reader.next_record()? {
             let line = record.line;
+            if record.values.len() == import.columns.len() {
+                check_record(&rules, &record)?;
+            }
             let values = row_values(&targets, import.columns.len(), record)?;
             let written = statement
                 .execute(params_from_iter(values.iter()))

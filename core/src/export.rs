@@ -81,11 +81,13 @@ fn comment_text(text: &str) -> String {
 
 /// The start of an SQL file of MySQL after its comment. WHY its sql_mode, as mysqldump: the texts are written with the
 /// escapes of a backslash, which NO_BACKSLASH_ESCAPES of the session that runs the file would keep as letters ("\r\n"
-/// for a line break), and a 0 of an AUTO_INCREMENT column must stay 0, not become the next number. WHY UTC: its
+/// for a line break), and a 0 of an AUTO_INCREMENT column must stay 0, not become the next number; a
+/// zero date (0000-00-00) of an old table is a value a strict session refuses. WHY UTC: its
 /// TIMESTAMPs were read in UTC (read_in_utc of mysql.rs), and are the same moments in a session of another zone
 const MYSQL_START: &str = "\nSET NAMES utf8mb4;\nSET @OZDEN_DB_SQL_MODE = @@SESSION.sql_mode;\n\
-     SET SESSION sql_mode = CONCAT_WS(',', NULLIF(TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @@SESSION.sql_mode, ','), \
-     ',NO_BACKSLASH_ESCAPES,', ',')), ''), 'NO_AUTO_VALUE_ON_ZERO');\n\
+     SET SESSION sql_mode = CONCAT_WS(',', NULLIF(TRIM(BOTH ',' FROM REPLACE(REPLACE(REPLACE(REPLACE(\
+     CONCAT(',', @@SESSION.sql_mode, ','), ',NO_BACKSLASH_ESCAPES,', ','), ',NO_ZERO_DATE,', ','), \
+     ',NO_ZERO_IN_DATE,', ','), ',TRADITIONAL,', ',')), ''), 'NO_AUTO_VALUE_ON_ZERO');\n\
      SET @OZDEN_DB_TIME_ZONE = @@SESSION.time_zone;\nSET SESSION time_zone = '+00:00';\n";
 /// The end of an SQL file of MySQL: the session gets its sql_mode back
 const MYSQL_END: &str =
@@ -332,7 +334,13 @@ fn sql_value(value: Option<&[u8]>, kind: &str, dialect: SqlDialect) -> String {
         return "NULL".to_string();
     };
     match text_of(bytes, kind) {
-        Some(text) if kind == "number" && is_plain_number(text) => text.to_string(),
+        Some(text) if kind == "number" && is_plain_number(text) => {
+            // WHY in quotes: -0 is the whole number 0 before a FLOAT or a REAL sees its sign
+            if text == "-0" {
+                return format!("'{text}'");
+            }
+            text.to_string()
+        }
         Some(_) if dialect == SqlDialect::Sqlite => sqlite_text(bytes),
         Some(text) if dialect == SqlDialect::Postgres => postgres_text(text),
         Some(text) => format!("'{}'", sql_text(text)),
@@ -345,8 +353,7 @@ fn sql_value(value: Option<&[u8]>, kind: &str, dialect: SqlDialect) -> String {
 fn sqlite_value(value: &StoredValue) -> String {
     match value {
         StoredValue::Null => "NULL".to_string(),
-        // WHY 9e999: SQLite has no word for an infinite REAL, and reads a number that is too big as one
-        StoredValue::Number(text) => text.replace("inf", "9e999"),
+        StoredValue::Number(text) => text.clone(),
         StoredValue::Text(bytes) => sqlite_text(bytes),
         StoredValue::Blob(bytes) => format!("X'{}'", hex(bytes)),
     }
@@ -416,6 +423,7 @@ mod tests {
             name: name.to_string(),
             kind: kind.to_string(),
             type_name: String::new(),
+            base_type: None,
             is_key: false,
             is_nullable: true,
             default_value: None,
@@ -501,7 +509,7 @@ mod tests {
         assert_eq!(sqlite_value(&Text(b"\xFFa")), "CAST(X'FF61' AS TEXT)");
         assert_eq!(sqlite_value(&Text(b"42")), "'42'");
         assert_eq!(sqlite_value(&Number("42".to_string())), "42");
-        assert_eq!(sqlite_value(&Number("-inf".to_string())), "-9e999");
+        assert_eq!(sqlite_value(&Number("-1e999".to_string())), "-1e999");
         assert_eq!(sqlite_value(&Blob(b"AB")), "X'4142'");
         assert_eq!(sqlite_value(&Null), "NULL");
     }

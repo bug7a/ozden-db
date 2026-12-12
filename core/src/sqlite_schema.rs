@@ -15,10 +15,12 @@
 
 use crate::export::structure_text;
 use crate::grid::check_new_columns;
+use crate::import::hex_bytes;
 use crate::sqlite::{
-    column_value, default_text, describe, quote, read_columns, read_table_info, read_table_names,
-    real_text, value_of, ColumnRow,
+    column_value, default_text, describe, is_unchanged_column, kind_of_type, quote, read_columns,
+    read_table_info, read_table_names, real_text, value_of, ColumnRow,
 };
+use crate::written::{check_default, Keeper};
 use crate::{
     CellValue, ColumnDefault, ColumnDefinition, ColumnDetail, DbResult, ForeignKey, IndexInfo,
     SchemaChange, TableStructure,
@@ -37,6 +39,10 @@ const PRIMARY: &str = "PRIMARY";
 const INDEX_TYPE: &str = "BTREE";
 // The digits of a REAL SQLite is sure to write into a text as they are
 const REAL_TEXT_DIGITS: usize = 15;
+// The table a default is tried in, seen only by the connection that makes it
+const TRY_TABLE: &str = "ozden_db_new_default";
+// The start of bytes written as hex
+const HEX_START: &str = "0x";
 // The words of a default that is the time of now
 const TIME_WORDS: &[&str] = &["CURRENT_TIMESTAMP", "CURRENT_DATE", "CURRENT_TIME"];
 const ONLY_NAME_TEXT: &str =
@@ -393,6 +399,34 @@ pub(crate) fn row_filter(columns: &[String], values: &[CellValue]) -> DbResult<S
     Ok(parts.join(" AND "))
 }
 
+/// The condition that a column of a type has the value the grid shows of it ("Filter by this value")
+pub(crate) fn value_condition(
+    column: &str,
+    type_name: &str,
+    value: &CellValue,
+) -> DbResult<String> {
+    let name = quote(column);
+    let condition = equals(&name, value)?;
+    match value {
+        // WHY: the page shows the bytes of a text that is not UTF-8, and no text is equal to bytes
+        CellValue::Binary { hex, .. } if !is_utf8_hex(hex) => {
+            Ok(format!("CAST({name} AS BLOB) = X'{hex}'"))
+        }
+        // WHY: such a column keeps 5 and '5' apart, and the page shows 5 of both
+        CellValue::Text(text)
+            if is_unchanged_column(type_name)
+                && !matches!(value_of(&Some(text.clone())), Value::Text(_)) =>
+        {
+            Ok(format!("({condition} OR {name} = {})", text_literal(text)))
+        }
+        _ => Ok(condition),
+    }
+}
+
+fn is_utf8_hex(hex: &str) -> bool {
+    hex_bytes(&format!("0x{hex}")).is_some_and(|bytes| std::str::from_utf8(&bytes).is_ok())
+}
+
 /// The condition that a column has a value, whatever the type of the column
 fn equals(name: &str, value: &CellValue) -> DbResult<String> {
     let literal = literal_of(value)?;
@@ -469,6 +503,10 @@ fn default_sql(column: &ColumnDefinition) -> String {
     match &column.default {
         ColumnDefault::None => String::new(),
         ColumnDefault::Null => " DEFAULT NULL".to_string(),
+        // WHY: 0x41 is how the page writes bytes; in quotes it would be the four letters
+        ColumnDefault::Text(text) if is_bytes(column, text) => {
+            format!(" DEFAULT X'{}'", &text[HEX_START.len()..])
+        }
         ColumnDefault::Text(text) => match column_value(&column.type_name, &Some(text.clone())) {
             Value::Integer(_) | Value::Real(_) => format!(" DEFAULT {text}"),
             _ => format!(" DEFAULT '{}'", text.replace('\'', "''")),
@@ -486,7 +524,36 @@ fn default_sql(column: &ColumnDefinition) -> String {
     }
 }
 
-/// What SQLite can not keep of a column the dialog writes
+fn is_bytes(column: &ColumnDefinition, text: &str) -> bool {
+    kind_of_type(&column.type_name) == "binary" && hex_bytes(text).is_some()
+}
+
+/// Refuses a default a column of a STRICT table does not take. WHY: SQLite adds such a column to an empty table with no
+/// error, and then every new row without a value of it fails
+pub(crate) fn try_default(conn: &Connection, column: &ColumnDefinition) -> DbResult<()> {
+    let ColumnDefault::Text(text) = &column.default else {
+        return Ok(());
+    };
+    let drop = format!("DROP TABLE IF EXISTS temp.{TRY_TABLE}");
+    let make = format!(
+        "CREATE TEMP TABLE {TRY_TABLE} ({}) STRICT",
+        column_part(column)
+    );
+    let insert = format!("INSERT INTO temp.{TRY_TABLE} DEFAULT VALUES");
+    let tried = [&drop, &make, &insert]
+        .iter()
+        .try_for_each(|sql| conn.execute(sql, []).map(|_| ()));
+    let _ = conn.execute(&drop, []);
+    tried.map_err(|error| {
+        format!(
+            "The default {text} of \"{}\" does not fit {}: {}. Nothing is changed.",
+            column.name,
+            column.type_name,
+            describe(error).trim_end_matches('.')
+        )
+    })
+}
+
 /// "name TYPE NOT NULL DEFAULT ...": a column in ADD COLUMN or in CREATE TABLE (checked before)
 fn column_part(column: &ColumnDefinition) -> String {
     let not_null = if column.is_nullable { "" } else { " NOT NULL" };
@@ -498,6 +565,7 @@ fn column_part(column: &ColumnDefinition) -> String {
     )
 }
 
+/// What SQLite can not keep of a column the dialog writes
 fn check_column(column: &ColumnDefinition) -> DbResult<()> {
     if column.name.trim().is_empty() {
         return Err("A column needs a name.".to_string());
@@ -511,7 +579,7 @@ fn check_column(column: &ColumnDefinition) -> DbResult<()> {
     if !column.comment.is_empty() {
         return Err("SQLite keeps no comment of a column.".to_string());
     }
-    Ok(())
+    check_default(column, Keeper::Sqlite)
 }
 
 /// The definitions are the same but their names

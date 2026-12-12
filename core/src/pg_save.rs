@@ -17,13 +17,11 @@ use crate::grid::{
     cell_sql, changed_text, check_editable, describe_row, fill_marks, row_gone_text, save_sql_text,
     shown_bytes, NOT_ADDED_TEXT,
 };
-use crate::import::{
-    check_rounding, hex_bytes, not_taken_text, CsvImport, CsvReader, CsvRecord, RoundingColumn,
-};
-use crate::json_text::repeated_key_reason;
+use crate::import::{hex_bytes, not_taken_text, CsvImport, CsvReader, CsvRecord};
 use crate::pg_schema::literal_of;
 use crate::postgres::{describe, quote, table_name};
-use crate::{CellEdit, CellRequest, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo};
+use crate::written::{check_record, ColumnRule, Keeper};
+use crate::{CellEdit, CellRequest, DbResult, RowChange, TableEdits, TableInfo};
 use bytes::BytesMut;
 use std::error::Error;
 use std::io::BufRead;
@@ -159,27 +157,19 @@ fn check_key(info: &TableInfo, key: &[Option<String>], what: &str) -> DbResult<(
     Ok(())
 }
 
-/// Why a jsonb column would lose a value of the JSON with no error (None: it keeps it; a json is kept as its text)
-fn lost_key(column: &ColumnInfo, text: &str) -> Option<String> {
-    match column.type_name.as_str() {
-        "jsonb" => repeated_key_reason(text, "a jsonb"),
-        _ => None,
+/// The mark of a new value as the column takes it. WHY only money: the server reads its text by lc_monetary, so 12.34 is
+/// 1234 where the dot is the letter of thousands; a plain number goes in as a numeric
+fn written_mark(info: &TableInfo, name: &str, mark: String) -> String {
+    let is_money = info.columns.iter().any(|column| {
+        column.name == name && column.base_type.as_ref().unwrap_or(&column.type_name) == "money"
+    });
+    if !is_money {
+        return mark;
     }
-}
-
-/// Refuses a value its column would keep as another one
-fn check_kept(info: &TableInfo, edit: &CellEdit) -> DbResult<()> {
-    let column = info
-        .columns
-        .iter()
-        .find(|column| column.name == edit.column);
-    let (Some(column), Some(text)) = (column, &edit.value) else {
-        return Ok(());
-    };
-    match lost_key(column, text) {
-        Some(reason) => Err(format!("\"{}\": {reason}.", column.name)),
-        None => Ok(()),
-    }
+    format!(
+        "CASE WHEN {mark}::text ~ '^\\s*[-+]?[0-9]*[.]?[0-9]*\\s*$' THEN {mark}::text::numeric::money \
+         ELSE {mark}::text::money END"
+    )
 }
 
 /// The UPDATE of a changed row, and the names of the cells it compares with the values the page read
@@ -189,14 +179,20 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Params
         return Err("A changed row has no changed cell: nothing is saved.".to_string());
     }
     for edit in &change.values {
-        check_editable(info, edit)?;
-        check_kept(info, edit)?;
+        check_editable(info, edit, Keeper::Postgres)?;
     }
     let mut params = Params::default();
     let set_part: Vec<String> = change
         .values
         .iter()
-        .map(|edit| format!("{} = {}", quote(&edit.column), params.add_edit(edit)))
+        .map(|edit| {
+            let mark = params.add_edit(edit);
+            format!(
+                "{} = {}",
+                quote(&edit.column),
+                written_mark(info, &edit.column, mark)
+            )
+        })
         .collect();
     let mut where_part = vec![find_by_key(info, &change.key, &mut params)];
     let mut compared = Vec::new();
@@ -238,8 +234,7 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Params
 /// defaults
 fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Params)> {
     for edit in values {
-        check_editable(info, edit)?;
-        check_kept(info, edit)?;
+        check_editable(info, edit, Keeper::Postgres)?;
     }
     // WHY DEFAULT VALUES: a new row the person gave no value keeps every default
     if values.is_empty() {
@@ -250,7 +245,13 @@ fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Param
     }
     let mut params = Params::default();
     let names: Vec<String> = values.iter().map(|edit| quote(&edit.column)).collect();
-    let marks: Vec<String> = values.iter().map(|edit| params.add_edit(edit)).collect();
+    let marks: Vec<String> = values
+        .iter()
+        .map(|edit| {
+            let mark = params.add_edit(edit);
+            written_mark(info, &edit.column, mark)
+        })
+        .collect();
     let sql = format!(
         "INSERT INTO {} ({}) VALUES ({})",
         table_name(info),
@@ -448,17 +449,14 @@ struct ImportTarget {
     sql: String,
     /// The place of each value in a row of the file, is it binary
     places: Vec<(usize, bool)>,
-    /// The columns that would round a value
-    rounding: Vec<RoundingColumn>,
-    /// The jsonb columns (lost_key) and the place of their value
-    jsons: Vec<(usize, ColumnInfo)>,
+    /// What its columns keep, and the place of their value
+    rules: Vec<(usize, ColumnRule)>,
 }
 
 fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<ImportTarget> {
-    let mut names = Vec::new();
+    let mut names: Vec<&String> = Vec::new();
     let mut places = Vec::new();
-    let mut rounding = Vec::new();
-    let mut jsons = Vec::new();
+    let mut rules = Vec::new();
     for (place, column) in import.columns.iter().enumerate() {
         let Some(name) = column else {
             continue;
@@ -466,45 +464,51 @@ fn make_target(info: &TableInfo, import: &CsvImport) -> DbResult<ImportTarget> {
         let Some(found) = info.columns.iter().find(|item| &item.name == name) else {
             return Err(format!("There is no column \"{name}\" in {}.", info.table));
         };
-        if names.contains(&quote(name)) {
+        if names.contains(&name) {
             return Err(format!(
                 "Two values of the file go into the column \"{name}\"."
             ));
         }
-        names.push(quote(name));
+        names.push(name);
         places.push((place, found.kind == "binary"));
-        rounding.extend(RoundingColumn::of(place, found, true));
-        if found.type_name == "jsonb" {
-            jsons.push((place, found.clone()));
-        }
+        rules.extend(ColumnRule::of(found, Keeper::Postgres).map(|rule| (place, rule)));
     }
     if names.is_empty() {
         return Err(
             "Choose the column of the table at least one value of the file goes into.".to_string(),
         );
     }
-    let marks: Vec<String> = (1..=names.len()).map(|place| format!("${place}")).collect();
+    let quoted: Vec<String> = names.iter().map(|name| quote(name)).collect();
+    let marks: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(place, name)| written_mark(info, name, format!("${}", place + 1)))
+        .collect();
     let sql = format!(
         "INSERT INTO {} ({}) VALUES ({})",
         table_name(info),
-        names.join(", "),
+        quoted.join(", "),
         marks.join(", ")
     );
-    Ok(ImportTarget {
-        sql,
-        places,
-        rounding,
-        jsons,
-    })
+    Ok(ImportTarget { sql, places, rules })
 }
 
 /// The text of bytes as bytea reads it: \x and their hex
-fn bytea_text(bytes: &[u8]) -> String {
+pub(crate) fn bytea_text(bytes: &[u8]) -> String {
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("\\x{hex}")
 }
 
 /// The values of a row as the statement sends them: a binary value from its 0x hex (another text: its own bytes)
+/// The bytes of a text written for a bytea: the hex after 0x (an export of the app) or \\x (how psql writes them), else its letters
+pub(crate) fn written_bytes(text: &str) -> Vec<u8> {
+    let hex = text.strip_prefix("\\x").map(|digits| format!("0x{digits}"));
+    hex.as_deref()
+        .and_then(hex_bytes)
+        .or_else(|| hex_bytes(text))
+        .unwrap_or_else(|| text.as_bytes().to_vec())
+}
+
 fn row_values(
     places: &[(usize, bool)],
     field_count: usize,
@@ -522,10 +526,7 @@ fn row_values(
     Ok(places
         .iter()
         .map(|(place, is_binary)| match values[*place].take() {
-            Some(text) if *is_binary => {
-                let bytes = hex_bytes(&text).unwrap_or_else(|| text.into_bytes());
-                TextValue(Some(bytea_text(&bytes)))
-            }
+            Some(text) if *is_binary => TextValue(Some(bytea_text(&written_bytes(&text)))),
             text => TextValue(text),
         })
         .collect())
@@ -559,22 +560,6 @@ pub(crate) async fn import_rows(
     finish(transaction, written).await
 }
 
-/// Stops at a JSON of a row its jsonb column would lose a value of
-fn check_keys(jsons: &[(usize, ColumnInfo)], record: &CsvRecord) -> DbResult<()> {
-    for (place, column) in jsons {
-        let Some(Some(text)) = record.values.get(*place) else {
-            continue;
-        };
-        if let Some(reason) = lost_key(column, text) {
-            return Err(format!(
-                "Line {}: a value of \"{}\" would change ({reason}).",
-                record.line, column.name
-            ));
-        }
-    }
-    Ok(())
-}
-
 async fn write_rows(
     transaction: &Transaction<'_>,
     target: &ImportTarget,
@@ -586,8 +571,7 @@ async fn write_rows(
     while let Some(record) = reader.next_record()? {
         let line = record.line;
         if record.values.len() == import.columns.len() {
-            check_rounding(&target.rounding, &record)?;
-            check_keys(&target.jsons, &record)?;
+            check_record(&target.rules, &record)?;
         }
         let values = row_values(&target.places, import.columns.len(), record)?;
         let written = transaction
@@ -606,12 +590,14 @@ async fn write_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ColumnInfo;
 
     fn column(name: &str, kind: &str, is_key: bool) -> ColumnInfo {
         ColumnInfo {
             name: name.to_string(),
             kind: kind.to_string(),
             type_name: String::new(),
+            base_type: None,
             is_key,
             is_nullable: true,
             default_value: None,

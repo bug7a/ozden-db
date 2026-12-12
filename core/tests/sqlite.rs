@@ -430,11 +430,13 @@ async fn filter_by_a_value_adds_it_to_the_condition() {
         .await
         .unwrap();
     assert_eq!(made.error, None);
-    let null = driver.value_filter("", "body", &CellValue::Null).unwrap();
+    let null = driver
+        .value_filter("", "body", "TEXT", &CellValue::Null)
+        .unwrap();
     assert_eq!(null, "\"body\" IS NULL");
     assert_eq!(rows(driver.as_ref(), "notes", &null).await.len(), 1);
     let quoted = driver
-        .value_filter("rowid > 1", "body", &text("it's"))
+        .value_filter("rowid > 1", "body", "TEXT", &text("it's"))
         .unwrap();
     assert_eq!(quoted, "(rowid > 1) AND \"body\" = 'it''s'");
     assert_eq!(
@@ -443,7 +445,7 @@ async fn filter_by_a_value_adds_it_to_the_condition() {
     );
     // a comment at the end of the condition (the field is one line) would swallow the value: it goes
     let after_comment = driver
-        .value_filter("rowid > 1 -- the later ones", "body", &text("it's"))
+        .value_filter("rowid > 1 -- the later ones", "body", "TEXT", &text("it's"))
         .unwrap();
     assert_eq!(after_comment, "(rowid > 1) AND \"body\" = 'it''s'");
     assert_eq!(
@@ -1022,7 +1024,7 @@ async fn a_text_that_reads_as_a_number_is_written_letter_by_letter() {
         .unwrap_err();
     assert!(error.contains("Another session changed code"), "{error}");
     let filter = driver
-        .value_filter("", "code", &text("1e20"))
+        .value_filter("", "code", "", &text("1e20"))
         .expect("a condition");
     let found = rows(driver.as_ref(), "codes", &filter).await;
     let codes: Vec<&CellValue> = found.iter().map(|row| &row[1]).collect();

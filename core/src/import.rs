@@ -13,8 +13,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::grid::{kept_digits, rounded_reason, KeptDigits};
-use crate::{ColumnInfo, DbResult};
+use crate::DbResult;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{BufRead, Read};
@@ -358,45 +357,6 @@ fn preview_rows(
         header,
         rows,
     })
-}
-
-/// A column of the table that rounds a longer value of a file with no error (a DECIMAL(8,2), an INT, a DATETIME of
-/// MySQL or PostgreSQL), and the place of its value in a row of the file
-pub(crate) struct RoundingColumn {
-    place: usize,
-    name: String,
-    type_name: String,
-    kept: KeptDigits,
-}
-
-impl RoundingColumn {
-    pub(crate) fn of(place: usize, column: &ColumnInfo, is_postgres: bool) -> Option<Self> {
-        Some(Self {
-            place,
-            name: column.name.clone(),
-            type_name: column.type_name.clone(),
-            kept: kept_digits(&column.type_name, is_postgres)?,
-        })
-    }
-}
-
-/// Stops at a value of a row its column would round. WHY: the server writes 12.35 for 12.345 with no error (MySQL
-/// in a strict sql_mode too), and the import would say every row is written as it is in the file
-pub(crate) fn check_rounding(columns: &[RoundingColumn], record: &CsvRecord) -> DbResult<()> {
-    for column in columns {
-        let Some(Some(text)) = record.values.get(column.place) else {
-            continue;
-        };
-        if let Some(reason) = rounded_reason(text, column.kept, &column.type_name) {
-            return Err(format!(
-                "Line {}: {} of \"{}\" would be rounded ({reason}).",
-                record.line,
-                text.trim(),
-                column.name
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The error of a row the table left out without an error of its own (ON CONFLICT IGNORE of SQLite, a trigger). WHY

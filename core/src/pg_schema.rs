@@ -13,11 +13,13 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::grid::{changed_values_text, check_default_digits, check_new_columns};
-use crate::pg_save::finish;
+use crate::grid::{changed_values_text, check_new_columns};
+use crate::pg_save::{bytea_text, finish, written_bytes};
 use crate::postgres::{
-    describe, find_relation, quote, read_columns, read_primary_key, PgColumn, Relation,
+    base_type_sql, describe, find_relation, quote, read_columns, read_primary_key, PgColumn,
+    Relation,
 };
+use crate::written::{check_default, ColumnRule, Keeper};
 use crate::{
     CellValue, ColumnDefault, ColumnDefinition, ColumnDetail, DbResult, ForeignKey, IndexInfo,
     SchemaChange, TableStructure,
@@ -52,6 +54,8 @@ const TEXT_TYPES: &[&str] = &[
     "char",
     "bpchar",
 ];
+/// The types of PostgreSQL that make another number of a value with no error (the integer -1 as an oid is 4294967295)
+const CODE_TYPES: &[&str] = &["oid", "\"char\""];
 const NEW_TABLE_KEY: &str = "id";
 
 const VIEW_TEXT: &str = "A view is changed in the SQL tab.";
@@ -801,6 +805,55 @@ pub(crate) fn row_filter(columns: &[String], values: &[CellValue]) -> DbResult<S
     Ok(parts.join(" AND "))
 }
 
+/// The types whose "=" finds the values that are the same (a domain, an array, a type of the person is asked by its text)
+const COMPARED_TYPES: &[&str] = &[
+    "smallint",
+    "integer",
+    "bigint",
+    "numeric",
+    "real",
+    "double",
+    "money",
+    "boolean",
+    "character",
+    "text",
+    "name",
+    "bytea",
+    "date",
+    "time",
+    "timestamp",
+    "interval",
+    "uuid",
+    "inet",
+    "cidr",
+    "macaddr",
+    "macaddr8",
+    "oid",
+    "jsonb",
+    "bit",
+    "\"char\"",
+];
+
+/// The condition that a column of a type has the value the grid shows of it ("Filter by this value"). WHY by the text
+/// of most types: a json, an xml or a point has no "=", and the one of a box or a circle compares their size
+pub(crate) fn value_condition(
+    column: &str,
+    type_name: &str,
+    value: &CellValue,
+) -> DbResult<String> {
+    let lower = type_name.trim().to_lowercase();
+    let base = lower.split(['(', ' ']).next().unwrap_or_default();
+    let is_compared = COMPARED_TYPES.contains(&base) && !lower.ends_with("[]");
+    if is_compared || matches!(value, CellValue::Binary { .. }) {
+        return row_filter(&[column.to_string()], std::slice::from_ref(value));
+    }
+    Ok(format!(
+        "{}::text = {}",
+        quote(column),
+        value_literal(value)?
+    ))
+}
+
 pub(crate) fn value_literal(value: &CellValue) -> DbResult<String> {
     match value {
         CellValue::Null => Err("The value is NULL: it points at no row.".to_string()),
@@ -889,11 +942,15 @@ fn collation_sql(collation: &str) -> DbResult<String> {
     }
 }
 
-/// The value of a DEFAULT
-fn default_sql(default: &ColumnDefault) -> DbResult<Option<String>> {
-    match default {
+/// The value of the DEFAULT of a column
+fn default_sql(column: &ColumnDefinition) -> DbResult<Option<String>> {
+    match &column.default {
         ColumnDefault::None => Ok(None),
         ColumnDefault::Null => Ok(Some("NULL".to_string())),
+        // WHY: 0x41 is how the page writes bytes; PostgreSQL would keep the four letters
+        ColumnDefault::Text(text) if type_base(&column.type_name) == "bytea" => {
+            Ok(Some(literal_of(&bytea_text(&written_bytes(text)))))
+        }
         ColumnDefault::Text(text) => Ok(Some(literal_of(text))),
         ColumnDefault::Expression(expression) if is_now(expression) => {
             Ok(Some(expression.to_string()))
@@ -966,6 +1023,37 @@ fn same_number_exception(name: &str, old_type: &str, new_type: &str) -> String {
         " AND NOT CASE WHEN {name}::text COLLATE \"C\" ~ '^-?(0|[1-9][0-9]*)([.][0-9]+)?$' \
          THEN {name}::text::numeric = {name}::{new_type} ELSE false END"
     )
+}
+
+/// The part of the query of a TypeGuard that finds a value that comes back the same and is still another one in the new
+/// type: the integer -1 as an oid is 4294967295, the "char" A as an integer is 65, and a time of the zone of the session
+/// comes back with its zone, which the new type does not keep ("": the types have no such value)
+fn another_value_condition(name: &str, old_type: &str, new_type: &str) -> String {
+    if is_clock_with_zone(old_type) && type_base(new_type).starts_with("time") {
+        let keeps_zone = is_clock_with_zone(new_type);
+        return if keeps_zone {
+            String::new()
+        } else {
+            format!(" OR {name} IS NOT NULL")
+        };
+    }
+    let (old_base, new_base) = (type_base(old_type), type_base(new_type));
+    let has_codes = |base: &str| CODE_TYPES.contains(&base);
+    if !has_codes(&old_base) && !has_codes(&new_base) {
+        return String::new();
+    }
+    format!(
+        " OR ({name} IS NOT NULL AND ({name}::{new_type})::text COLLATE \"C\" IS DISTINCT FROM {name}::text COLLATE \"C\")"
+    )
+}
+
+/// "time with time zone", "time(3) with time zone", "timetz"
+fn is_clock_with_zone(type_name: &str) -> bool {
+    let key = type_key(type_name);
+    key.starts_with("timetz")
+        || (key.starts_with("time")
+            && !key.starts_with("timestamp")
+            && key.contains("with time zone"))
 }
 
 /// A change of the type of a column: the query that counts the values the new type would change
@@ -1055,7 +1143,7 @@ fn change_column_plan(
     // WHY with a new type too: the default stays as it was written, and a new row gets it rounded to the new type
     let is_default_tried = is_new_type || column.default != was.default;
     if is_default_tried {
-        check_default_digits(column, true)?;
+        check_default(column, Keeper::Postgres)?;
     }
     if is_new_type || column.collation != was.collation {
         let collate = if column.collation.is_empty() {
@@ -1072,9 +1160,10 @@ fn change_column_plan(
             guard = Some(TypeGuard {
                 sql: format!(
                     "SELECT count(*), min({name}::text) FROM {target} WHERE {name} IS NOT NULL \
-                     AND (({name}::{type_name})::{})::text COLLATE \"C\" IS DISTINCT FROM {name}::text COLLATE \"C\"{}",
+                     AND (({name}::{type_name})::{})::text COLLATE \"C\" IS DISTINCT FROM {name}::text COLLATE \"C\"{}{}",
                     was.type_name,
-                    same_number_exception(&name, &was.type_name, type_name)
+                    same_number_exception(&name, &was.type_name, type_name),
+                    another_value_condition(&name, &was.type_name, type_name)
                 ),
                 column: old.name.clone(),
                 type_name: type_name.to_string(),
@@ -1088,7 +1177,7 @@ fn change_column_plan(
     // WHY a serial that is no more auto: its default (the nextval) goes, or becomes the new one
     let loses_serial = loses_auto && old.is_serial();
     if loses_serial || column.default != was.default {
-        match default_sql(&column.default)? {
+        match default_sql(column)? {
             Some(value) => statements.push(format!("{alter} SET DEFAULT {value}")),
             None => statements.push(format!("{alter} DROP DEFAULT")),
         }
@@ -1141,7 +1230,7 @@ fn add_column_plan(
     after: &Option<String>,
 ) -> DbResult<ChangePlan> {
     check_column(column)?;
-    check_default_digits(column, true)?;
+    check_default(column, Keeper::Postgres)?;
     if after.is_some() {
         return Err("PostgreSQL adds a column at the end of the table.".to_string());
     }
@@ -1167,7 +1256,7 @@ fn column_part(column: &ColumnDefinition) -> DbResult<String> {
     if !column.is_nullable {
         sql.push_str(" NOT NULL");
     }
-    if let Some(value) = default_sql(&column.default)? {
+    if let Some(value) = default_sql(column)? {
         sql.push_str(&format!(" DEFAULT {value}"));
     }
     Ok(sql)
@@ -1183,7 +1272,7 @@ fn create_table_plan(target: &str, columns: &[ColumnDefinition]) -> DbResult<Cha
     let mut comments = Vec::new();
     for column in columns {
         check_column(column)?;
-        check_default_digits(column, true)?;
+        check_default(column, Keeper::Postgres)?;
         parts.push(column_part(column)?);
         if !column.comment.is_empty() {
             comments.push(comment_sql(target, &column.name, &column.comment));
@@ -1350,7 +1439,7 @@ async fn run_plan(transaction: &Transaction<'_>, target: &str, plan: &ChangePlan
     )
     .await?;
     for default in &plan.defaults {
-        check_default(transaction, default).await?;
+        try_default(transaction, default).await?;
     }
     if let Some(guard) = &plan.guard {
         // WHY the lock first: no row may change between the check and the new type
@@ -1383,17 +1472,24 @@ fn describe_change(error: tokio_postgres::Error) -> String {
 }
 
 /// Stops a default its column would refuse (or cut) in the next new row
-async fn check_default(transaction: &Transaction<'_>, default: &DefaultGuard) -> DbResult<()> {
+async fn try_default(transaction: &Transaction<'_>, default: &DefaultGuard) -> DbResult<()> {
     let sql = format!(
-        "SELECT ({}::{})::text",
+        "SELECT v.kept::text, {} FROM (SELECT {}::{} AS kept) v",
+        base_type_sql("pg_typeof(v.kept)::oid", "-1"),
         literal_of(&default.text),
         default.type_name
     );
-    let kept: Option<String> = transaction
+    let row = transaction
         .query_one(&sql, &[])
         .await
-        .map_err(|error| default.refused(describe(error).trim_end_matches('.')))?
-        .get(0);
+        .map_err(|error| default.refused(describe(error).trim_end_matches('.')))?;
+    let kept: Option<String> = row.get(0);
+    // WHY again: the dialog has only the name of a domain, the server knows what stands under it
+    let base_type: String = row.get(1);
+    if base_type != default.type_name {
+        ColumnRule::of_type(&default.column, &base_type, Keeper::Postgres)
+            .map_or(Ok(()), |rule| rule.check(&default.text))?;
+    }
     // WHY only the texts: a number, a date or a JSON is written back in other letters (12.50, 2026-01-02). WHY the
     // spaces: a character(5) gives its value back without the ones at its end
     let is_text = TEXT_TYPES.contains(&type_base(&default.type_name).as_str());
@@ -1438,6 +1534,7 @@ mod tests {
         PgColumn {
             name: name.to_string(),
             type_name: type_name.to_string(),
+            base_type: String::new(),
             is_nullable: true,
             default_expr: None,
             identity: String::new(),
@@ -1662,6 +1759,23 @@ mod tests {
             plan.statements,
             vec!["ALTER TABLE \"shop\".\"items\" ALTER COLUMN \"id\" DROP DEFAULT"]
         );
+    }
+
+    #[test]
+    fn a_default_of_bytes_is_written_as_bytes() {
+        for (text, literal) in [
+            ("0x41", "E'\\\\x41'"),
+            ("\\x41", "E'\\\\x41'"),
+            ("ab", "E'\\\\x6162'"),
+        ] {
+            let mut column = definition(&pg_column("data", "bytea"));
+            column.default = ColumnDefault::Text(text.to_string());
+            assert_eq!(
+                default_sql(&column),
+                Ok(Some(literal.to_string())),
+                "{text}"
+            );
+        }
     }
 
     #[test]

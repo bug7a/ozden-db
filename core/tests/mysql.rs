@@ -661,8 +661,10 @@ async fn a_value_its_column_would_change_is_not_saved() {
             .await
     };
     for (column, value, reason) in [
-        ("state", "2", "2 is none of its values (new, done)"),
-        ("state", "0", "0 is none of its values"),
+        ("state", "2", "none of its values (new, done)"),
+        ("state", "0", "none of its values"),
+        ("state", "NEW", "none of its values"),
+        ("flags", "a,a", "keeps a once"),
         ("flags", "3", "3 is none of its values (a, b, c)"),
     ] {
         let error = save(column, value).await.unwrap_err();

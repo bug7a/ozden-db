@@ -32,7 +32,7 @@ use crate::pg_save::{
 };
 use crate::pg_schema::{
     read_database_foreign_keys, read_foreign_keys, read_numbers_sql, read_own_sequences,
-    read_structure, row_filter, run_change, statements_of, OwnSequence,
+    read_structure, row_filter, run_change, statements_of, value_condition, OwnSequence,
 };
 use crate::pg_sql::{
     analyzed_statement, check_condition, first_word, one_statement, split_statements,
@@ -567,6 +567,8 @@ pub(crate) struct PgColumn {
     pub(crate) name: String,
     /// As format_type writes it: "character varying(80)", "numeric(12,2)", "integer[]"
     pub(crate) type_name: String,
+    /// The type under a domain (type_name when it is none)
+    pub(crate) base_type: String,
     pub(crate) is_nullable: bool,
     /// The expression of its default (None: no default)
     pub(crate) default_expr: Option<String>,
@@ -594,10 +596,24 @@ impl PgColumn {
     }
 }
 
+/// The type under a domain, as format_type writes it (a domain may stand on another one); the type itself when it is no
+/// domain. oid, typmod: the expressions of the type
+pub(crate) fn base_type_sql(oid: &str, typmod: &str) -> String {
+    format!(
+        "(WITH RECURSIVE base(type_oid, typmod, step) AS (\
+            SELECT {oid}, {typmod}, 0 \
+            UNION ALL \
+            SELECT d.typbasetype, d.typtypmod, base.step + 1 FROM base \
+            JOIN pg_type d ON d.oid = base.type_oid AND d.typtype = 'd') \
+          SELECT format_type(type_oid, typmod) FROM base ORDER BY step DESC LIMIT 1)"
+    )
+}
+
 pub(crate) async fn read_columns(client: &Client, oid: u32) -> DbResult<Vec<PgColumn>> {
+    let base_type = base_type_sql("a.atttypid", "a.atttypmod");
     let rows = client
         .query(
-            "SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull, \
+            &format!("SELECT a.attname::text, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull, \
                     pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, a.attgenerated::text, \
                     COALESCE(b.typname, t.typname)::text, COALESCE(b.typcategory, t.typcategory)::text, \
                     COALESCE(col_description(a.attrelid, a.attnum), ''), \
@@ -606,13 +622,14 @@ pub(crate) async fn read_columns(client: &Client, oid: u32) -> DbResult<Vec<PgCo
                                JOIN pg_namespace cn ON cn.oid = co.collnamespace WHERE co.oid = a.attcollation) \
                          ELSE '' END, \
                     ARRAY(SELECT e.enumlabel::text FROM pg_enum e \
-                          WHERE e.enumtypid = COALESCE(b.oid, t.oid) ORDER BY e.enumsortorder) \
+                          WHERE e.enumtypid = COALESCE(b.oid, t.oid) ORDER BY e.enumsortorder), \
+                    {base_type} \
              FROM pg_attribute a \
              JOIN pg_type t ON t.oid = a.atttypid \
              LEFT JOIN pg_type b ON t.typtype = 'd' AND b.oid = t.typbasetype \
              LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
              WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped \
-             ORDER BY a.attnum",
+             ORDER BY a.attnum"),
             &[&oid],
         )
         .await
@@ -633,6 +650,7 @@ pub(crate) async fn read_columns(client: &Client, oid: u32) -> DbResult<Vec<PgCo
                 collation: row.get(9),
                 kind: kind_of_type(&base_type, &category).to_string(),
                 choices: row.get(10),
+                base_type: row.get(11),
             }
         })
         .collect())
@@ -682,6 +700,7 @@ pub(crate) async fn read_table_info(
             name: column.name.clone(),
             kind: column.kind.clone(),
             type_name: column.type_name.clone(),
+            base_type: Some(column.base_type.clone()),
             is_key: key.contains(&column.name),
             is_nullable: column.is_nullable,
             // WHY not of a generated column: its expression is kept where a default is
@@ -1181,6 +1200,7 @@ fn column_of_result(name: &str, type_of: Option<&Type>) -> ColumnInfo {
         name: name.to_string(),
         kind: kind.to_string(),
         type_name,
+        base_type: None,
         is_key: false,
         is_nullable: true,
         default_value: None,
@@ -1461,13 +1481,18 @@ impl Driver for PostgresDriver {
         )
     }
 
-    fn value_filter(&self, filter: &str, column: &str, value: &CellValue) -> DbResult<String> {
+    fn value_filter(
+        &self,
+        filter: &str,
+        column: &str,
+        type_name: &str,
+        value: &CellValue,
+    ) -> DbResult<String> {
         value_filter(
             filter,
-            column,
+            &quote(column),
             value,
-            quote,
-            row_filter,
+            || value_condition(column, type_name, value),
             crate::pg_sql::without_line_comments,
         )
     }
