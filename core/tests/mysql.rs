@@ -1166,11 +1166,14 @@ async fn a_stop_does_not_run_the_statements_after_it() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(driver.cancel_query("").await.unwrap(), "the SLEEP runs");
     let run = query.await.unwrap();
-    assert_eq!(
-        run.error.as_deref(),
-        Some("The query was stopped: the statements after it were not run.")
+    // MySQL ends the SLEEP with no error (the run itself stops there), MariaDB with the error of the server
+    let error = run.error.unwrap_or_default();
+    assert!(
+        error == "The query was stopped: the statements after it were not run."
+            || error.contains("1317"),
+        "{error}"
     );
-    assert_eq!(run.results.len(), 1, "only the SLEEP gave a result");
+    assert!(run.results.len() <= 1, "nothing after the SLEEP ran");
     assert_eq!(
         n_of(driver.as_ref(), "stop_after", 1).await,
         "10",
