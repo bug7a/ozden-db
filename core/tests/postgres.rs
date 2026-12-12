@@ -701,6 +701,7 @@ async fn a_change_of_every_row_is_asked_first() {
     // a comment in another one, and EXPLAIN ANALYZE (it runs the statement it plans), hide nothing either
     for hidden in [
         "/* a /* b; */ c */ DELETE FROM big",
+        ";;DELETE FROM big;",
         "EXPLAIN ANALYZE DELETE FROM big",
         "explain (buffers, analyze) update big set n = 0",
     ] {

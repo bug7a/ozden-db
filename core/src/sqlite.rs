@@ -29,7 +29,7 @@ use crate::new_file::{check_no_log, create_part_file};
 use crate::restore::{DatabaseImport, DatabaseImported};
 use crate::sqlite_dump::{self, export_columns_of};
 use crate::sqlite_names::QuotedNames;
-use crate::sqlite_plan::may_change_every_row;
+use crate::sqlite_plan::{may_change_every_row, without_empty};
 use crate::sqlite_restore;
 use crate::sqlite_save::{
     import_rows, imported_value, make_statements, read_cell, save_sql, write_statements,
@@ -722,8 +722,8 @@ fn read_page(conn: &Connection, request: &PageRequest) -> DbResult<TablePage> {
     let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
     let mut sql = make_select_sql(request, &info, &info.columns)?;
     sql.push_str(&format!(" LIMIT {limit} OFFSET {}", request.offset));
-    let names = QuotedNames::of(conn, &request.filter);
-    let mut statement = names.run(|| conn.prepare(&sql)).map_err(describe)?;
+    let names = QuotedNames::of(conn);
+    let mut statement = names.prepare(&sql).map_err(describe)?;
     let count = statement.column_count();
     let mut found = statement.raw_query();
     let mut rows = Vec::new();
@@ -745,7 +745,8 @@ fn read_page(conn: &Connection, request: &PageRequest) -> DbResult<TablePage> {
                 make_where(&request.filter)
             );
             let counted: i64 = names
-                .run(|| conn.query_row(&count_sql, [], |row| row.get(0)))
+                .prepare(&count_sql)
+                .and_then(|mut count| count.query_row([], |row| row.get(0)))
                 .map_err(describe)?;
             counted.max(0) as u64
         }
@@ -861,17 +862,18 @@ fn run_statements(
 ) -> Result<(), Stop> {
     // WHY nothing is asked then: a statement that writes fails, whatever the answer
     let is_asked = !allow_every_row && !conn.is_readonly(MAIN).unwrap_or(false);
-    let names = QuotedNames::of(conn, sql);
+    let names = QuotedNames::of(conn);
     let mut batch = Batch::new(conn, sql);
-    while let Some(mut statement) = names.run(|| batch.next()).map_err(failed)? {
-        if is_asked && may_change_every_row(conn, &statement) {
+    while let Some(mut statement) = names.next(|| batch.next()).map_err(failed)? {
+        // WHY: SQLite gives the empty statements before a statement as a part of it (";; DELETE FROM orders")
+        let text = without_empty(&statement.expanded_sql().unwrap_or_default());
+        if is_asked && may_change_every_row(conn, &statement, &text) {
             // WHY the next one is made: the person is asked only when the statement is alone in the run
-            let next = names.run(|| batch.next());
+            let next = names.next(|| batch.next());
             let alone = results.is_empty() && matches!(next, Ok(None));
             return Err(Stop::EveryRow { alone });
         }
-        // (an ALTER TABLE reads the views and the triggers while it runs, and changes nothing when it fails)
-        let result = names.run(|| run_statement(conn, &mut statement));
+        let result = names.run(&text, || run_statement(conn, &mut statement));
         results.push(result.map_err(failed)?);
     }
     Ok(())
@@ -1106,8 +1108,8 @@ fn export_statement(
     format: ExportFormat,
     out: &mut (dyn Write + Send),
 ) -> DbResult<Exported> {
-    let quoted = QuotedNames::of(conn, sql);
-    let mut statement = quoted.run(|| conn.prepare(sql)).map_err(describe)?;
+    let quoted = QuotedNames::of(conn);
+    let mut statement = quoted.prepare(sql).map_err(describe)?;
     if !statement.readonly() {
         return Err("An export runs a statement that only reads rows.".to_string());
     }
@@ -1439,9 +1441,8 @@ impl Driver for SqliteDriver {
                 try_default(conn, column)?;
             }
             // WHY execute: it runs one statement, never a second one a name or a type could hide
-            let names = QuotedNames::of(conn, &sql);
-            names
-                .run(|| conn.execute(&sql, []))
+            QuotedNames::of(conn)
+                .run(&sql, || conn.execute(&sql, []))
                 .map(|_| ())
                 .map_err(describe)
         })
@@ -1540,8 +1541,8 @@ impl Driver for SqliteDriver {
                 structure,
                 after_rows,
             };
-            let quoted = QuotedNames::of(&conn, &request.filter);
-            let mut statement = quoted.run(|| conn.prepare(&sql)).map_err(describe)?;
+            let quoted = QuotedNames::of(&conn);
+            let mut statement = quoted.prepare(&sql).map_err(describe)?;
             export_rows(&mut statement, &columns, names, format, out)
         })
     }

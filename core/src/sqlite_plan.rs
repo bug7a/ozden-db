@@ -12,31 +12,38 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::sql::first_word;
+use crate::sql::{first_word, from_first_word};
 use rusqlite::{Connection, Statement};
 
 // The first words of the statements that find the rows they change
 const FINDING_WORDS: &[&str] = &["UPDATE", "DELETE", "WITH"];
 
-/// An UPDATE or a DELETE that finds its rows with no index (no WHERE on a key column, or none)
-pub(crate) fn may_change_every_row(conn: &Connection, statement: &Statement) -> bool {
+/// The text of a statement without the empty statements before it (";; /* x */ ; UPDATE ...")
+pub(crate) fn without_empty(sql: &str) -> String {
+    let mut text = from_first_word(sql);
+    while let Some(rest) = text.strip_prefix(';') {
+        text = from_first_word(rest);
+    }
+    text
+}
+
+/// An UPDATE or a DELETE that finds its rows with no index (no WHERE on a key column, or none). text: the statement,
+/// without_empty()
+pub(crate) fn may_change_every_row(conn: &Connection, statement: &Statement, text: &str) -> bool {
     if statement.readonly() {
         return false;
     }
-    let Some(text) = statement.expanded_sql() else {
-        return false;
-    };
-    let word = first_word(&text).to_uppercase();
+    let word = first_word(text).to_uppercase();
     if !FINDING_WORDS.contains(&word.as_str()) {
         return false;
     }
     // WHY true when it can not be read, here and below: it is asked, not run
-    let target = match changed_table(&text) {
+    let target = match changed_table(text) {
         Changed::Table(target) => target,
         Changed::AddsRows => return false,
         Changed::Unknown => return true,
     };
-    let Ok(steps) = read_plan(conn, &text) else {
+    let Ok(steps) = read_plan(conn, text) else {
         return true;
     };
     // WHY the name: "UPDATE products ... FROM rates WHERE rates.id = 1" finds a row of rates by its key, and changes

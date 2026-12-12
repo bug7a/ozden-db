@@ -1435,8 +1435,10 @@ async fn an_update_of_every_row_is_asked_first() {
         .ends_with("run it alone to be asked about it."));
     // a comment after its ";" is no statement of its own: it is asked, and runs after the yes
     let commented = "DELETE FROM every_row; -- all of them";
-    let asked = run_safely(driver.as_ref(), commented).await;
-    assert!(asked.every_row, "{:?}", asked.error);
+    for sql in [";;DELETE FROM every_row;", commented] {
+        let asked = run_safely(driver.as_ref(), sql).await;
+        assert!(asked.every_row, "{sql}: {:?}", asked.error);
+    }
     let allowed = driver
         .run_query(SAFETY_DATABASE, commented, true)
         .await

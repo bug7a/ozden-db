@@ -118,6 +118,17 @@ const READING_WORDS: &[&str] = &[
 
 /// The first word of a statement, after its spaces and comments ("(" for a SELECT in parentheses)
 pub(crate) fn first_word(sql: &str) -> String {
+    let text = from_first_word(sql);
+    if text.starts_with('(') {
+        return "(".to_string();
+    }
+    text.chars()
+        .take_while(|letter| letter.is_alphanumeric() || *letter == '_')
+        .collect()
+}
+
+/// A statement without the spaces and the comments before it
+pub(crate) fn from_first_word(sql: &str) -> String {
     let mut letters = sql.chars().peekable();
     while let Some(&letter) = letters.peek() {
         if letter.is_whitespace() || letter == BYTE_ORDER_MARK {
@@ -143,12 +154,7 @@ pub(crate) fn first_word(sql: &str) -> String {
         }
         break;
     }
-    if letters.peek() == Some(&'(') {
-        return "(".to_string();
-    }
-    letters
-        .take_while(|letter| letter.is_alphanumeric() || *letter == '_')
-        .collect()
+    letters.collect()
 }
 
 /// A ";" outside a text, a name or a comment

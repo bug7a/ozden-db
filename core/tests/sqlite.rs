@@ -1055,6 +1055,8 @@ async fn a_change_of_every_row_is_asked_first() {
         "UPDATE orders SET total = 0 WHERE total > 1",
         "DELETE FROM orders WHERE 1",
         "--all of them\nDELETE FROM orders",
+        ";DELETE FROM orders",
+        "; /* none */ ;\n-- all ;\n UPDATE orders SET total = 0;;",
         "WITH limit_of AS (SELECT 100 AS total) DELETE FROM orders WHERE total > (SELECT total FROM limit_of)",
     ] {
         let run = driver.run_query("", sql, false).await.unwrap();
@@ -1073,13 +1075,15 @@ async fn a_change_of_every_row_is_asked_first() {
         .unwrap();
     assert_eq!(by_index.error, None);
     assert_eq!(by_index.results[0].affected_rows, 1);
-    let two = driver
-        .run_query("", "SELECT 1; DELETE FROM orders", false)
-        .await
-        .unwrap();
-    assert!(!two.every_row);
-    assert!(two.error.unwrap().contains("run it alone"));
-    assert_eq!(two.results.len(), 1);
+    for sql in [
+        "SELECT 1; DELETE FROM orders",
+        "SELECT 1;;DELETE FROM orders",
+    ] {
+        let two = driver.run_query("", sql, false).await.unwrap();
+        assert!(!two.every_row, "{sql}");
+        assert!(two.error.unwrap().contains("run it alone"), "{sql}");
+        assert_eq!(two.results.len(), 1, "{sql}");
+    }
     let allowed = driver
         .run_query("", "DELETE FROM orders", true)
         .await
@@ -2284,6 +2288,57 @@ async fn a_wrong_name_in_double_quotes_changes_and_shows_nothing() {
     driver.close().await;
 }
 
+/// A view or a trigger with a text in double quotes makes SQLite read its texts; the names of the person stay names
+#[tokio::test]
+async fn a_text_of_a_view_does_not_make_a_wrong_name_a_text() {
+    let file = new_file();
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "CREATE TABLE tasks (id INTEGER PRIMARY KEY, state TEXT);
+         INSERT INTO tasks VALUES (1, 'open'), (2, 'done'), (3, 'done');
+         CREATE TABLE log (what TEXT);
+         CREATE VIEW marked AS SELECT id, state, \"old\" AS mark FROM tasks;
+         CREATE TRIGGER gone AFTER DELETE ON tasks BEGIN INSERT INTO log VALUES (\"done\"); END;",
+    )
+    .unwrap();
+    drop(db);
+    let driver = open(&file).await;
+    let driver = driver.as_ref();
+    for wrong in [
+        "SELECT * FROM marked WHERE \"stat\" <> 'done'",
+        "DELETE FROM tasks WHERE id IN (SELECT id FROM marked WHERE \"stat\" <> 'done')",
+        "DELETE FROM tasks WHERE id > 0 AND \"stat\" <> 'done'",
+        "DELETE FROM tasks WHERE id > 0 AND /* \"state\" */ \"stat\" <> '\"state\"' -- \"state\"",
+    ] {
+        let run = driver.run_query("", wrong, false).await.unwrap();
+        let error = run.error.unwrap_or_default();
+        assert!(
+            error.contains("no such column: \"stat\""),
+            "{wrong}: {error}"
+        );
+    }
+    let condition = "\"stat\" <> 'done'";
+    let page = driver.table_page(&request("marked", condition)).await;
+    assert!(page.is_err_and(|error| error.contains("\"stat\"")));
+    let mut out = Vec::new();
+    let exported = driver
+        .export_table(&request("marked", condition), ExportFormat::Csv, &mut out)
+        .await;
+    assert!(exported.is_err_and(|error| error.contains("\"stat\"")));
+    assert_eq!(rows(driver, "tasks", "").await.len(), 3);
+
+    // The same words as a text of the person ('old', 'done') are no names
+    let mark = "\"mark\" = 'old'";
+    assert_eq!(rows(driver, "marked", mark).await.len(), 3);
+    let right = "SELECT * FROM marked WHERE mark = 'old'; DELETE FROM tasks WHERE id = 2 AND \"state\" = 'done'";
+    let run = driver.run_query("", right, false).await.unwrap();
+    assert_eq!(run.error, None);
+    assert_eq!(run.results[0].rows.len(), 3);
+    let logged = first_value(driver, "SELECT what FROM log").await;
+    assert_eq!(logged, text("done"));
+    driver.close().await;
+}
+
 #[tokio::test]
 async fn a_column_a_view_or_a_trigger_uses_is_not_dropped() {
     let driver = file_of(QUOTED).await;
@@ -2357,5 +2412,42 @@ async fn a_schema_with_texts_in_double_quotes_still_works() {
     };
     assert_eq!(driver.change_schema("", "tasks", &drop).await, Ok(()));
     assert_eq!(rows(driver, "marked", "").await.len(), 2);
+    // A view with a text beside one that uses the column: the column stays, in the dialog and in an SQL tab
+    let made = "ALTER TABLE tasks ADD COLUMN place TEXT DEFAULT 'x'; CREATE VIEW places AS SELECT \"place\" FROM tasks";
+    let run = driver.run_query("", made, false).await.unwrap();
+    assert_eq!(run.error, None);
+    let old_view = "CREATE VIEW old AS SELECT \"a text\" AS mark";
+    rusqlite::Connection::open(&file)
+        .and_then(|db| db.execute_batch(old_view))
+        .unwrap();
+    let dropped = driver
+        .change_schema(
+            "",
+            "tasks",
+            &SchemaChange::DropColumn {
+                name: "place".to_string(),
+            },
+        )
+        .await;
+    assert!(
+        dropped
+            .as_ref()
+            .is_err_and(|error| error.contains("places")),
+        "{dropped:?}"
+    );
+    let by_hand = "ALTER TABLE tasks DROP COLUMN place";
+    let run = driver.run_query("", by_hand, false).await.unwrap();
+    assert!(
+        run.error.as_deref().unwrap_or("").contains("places"),
+        "{run:?}"
+    );
+    assert_eq!(rows(driver, "places", "").await[0], [text("x")]);
+    let kept = "SELECT sql FROM sqlite_schema WHERE name = 'old'";
+    assert_eq!(first_value(driver, kept).await, text(old_view));
+    let renamed = "ALTER TABLE tasks RENAME COLUMN place TO room";
+    let run = driver.run_query("", renamed, false).await.unwrap();
+    assert_eq!(run.error, None);
+    assert_eq!(rows(driver, "places", "").await[0], [text("x")]);
+    assert_eq!(rows(driver, "old", "").await, [[text("a text")]]);
     driver.close().await;
 }

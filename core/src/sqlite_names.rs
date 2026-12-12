@@ -4,7 +4,8 @@
 // A NAME IN DOUBLE QUOTES IS A NAME. SQLite reads one that is no column as a text, for its oldest programs: a letter that
 // is wrong in DELETE ... WHERE "stauts" <> 'done' finds every row, with no error, and a view whose column is dropped
 // shows the name of the column in every row. So the statements of the person run without that rule (as in the sqlite3
-// program). The views and the triggers of a file may need it: their texts are read as they were.
+// program). The views and the triggers of a file may need it: their texts are read as they were, and the names of the
+// statement itself stay names then too.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -12,8 +13,10 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::sql::first_word;
+use crate::sqlite::quote;
 use rusqlite::config::DbConfig;
-use rusqlite::Connection;
+use rusqlite::{Connection, Error, Statement};
 use std::cell::Cell;
 
 const RULES: [DbConfig; 2] = [
@@ -22,46 +25,86 @@ const RULES: [DbConfig; 2] = [
 ];
 /// What SQLite says of such a name: no such column: "stauts" - should this be a string literal in single-quotes?
 const NO_COLUMN: &str = "no such column: ";
-const HINT: &str = " - should this be a string literal";
+const HINT: &str = " - should this be a string literal in single-quotes?";
+/// WHY a table made and dropped: a renamed column makes SQLite write every text of the views and the triggers in
+/// single quotes (it reads them all then), and no statement does only that
+const WRITE_TEXTS_AS_TEXTS: &str = "CREATE TABLE main.\"ozden db texts\" (a); \
+     ALTER TABLE main.\"ozden db texts\" RENAME COLUMN a TO b; \
+     DROP TABLE main.\"ozden db texts\"";
 
-/// While it is there, a name in double quotes of the statements in typed must be one
+/// While it is there, a name in double quotes of a statement made by it must be one
 pub(crate) struct QuotedNames<'a> {
     conn: &'a Connection,
-    typed: &'a str,
     /// The rule of SQLite as it is now
     is_text: Cell<bool>,
 }
 
 impl<'a> QuotedNames<'a> {
-    /// typed: what the person wrote (a statement, a condition)
-    pub(crate) fn of(conn: &'a Connection, typed: &'a str) -> Self {
+    pub(crate) fn of(conn: &'a Connection) -> Self {
         let names = Self {
             conn,
-            typed,
             is_text: Cell::new(true),
         };
         names.read_as_texts(false);
         names
     }
 
-    /// What work gives. When it fails on a name the person did not write, a view or a trigger has a text there: it runs
-    /// once more with the rule it was made for. WHY that rule stays until the next run(): SQLite reads a statement again
-    /// at its first row when the rule changed after it was made
-    pub(crate) fn run<T>(
+    pub(crate) fn prepare(&self, sql: &str) -> rusqlite::Result<Statement<'a>> {
+        let made = self.next(|| self.conn.prepare(sql).map(Some))?;
+        made.ok_or(Error::InvalidQuery)
+    }
+
+    /// The statement read() makes (the next one of a batch). When it fails on a name that would be a text, a view or a
+    /// trigger may have that text: it is made once more with the rule they were made for. WHY that rule stays until the
+    /// next one: SQLite reads a statement again at its first row when the rule changed after it was made
+    pub(crate) fn next(
         &self,
-        mut work: impl FnMut() -> rusqlite::Result<T>,
-    ) -> rusqlite::Result<T> {
+        mut read: impl FnMut() -> rusqlite::Result<Option<Statement<'a>>>,
+    ) -> rusqlite::Result<Option<Statement<'a>>> {
         self.read_as_texts(false);
-        let done = work();
-        let name = match &done {
-            Err(error) => text_name(&error.to_string()),
-            Ok(_) => None,
-        };
-        if name.is_none_or(|name| has_name(self.typed, &name)) {
-            return done;
+        let made = read();
+        if !made.as_ref().is_err_and(is_about_text) {
+            return made;
         }
         self.read_as_texts(true);
-        work()
+        let made = read()?;
+        if let Some(sql) = made.as_ref().and_then(Statement::expanded_sql) {
+            self.check_names(&sql)?;
+        }
+        Ok(made)
+    }
+
+    /// WHY in other quotes: SQLite reads `a name` as a text under no rule
+    fn check_names(&self, sql: &str) -> rusqlite::Result<()> {
+        match self.conn.prepare(&in_back_quotes(sql)) {
+            Ok(_) => Ok(()),
+            Err(error) => Err(as_written(error, sql)),
+        }
+    }
+
+    /// work runs a statement that is made. WHY more for an ALTER TABLE: it reads the views and the triggers while it
+    /// runs, and stops at a text of one. With the rule of texts it would go on, but a column another view uses would go
+    /// with no error, and its name would be a text there for ever. So their texts are written as texts first
+    pub(crate) fn run<T>(
+        &self,
+        sql: &str,
+        mut work: impl FnMut() -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        let done = work();
+        let is_alter = first_word(sql).eq_ignore_ascii_case("ALTER");
+        if !is_alter || !done.as_ref().is_err_and(is_about_text) {
+            return done;
+        }
+        self.conn.execute_batch("SAVEPOINT texts")?;
+        self.read_as_texts(true);
+        let written = self.conn.execute_batch(WRITE_TEXTS_AS_TEXTS);
+        self.read_as_texts(false);
+        let done = written.and_then(|()| work());
+        if done.is_err() {
+            self.conn.execute_batch("ROLLBACK TO texts")?;
+        }
+        self.conn.execute_batch("RELEASE texts")?;
+        done
     }
 
     fn read_as_texts(&self, is_on: bool) {
@@ -81,27 +124,68 @@ impl Drop for QuotedNames<'_> {
     }
 }
 
-/// The name an error is about, when it would be read as a text (without its quotes: the person may have written none)
-fn text_name(error: &str) -> Option<String> {
-    let (_, rest) = error.split_once(NO_COLUMN)?;
-    let (name, _) = rest.split_once(HINT)?;
-    let bare = name
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'));
-    Some(bare.unwrap_or(name).to_string())
+/// An error about a name that would be read as a text
+fn is_about_text(error: &Error) -> bool {
+    let text = error.to_string();
+    text.contains(NO_COLUMN) && text.contains(HINT)
 }
 
-/// true: name stands in the text on its own, in letters of any size (not in a longer word). WHY the quotes as one: SQLite
-/// tells a quote of a name once, and a statement has it twice
-fn has_name(text: &str, name: &str) -> bool {
-    let plain = |text: &str| text.to_lowercase().replace("\"\"", "\"");
-    let (text, name) = (plain(text), plain(name));
-    let is_word = |letter: char| letter.is_alphanumeric() || letter == '_';
-    text.match_indices(&name).any(|(start, found)| {
-        let before = text[..start].chars().next_back();
-        let after = text[start + found.len()..].chars().next();
-        !before.is_some_and(is_word) && !after.is_some_and(is_word)
-    })
+/// The error of a name written in back quotes, as SQLite says it of the name the person wrote in double quotes
+fn as_written(error: Error, sql: &str) -> Error {
+    let Error::SqlInputError {
+        error,
+        msg,
+        sql: tried,
+        offset,
+    } = error
+    else {
+        return error;
+    };
+    let written = msg
+        .strip_prefix(NO_COLUMN)
+        .map(quote)
+        .filter(|name| sql.contains(name));
+    Error::SqlInputError {
+        error,
+        msg: written.map_or(msg, |name| format!("{NO_COLUMN}{name}{HINT}")),
+        sql: tried,
+        offset,
+    }
+}
+
+/// The statement with each name in double quotes written in back quotes
+fn in_back_quotes(sql: &str) -> String {
+    let mut written = String::with_capacity(sql.len());
+    let mut rest = sql;
+    while let Some(first) = rest.chars().next() {
+        let length = match first {
+            '"' | '\'' | '`' => quoted_length(rest, first),
+            '[' => rest.find(']').map_or(rest.len(), |end| end + 1),
+            '-' if rest.starts_with("--") => rest.find('\n').unwrap_or(rest.len()),
+            '/' if rest.starts_with("/*") => rest[2..].find("*/").map_or(rest.len(), |end| end + 4),
+            _ => first.len_utf8(),
+        };
+        let (part, after) = rest.split_at(length);
+        if first == '"' && part.len() > 1 && part.ends_with('"') {
+            let name = part[1..part.len() - 1].replace("\"\"", "\"");
+            written.push_str(&format!("`{}`", name.replace('`', "``")));
+        } else {
+            written.push_str(part);
+        }
+        rest = after;
+    }
+    written
+}
+
+/// The length of a text or a name in quotes at the start of sql (a quote in it is written twice)
+fn quoted_length(sql: &str, quote: char) -> usize {
+    let mut letters = sql.char_indices().skip(1).peekable();
+    while let Some((place, letter)) = letters.next() {
+        if letter == quote && letters.next_if(|(_, next)| *next == quote).is_none() {
+            return place + 1;
+        }
+    }
+    sql.len()
 }
 
 #[cfg(test)]
@@ -109,30 +193,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_name_in_double_quotes_gets_other_quotes() {
+        for (sql, written) in [
+            ("SELECT \"a b\", 'c \"d\"'", "SELECT `a b`, 'c \"d\"'"),
+            ("\"a \"\"b\"\" `c\"", "`a \"b\" ``c`"),
+            (
+                "[\"a\"] `\"b\"` 'it''s \"c\"' \"d\"",
+                "[\"a\"] `\"b\"` 'it''s \"c\"' `d`",
+            ),
+            (
+                "-- \"a\"\n\"b\" /* \"c\" */ \"d\"",
+                "-- \"a\"\n`b` /* \"c\" */ `d`",
+            ),
+            ("\"ğ\" = 'ş' -- \"", "`ğ` = 'ş' -- \""),
+            ("\"open", "\"open"),
+            ("/* open \"a\"", "/* open \"a\""),
+        ] {
+            assert_eq!(in_back_quotes(sql), written);
+        }
+    }
+
+    #[test]
     fn the_rule_is_back_at_the_end() {
         let conn = Connection::open_in_memory().unwrap();
         let read = "SELECT \"a text\"";
-        {
-            let names = QuotedNames::of(&conn, "SELECT \"A TEXT\"");
-            let error = names.run(|| conn.prepare(read).map(|_| ())).unwrap_err();
-            assert_eq!(
-                text_name(&error.to_string()).as_deref(),
-                Some("a text"),
-                "{error}"
-            );
-        }
-        {
-            // (a name the person did not write)
-            let names = QuotedNames::of(&conn, "SELECT 1");
-            let mut made = names.run(|| conn.prepare(read)).unwrap();
-            let text: String = made.query_row([], |row| row.get(0)).unwrap();
-            assert_eq!(text, "a text");
-            assert!(names.run(|| conn.prepare("SELECT \"a\", 1")).is_ok());
-        }
+        let error = QuotedNames::of(&conn)
+            .prepare(read)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(is_about_text(&error), "{error}");
+        assert!(error.to_string().contains("\"a text\""), "{error}");
         assert!(conn.prepare(read).is_ok());
-        assert_eq!(text_name("no such column: x"), None);
-        assert!(has_name("DROP COLUMN Place;", "place"));
-        assert!(has_name("DROP COLUMN \"6\"\" pipe\"", "6\" pipe"));
-        assert!(!has_name("UPDATE tasks SET a = 1", "ta") && !has_name("", "a"));
     }
 }
