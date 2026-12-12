@@ -564,6 +564,7 @@ TableTab.loadStructure = async function (view) {
     view.lblError.visible = (error && view.mode == "structure") ? 1 : 0;
     if (!structure) return;
     view.structure = structure;
+    TableTab.keepLinks(view, structure);
     view.btnChange.visible = (structure.kind == "table" && view.mode == "structure") ? 1 : 0;
     view.structureTable.setRows(structure.columns.map(TableTab.makeStructureRow));
     TableTab.showLinks(view, structure);
@@ -571,6 +572,34 @@ TableTab.loadStructure = async function (view) {
     const keyCount = view.links.length;
     const keysText = keyCount ? " · " + keyCount + (keyCount == 1 ? " foreign key" : " foreign keys") : "";
     view.lblStructure.plainText = structure.columns.length + (structure.columns.length == 1 ? " column" : " columns") + keysText + " · " + structure.kind;
+};
+
+// *** A CHANGE OF A LINKED TABLE (onSchemaChanged)
+
+// true: a foreign key joins the two tables (or the keys are not known: the rows or the structure are still read)
+TableTab.isLinkedTo = function (view, database, table) {
+    if (!view.info) return true;
+    const keys = (view.info.foreignKeys || []).concat(view.info.referencedBy || []);
+    return keys.some(function (key) {
+        const isOwner = (key.database == database && key.table == table);
+        return isOwner || (key.referencedDatabase == database && key.referencedTable == table);
+    });
+};
+
+// The foreign keys as they are now; the rows, the place and the unsaved changes of the tab stay
+TableTab.refreshLinks = async function (view) {
+    // WHY: the answer on its way may hold the old names (a tab that loads has no unsaved change)
+    if (view.waitedLoad) TableTab.loadPage(view);
+    if (view.mode == "structure") return TableTab.loadStructure(view);
+    const handle = App.open.handle;
+    const structure = await Backend.tableStructure(handle, view.database, view.table).catch(function () { return null; });
+    if (structure && isOpenHandle(handle)) TableTab.keepLinks(view, structure);
+};
+
+TableTab.keepLinks = function (view, structure) {
+    if (!view.info) return;
+    view.info.foreignKeys = structure.foreignKeys;
+    view.info.referencedBy = structure.referencedBy;
 };
 
 TableTab.makeStructureRow = function (column, index) {

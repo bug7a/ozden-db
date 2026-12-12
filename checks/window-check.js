@@ -1531,6 +1531,24 @@ WindowCheck.run = async function () {
     Backend.chooseSaveFile = chooseFileOfCodes;
     WindowCheck.expect(typesNote.includes('the column "code"') && Dialog.getTop() == null, "SQLite: a CSV file with the text '5' says it keeps no types, an SQL file does not: " + typesNote);
 
+    // A LINKED TABLE GETS ANOTHER NAME: the open tab that points at it opens the new one, and its unsaved cell stays
+    await Backend.runQuery(App.open.handle, "main",
+        "CREATE TABLE makers (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO makers VALUES (1, 'Ada');"
+        + " CREATE TABLE toys (id INTEGER PRIMARY KEY, name TEXT, maker_id INTEGER REFERENCES makers); INSERT INTO toys VALUES (1, 'top', 1);", true, "");
+    const toys = await openFileTable("toys");
+    const linkTextOf = function (view) {
+        return TableTab.findRowLinks(view, 0).map(function (link) { return link.text; }).join(" | ");
+    };
+    const oldLink = linkTextOf(toys);
+    TableTab.setCell(toys, 0, toys.info.columns.findIndex(function (column) { return column.name == "name"; }), "kite");
+    const makersChange = { action: "renameTable", newName: "workshops" };
+    await Backend.changeSchema(App.open.handle, "main", "makers", makersChange);
+    onSchemaChanged("main", "makers", makersChange);
+    await WindowCheck.until(function () { return linkTextOf(toys) != oldLink; }, "the link of the table with its new name");
+    WindowCheck.expect(oldLink == "Open makers where id = 1" && linkTextOf(toys) == "Open workshops where id = 1" && toys.getChangeCount() == 1, "SQLite: a linked table gets a new name: the open tab opens it, its unsaved cell stays: " + linkTextOf(toys) + ", " + toys.getChangeCount() + " change(s)");
+    TableTab.discardChanges(toys);
+    closeTab(findTableTab("main", "workshops"));
+
     // PAGES: a turn keeps the count; the rows of the last page deleted (a Save, another session): the last page that
     // has rows comes, not an empty page
     await Backend.runQuery(App.open.handle, "main",

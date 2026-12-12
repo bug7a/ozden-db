@@ -828,10 +828,14 @@ const SCHEMA_DONE_TEXTS = {
     createTable: "Made",
 };
 
+// The changes that give a foreign key of another table another name of a table or of a column
+const LINK_CHANGES = ["renameTable", "dropTable", "changeColumn", "dropColumn"];
+
 const onSchemaChanged = function (database, table, change) {
     const tabs = findTableTabs(database, table);
     const action = change.action;
     refreshCompletion(database);
+    if (LINK_CHANGES.includes(action)) refreshLinks(database, table);
     if (action == "createTable" || action == "renameTable" || action == "dropTable") loadTables(database);
     setStatus(SCHEMA_DONE_TEXTS[action] + " " + table, "success", SCHEMA_DONE_MS);
     if (action == "dropTable" || action == "renameTable") {
@@ -844,6 +848,16 @@ const onSchemaChanged = function (database, table, change) {
         return;
     }
     tabs.forEach(function (tab) { tab.view.reloadAfterSchemaChange(); });
+};
+
+// The other open tables linked to this one (a foreign key of theirs, or one that points at them) read their keys again:
+// the menu of a row opened the old name, which is gone
+const refreshLinks = function (database, table) {
+    App.tabs.forEach(function (tab) {
+        if (tab.kind != "table") return;
+        const isItself = (tab.view.database == database && tab.view.table == table);
+        if (!isItself && TableTab.isLinkedTo(tab.view, database, table)) TableTab.refreshLinks(tab.view);
+    });
 };
 
 // The SQL tabs of a database offer its names as they are now
