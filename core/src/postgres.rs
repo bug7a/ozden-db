@@ -37,6 +37,7 @@ use crate::pg_schema::{
 use crate::pg_sql::{
     analyzed_statement, check_condition, first_word, one_statement, split_statements,
 };
+use crate::read_only::check_statement;
 use crate::tunnel::Tunnel;
 use crate::{
     CellRequest, CellValue, ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver,
@@ -94,6 +95,9 @@ const STORED_ORDER_SETTINGS: &str = "SET LOCAL synchronize_seqscans = off; \
 const EVERY_ROW_TEXT: &str =
     "This UPDATE or DELETE reads its whole table (no WHERE on a column with an index): \
      it may change every row of its table.";
+// A read-only connection: every transaction of its sessions (a statement alone is one too) is refused by the server
+// when it writes
+const READ_ONLY_SESSION: &str = "SET default_transaction_read_only = on";
 const LEFT_OPEN_TEXT: &str =
     "The run left a transaction open (BEGIN without COMMIT): Ozden DB took it back, so \
      its changes are not saved. Write COMMIT in the same run to keep them.";
@@ -150,6 +154,7 @@ where
 struct Target {
     config: Config,
     tls: Option<NamedTls>,
+    is_read_only: bool,
 }
 
 /// The connections of the tree, the pages and the Saves: one is taken for a work and given back after it
@@ -251,6 +256,10 @@ impl PostgresDriver {
         let last_place = statements.len().saturating_sub(1);
         let started = Instant::now();
         for (place, statement) in statements.into_iter().enumerate() {
+            if let Err(refused) = self.keep_lock(conn, statement).await {
+                run.error = Some(refused);
+                break;
+            }
             let is_stopped = self.running.check(session).is_err();
             let is_asked =
                 !is_stopped && !allow_every_row && may_change_every_row(conn, statement).await;
@@ -296,6 +305,18 @@ impl PostgresDriver {
         self.running.end(session);
         run.millis = started.elapsed().as_millis() as u64;
         run
+    }
+
+    /// Err: the connection is read only, and the statement is not one it runs
+    async fn keep_lock(&self, conn: &Conn, statement: &str) -> DbResult<()> {
+        if !self.pool.target.is_read_only {
+            return Ok(());
+        }
+        check_statement(&first_word(statement), statement)?;
+        // WHY before each statement: set_config() in a SELECT changes it for the next one. An error: the transaction
+        // failed, so the server runs nothing but its end
+        let _ = conn.client.batch_execute(READ_ONLY_SESSION).await;
+        Ok(())
     }
 
     /// run_in_session on its session, opened first when it is not (or was lost)
@@ -394,7 +415,11 @@ fn make_target(
         config.ssl_mode(SslMode::Disable);
         None
     };
-    Ok(Target { config, tls })
+    Ok(Target {
+        config,
+        tls,
+        is_read_only: settings.read_only,
+    })
 }
 
 fn non_empty<'a>(text: &'a str, default: &'a str) -> &'a str {
@@ -421,6 +446,17 @@ fn tls_config() -> DbResult<rustls::ClientConfig> {
 }
 
 async fn open_conn(target: &Target) -> DbResult<Conn> {
+    let conn = connect_client(target).await?;
+    if target.is_read_only {
+        conn.client
+            .batch_execute(READ_ONLY_SESSION)
+            .await
+            .map_err(describe)?;
+    }
+    Ok(conn)
+}
+
+async fn connect_client(target: &Target) -> DbResult<Conn> {
     let notices = Notices::default();
     let connecting = async {
         match &target.tls {

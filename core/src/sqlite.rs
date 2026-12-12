@@ -67,6 +67,8 @@ const EVERY_ROW_TEXT: &str =
 const LEFT_OPEN_TEXT: &str =
     "The run left a transaction open (BEGIN without COMMIT): Ozden DB took it back, so \
      its changes are not saved. Write COMMIT in the same run to keep them.";
+const LOCKED_FILE_TEXT: &str =
+    "The database is read only: its connection is (the lock in its settings), or its file can not be written.";
 const BUSY_TEXT: &str =
     "The database is locked: another connection is writing to it (an SQL tab with an open \
      transaction, or another program). Try again when it ends.";
@@ -85,8 +87,15 @@ type Running = Arc<Mutex<HashMap<String, Watch>>>;
 /// The VM steps between two looks of the progress handler at the stop of a watched run
 const STOP_LOOK_STEPS: i32 = 1000;
 
-pub struct SqliteDriver {
+/// The file of a connection and how it is opened
+#[derive(Clone)]
+struct Place {
     file: PathBuf,
+    is_read_only: bool,
+}
+
+pub struct SqliteDriver {
+    place: Place,
     version: String,
     // The tree, the pages, the Saves and the changes of the structure, one after the other
     main: Shared,
@@ -101,11 +110,14 @@ impl SqliteDriver {
                 "A SQLite file is opened on this computer: it has no SSH server.".to_string(),
             );
         }
-        let file = file_of(settings)?;
-        let opened = file.clone();
+        let place = Place {
+            file: file_of(settings)?,
+            is_read_only: settings.read_only,
+        };
+        let opened = place.clone();
         let conn = blocking(move || open(&opened)).await?;
         Ok(Self {
-            file,
+            place,
             version: rusqlite::version().to_string(),
             main: Arc::new(Mutex::new(conn)),
             sessions: Mutex::default(),
@@ -139,11 +151,17 @@ fn file_of(settings: &ConnectionSettings) -> DbResult<PathBuf> {
 }
 
 /// Opens the file of a database. WHY never made: a file that is not there is an error, not a new empty database.
-fn open(file: &Path) -> DbResult<Connection> {
+fn open(place: &Place) -> DbResult<Connection> {
+    let file = &place.file;
     if !file.is_file() {
         return Err(format!("There is no file {}.", file.display()));
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let access = if place.is_read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let flags = access | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(file, flags).map_err(describe)?;
     conn.busy_timeout(BUSY_TIMEOUT).map_err(describe)?;
     guard(&conn)?;
@@ -256,6 +274,7 @@ pub(crate) fn describe(error: rusqlite::Error) -> String {
             return BUSY_TEXT.to_string()
         }
         Some(ErrorCode::OperationInterrupted) => return STOPPED_TEXT.to_string(),
+        Some(ErrorCode::ReadOnly) => return LOCKED_FILE_TEXT.to_string(),
         _ => {}
     }
     // WHY only the message of a syntax error: rusqlite adds the statement and an offset, and the tab shows the statement
@@ -807,9 +826,11 @@ fn run_statements(
     allow_every_row: bool,
     results: &mut Vec<QueryResult>,
 ) -> Result<(), Stop> {
+    // WHY nothing is asked then: a statement that writes fails, whatever the answer
+    let is_asked = !allow_every_row && !conn.is_readonly(MAIN).unwrap_or(false);
     let mut batch = Batch::new(conn, sql);
     while let Some(mut statement) = batch.next().map_err(failed)? {
-        if !allow_every_row && may_change_every_row(conn, &statement) {
+        if is_asked && may_change_every_row(conn, &statement) {
             // WHY the next one is made: the person is asked only when the statement is alone in the run
             let alone = results.is_empty() && matches!(batch.next(), Ok(None));
             return Err(Stop::EveryRow { alone });
@@ -1238,9 +1259,9 @@ impl Driver for SqliteDriver {
         sql: &str,
         allow_every_row: bool,
     ) -> DbResult<QueryRun> {
-        let (file, running, sql) = (self.file.clone(), self.running.clone(), sql.to_string());
+        let (place, running, sql) = (self.place.clone(), self.running.clone(), sql.to_string());
         blocking(move || {
-            let conn = open(&file)?;
+            let conn = open(&place)?;
             let mut run = run_watched(&running, "", &conn, &sql, allow_every_row);
             run.notice = take_back_open_transaction(&conn);
             Ok(run)
@@ -1256,12 +1277,12 @@ impl Driver for SqliteDriver {
         allow_every_row: bool,
     ) -> DbResult<QueryRun> {
         let slot = self.slot(session);
-        let (file, running) = (self.file.clone(), self.running.clone());
+        let (place, running) = (self.place.clone(), self.running.clone());
         let (session, sql) = (session.to_string(), sql.to_string());
         blocking(move || {
             let mut held = lock(&slot);
             if held.is_none() {
-                match open(&file) {
+                match open(&place) {
                     Ok(conn) => *held = Some(conn),
                     Err(error) => {
                         return Ok(QueryRun {
@@ -1346,7 +1367,7 @@ impl Driver for SqliteDriver {
             (String::new(), String::new())
         };
         in_place(|| {
-            let conn = open(&self.file)?;
+            let conn = open(&self.place)?;
             let info = read_table_info(&conn, schema_of(&request.database), &request.table)?;
             let mut columns = export_columns(&info, format);
             // WHY: in a table with a key of its own the rowid is only how the page finds a row
@@ -1375,7 +1396,7 @@ impl Driver for SqliteDriver {
         input: &mut (dyn BufRead + Send),
     ) -> DbResult<u64> {
         in_place(|| {
-            let mut conn = open(&self.file)?;
+            let mut conn = open(&self.place)?;
             let info = read_table_info(&conn, schema_of(&import.database), &import.table)?;
             import_rows(&mut conn, &info, import, input)
         })
@@ -1391,7 +1412,7 @@ impl Driver for SqliteDriver {
     ) -> DbResult<Exported> {
         let statement = one_statement(sql)?;
         if session.is_empty() {
-            return in_place(|| export_statement(&open(&self.file)?, statement, format, out));
+            return in_place(|| export_statement(&open(&self.place)?, statement, format, out));
         }
         let slot = self.slot(session);
         in_place(|| {

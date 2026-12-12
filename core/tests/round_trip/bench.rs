@@ -84,6 +84,7 @@ fn settings(kind: Kind, file: String) -> ConnectionSettings {
         database: database.to_string(),
         use_tls: false,
         ssh: None,
+        read_only: false,
     }
 }
 

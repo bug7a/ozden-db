@@ -1785,6 +1785,26 @@ WindowCheck.run = async function () {
     await App.openSampleDatabase();
     await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == sampleId); }, "the sample opens again");
     WindowCheck.expect(App.connections.length == countBeforeSample + 1, "the sample again: the same connection, no new one");
+
+    // A READ-ONLY CONNECTION: saved with its lock it opens again, shows it and writes nothing; saved without it, it writes
+    const openSampleWith = async function (isReadOnly) {
+        const oldHandle = App.open.handle;
+        const saved = await Backend.saveConnection(Object.assign({}, App.open.connection, { readOnly: isReadOnly }), null, null);
+        await onConnectionSaved(saved);
+        await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == sampleId && App.open.handle != oldHandle); }, "the sample opens with its new settings");
+        const tab = openTableTab("main", "customers");
+        await WindowCheck.until(function () { return Boolean(tab.view.info) || tab.view.lblError.visible == 1; }, "the rows of the customers after the save");
+        return tab.view;
+    };
+    const lockedView = await openSampleWith(true);
+    WindowCheck.expect(!lockedView.info.canEdit && lockedView.btnAddRow.visible == 0 && lockedView.btnImport.visible == 0 && lockedView.readOnlyGroup.visible == 1, "a read-only connection: its rows are shown, with no Add row and no Import: " + lockedView.info.readOnlyReason);
+    WindowCheck.expect(App.statusBar.elem.textContent.includes("read only") && App.selConnection.fieldIcon.visible == 1, "a read-only connection: the status bar says it, a lock stands beside its name");
+    const lockedRun = await Backend.runQuery(App.open.handle, "main", "DELETE FROM customers WHERE id = 1;");
+    const lockedSave = await WindowCheck.errorOf(Backend.saveChanges(App.open.handle, "main", "customers", { updates: [], inserts: [], deletes: [["1"]] }));
+    const lockedCount = await WindowCheck.firstValueIn("main", "SELECT COUNT(*) FROM customers;");
+    WindowCheck.expect(Boolean(lockedRun.error) && lockedSave.startsWith("This connection is read only") && Number(lockedCount) == WindowCheck.SAMPLE_CUSTOMER_COUNT, "a read-only connection: Rust refuses a query that deletes and a Save: " + lockedRun.error + " / " + lockedSave);
+    const unlockedView = await openSampleWith(false);
+    WindowCheck.expect(unlockedView.info.canEdit && unlockedView.btnAddRow.visible == 1, "the lock taken off: the rows can be changed again");
     App.selConnection.setValue(fileSaved.id);
     await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id); }, "the file of the check open again after the sample");
 

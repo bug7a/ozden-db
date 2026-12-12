@@ -31,6 +31,7 @@ pub fn settings() -> ConnectionSettings {
         database: String::new(),
         use_tls: false,
         ssh: None,
+        read_only: false,
     }
 }
 

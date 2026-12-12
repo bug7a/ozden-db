@@ -13,6 +13,9 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "common/locked.rs"]
+mod locked;
+
 use ozden_db_core::{
     connect, create_sqlite_file, BytesStart, CellEdit, CellRequest, CellValue, ConnectionSettings,
     CsvImport, CsvOptions, Driver, ExportFormat, PageRequest, QueryRun, RowChange, SchemaChange,
@@ -83,6 +86,7 @@ fn settings_of(file: &Path) -> ConnectionSettings {
         database: String::new(),
         use_tls: false,
         ssh: None,
+        read_only: false,
     }
 }
 
@@ -2136,4 +2140,39 @@ async fn a_null_of_a_file_of_one_column_comes_back() {
         first_value(driver.as_ref(), sql).await,
         text("NULL 'x' NULL '' NULL")
     );
+}
+
+#[tokio::test]
+async fn nothing_writes_through_a_read_only_connection() {
+    let (file, other) = (new_file(), new_file());
+    for path in [&file, &other] {
+        create_sqlite_file(&path.to_string_lossy()).expect("a new file");
+    }
+    let free = open(&file).await;
+    let made = "CREATE TABLE kept (id INTEGER PRIMARY KEY, n INT NOT NULL); INSERT INTO kept VALUES (1, 10), (2, 20)";
+    assert_eq!(free.run_query("", made, false).await.unwrap().error, None);
+    let only_reads = ConnectionSettings {
+        read_only: true,
+        ..settings_of(&file)
+    };
+    let driver = connect(&only_reads, &Secrets::default(), &SshTrust::default())
+        .await
+        .expect("the file opens");
+    let attached = format!(
+        "ATTACH '{}' AS other; CREATE TABLE other.t (v)",
+        other.to_string_lossy()
+    );
+    let writes = [
+        "WITH a AS (SELECT 1) DELETE FROM kept",
+        "PRAGMA query_only = OFF; DELETE FROM kept WHERE id = 1",
+        "PRAGMA user_version = 7",
+        attached.as_str(),
+    ];
+    locked::check(free.as_ref(), driver.as_ref(), "main", &writes).await;
+    // WHY with no answer asked first: a DELETE of every row is refused at once, not after a question
+    let run = driver
+        .run_query("", "DELETE FROM kept", false)
+        .await
+        .unwrap();
+    assert!(!run.every_row && run.error.is_some());
 }

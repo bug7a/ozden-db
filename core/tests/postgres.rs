@@ -16,6 +16,8 @@
 
 #[path = "common/cable.rs"]
 mod cable;
+#[path = "common/locked.rs"]
+mod locked;
 
 use cable::Cable;
 use ozden_db_core::{
@@ -44,6 +46,7 @@ fn settings(database: &str) -> ConnectionSettings {
         database: database.to_string(),
         use_tls: false,
         ssh: None,
+        read_only: false,
     }
 }
 
@@ -2811,4 +2814,42 @@ async fn a_text_that_is_the_same_number_becomes_a_number() {
     let found =
         value_as_new_type(driver.as_ref(), schema, ("text", "'abc'", "numeric(10,2)")).await;
     assert!(found.unwrap_err().contains("can not become numeric(10,2)"));
+}
+
+#[tokio::test]
+async fn nothing_writes_through_a_read_only_connection() {
+    let schema = "locked";
+    let free = test_schema(
+        schema,
+        "CREATE TABLE kept (id INT PRIMARY KEY, n INT NOT NULL);
+         INSERT INTO kept VALUES (1, 10), (2, 20);
+         CREATE FUNCTION kept_writes() RETURNS INT LANGUAGE sql VOLATILE
+         AS 'UPDATE locked.kept SET n = 0 WHERE id = 1 RETURNING n';",
+    )
+    .await;
+    let only_reads = ConnectionSettings {
+        read_only: true,
+        ..settings(TEST_DATABASE)
+    };
+    let driver = connect(&only_reads, &Secrets::default(), &SshTrust::default())
+        .await
+        .expect("the connection opens");
+    let writes = [
+        // (the server refuses these: their first word reads)
+        "SELECT kept_writes()",
+        "WITH gone AS (DELETE FROM kept RETURNING id) SELECT * FROM gone",
+        "EXPLAIN ANALYZE DELETE FROM kept WHERE id = 1",
+        "SELECT * INTO kept_copy FROM kept",
+        "SELECT set_config('default_transaction_read_only', 'off', false); SELECT kept_writes()",
+        "SET default_transaction_read_only = off; SELECT kept_writes()",
+        "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE; SELECT kept_writes()",
+        "BEGIN READ WRITE; SELECT kept_writes(); COMMIT",
+        "DO $$ BEGIN DELETE FROM locked.kept; END $$",
+        "TRUNCATE kept",
+        "VACUUM kept",
+        "COPY kept TO STDOUT",
+    ];
+    locked::check(free.as_ref(), driver.as_ref(), schema, &writes).await;
+    driver.close().await;
+    free.close().await;
 }

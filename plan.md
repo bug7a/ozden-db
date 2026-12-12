@@ -608,7 +608,8 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     düğme): kaydedilmemiş değişiklikleri adım adım geri alır: hücre, yeni satır, silme işareti, yapıştırma. Bir
     yapıştırma ya da çok satırlık bir silme tek adımdır. Save'den sonrasını kapsamaz: trigger'lar ve bağlı silmeler
     güvenle geri alınamaz. Yazılan bir alanın içinde ⌘Z metnin kendisinindir.
-11. **Salt okunur bağlantı**: uygulama geneli değil, bağlantı başına (canlı sunucu kilitli, yerel olan açık). Adın yanında
+11. **Salt okunur bağlantı** (bitti, 2026-12-12: `core/src/read_only.rs`; SQL sekmesi yalnız okuyan ifadeleri çalıştırır,
+    listede olmayan her ifade reddedilir): uygulama geneli değil, bağlantı başına (canlı sunucu kilitli, yerel olan açık). Adın yanında
     kilit. Engel düğmelerde değil, Rust'ta ve sunucu oturumunda. SQLite'ta tam koruma (dosya salt okunur açılır); MySQL ve
     PostgreSQL'de oturum salt okunur transaction'dadır, kesin güvence yine yalnız okuma yetkili kullanıcıdır: pencere
     bunu yazar.

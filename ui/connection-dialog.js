@@ -14,6 +14,8 @@ THE DIALOGS OF A CONNECTION:
 - The password: kept in the store of the system (the Keychain of macOS...) when its box is checked, never in the
   file of the list. An empty field of a saved connection keeps the kept password as it is; one that kept none
   takes the password given in this run, or asks it before Save (an empty password is never kept without a word).
+- Read only: nothing is written through the connection (the lock is in Rust, core/src/read_only.rs; the page only hides
+  what would be refused). A server has one more lock, which the dialog names: a user that may only read.
 - An SSH tunnel: the server the connection goes through (host, port, user, and how the user logs in: a password, a
   key file, or the keys of the SSH agent of the computer). Its secret (the password of the SSH user, or the passphrase
   of the key file; none with the agent) is kept as the password, under the same box.
@@ -41,7 +43,7 @@ ConnectionDialog.PORT_WIDTH = 90;
 ConnectionDialog.ROW_GAP = 8;
 ConnectionDialog.MAX_PORT = 65535;
 ConnectionDialog.SSH_PORT = 22;
-ConnectionDialog.NEW = { id: "", name: "", kind: "mysql", host: "127.0.0.1", port: 3306, user: "root", file: "", database: "", useTls: false, keepPassword: true, ssh: null };
+ConnectionDialog.NEW = { id: "", name: "", kind: "mysql", host: "127.0.0.1", port: 3306, user: "root", file: "", database: "", useTls: false, keepPassword: true, ssh: null, readOnly: false };
 ConnectionDialog.KIND_WIDTH = 120;
 // The kinds of database (KINDS of Rust)
 ConnectionDialog.KINDS = [
@@ -60,6 +62,11 @@ ConnectionDialog.FILE_KINDS = ["sqlite"];
 const FILE_ENDING = /\.(sqlite3?|db3?|s3db)$/i;
 ConnectionDialog.NEW_SSH = { host: "", port: 22, user: "", keyFile: "", useAgent: false };
 ConnectionDialog.LOGIN_WIDTH = 140;
+// What "Read only" does, under its box (a file: SQLite opens it read only, so there is nothing more to say)
+ConnectionDialog.READ_ONLY_NOTES = {
+    server: "Ozden DB runs only what reads, and asks the server to refuse the rest. The sure lock is a user of the server that may only read.",
+    file: "The file is opened read only: nothing can write to it from here.",
+};
 // How the SSH user logs in (the value of the box "Log in with")
 ConnectionDialog.LOGINS = [
     { value: "password", label: "Password" },
@@ -177,6 +184,15 @@ ConnectionDialog.createFields = function (fields, data) {
 
     endGroup();
 
+    fields.readOnly = CheckBox({ styleName: STYLE_NAME, labelText: "Read only (nothing is changed through it)", checked: data.readOnly ? 1 : 0, onChange: function (self) { fields.lblReadOnly.visible = self.checked; } });
+    fields.lblReadOnly = Label({
+        width: "100%",
+        fontSize: SIZE.small,
+        textColor: COLORS.softText,
+        visible: data.readOnly ? 1 : 0,
+        css: { whiteSpace: "normal" },
+    });
+
     // WHY after the fields: objects made in a hidden group are not laid out (CLAUDE.md of js-components)
     ConnectionDialog.showKindFields(fields);
 
@@ -220,6 +236,7 @@ ConnectionDialog.showKindFields = function (fields) {
     const usesFile = ConnectionDialog.usesFile({ kind: fields.kind.getValue() });
     fields.fileGroup.visible = usesFile ? 1 : 0;
     fields.serverGroup.visible = usesFile ? 0 : 1;
+    fields.lblReadOnly.plainText = usesFile ? ConnectionDialog.READ_ONLY_NOTES.file : ConnectionDialog.READ_ONLY_NOTES.server;
 };
 
 // The settings of a kind of server (a file kind: the ones of MySQL, never seen)
@@ -430,6 +447,7 @@ ConnectionDialog.readFields = function (fields, data) {
         useTls: Boolean(fields.useTls.checked),
         keepPassword: Boolean(fields.keepPassword.checked),
         ssh: sshRead.ssh,
+        readOnly: Boolean(fields.readOnly.checked),
     };
     return answer;
 };
@@ -441,7 +459,7 @@ ConnectionDialog.readFileFields = function (fields, data, kind) {
     const answer = { connection: null, password: null, sshSecret: null, error: "" };
     if (!name) answer.error = "A connection needs a name.";
     else if (!file) answer.error = "Choose the file of the database.";
-    answer.connection = { id: data.id, name: name, kind: kind, host: "", port: 0, user: "", file: file, database: "", useTls: false, keepPassword: false, ssh: null };
+    answer.connection = { id: data.id, name: name, kind: kind, host: "", port: 0, user: "", file: file, database: "", useTls: false, keepPassword: false, ssh: null, readOnly: Boolean(fields.readOnly.checked) };
     return answer;
 };
 

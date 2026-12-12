@@ -32,6 +32,8 @@ use crate::mysql_sessions::{
 };
 use crate::mysql_sql::Script;
 use crate::mysql_type::TypeCheck;
+use crate::read_only::{check_statement, READ_ONLY_TEXT};
+use crate::sql::first_word;
 use crate::written::Keeper;
 use crate::{
     check_condition, one_statement, CellEdit, CellRequest, CellValue, ColumnDetail, ColumnInfo,
@@ -80,6 +82,9 @@ const STOPPED_BEFORE_TEXT: &str = "The query was stopped: the statements after i
 const EVERY_ROW_TEXT: &str =
     "Error 1175 (HY000): This UPDATE or DELETE has no WHERE on a key column and no LIMIT: \
      it may change every row of its table.";
+// A read-only connection: every transaction of its sessions (a statement alone is one too) is refused by the server
+// when it writes
+const READ_ONLY_SESSION: &str = "SET SESSION TRANSACTION READ ONLY";
 const LEFT_OPEN_TEXT: &str = "The run left a transaction open (START TRANSACTION, or autocommit = 0, without \
      COMMIT): Ozden DB took it back, so its changes are not saved. Write COMMIT in the same run to keep them.";
 
@@ -125,6 +130,7 @@ pub struct MySqlDriver {
     // The options of the pool: a session of an SQL tab opens its own connection with them
     opts: Opts,
     version: String,
+    is_read_only: bool,
     // The connection id of the query that runs now in each session ("": a run_query): cancel_query() stops it with
     // KILL QUERY
     running_queries: Running<u32>,
@@ -152,6 +158,7 @@ impl MySqlDriver {
             pool,
             opts,
             version: version.unwrap_or_default(),
+            is_read_only: settings.read_only,
             running_queries: Running::default(),
             sessions: QuerySessions::default(),
             _tunnel: tunnel,
@@ -226,7 +233,7 @@ impl MySqlDriver {
     ) -> QueryRun {
         let mut run = empty_run();
         self.running_queries.start(session, conn.id());
-        let prepared = prepare_run(conn, database, allow_every_row).await;
+        let prepared = prepare_run(conn, database, allow_every_row, self.is_read_only).await;
         // WHY here: a Stop may have come while the connection was opened
         if let Err(error) = self.running_queries.check(session).and(prepared) {
             self.running_queries.end(session);
@@ -247,6 +254,20 @@ impl MySqlDriver {
         run
     }
 
+    /// Err: the connection is read only, and the statement is not one it runs
+    fn check_lock(&self, statement: &str) -> DbResult<()> {
+        if !self.is_read_only {
+            return Ok(());
+        }
+        // WHY: the server runs the code in a /*! comment, also after a ";" in it, which this app reads as a comment
+        if statement.contains("/*!") || statement.contains("/*M!") {
+            return Err(format!(
+                "{READ_ONLY_TEXT}: a statement with a /*! comment (code the server runs) is not run."
+            ));
+        }
+        check_statement(&first_word(statement), statement)
+    }
+
     /// The statements of sql one by one, as the mysql client sends them. WHY not the whole text at once: a Stop
     /// (KILL QUERY) of a SLEEP ends it with no error, and the server would run the statements after it; here the
     /// next one is not sent. DELIMITER is read here too
@@ -265,6 +286,9 @@ impl MySqlDriver {
             };
             if ran > 0 && self.running_queries.check(session).is_err() {
                 return ScriptRun::of(results, Some(STOPPED_BEFORE_TEXT.to_string()), false);
+            }
+            if let Err(refused) = self.check_lock(statement) {
+                return ScriptRun::of(results, Some(refused), false);
             }
             ran += 1;
             let (mut read, error) = read_results(conn, statement).await;
@@ -334,7 +358,16 @@ fn empty_run() -> QueryRun {
 }
 
 /// The database of a run, and the safe updates of the server for it
-async fn prepare_run(conn: &mut Conn, database: &str, allow_every_row: bool) -> DbResult<()> {
+async fn prepare_run(
+    conn: &mut Conn,
+    database: &str,
+    allow_every_row: bool,
+    is_read_only: bool,
+) -> DbResult<()> {
+    // WHY again: make_options sets it on a new connection; a function the run before called may have changed it
+    if is_read_only {
+        conn.query_drop(READ_ONLY_SESSION).await.map_err(describe)?;
+    }
     if !database.is_empty() {
         conn.query_drop(format!("USE {}", quote(database)))
             .await
@@ -384,6 +417,10 @@ fn make_options(
             None => SslOpts::default(),
         };
         options = options.ssl_opts(tls);
+    }
+    if settings.read_only {
+        // WHY setup, not init: the pool resets a connection that comes back, and the reset opens its lock
+        options = options.setup(vec![READ_ONLY_SESSION]);
     }
     options
 }
@@ -2072,6 +2109,7 @@ impl Driver for MySqlDriver {
         out: &mut (dyn Write + Send),
     ) -> DbResult<Exported> {
         let statement = one_statement(sql)?;
+        self.check_lock(statement)?;
         if session.is_empty() {
             let mut conn = get_conn(&self.pool).await?;
             return export_read_only(&mut conn, database, statement, format, out).await;

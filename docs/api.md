@@ -25,19 +25,20 @@ every command of the app is called by the page. `ui/sample.js` answers the same 
 ## The shapes
 
 ```text
-Connection      { id, name, kind, host, port, user, file, database, useTls, keepPassword, ssh }
+Connection      { id, name, kind, host, port, user, file, database, useTls, keepPassword, ssh, readOnly }
                   id: "" for a new one; kind: "mysql" | "postgres" | "sqlite"; database: "" = all the databases
                   of a MySQL server; the one database of a PostgreSQL connection ("" = postgres)
                   file: the database file of "sqlite" ("~/" = the home folder), "" for a server; a file has no
                   host, port, user, password or SSH (Save keeps keepPassword false and ssh null)
                   ssh: null, or the SSH server it goes through (host and port are then the database server as
                   the SSH server sees it: 127.0.0.1 is the SSH server itself)
+                  readOnly: true, nothing is written through it (false when it is missing)
 Ssh             { host, port, user, keyFile, useAgent }
                   keyFile: a private key file ("~/" = the home folder); "": a password
                   useAgent: true, the keys of the SSH agent of the computer (keyFile and sshSecret are not used;
                   SSH_AUTH_SOCK on macOS and Linux, on Windows the OpenSSH agent, then Pageant). false when it is
                   missing (a file of v0.3)
-Settings        { kind, host, port, user, file, database, useTls, ssh }     (a Connection without id, name, keepPassword)
+Settings        { kind, host, port, user, file, database, useTls, ssh, readOnly }     (a Connection without id, name, keepPassword)
 TreeNode        { name, kind: "database" | "table" | "view", hasChildren }
 Column          { name, kind: "number" | "text" | "date" | "json" | "binary", typeName, isKey, isNullable,
                   defaultValue, isAuto, choices }
@@ -159,6 +160,12 @@ QueryRun        { results: [QueryResult], error, millis, everyRow, warnings, not
   error `"SSH_UNKNOWN_HOST_KEY <fingerprint> <algorithm>"`: the page shows the fingerprint, and when the person
   trusts it, it calls the command again with `acceptedHostKey: "<fingerprint>"`, which writes it to that file. A key
   that is not the one written there is refused (someone may stand between the app and the server).
+- **A read-only connection** (`readOnly`, `core/src/read_only.rs`): `connect()` puts `ReadOnlyDriver` before the
+  driver. `table_page` and `table_info` answer with `canEdit: false`, and `save_changes`, `import_csv`,
+  `change_schema`... are an error (`"This connection is read only: ..."`). `run_query` runs only a statement whose first
+  word reads (`ALLOWED_WORDS`), and no `SET` or `BEGIN` that opens the lock. Under it the session is locked too: SQLite
+  opens the file read only; MySQL has `SET SESSION TRANSACTION READ ONLY` on every connection and before every run,
+  PostgreSQL `default_transaction_read_only` before every statement, so a function that writes is refused by the server.
 
 ### An open connection
 
@@ -540,6 +547,8 @@ share are in `core/src/grid.rs`):
    default port, and the functions of its SQL in `SQL_FUNCTIONS` of `ui/query-tab.js`.
 4. Its tests in `core/tests/` with a test server of its own (never the server of the computer); a file needs none
    (`core/tests/sqlite.rs`: a file of the folder of the system for temporary files).
+5. Its lock: a read-only connection opens its sessions so that the database itself refuses a write, its runs pass every
+   statement through `check_statement()` when they need it, and `core/tests/common/locked.rs` proves it.
 
 The commands, the shapes and the page stay as they are.
 

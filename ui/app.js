@@ -179,7 +179,7 @@ const LINE = SIZE.line + "px solid " + COLORS.line;
 const CODE_FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
 const TOOL_BAR = { height: 40, padding: [8, 0], gap: 4, connectionWidth: 230, separatorHeight: 16 };
 // The list of the connections: wider than its field, so an address is read. addressWidth: the room of the address in a row
-const CONNECTION_LIST = { width: 380, rowGap: 8, addressWidth: 328 };
+const CONNECTION_LIST = { width: 380, rowGap: 8, addressWidth: 328, lockGap: 6 };
 const SIDE = { width: 230, minWidth: 160, padding: 8, gap: 6 };
 const MAIN_MIN_WIDTH = 420;
 const STATUS_HEIGHT = 24;
@@ -309,6 +309,7 @@ const createToolBar = function () {
             options: [],
             ariaLabel: "Connection",
             panelMinWidth: CONNECTION_LIST.width,
+            style: { fieldOption: { iconSize: SIZE.iconSize, gap: CONNECTION_LIST.lockGap } },
             createItemView: createConnectionRow,
             onChange: function (self) {
                 CutTextHint.hide();
@@ -386,7 +387,7 @@ CutTextHint.hide = function () {
 const createConnectionRow = function (option, row) {
 
     const dot = Icon({ width: SIZE.iconSize, height: SIZE.iconSize, shrink: 0 });
-    dot.load(option.iconFile);
+    dot.load(option.iconFile || option.dotFile);
 
     // GROUP: The name and the kind, the address under them
     VGroup({ width: 1, grow: 1, height: "auto", align: "left top", gap: 0 });
@@ -725,6 +726,9 @@ const onTreeSelect = function (node) {
     openTableTab(node.data.database, node.data.table);
 };
 
+// The title of a menu whose changes a read-only connection does not take
+const READ_ONLY_TITLE = "Read-only connection";
+
 // The menu of a database (a new table) or of a table (also its new name, or to drop it)
 const onTreeRightClick = function (self, event) {
     const node = App.tree.getNodeOfEvent(event);
@@ -732,8 +736,10 @@ const onTreeRightClick = function (self, event) {
     event.preventDefault();
     App.treeMenuNode = node;
     const isTable = (node.data.kind == "table");
-    const items = [{ key: "newTable", text: "New table…" }];
-    if (isTable) items.push("-", { key: "rename", text: "Rename the table…" }, { key: "drop", text: "Drop the table…" });
+    const enabled = !isReadOnlyConnection();
+    const items = [{ key: "newTable", text: "New table…", enabled: enabled }];
+    if (isTable) items.push("-", { key: "rename", text: "Rename the table…", enabled: enabled }, { key: "drop", text: "Drop the table…", enabled: enabled });
+    if (!enabled) items.unshift(READ_ONLY_TITLE);
     App.treeMenu.setItems(items);
     App.treeMenu.openAt(event.clientX, event.clientY);
 };
@@ -1215,7 +1221,7 @@ const openFileConnection = async function (path, name) {
         return ConnectionDialog.usesFile(item) && isSamePath(item.file, path);
     });
     if (!connection) {
-        const made = { id: "", name: name, kind: "sqlite", host: "", port: 0, user: "", file: path, database: "", useTls: false, keepPassword: false, ssh: null };
+        const made = { id: "", name: name, kind: "sqlite", host: "", port: 0, user: "", file: path, database: "", useTls: false, keepPassword: false, ssh: null, readOnly: false };
         try {
             connection = await Backend.saveConnection(made, null, null);
         } catch (error) {
@@ -1277,7 +1283,12 @@ const askHostKey = function (ssh, fingerprint, algorithm) {
     });
 };
 
-// The dot of a connection: open, chosen and not opened, or neither
+// true: nothing is written through the open connection. WHY only for what the page shows: Rust refuses a write itself
+const isReadOnlyConnection = function () {
+    return Boolean(App.open && App.open.connection.readOnly);
+};
+
+// The color of a connection: open, chosen and not opened, or neither
 const getConnectionColor = function (id) {
     if (App.notOpened && App.notOpened.id == id && App.notOpened.error) return COLORS.danger;
     if (App.open && App.open.connection.id == id) return COLORS.ok;
@@ -1299,7 +1310,9 @@ const fillConnectionList = function () {
             description: describeConnection(connection),
             kindName: ConnectionDialog.kindName(connection.kind),
             isFile: ConnectionDialog.usesFile(connection),
-            iconFile: lineIcon("dot", getConnectionColor(connection.id)),
+            // The lock of a read-only one: beside its name in the tool bar, in the place of its dot in the list
+            iconFile: connection.readOnly ? lineIcon("lock", getConnectionColor(connection.id)) : "",
+            dotFile: lineIcon("dot", getConnectionColor(connection.id)),
         };
     });
     App.selConnection.setOptions(options, 1);
@@ -1541,7 +1554,8 @@ const paintConnectionState = function () {
         setStatus(App.notOpened.error, "error");
     } else if (isOpen) {
         const kindName = ConnectionDialog.kindName(App.open.connection.kind);
-        setStatus("Connected · " + kindName + " " + App.open.serverVersion + " · " + describeConnection(App.open.connection), "success");
+        const lockText = isReadOnlyConnection() ? "read only · " : "";
+        setStatus("Connected · " + kindName + " " + App.open.serverVersion + " · " + lockText + describeConnection(App.open.connection), "success");
     } else {
         setStatus("Not connected", "");
     }

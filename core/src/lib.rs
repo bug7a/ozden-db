@@ -30,6 +30,7 @@ mod pg_save;
 mod pg_schema;
 mod pg_sql;
 mod postgres;
+mod read_only;
 mod sql;
 mod sqlite;
 mod sqlite_plan;
@@ -92,6 +93,9 @@ pub struct ConnectionSettings {
     /// database server as the SSH server sees it (Ex: 127.0.0.1: the SSH server itself).
     #[serde(default)]
     pub ssh: Option<SshSettings>,
+    /// true: nothing is written through this connection (read_only.rs)
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 impl ConnectionSettings {
@@ -690,8 +694,21 @@ pub trait Driver: Send + Sync {
     async fn close(&self);
 }
 
-/// Opens a connection with the driver of its kind (through its SSH tunnel when it has one)
+/// Opens a connection with the driver of its kind (through its SSH tunnel when it has one), behind the lock of a
+/// read-only one
 pub async fn connect(
+    settings: &ConnectionSettings,
+    secrets: &Secrets,
+    trust: &SshTrust,
+) -> DbResult<Box<dyn Driver>> {
+    let driver = connect_driver(settings, secrets, trust).await?;
+    if settings.read_only {
+        return Ok(Box::new(read_only::ReadOnlyDriver::new(driver)));
+    }
+    Ok(driver)
+}
+
+async fn connect_driver(
     settings: &ConnectionSettings,
     secrets: &Secrets,
     trust: &SshTrust,

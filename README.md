@@ -30,6 +30,8 @@ The details are in [Your data](#your-data).
   store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux), or asked
   each time: it is never written to a file. A connection that does not open stays selected with its error and
   **Edit the connection**; the one that was open stays open.
+- **A read-only connection**: a box in its settings locks one connection (the live server), not the others. A lock
+  stands beside its name, its rows are only read, and the SQL tab runs only what reads.
 - **SQLite** (since v0.4): a connection can be a SQLite file of your computer (**Choose...**, or
   **New file...** to make an empty one): no password, no server. The same tree, grid, SQL tab, import and export; a
   table with no primary key is changed by its `rowid`. A `.sqlite`, `.sqlite3` or `.db3` file opens in Ozden DB with a
@@ -134,6 +136,10 @@ Ozden DB writes only what you ask it to write, and it is careful with it:
   not written over; the SQL tab asks before an `UPDATE` or a `DELETE` that would read its whole table (the app asks
   the server for its plan, which runs nothing). A change of the structure is one transaction, and a new type of a
   column that would change a value (a text cut, a number rounded) is stopped before it runs.
+- **A read-only connection** writes nothing, and the lock is not only in the buttons: the core refuses a Save, an
+  import, a change of the structure and every statement that does not read; under it a SQLite file is opened read only,
+  and a server is asked to make every transaction `READ ONLY`, so a function that writes fails too. It keeps you from a
+  mistake; for a server the sure lock is still a user that may only read.
 - Reading, the tree and an export never write.
 
 A database is precious all the same: **back it up before you change the data of a live server**, and try a change on

@@ -505,7 +505,7 @@ TableTab.showMode = function (view, mode) {
     view.whereBox.visible = isStructure ? 0 : 1;
     view.btnOpenSql.visible = isStructure ? 0 : 1;
     view.lblStructure.visible = isStructure ? 1 : 0;
-    view.btnChange.visible = (isStructure && view.info && view.info.kind == "table") ? 1 : 0;
+    view.btnChange.visible = (isStructure && view.info && view.info.kind == "table" && !isReadOnlyConnection()) ? 1 : 0;
     view.tableHolder.visible = isStructure ? 0 : 1;
     view.footer.visible = isStructure ? 0 : 1;
     view.structureBox.visible = isStructure ? 1 : 0;
@@ -638,7 +638,7 @@ TableTab.loadStructure = async function (view) {
     if (!structure) return;
     view.structure = structure;
     TableTab.keepLinks(view, structure);
-    view.btnChange.visible = (structure.kind == "table" && view.mode == "structure") ? 1 : 0;
+    view.btnChange.visible = (structure.kind == "table" && view.mode == "structure" && !isReadOnlyConnection()) ? 1 : 0;
     view.structureTable.setRows(structure.columns.map(TableTab.makeStructureRow));
     TableTab.showLinks(view, structure);
     view.structureEditor.setValue(structure.createSql, 1);
@@ -714,9 +714,9 @@ TableTab.onSchemaMenuClick = function (view, key) {
     if (key == "drop") SchemaDialog.dropTable(structure.database, structure.table);
 };
 
-// The column of a row of the structure (null: the structure of a view)
+// The column of a row of the structure that may be changed (null: the one of a view, or of a read-only connection)
 TableTab.findStructureColumn = function (view, row) {
-    if (!view.structure || view.structure.kind != "table") return null;
+    if (!view.structure || view.structure.kind != "table" || isReadOnlyConnection()) return null;
     return view.structure.columns[row.id] || null;
 };
 
@@ -1004,7 +1004,7 @@ TableTab.paintFooter = function (view) {
     view.changeGroup.visible = (count > 0) ? 1 : 0;
     view.readOnlyGroup.visible = view.info.canEdit ? 0 : 1;
     view.btnAddRow.visible = view.info.canEdit ? 1 : 0;
-    view.btnImport.visible = (view.info.kind == "table") ? 1 : 0;
+    view.btnImport.visible = (view.info.kind == "table" && !isReadOnlyConnection()) ? 1 : 0;
     view.lblReadOnly.plainText = view.info.readOnlyReason;
     const first = (view.total == 0) ? 0 : view.offset + 1;
     const last = view.offset + view.serverRowCount;

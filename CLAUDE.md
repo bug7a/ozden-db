@@ -74,6 +74,9 @@ ui/schema-dialog.js      the changes of the structure: a column, an index, a new
 ui/basic/, ui/comp/      the library and the components (minified copies: never edit them)
 ui/comp/API.md           the params, functions and style packages of each component of the copy
 core/src/lib.rs          ozden-db-core: the shapes of the data and the Driver trait (no Tauri in it)
+core/src/read_only.rs    THE LOCK OF A READ-ONLY CONNECTION: ReadOnlyDriver before the driver (a new function of Driver
+                         that writes is refused in it), the list of the statements a run may have; the sessions are
+                         locked in the drivers
 core/src/mysql.rs        the MySQL driver (mysql_async, text protocol: every value is the text the server wrote)
 core/src/mysql_schema.rs the statements of a change of the structure (a type read word by word) and the definition
                          of a column read back (a column it can not write again exactly is locked)
@@ -135,6 +138,8 @@ core/tests/postgres.rs   the PostgreSQL driver on its test server: the tree of s
 core/tests/round_trip/   every type, through every way a value is written, on the three kinds: it arrives as it is or is
                          refused with an error (types.rs: the types and their values, judge.rs: what is the same, bench.rs:
                          the tables read past the app); OZDEN_DB_MATRIX=<words>: only the types with one of them
+core/tests/read_only.rs  nothing writes through a read-only connection (MySQL; the same in sqlite.rs and postgres.rs,
+                         what every kind must do in common/locked.rs: a new way of writing gets its line there)
 core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is not written over, and a cell saved with
                          the value read never meets a conflict (a float, a collation, a zero date...)
 checks/window-check.js   the page played in its real window

@@ -55,6 +55,7 @@ Sample.KINDS = {
     sqlite: { databases: ["main"], home: "main", quoteMark: "\"" },
 };
 Sample.kind = "mysql"; // the kind of the open connection
+Sample.isReadOnly = false; // the open connection is read only
 Sample.isFirstList = true;
 
 // WHY: the demo starts with its first example open (the app opens by itself only the connection that was open when
@@ -87,6 +88,9 @@ Sample.keptFiles = new Map(); // the token of a file chosen for a cell -> { bina
 // The first bytes of a PNG file: the sample "reads" one of this size
 Sample.FILE_START = { binary: 2048, hex: "89504E470D0A1A0A0000000D49484452" };
 Sample.HOST_KEY = "SHA256:q3Nf8mZbV0xTqk7nL2pE1wYcR5uJ9dHs4aGiK6oBtXM";
+
+// What a read-only connection runs (in small: ALLOWED_WORDS of core/src/read_only.rs)
+Sample.READING_WORDS = ["SELECT", "WITH", "SHOW", "DESCRIBE", "EXPLAIN", "USE", "SET", "START", "BEGIN", "COMMIT", "ROLLBACK"];
 
 Sample.later = function (value, ms = Sample.WAIT) {
     return new Promise(function (resolve) { setTimeout(function () { resolve(value); }, ms); });
@@ -457,6 +461,7 @@ Sample.withoutComments = function (sql) {
 };
 
 Sample.readOnlyReason = function (table) {
+    if (Sample.isReadOnly) return "This connection is read only.";
     if (table.kind == "view") return "A view: its rows are not changed here.";
     if (table.key.length == 0) return "No primary key: a row can not be found again to change it.";
     return "";
@@ -646,6 +651,7 @@ Sample.commands = {
     open_connection: function (args) {
         const connection = Sample.connections.find(function (item) { return item.id == args.id; });
         Sample.kind = connection ? connection.kind : "mysql";
+        Sample.isReadOnly = Boolean(connection && connection.readOnly);
         return Sample.later({ handle: 1, serverVersion: Sample.versionOf(Sample.kind) });
     },
 
@@ -882,6 +888,8 @@ Sample.commands = {
         }
         // WHY: the safe updates of the server, as run_query of Rust answers them
         const sql = Sample.withoutComments(args.sql);
+        const word = (sql.match(/^\s*(\w+)/) || ["", ""])[1].toUpperCase();
+        if (Sample.isReadOnly && !Sample.READING_WORDS.includes(word)) return run([], "This connection is read only: " + word + " is not run.");
         const isEveryRow = /^\s*(update|delete)\b/i.test(sql) && !/\b(where|limit)\b/i.test(sql);
         if (isEveryRow && !args.allowEveryRow) {
             return run([], "Error 1175 (HY000): This UPDATE or DELETE has no WHERE on a key column and no LIMIT: it may change every row of its table.", { everyRow: true });
