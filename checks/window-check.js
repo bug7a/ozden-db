@@ -543,6 +543,18 @@ WindowCheck.run = async function () {
     WindowCheck.expect(tableNames.includes("customers:table") && tableNames.includes("recent_orders:view") && tableNames.includes("odd `name:table"), "the tree lists the tables and the view of shop: " + tableNames);
     WindowCheck.expect(WindowCheck.brokenPictureCount() == 0, "the icons are drawn (img-src of the security policy)");
 
+    // THE FILTER OF THE TREE looks into a database that was not opened too
+    const isMysqlUnread = !App.tablesOf.has("mysql");
+    App.txtFilter.setValue("time_zone_leap");
+    const textWhileReading = App.tree.emptyText;
+    await WindowCheck.until(function () { return App.filterReadOf === null; }, "the filter of the tree has read every database");
+    const foundTable = App.tree.getNode(tableKey("mysql", "time_zone_leap_second"));
+    WindowCheck.expect(isMysqlUnread && foundTable && !App.tree.getNode(databaseKey("shop")), "Filter tables finds a table of a database that was not opened; before it was read: " + textWhileReading);
+    App.txtFilter.setValue("no_such_table");
+    WindowCheck.expect(App.tree.emptyText == "No table has \"no_such_table\"", "Filter tables: " + App.tree.emptyText);
+    App.txtFilter.setValue("");
+    WindowCheck.expect(App.databases.every(function (database) { return Boolean(App.tree.getNode(databaseKey(database))); }), "an empty filter shows every database again");
+
     // A TABLE: the first page, the values as the server wrote them
     const view = await WindowCheck.openTable("customers");
     const columnOf = function (name) { return view.info.columns.findIndex(function (column) { return column.name == name; }); };

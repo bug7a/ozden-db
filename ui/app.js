@@ -181,6 +181,9 @@ const TOOL_BAR = { height: 40, padding: [8, 0], gap: 4, connectionWidth: 230, se
 // The list of the connections: wider than its field, so an address is read. addressWidth: the room of the address in a row
 const CONNECTION_LIST = { width: 380, rowGap: 8, addressWidth: 328, lockGap: 6 };
 const SIDE = { width: 230, minWidth: 160, padding: 8, gap: 6 };
+// openedTables: the databases after so many tables found stay closed. drawStep: ms between two draws while the filter
+// reads. maxErrors: it stops reading after so many databases that can not be read (a connection that is gone)
+const TREE_FILTER = { openedTables: 500, drawStep: 250, maxErrors: 3 };
 const MAIN_MIN_WIDTH = 420;
 const STATUS_HEIGHT = 24;
 const EMPTY = { width: 380, height: 210, gap: 10, iconSize: 28, textWidth: 320, errorWidth: 480 };
@@ -244,7 +247,8 @@ const App = {
     passwords: new Map(), // id -> a password given in this run (never written anywhere)
     sshSecrets: new Map(), // id -> an SSH password or key passphrase given in this run (never written anywhere)
     databases: [], // the names under the connection
-    tablesOf: new Map(), // database -> its tables and views ([{ name, kind }]), once it was opened
+    tablesOf: new Map(), // database -> its tables and views ([{ name, kind }]), once they were read (it was opened, or the filter looked into it)
+    filterReadOf: null, // the handle whose tables are read for the filter now (readTablesForFilter)
     expanded: new Set(), // the databases that are open in the tree
     tabs: [], // { key, kind: "table" | "query", title, view, isLink (the rows of a link of a foreign key) }
     activeTab: null,
@@ -644,7 +648,7 @@ const createSide = function () {
         // GROUP: The filter, and what can be made
         App.sideTop = HGroup({ width: "100%", height: "auto", align: "left center", gap: SIDE.gap, shrink: 0, clipContent: 0 });
 
-            App.txtFilter = SearchInput({ width: 1, grow: 1, styleName: STYLE_NAME, placeholder: "Filter tables", clearOnEscape: 1, onChange: function () { fillTree(); } });
+            App.txtFilter = SearchInput({ width: 1, grow: 1, styleName: STYLE_NAME, placeholder: "Filter tables", clearOnEscape: 1, onChange: function () { onTreeFilter(); } });
             App.btnNewThing = createIconButton("plus", "New table or database", openNewMenu);
 
         endGroup();
@@ -688,8 +692,17 @@ const makeTableNode = function (database, item) {
     };
 };
 
-// A database of the tree. filterText: only its tables that have it (and it opens), "": all of them
-const makeDatabaseNode = function (database, filterText) {
+const getTreeFilter = function () {
+    return App.txtFilter.getValue().trim().toLowerCase();
+};
+
+// The tables of a database that have filterText ("": all of them); none when its tables were not read
+const findTables = function (database, filterText) {
+    const tables = App.tablesOf.get(database) || [];
+    return tables.filter(function (item) { return item.name.toLowerCase().includes(filterText); });
+};
+
+const makeDatabaseNode = function (database, foundTables) {
     const node = {
         key: databaseKey(database),
         text: database,
@@ -700,24 +713,83 @@ const makeDatabaseNode = function (database, filterText) {
     };
     const tables = App.tablesOf.get(database);
     if (!tables) return node;
-    const shownTables = tables.filter(function (item) { return item.name.toLowerCase().includes(filterText); });
+    // WHY all of them when none is found: the database stands there for its own name, and it would open empty
+    const shownTables = foundTables.length ? foundTables : tables;
     node.children = shownTables.map(function (item) { return makeTableNode(database, item); });
-    if (filterText) node.expanded = 1;
     return node;
 };
 
-// The tree again, with the filter of the side (a database is shown when its name or one of its tables has it)
+// The tree again, with the filter of the side (a database is shown when its name or one of its tables has it, and it
+// opens on the tables found)
 const fillTree = function () {
-    const filterText = App.txtFilter.getValue().trim().toLowerCase();
+    const filterText = getTreeFilter();
     const items = [];
+    let openedCount = 0;
     App.databases.forEach(function (database) {
-        const node = makeDatabaseNode(database, filterText);
-        const hasMatch = (node.children && node.children.length) || database.toLowerCase().includes(filterText);
-        if (filterText && !hasMatch) return;
+        const foundTables = findTables(database, filterText);
+        if (!foundTables.length && !database.toLowerCase().includes(filterText)) return;
+        const node = makeDatabaseNode(database, foundTables);
+        // WHY a limit: one letter is in the names of thousands of tables; a closed database makes no rows
+        if (filterText && foundTables.length && openedCount < TREE_FILTER.openedTables) {
+            node.expanded = 1;
+            openedCount += foundTables.length;
+        }
         items.push(node);
     });
     App.tree.setItems(items, App.tree.value);
-    App.tree.setEmptyText(App.open ? "No table has \"" + filterText + "\"" : "No connection");
+    App.tree.setEmptyText(describeEmptyTree(filterText));
+};
+
+// WHY three answers: a table is not missing when its database was not read
+const describeEmptyTree = function (filterText) {
+    if (!App.open) return "No connection";
+    const words = DatabaseDialog.word() + "s";
+    if (App.filterReadOf == App.open.handle) return "Looking in the other " + words + "…";
+    const unreadCount = App.databases.filter(isUnread).length;
+    if (unreadCount) return "No table found, but " + unreadCount + " of " + App.databases.length + " " + words + " were not read";
+    return "No table has \"" + filterText + "\"";
+};
+
+// *** THE FILTER OF THE TREE looks into every database: the ones that were not opened are read for it, one by one
+
+const onTreeFilter = function () {
+    readTablesForFilter();
+    fillTree();
+};
+
+const isUnread = function (database) {
+    return !App.tablesOf.has(database);
+};
+
+// Ends when every database was read or the filter is empty. One that can not be read is passed over (the next letter
+// tries it again)
+const readTablesForFilter = async function () {
+    if (!App.open || !getTreeFilter() || App.filterReadOf == App.open.handle) return;
+    const handle = App.open.handle;
+    const failed = new Set();
+    const findNext = function () {
+        return App.databases.find(function (database) { return isUnread(database) && !failed.has(database); });
+    };
+    let drawnAt = 0;
+    App.filterReadOf = handle;
+    while (isOpenHandle(handle) && getTreeFilter() && failed.size < TREE_FILTER.maxErrors) {
+        const database = findNext();
+        if (!database) break;
+        try {
+            await readTables(handle, database);
+        } catch (error) {
+            failed.add(database);
+            // WHY not showError: a long error opens a dialog there, and the person is typing
+            if (isOpenHandle(handle)) setStatus(String(error), "error");
+        }
+        // WHY not at each one: a server may hold hundreds of databases, and the whole tree is drawn again
+        const isDrawTime = (Date.now() - drawnAt > TREE_FILTER.drawStep);
+        if (!isDrawTime || !isOpenHandle(handle) || !findTables(database, getTreeFilter()).length) continue;
+        fillTree();
+        drawnAt = Date.now();
+    }
+    if (App.filterReadOf == handle) App.filterReadOf = null;
+    if (isOpenHandle(handle) && getTreeFilter()) fillTree();
 };
 
 const loadDatabases = async function () {
@@ -726,6 +798,7 @@ const loadDatabases = async function () {
         const nodes = await Backend.treeChildren(handle, []);
         if (!isOpenHandle(handle)) return;
         App.databases = nodes.map(function (node) { return node.name; });
+        readTablesForFilter();
         fillTree();
         // WHY: an open database drawn again with no tables (Refresh) does not open again, so the tree never asks them
         App.databases.forEach(function (database) {
@@ -738,13 +811,20 @@ const loadDatabases = async function () {
     }
 };
 
+// Keeps the tables of a database; the answer of a connection that is not the open one any more is dropped
+const readTables = async function (handle, database) {
+    const nodes = await Backend.treeChildren(handle, [database]);
+    if (isOpenHandle(handle)) App.tablesOf.set(database, nodes);
+};
+
 const loadTables = async function (database) {
     const handle = App.open.handle;
     try {
-        const nodes = await Backend.treeChildren(handle, [database]);
+        await readTables(handle, database);
         if (!isOpenHandle(handle)) return;
-        App.tablesOf.set(database, nodes);
-        App.tree.setChildren(databaseKey(database), nodes.map(function (item) { return makeTableNode(database, item); }));
+        // WHY: only the tables found are shown while the filter is on
+        if (getTreeFilter()) fillTree();
+        else App.tree.setChildren(databaseKey(database), App.tablesOf.get(database).map(function (item) { return makeTableNode(database, item); }));
     } catch (error) {
         showError(error);
     }

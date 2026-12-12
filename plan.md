@@ -653,6 +653,12 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     kalktı: kontrol bir kez koşar. Yanıp sönen imleç (WebKit, her yazı alanı) ekran yenilemesini sürekli çalıştırıyor, ama
     yalnız onu durdurmak takılmayı bitirmedi (18 denemenin 11'i yine takıldı). Pencere kontrolü "ResizeObserver loop"
     bildirimini artık hata saymıyor (48 denemenin birini düşürmüştü); beşten çok gelirse sayıyor.
+22. **Soldaki filtre bütün veritabanlarına bakar** (bitti, 2026-12-12, Buğra: "öneri 1 yap"; `ui/app.js`,
+    `readTablesForFilter`): açılmamış bir veritabanının tabloları yazmaya başlayınca birer birer okunur. Önce "No table has"
+    deniyordu, tablo okunmamış bir veritabanındayken de. Okurken "Looking in the other databases…", okunamayan kalırsa
+    "No table found, but 2 of 5 databases were not read". Okunamayan biri atlanır, üçüncü hatada durur. Yalnız adı tutan
+    veritabanı tablolarının hepsini gösterir (boş açılıyordu); 500 tablodan sonra bulunanlar kapalı durur. Sistem
+    veritabanları da aranır (`user`, `mysql`'de de bulunur).
 
 ## Daha sonra
 
