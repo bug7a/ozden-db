@@ -2306,6 +2306,17 @@ async fn a_column_a_view_or_a_trigger_uses_is_not_dropped() {
     let by_hand = "ALTER TABLE tasks DROP COLUMN place";
     let run = driver.run_query("", by_hand, false).await.unwrap();
     assert!(run.error.is_some(), "{run:?}");
+    // a name that holds a quote: SQLite tells it in another way than a statement writes it
+    let made = "CREATE TABLE parts (id INTEGER PRIMARY KEY, \"6\"\" pipe\" TEXT); INSERT INTO parts VALUES (1, 'steel'); \
+                CREATE VIEW pipes AS SELECT \"6\"\" pipe\" AS kind FROM parts";
+    let run = driver.run_query("", made, false).await.unwrap();
+    assert_eq!(run.error, None);
+    let drop = SchemaChange::DropColumn {
+        name: "6\" pipe".to_string(),
+    };
+    let dropped = driver.change_schema("", "parts", &drop).await;
+    assert!(dropped.is_err_and(|error| error.contains("pipes")));
+    assert_eq!(rows(driver, "pipes", "").await, [[text("steel")]]);
     driver.close().await;
 }
 

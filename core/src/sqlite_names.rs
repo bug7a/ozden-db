@@ -85,12 +85,17 @@ impl Drop for QuotedNames<'_> {
 fn text_name(error: &str) -> Option<String> {
     let (_, rest) = error.split_once(NO_COLUMN)?;
     let (name, _) = rest.split_once(HINT)?;
-    Some(name.trim_matches('"').to_string())
+    let bare = name
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'));
+    Some(bare.unwrap_or(name).to_string())
 }
 
-/// true: name stands in the text on its own, in letters of any size (not in a longer word)
+/// true: name stands in the text on its own, in letters of any size (not in a longer word). WHY the quotes as one: SQLite
+/// tells a quote of a name once, and a statement has it twice
 fn has_name(text: &str, name: &str) -> bool {
-    let (text, name) = (text.to_lowercase(), name.to_lowercase());
+    let plain = |text: &str| text.to_lowercase().replace("\"\"", "\"");
+    let (text, name) = (plain(text), plain(name));
     let is_word = |letter: char| letter.is_alphanumeric() || letter == '_';
     text.match_indices(&name).any(|(start, found)| {
         let before = text[..start].chars().next_back();
@@ -127,6 +132,7 @@ mod tests {
         assert!(conn.prepare(read).is_ok());
         assert_eq!(text_name("no such column: x"), None);
         assert!(has_name("DROP COLUMN Place;", "place"));
+        assert!(has_name("DROP COLUMN \"6\"\" pipe\"", "6\" pipe"));
         assert!(!has_name("UPDATE tasks SET a = 1", "ta") && !has_name("", "a"));
     }
 }
