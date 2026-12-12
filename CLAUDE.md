@@ -74,8 +74,11 @@ core/src/mysql_schema.rs the statements of a change of the structure (a type rea
 core/src/sql.rs          the check of a WHERE condition (one expression, no ";") and of the statement of an export
 core/src/export.rs       the rows into a CSV file or SQL INSERT statements, one row at a time
 core/src/import.rs       a CSV file read row by row (RFC 4180, UTF-8), its preview
-core/src/mysql_type.rs   a new type of a column tried on its values before the change (ALTER TABLE can not be taken back), and
-                         the values a JSON, an ENUM or a SET would change (changed_value: a Save, an import)
+core/src/written.rs      THE ONE GATE OF A WRITTEN VALUE: what each type of the three kinds keeps of a text as it is, else an
+                         error (a Save, a row of a CSV file, a default); a new type gets its Rule and its row in CASES
+core/src/mysql_exact.rs  a result with a FLOAT read in the binary protocol (the text one gives 6 digits)
+core/src/mysql_type.rs   a new type of a column tried on its values before the change (ALTER TABLE can not be taken back): the
+                         same ALTER on a temporary copy, there and back
 core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one transaction, a strict sql_mode (fewer rows
                          when they are long: a statement stays under max_allowed_packet)
 core/src/mysql_sql.rs    the statements of a run, one by one as the mysql client sends them (DELIMITER, the body of a routine)
@@ -120,6 +123,9 @@ core/tests/sqlite.rs     the SQLite driver on a file of its own (no server): val
                          row, sessions, Stop, structure, export and import
 core/tests/postgres.rs   the PostgreSQL driver on its test server: the tree of schemas, values and their order,
                          Save and conflicts, every row, sessions, Stop, structure and its changes, export, import
+core/tests/round_trip/   every type, through every way a value is written, on the three kinds: it arrives as it is or is
+                         refused with an error (types.rs: the types and their values, judge.rs: what is the same, bench.rs:
+                         the tables read past the app); OZDEN_DB_MATRIX=<words>: only the types with one of them
 core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is not written over, and a cell saved with
                          the value read never meets a conflict (a float, a collation, a zero date...)
 checks/window-check.js   the page played in its real window
@@ -220,9 +226,11 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   `EXPLAIN QUERY PLAN`; a table with no primary key by its `rowid`; a missing file is an error, never made), and
   PostgreSQL its own (`pg_save.rs`: one transaction with a `lock_timeout`, exactly one row a statement, the old value
   compared as a text; the every-row ask from the plan of `EXPLAIN`; a table with no primary key is only read; a new
-  type of a column checked against its values first, `pg_schema.rs`). Nothing may loosen these, and a new way of writing (an import, a
-  change of the structure) gets the same care and its test in `core/tests/` (`strict.rs` for a server that is not
-  strict). A change of the structure (`mysql_schema.rs`) writes what Rust read, never the text of the person as it
+  type of a column checked against its values first, `pg_schema.rs`). **A value arrives as it is or is refused with an
+  error, never a third thing**: every written text goes through `written.rs`, and a new type, or a new way of writing (an
+  import, a change of the structure), gets its line in `core/tests/round_trip/` (a path that may refuse a value of its
+  own type says why in `MAY_BE_REFUSED`). Nothing may loosen these, and a new way of writing gets its test in
+  `core/tests/` too (`strict.rs` for a server that is not strict). A change of the structure (`mysql_schema.rs`) writes what Rust read, never the text of the person as it
   is, and a column it can not write again exactly is locked, not guessed; a new type is tried on the values first
   (`mysql_type.rs`, `TypeGuard` of `pg_schema.rs`).
 - **An answer that comes late is dropped**: a load or a run carries a number (`loadNumber`, `runNumber`) and a handle

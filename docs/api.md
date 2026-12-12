@@ -177,7 +177,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `page_sql` | `handle`, `request` (as `table_page`) | the `SELECT` of the rows of that page (its condition, its order with the key, its `LIMIT` / `OFFSET`), a text for a new SQL tab: Open as SQL |
 | `row_filter` | `handle`, `columns`, `values: [Cell]` | the condition of the rows whose columns have these values (a text) |
 | `search_filter` | `handle`, `columns`, `text` | the condition of the rows whose columns hold the text (a part of a value, as a text, the case not counted where the server can: `ILIKE` of PostgreSQL); `""` for an empty text: the list of the rows a foreign key can point at |
-| `value_filter` | `handle`, `filter`, `column`, `value: Cell` | "Filter by this value": the condition of the rows whose column has the value (`IS NULL` for null), as `(filter) AND ...` when filter is not "" (its line comments, `--` and `#` of MySQL, go first: the WHERE field is one line, a comment would hide the rest) |
+| `value_filter` | `handle`, `filter`, `column`, `typeName`, `value: Cell` | "Filter by this value": the condition of the rows whose column (of the type `typeName` of its `ColumnInfo`) has the value (`IS NULL` for null), as `(filter) AND ...` when filter is not "" (its line comments, `--` and `#` of MySQL, go first: the WHERE field is one line, a comment would hide the rest) |
 | `save_changes` | `handle`, `database`, `table`, `edits: TableEdits` | the count of the changed, new and deleted rows |
 | `save_sql` | `handle`, `database`, `table`, `edits: TableEdits` | the statements `save_changes` would run, their values written in (a text): Show SQL |
 | `schema_sql` | `handle`, `database`, `table`, `change: SchemaChange` | the statement the change would run (a text) |
@@ -221,6 +221,13 @@ closed or unknown gives the error "The connection is closed: open it again."
   The kept files of a Save are let go when it is written.
   A Save runs in a **strict** `sql_mode` (`STRICT_ALL_TABLES` added for its time): a server without a strict mode
   would write 0 for `"abc"` in a number or cut a long text with only a warning; a Save refuses such a value.
+  **A value its column would keep as another one is refused before it is sent** (`core/src/written.rs`, the one gate of
+  a Save, an import and a default, for the three kinds of database): a server changes many texts with no error, in a
+  strict mode too. `12.345` in a `DECIMAL(8,2)`, `10:00:00.6` in a `DATETIME`, a time in a `DATE`, a zone in a column
+  that keeps none, a day that may be read as another one (`11.12.2026`), a number past the 64 bits of SQLite, the spaces
+  at the end of a longer text, `-1` in an `oid`... The error names the column, the value and the reason
+  (`"price" would not keep 12.345 as it is: decimal(8,2) keeps 2 digits after the dot.`). The same value in another form
+  is taken (`12.500`, `1.2e1`). A `FLOAT` and a `DOUBLE` keep the nearest number they have.
   A `JSON` of MySQL keeps a number with a dot or past 64 bits as a `DOUBLE`, with no error: a Save (and an import) of
   a JSON with a number it would change (`123456789.123456789`, kept as `123456789.12345679`) is refused, with the
   number and what MySQL would keep (a text, `"123456789.123456789"`, keeps all its digits). The Table view of the value
@@ -253,14 +260,17 @@ closed or unknown gives the error "The connection is closed: open it again."
   proves the table does not change. `change_schema` runs in a **strict** `sql_mode`: a change of a type that would
   cut a value or turn it into another one fails, and the data stays as it was (`core/tests/strict.rs`). The server
   changes some values with no error even then (`12.345` in a `DECIMAL(8,2)`, a time in a `DATE`, the spaces at the end
-  of a text in a `CHAR`), so **a new type that may lose something is tried first** (`core/src/mysql_type.rs`): the
-  values go into the new type and back in two temporary tables, and one that does not come back the same stops the
-  change. A text that is the same number (`12.5` in a `DECIMAL(8,2)`) is taken, `0012` in a number is not. A text
+  of a text in a `CHAR`), so **a new type that may lose something is tried first** (`core/src/mysql_type.rs`): the same
+  `ALTER TABLE` turns a temporary copy of the values into the new type and back, and one that does not come back the same
+  (or is another value in the new type) stops the change. A text that is the same number (`12.5` in a `DECIMAL(8,2)`) is taken, `0012` in a number is not. A text
   that becomes a `JSON` keeps its numbers and its keys: every row is read, and a number a `DOUBLE` would change
   (`123456789.123456789`, not `3.141592653589793`) or a key written twice in an object (MySQL keeps one of its values)
   stops the change (MariaDB keeps a JSON as its text). The table is locked from the check to the
   change (`LOCK TABLES`, when the user may). A default its type would round (`DEFAULT 12.345` in a `DECIMAL(8,2)`) is
-  refused in the statement the dialog shows; the dialog runs only the change of the statement it shows.
+  refused in the statement the dialog shows; the dialog runs only the change of the statement it shows. A default of a
+  column of bytes is written as `0x41`. A comment with a letter of 4 bytes (an emoji) is refused: MySQL would keep `?`.
+  A column whose default or `ENUM` values the server shows as another text than it keeps (`?` for an emoji, a `FLOAT`
+  with 6 digits) is locked (`lockedReason`): written again, it would be changed.
 - `run_query` runs the statements of `sql` one after the other in `database` (`""`: the default of the connection).
   An error of a statement does not reject the promise: it is `error` of the answer, after the results before it (an
   `INSERT` before a failed `SELECT` was done). Only an error before the first statement rejects it (a lost
@@ -305,8 +315,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   back at its end: it puts the same texts, the same 0 of an `AUTO_INCREMENT` column and the same moments back in any
   session and on another server. A CSV keeps the time zone of its session (the one the grid shows). A plain `FLOAT`
   of MySQL is read as a `DOUBLE` and written with the shortest digits of the same FLOAT (`16777216`, `1.2345679`; the
-  text protocol gives `16777200`, `1.23457`): in the grid (`table_page`) and in the file; a result of the SQL tab keeps
-  the text of the server.
+  text protocol gives `16777200`, `1.23457`): in the grid (`table_page`) and in the file; a result of the SQL tab with a
+  `FLOAT` is read in the binary protocol for it (`core/src/mysql_exact.rs`).
 - `export_query` runs `sql` again, all its rows, not only the 1000 a run keeps. It must be **one statement that reads**
   (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXPLAIN`, `TABLE`, `VALUES`), and it runs in a read-only transaction, so it
   can not change data (`"sqlWithStructure"` is refused: a result has no table of its own). It runs in the session of
@@ -323,12 +333,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   can not take changes back (MyISAM) gets one row a statement, and the error says how many rows stay written (the
   page says so before); one whose triggers write into such a table (`keptByTriggers`) says what stays there. Not
   `LOAD DATA LOCAL`: it is off in MySQL 8 and it can not refuse a value.
-  **A value its column would round stops it** before it is sent (MySQL and PostgreSQL, `grid.rs` `kept_digits`):
-  the server writes `12.345` into a `DECIMAL(8,2)` as `12.35`, `12.5` into an `INT` as `13`, `10:00:00.6` into a
-  `DATETIME` as `10:00:01`, with no error (MySQL in a strict mode too); a time of digits only too
-  (`20261211123456.6`, `123456.6` in a `TIME`), and a `numeric(2,-3)` of PostgreSQL rounds `12500` to `13000`.
-  `12.500` and `1.2e1` are kept. A value a Save refuses stops it too: a JSON with a number or a key twice its column
-  would change, a number that is no value of an `ENUM` or a `SET`.
+  **A value a Save would refuse stops it too** (`core/src/written.rs`, above), with the number of its line: the server
+  writes `12.345` into a `DECIMAL(8,2)` as `12.35` with no error. A `bytea` takes the `\x41` of psql too.
   MySQL: the
   session adds `NO_AUTO_VALUE_ON_ZERO`, so a 0 of the file in an `AUTO_INCREMENT` column stays 0 (an empty value
   still gets the next number). SQLite writes with `INSERT OR ABORT` (Save too: `UPDATE OR ABORT`): a
@@ -394,7 +400,7 @@ The same commands and shapes; what is not the same as MySQL:
 - **An export as SQL** writes each value with the type SQLite keeps it in, whatever the type of its column: a text in
   a `BLOB` column stays a text, `'5'` and `5` of a column without a type stay apart. The texts are as SQLite reads
   them (no `SET NAMES`, `''` for a quote, a text with a NUL or not UTF-8 as `CAST(X'..' AS TEXT)`), an infinite number
-  is `9e999`.
+  is `1e999`.
 - **An export as CSV** has only the text of each value: an import of it gives `'5'` back as `5` and bytes in a column
   of texts back as a text. Each value is read as the import would read it while the file is written; the columns
   where a value would get another type are `retyped`, and the page says so after the file (an SQL file keeps them).

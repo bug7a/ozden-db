@@ -52,7 +52,7 @@ tema. Kurallar: [CLAUDE.md](CLAUDE.md), komutlar: [docs/api.md](docs/api.md).
 | 2026-12-09 | **Flathub değil** | Flathub'ın kuralları ("Generative AI policy", Mayıs 2026): yapay zekâyla yazılmış kod bildirilir ve reddedilebilir, manifest yapay zekâyla hiç yazılamaz, PR'ı yapay zekâ açamaz; tekrarı kalıcı yasak. Ozden DB Claude Code ile yazıldı: başvuru yapılmadı. |
 | 2026-12-09 | **Linux'ta Snap Store** (Ubuntu App Center): `snap/snapcraft.yaml`, `snap.yml`, `tools/snap-check.sh` | Buğra'nın seçimi ("Snap Store"). Ubuntu'nun mağazasında aranıp bulunur; kaynaktan amd64 + arm64, yaklaşık 5 MB. Pencere kontrolü snap'in içinde ALL PASS. Yükleme ve izin istekleri Buğra'nın hesabıyla. Ad `ozden-db` kaydedildi, 0.4.2 yüklendi (Buğra: "Evet, yükle"): rev 1 (amd64) tek pencerenin D-Bus adı (dbus slot) yüzünden elle incelemede, rev 2 (arm64) onun bitmesini bekliyor. |
 | 2026-12-09 | **Store simgesi düzeltildi** (dosyalarda; Store'daki 0.4.2 bir sonraki güncellemeye kadar eski simgeyle) | Buğra: Store'a kâğıt gemi gitmiş, olmamalıydı. `msix/Assets` ve Store sayfasının logoları `src-tauri/app-icon.svg`'den (basic.js'in kâğıt gemisi) yapılmıştı; o dosya silindi, tek kaynak artık logonun kendisi: `src-tauri/app-icon.png` (1024 px, `icon.icns`'ten). Store'daki simge "şimdilik değişmesin" (Buğra): bir sonraki güncellemede MSIX doğru simgeyle gider, Store sayfasının logoları o zaman yeniden yüklenir. |
-| 2026-12-12 | **v0.4.3**: yalnız düzeltme sürümü (yedi Codex raporunun 61 bulgusu) | Buğra'nın kararı ("1, 3 yap"). 40'ı ciddiydi (veri kaybı ya da sessizce değişen değer) ve hepsi 0.4.2'de vardı; sürüm notu bunu açıkça söyler: güncelleme önemli. Yayınlamak, Store'a ve Snap'e göndermek Buğra'nın. Dokuzuncu Codex turu yerine: her türü her yoldan geçiren sistemli test (`core/tests/round_trip.rs`). |
+| 2026-12-12 | **v0.4.3**: yalnız düzeltme sürümü (yedi Codex raporunun 61 bulgusu) | Buğra'nın kararı ("1, 3 yap"). 40'ı ciddiydi (veri kaybı ya da sessizce değişen değer) ve hepsi 0.4.2'de vardı; sürüm notu bunu açıkça söyler: güncelleme önemli. Yayınlamak, Store'a ve Snap'e göndermek Buğra'nın. Dokuzuncu Codex turu yerine: her türü her yoldan geçiren sistemli test (`core/tests/round_trip/`). |
 
 ## v0.1 (2026-12-05): bitti
 
@@ -565,6 +565,28 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
       da 8 KB'tan uzun tırnaklı alanla başlayan CSV ayraç seçilemeden reddediliyordu; yeniden adlandırılan tablonun açık
       bağlı sekmesi eski adı açıyordu.
     - Yanında görülen: test sunucusunun MySQL'i ikili günlükle 5,6 GB biriktirip diski doldurmuştu (`--skip-log-bin`).
+
+  - **Dokuzuncu tur yerine sistemli test** (2026-12-12, Buğra: "1, 3 yap"): `core/tests/round_trip/`. Her sütun türü
+    (MySQL 40 kadar, PostgreSQL 55 kadar, SQLite 21) kendi değerleriyle ve 160 yazılı metinle her yoldan geçer:
+    kopyala-yapıştır ve Save, Show SQL, CSV, SQL dosyası, sorgu sonucunun dosyası, varsayılan değer, yeni tür, anahtarla
+    bulma, "bu değere göre süz". Kural tek: değer olduğu gibi varır ya da bir hatayla reddedilir.
+    İlk çalışmada 36 yolun çoğu kırmızıydı; hepsi yeşil (yaklaşık 150 saniye). Bulunanlar **v0.4.3'te de var**:
+    - *Yazılan değer*: hangi metnin sessizce başka bir değer olduğu tek tek kapatılıyordu (her tur birkaç tane). Artık üç
+      motorun Save'i, CSV'si ve varsayılan değeri tek kapıdan geçer (`written.rs`): `11.12.2026` PostgreSQL'de 12 Kasım,
+      `10:11:12` MySQL'in `DATE`'inde 2010-11-12 oluyordu; bir saat dilimi ya da saat sessizce düşüyordu; `money`'de `1,5`
+      15 oluyordu; SQLite 64 biti aşan sayıyı yuvarlıyordu.
+    - *Yeni tür* (MySQL): deneme `INSERT ... SELECT` ile yapılıyordu, `ALTER TABLE` ise bir FLOAT'u, DECIMAL'i, JSON'u
+      başka türlü çevirir. Artık aynı `ALTER` geçici kopyada gidip gelir. PostgreSQL: `-1` → `oid` (4294967295),
+      `time with time zone` → `time` durur.
+    - *Yapı penceresi*: baytların varsayılanı (`0x41`) dört harf olarak yazılıyordu; emoji'li bir yorum MySQL'de `?`
+      oluyordu; emoji'li `ENUM` ya da varsayılanı olan bir sütun yeniden yazılınca `?` oluyordu (artık kilitli); SQLite'ın
+      STRICT tablosu türüne uymayan varsayılanı alıyor, sonraki her yeni satır yazılamıyordu; SQL sekmesinde silinen bir
+      sütun yeniden eklenince "duplicate column name" diyordu.
+    - *SQL sekmesi*: MySQL'in `FLOAT`'u sonuçta 6 basamakla geliyordu (`mysql_exact.rs`: ikili protokol).
+    - *Süzme ve bulma*: FLOAT, JSON, sıfır tarih, türsüz sütunda `'5'`, UTF-8 olmayan metin kendi satırını bulmuyordu.
+    - Yanında görülen: MySQL havuzu boş bağlantı tutmuyordu, her istek yeni bağlantı açıyordu (bilgisayarın portları
+      bitti): boş bağlantı artık 30 saniye durur.
+    - Hücre bunların sık görülenlerini Save'den önce söyler (`cell-values.js`: saniyenin basamakları, `money`).
 
 ## Daha sonra
 
