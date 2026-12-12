@@ -192,7 +192,8 @@ async fn play_run(
         None => outside.is_open_of(our_number).await,
         said => said,
     };
-    if is_open != Some(run.in_transaction) {
+    // (None: no transaction was ever there in the session)
+    if is_open.unwrap_or(false) != run.in_transaction {
         return Err(format!(
             "the tab says a transaction is open: {}, the server: {is_open:?}",
             run.in_transaction
