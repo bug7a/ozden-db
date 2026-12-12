@@ -305,6 +305,40 @@ Params:
 
 Functions: `isValid()`, `setShowPassword(show)`, `refresh()`
 
+## ItemList
+
+`comp/item-list.js` v26.12
+
+Params:
+
+- `key: "0"`: Your name for this object: read it in a callback (self.key)
+- `width: 600`
+- `height: 400`: "auto": grows with the rows (no scrolling)
+- `items: []`: Strings or { key, text, description, iconFile, searchText, enabled }. A title row: { type: "section", text: "VIEWS" }
+- `layout: "vertical"`: "vertical", "horizontal", "grid"
+- `selection: "single"`: "single", "multiple", "none"
+- `selectedKeys: []`: The keys selected at create time
+- `scrollToSelected: 1`: 1: the list scrolls to the selected item at create time and after setSelected() / select()
+- `createItemView: null`: function (item, row, self) { ... } Objects created here go into the row (instead of the icon and texts). Not called for a section.
+- `createSectionView: null`: function (item, row, self) { ... } Your own section row (instead of its title)
+- `animated: 0`: 1: addItem / removeItem move the rows (a new row fades in, a removed one fades out). setAnimated(0/1)
+- `showSearch: 0`: 1: a search box over the list (comp/search-input.js SearchInput must be loaded)
+- `searchParams: {}`: More params of the SearchInput. Ex: { placeholder: "Ara", searchIconFile: "../comp/search-input/search.svg" }
+- `itemFilter: null`: function (item) { return true; } Only the items it accepts are shown (with the search). setItemFilter()
+- `emptyText: "No items"`
+- `noResultText: "No results"`
+- `enabled: 1`
+- `useScrollBar: 1`: basic/scroll-bar.js. 0: the scrollbar of the browser.
+- `ariaLabel: "List"`
+- `onItemClick: function (self, item, index, event)`
+- `onChange: function (self, selectedItems)`: Not at create time, not by setItems(), not with silent: 1
+- `styleName: "ozden"`: "ozden", "ozdenDark", "light", "dark", "gallery", "galleryDark", "minimal", "minimalDark" or a name added to ItemList.styles
+- `style: { box, list, row, tile, section, hover, pressed, selected, disabled, focus, icon, title, desc, check, empty, search, scrollBar }`: The ozden style package (default)
+
+Functions: `setItems(items)`, `getItems()`, `getItem(key)`, `getRow(key)`, `addItem(item, index = -1)`, `removeItem(key, silent = 0)`, `updateItem(key, changes = {})`, `getSelectedKeys()`, `getSelected()`, `setSelected(keys, silent = 0)`, `select(key, silent = 0)`, `unselect(key, silent = 0)`, `clearSelection(silent = 0)`, `search(text)`, `setItemFilter(fn)`, `setLayout(layout)`, `setSelection(selection)`, `setEnabled(enabled)`, `setAnimated(value)`, `scrollToItem(key)`, `focusItem(key)`, `forEach(func)`, `refresh()`, `setActiveKey(key)`
+
+Style packages: `ozden`, `classic`, `ozdenDark`, `light`, `dark`, `gallery`, `galleryDark`, `minimal`, `minimalDark`
+
 ## SelectBox
 
 `comp/select-box.js` v26.12

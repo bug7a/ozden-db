@@ -8,6 +8,7 @@ components.min.js <- comp/tooltip.js
 components.min.js <- comp/text-field.js
 components.min.js <- comp/text-area-field.js
 components.min.js <- comp/password-field.js
+components.min.js <- comp/item-list.js
 components.min.js <- comp/select-box.js
 components.min.js <- comp/date-picker.js
 components.min.js <- comp/dialog.js
