@@ -24,12 +24,12 @@ const SITE_TEXTS = {
 
     en: {
         pageTitle: "Ozden DB – a small, free MySQL, PostgreSQL and SQLite editor",
-        metaDescription: "A small (4–6 MB), free, open-source editor of MySQL, PostgreSQL and SQLite for macOS, Windows and Linux: tables, safe edits in one transaction, SQL, SSH tunnels. Try it in your browser.",
+        metaDescription: "A small (4–7 MB), free, open-source editor of MySQL, PostgreSQL and SQLite for macOS, Windows and Linux: tables, safe edits in one transaction, SQL, SSH tunnels. Try it in your browser.",
         nav: { features: "Features", data: "Your data", download: "Download", source: "GitHub", sourceHint: "The source code on GitHub", language: "Türkçe", languageHint: "Bu sayfa Türkçe", menu: "Sections" },
 
         hero: {
             title: "Your database, in a quiet window",
-            text: "A small, free editor of MySQL, PostgreSQL and SQLite for macOS, Windows and Linux: a download of 4 to 6 MB, with defaults that keep your data safe.",
+            text: "A small, free editor of MySQL, PostgreSQL and SQLite for macOS, Windows and Linux: a download of 4 to 7 MB, with defaults that keep your data safe.",
             downloadFor: "Download for {system}",
             download: "Download",
             source: "Source code",
@@ -39,7 +39,7 @@ const SITE_TEXTS = {
         why: {
             label: "Why Ozden DB",
             items: [
-                { icon: "download", title: "4 to 6 MB", text: "The whole download: the window is the web view of your system, the work is done in Rust." },
+                { icon: "download", title: "4 to 7 MB", text: "The whole download: the window is the web view of your system, the work is done in Rust." },
                 { icon: "done", title: "All or nothing", text: "Save writes every change in one transaction. When one fails, none is written." },
                 { icon: "lock", title: "Never written over", text: "A cell another session changed after you read it stops the Save: that work is not lost." },
                 { icon: "alert", title: "Asked first", text: "An UPDATE of every row, a transaction left open, an unknown SSH server: each waits for your yes." },
@@ -136,12 +136,12 @@ const SITE_TEXTS = {
 
     tr: {
         pageTitle: "Ozden DB – küçük, ücretsiz MySQL, PostgreSQL ve SQLite editörü",
-        metaDescription: "macOS, Windows ve Linux için küçük (4-6 MB), ücretsiz, açık kaynak MySQL, PostgreSQL ve SQLite editörü: tablolar, tek transaction'da güvenli düzenleme, SQL, SSH tüneli. Tarayıcıda deneyin.",
+        metaDescription: "macOS, Windows ve Linux için küçük (4-7 MB), ücretsiz, açık kaynak MySQL, PostgreSQL ve SQLite editörü: tablolar, tek transaction'da güvenli düzenleme, SQL, SSH tüneli. Tarayıcıda deneyin.",
         nav: { features: "Özellikler", data: "Verileriniz", download: "İndir", source: "GitHub", sourceHint: "GitHub'da kaynak kod", language: "English", languageHint: "This page in English", menu: "Bölümler" },
 
         hero: {
             title: "Veritabanınız, sakin bir pencerede",
-            text: "macOS, Windows ve Linux için küçük, ücretsiz bir MySQL, PostgreSQL ve SQLite editörü: 4-6 MB'lık bir indirme, verinizi koruyan varsayılanlarla.",
+            text: "macOS, Windows ve Linux için küçük, ücretsiz bir MySQL, PostgreSQL ve SQLite editörü: 4-7 MB'lık bir indirme, verinizi koruyan varsayılanlarla.",
             downloadFor: "{system} için indir",
             download: "İndir",
             source: "Kaynak kod",
@@ -151,7 +151,7 @@ const SITE_TEXTS = {
         why: {
             label: "Neden Ozden DB",
             items: [
-                { icon: "download", title: "4-6 MB", text: "İndirmenin tamamı: pencere sisteminizin web görünümü, iş Rust'ta yapılır." },
+                { icon: "download", title: "4-7 MB", text: "İndirmenin tamamı: pencere sisteminizin web görünümü, iş Rust'ta yapılır." },
                 { icon: "done", title: "Ya hepsi ya hiçbiri", text: "Save her değişikliği tek transaction'da yazar. Biri başarısız olursa hiçbiri yazılmaz." },
                 { icon: "lock", title: "Üzerine yazılmaz", text: "Siz okuduktan sonra başka bir oturumun değiştirdiği hücre Save'i durdurur: o iş kaybolmaz." },
                 { icon: "alert", title: "Önce sorulur", text: "Her satırı değiştiren bir UPDATE, açık kalan bir transaction, tanınmayan bir SSH sunucusu: hepsi onayınızı bekler." },
