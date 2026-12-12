@@ -66,7 +66,7 @@ start() {
     local is_new=0
     [ -d "$DATA" ] || is_new=1
     initialize
-    "$BIN/mysqld" --no-defaults --datadir="$DATA" --port="$PORT" --bind-address=127.0.0.1 --mysqlx=OFF \
+    "$BIN/mysqld" --no-defaults --datadir="$DATA" --port="$PORT" --bind-address=127.0.0.1 --mysqlx=OFF --skip-log-bin \
         --socket="$SOCKET" --pid-file="$PID_FILE" --log-error="$LOG" --daemonize >/dev/null
     for _ in $(seq 1 "$START_WAIT"); do
         if is_running; then break; fi

@@ -66,7 +66,7 @@ function Start-Server {
     if (Test-Running) { Write-Output "The test server runs (port $Port)."; return }
     $isNew = -not (Test-Path $Data)
     Initialize-Data
-    $line = "`"$Bin\mysqld.exe`" --no-defaults `"--datadir=$Data`" --port=$Port --bind-address=127.0.0.1 --mysqlx=OFF " +
+    $line = "`"$Bin\mysqld.exe`" --no-defaults `"--datadir=$Data`" --port=$Port --bind-address=127.0.0.1 --mysqlx=OFF --skip-log-bin " +
         "`"--pid-file=$PidFile`" `"--log-error=$Log`""
     # WHY Win32_Process and not Start-Process: a program started in an SSH session ends with that session, and the
     # server must keep running after it; ShowWindow 0: no console window on the screen
