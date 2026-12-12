@@ -17,9 +17,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::export::{csv_cell, export_columns, StoredValue};
+use crate::filter::{read_filter, write_filter};
 use crate::grid::{
-    binary_cell, export_key, known_total, make_order, make_where, order_column, page_sql_text,
-    read_only_reason, value_filter, EXPORT_LOST_TEXT, NOT_ALONE_TEXT, STOPPED_TEXT,
+    binary_cell, column_values_of, export_key, known_total, listed_column, make_order, make_where,
+    order_column, page_sql_text, read_only_reason, value_filter, values_sql, EXPORT_LOST_TEXT,
+    NOT_ALONE_TEXT, STOPPED_TEXT,
 };
 use crate::sqlite_plan::may_change_every_row;
 use crate::sqlite_save::{
@@ -27,14 +29,15 @@ use crate::sqlite_save::{
 };
 use crate::sqlite_schema::{
     read_database_foreign_keys, read_export_structure, read_foreign_keys, read_structure,
-    row_filter, statement_of, try_default, value_condition,
+    row_filter, statement_of, try_default, value_condition, SqliteDialect,
 };
 use crate::tunnel::expand_home;
 use crate::{
-    check_condition, one_statement, CellRequest, CellValue, ColumnInfo, ConnectionSettings,
-    CsvImport, DbResult, Driver, ExportFormat, ExportWriter, Exported, PageRequest, QueryResult,
-    QueryRun, SchemaChange, SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage,
-    TableStructure, TreeNode, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    check_condition, one_statement, CellRequest, CellValue, ColumnInfo, ColumnValues,
+    ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter, Exported,
+    FilterColumn, FilterRow, FilterText, PageRequest, QueryResult, QueryRun, SchemaChange,
+    SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
+    ValuesRequest, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use rusqlite::config::DbConfig;
@@ -748,6 +751,25 @@ fn read_page(conn: &Connection, request: &PageRequest) -> DbResult<TablePage> {
     })
 }
 
+/// The values of a column for the list of a condition; search: the condition of search_filter
+fn read_column_values(
+    conn: &Connection,
+    request: &ValuesRequest,
+    search: &str,
+) -> DbResult<ColumnValues> {
+    let info = read_table_info(conn, schema_of(&request.database), &request.table)?;
+    let column = listed_column(&info, request)?;
+    let name = quote(&column.name);
+    let sql = values_sql(&name, &table_name(&info), search, request);
+    let mut statement = conn.prepare(&sql).map_err(describe)?;
+    let mut found = statement.raw_query();
+    let mut values = Vec::new();
+    while let Some(row) = found.next().map_err(describe)? {
+        values.push(to_cell(row.get_ref(0).map_err(describe)?));
+    }
+    Ok(column_values_of(values, request))
+}
+
 /// true: a text of a column without a type that a Save of the same text would keep as a number ('5' beside 5)
 fn is_number_text(column: &ColumnInfo, value: ValueRef) -> bool {
     let ValueRef::Text(bytes) = value else {
@@ -1165,6 +1187,25 @@ impl Driver for SqliteDriver {
             || value_condition(column, type_name, value),
             crate::sql::without_line_comments,
         )
+    }
+
+    fn filter_text(&self, columns: &[FilterColumn], rows: &[FilterRow]) -> FilterText {
+        write_filter(&SqliteDialect, columns, rows)
+    }
+
+    fn filter_rows(&self, columns: &[FilterColumn], filter: &str) -> Vec<FilterRow> {
+        read_filter(&SqliteDialect, columns, filter)
+    }
+
+    async fn column_values(&self, request: &ValuesRequest) -> DbResult<ColumnValues> {
+        let search = self.search_filter(std::slice::from_ref(&request.column), &request.search)?;
+        let (request, running) = (request.clone(), self.running.clone());
+        self.with_main(move |conn| {
+            watched(&running, &request.cancel_key, conn, || {
+                read_column_values(conn, &request, &search)
+            })
+        })
+        .await
     }
 
     async fn database_foreign_keys(&self, database: &str) -> DbResult<Vec<crate::ForeignKey>> {

@@ -14,16 +14,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::export::structure_text;
+use crate::filter::{is_plain_number, Dialect};
 use crate::grid::check_new_columns;
 use crate::import::hex_bytes;
 use crate::sqlite::{
-    column_value, default_text, describe, is_unchanged_column, kind_of_type, quote, read_columns,
-    read_table_info, read_table_names, real_text, value_of, ColumnRow,
+    column_value, default_text, describe, is_text_column, is_unchanged_column, kind_of_type, quote,
+    read_columns, read_table_info, read_table_names, real_text, value_of, ColumnRow,
 };
 use crate::written::{check_default, Keeper};
 use crate::{
-    CellValue, ColumnDefault, ColumnDefinition, ColumnDetail, DbResult, ForeignKey, IndexInfo,
-    SchemaChange, TableStructure,
+    CellValue, ColumnDefault, ColumnDefinition, ColumnDetail, DbResult, FilterColumn, ForeignKey,
+    IndexInfo, SchemaChange, TableStructure,
 };
 use rusqlite::types::Value;
 use rusqlite::Connection;
@@ -406,6 +407,10 @@ pub(crate) fn value_condition(
     value: &CellValue,
 ) -> DbResult<String> {
     let name = quote(column);
+    // WHY the text itself: a column of texts holds no number, and SQLite writes 1e20 otherwise (equals)
+    if let (CellValue::Text(text), true) = (value, is_text_column(type_name)) {
+        return Ok(format!("{name} = {}", text_literal(text)));
+    }
     let condition = equals(&name, value)?;
     match value {
         // WHY: the page shows the bytes of a text that is not UTF-8, and no text is equal to bytes
@@ -420,6 +425,75 @@ pub(crate) fn value_condition(
             Ok(format!("({condition} OR {name} = {})", text_literal(text)))
         }
         _ => Ok(condition),
+    }
+}
+
+/// A column of a type and the texts of its values as a comparison reads them: both 5 and '5' for a column that keeps
+/// them apart (is_list: "IN", "<>"; an order takes the number)
+fn compared(
+    column: &FilterColumn,
+    values: &[&str],
+    is_list: bool,
+) -> DbResult<(String, Vec<String>)> {
+    let mut literals = Vec::new();
+    for text in values {
+        if is_text_column(&column.type_name) {
+            literals.push(text_literal(text));
+            continue;
+        }
+        // WHY the digits as they are: 100.50 is not the text of a number SQLite keeps (100.5), so literal_of writes it as a
+        // text, and a column without a type holds every text as greater than every number
+        if !is_list && is_plain_number(text) {
+            literals.push(text.to_string());
+            continue;
+        }
+        let literal = literal_of(&CellValue::Text(text.to_string()))?;
+        let as_text = text_literal(text);
+        let has_both = is_list && is_unchanged_column(&column.type_name) && literal != as_text;
+        literals.push(literal);
+        if has_both {
+            literals.push(as_text);
+        }
+    }
+    Ok((quote(&column.name), literals))
+}
+
+/// The conditions of the window of the WHERE, as SQLite reads them (filter.rs)
+pub(crate) struct SqliteDialect;
+
+impl Dialect for SqliteDialect {
+    fn quote(&self, name: &str) -> String {
+        quote(name)
+    }
+
+    fn equals(&self, column: &FilterColumn, value: &str) -> DbResult<String> {
+        value_condition(
+            &column.name,
+            &column.type_name,
+            &CellValue::Text(value.to_string()),
+        )
+    }
+
+    fn compared(
+        &self,
+        column: &FilterColumn,
+        values: &[&str],
+        is_list: bool,
+    ) -> DbResult<(String, Vec<String>)> {
+        compared(column, values, is_list)
+    }
+
+    fn like(&self, column: &FilterColumn) -> (String, &'static str) {
+        (quote(&column.name), "LIKE")
+    }
+
+    fn text_literal(&self, text: &str) -> String {
+        text_literal(text)
+    }
+
+    // WHY every date: the type of a column says nothing of its values, and "< the day after" is right for a day too
+    fn has_hours(&self, _type_name: &str) -> bool {
+        true
     }
 }
 

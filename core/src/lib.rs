@@ -15,6 +15,7 @@
 
 mod conditions;
 mod export;
+mod filter;
 mod grid;
 mod import;
 mod json_text;
@@ -563,6 +564,91 @@ pub struct QueryRun {
     pub in_transaction: bool,
 }
 
+/// A column a condition can ask about (ColumnInfo has the same three)
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterColumn {
+    pub name: String,
+    pub kind: String,
+    pub type_name: String,
+}
+
+/// What a condition asks of its column (filter.rs: which kinds of column take which)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FilterAsk {
+    #[default]
+    Equals,
+    NotEquals,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+    /// Two values, both in (a range of days: the whole last day)
+    Between,
+    Contains,
+    StartsWith,
+    EndsWith,
+    InList,
+    NotInList,
+    IsNull,
+    IsNotNull,
+    /// A condition of the person's own, kept as it was written: its text is the one value
+    Sql,
+}
+
+/// A condition of the window of the WHERE: a row of it
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterRow {
+    /// true: an OR joins it to the rows before it, else an AND (the first row: not read)
+    #[serde(default)]
+    pub is_or: bool,
+    /// "" for a row of SQL
+    #[serde(default)]
+    pub column: String,
+    pub ask: FilterAsk,
+    #[serde(default)]
+    pub values: Vec<String>,
+    /// true: the rows whose column is NULL too (a NULL is not equal, and not different, to any value)
+    #[serde(default)]
+    pub with_null: bool,
+}
+
+/// The rows of the window written as a condition
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterText {
+    /// The text after WHERE; "" while a row has an error
+    pub filter: String,
+    /// The error of each row ("": it is right)
+    pub errors: Vec<String>,
+}
+
+/// The values a list of a condition offers: the ones of a column, each once, in their order
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValuesRequest {
+    pub database: String,
+    pub table: String,
+    pub column: String,
+    /// Only the values that hold this text ("": all)
+    #[serde(default)]
+    pub search: String,
+    pub limit: u64,
+    /// cancel_query() stops the read by it ("" for none)
+    #[serde(default)]
+    pub cancel_key: String,
+}
+
+/// NULL is not among them (the page offers it for a column that can be NULL)
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnValues {
+    pub values: Vec<String>,
+    pub has_more: bool,
+}
+
 /// What every kind of database does for the app
 #[async_trait]
 pub trait Driver: Send + Sync {
@@ -587,6 +673,12 @@ pub trait Driver: Send + Sync {
     /// The condition of the rows whose columns hold a text (a part of one of their values): the list of the rows a
     /// foreign key can point at. "": no text, every row
     fn search_filter(&self, columns: &[String], text: &str) -> DbResult<String>;
+    /// The conditions of the window of the WHERE as the text after WHERE (filter.rs)
+    fn filter_text(&self, columns: &[FilterColumn], rows: &[FilterRow]) -> FilterText;
+    /// The text after WHERE as the rows of the window: what is no such row stays as it was written (FilterAsk::Sql)
+    fn filter_rows(&self, columns: &[FilterColumn], filter: &str) -> Vec<FilterRow>;
+    /// The values of a column, as the grid shows them, for the list of a condition
+    async fn column_values(&self, request: &ValuesRequest) -> DbResult<ColumnValues>;
     /// The columns of every table and view of a database, table by table in their order (at most COLUMN_NAMES_MAX)
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>>;
     /// The foreign keys of every table of a database (at most FOREIGN_KEYS_MAX): the SQL tab offers the conditions of

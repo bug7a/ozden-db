@@ -13,16 +13,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::export::export_columns;
+use crate::filter::{read_filter, write_filter};
 use crate::grid::{
-    binary_cell, cell_sql, changed_text, check_editable, checked_cell, cut_cell, describe_row,
-    export_key, fill_marks, known_total, make_order, make_where, order_column, page_sql_text,
-    read_only_reason, row_gone_text, save_sql_text, shown_bytes, takes_file, value_filter, Running,
-    EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT, NOT_ADDED_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
+    binary_cell, cell_sql, changed_text, check_editable, checked_cell, column_values_of, cut_cell,
+    describe_row, export_key, fill_marks, known_total, listed_column, make_order, make_where,
+    order_column, page_sql_text, read_only_reason, row_gone_text, save_sql_text, shown_bytes,
+    takes_file, value_filter, values_sql, Running, EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT,
+    NOT_ADDED_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
 };
 use crate::mysql_exact::{as_sent_text, float_as_double, float_text, is_float_type, prepare_exact};
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{
     literal_of, read_database_foreign_keys, read_foreign_keys, row_filter, value_condition,
+    MySqlDialect,
 };
 use crate::mysql_schema::{
     definition_of, is_mariadb_json, read_mariadb_check, statement_of, ColumnRow, SchemaContext,
@@ -37,10 +40,11 @@ use crate::sql::first_word;
 use crate::written::Keeper;
 use crate::{
     check_condition, one_statement, CellEdit, CellRequest, CellValue, ColumnDetail, ColumnInfo,
-    ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter, Exported,
-    IndexInfo, PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlDialect, SqlNames,
-    TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode, Tunnel,
-    COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    ColumnValues, ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter,
+    Exported, FilterColumn, FilterRow, FilterText, IndexInfo, PageRequest, QueryResult, QueryRun,
+    RowChange, SchemaChange, SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage,
+    TableStructure, TreeNode, Tunnel, ValuesRequest, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX,
+    QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use mysql_async::consts::ColumnType;
@@ -105,6 +109,10 @@ const NUMBER_TYPES: &[&str] = &[
     "real",
     "year",
 ];
+/// The texts a list of values has only up to LISTED_BYTES_MAX. WHY: the sort of MySQL has no room for a longer one ("Out
+/// of sort memory"), and nobody finds one in a list
+const LONG_TEXTS: &[&str] = &["mediumtext", "longtext"];
+const LISTED_BYTES_MAX: usize = 65_535;
 const DATE_TYPES: &[&str] = &["date", "datetime", "timestamp", "time"];
 const BINARY_TYPES: &[&str] = &[
     "binary",
@@ -829,6 +837,32 @@ fn read_term(column: &ColumnInfo) -> String {
     match is_short_float(column) {
         true => format!("({} * 1E0)", quote(&column.name)),
         false => quote(&column.name),
+    }
+}
+
+/// The term of a column whose values are listed, each once. WHY a day as its text: DISTINCT of MySQL drops 2026-00-00,
+/// a day an old table may hold
+fn list_term(column: &ColumnInfo) -> String {
+    let type_name = column.type_name.to_lowercase();
+    let is_day = ["date", "timestamp"]
+        .iter()
+        .any(|day| type_name.starts_with(day));
+    match is_day {
+        true => format!("CAST({} AS CHAR)", quote(&column.name)),
+        false => read_term(column),
+    }
+}
+
+/// The condition of the values a list offers: search, and no text over LISTED_BYTES_MAX
+fn list_condition(column: &ColumnInfo, search: String) -> String {
+    let type_name = column.type_name.to_lowercase();
+    if !LONG_TEXTS.iter().any(|long| type_name.starts_with(long)) {
+        return search;
+    }
+    let is_short = format!("LENGTH({}) <= {LISTED_BYTES_MAX}", quote(&column.name));
+    match search.is_empty() {
+        true => is_short,
+        false => format!("{is_short} AND ({search})"),
     }
 }
 
@@ -1681,6 +1715,38 @@ impl Driver for MySqlDriver {
             || value_condition(column, type_name, value),
             crate::sql::without_line_comments,
         )
+    }
+
+    fn filter_text(&self, columns: &[FilterColumn], rows: &[FilterRow]) -> FilterText {
+        write_filter(&MySqlDialect, columns, rows)
+    }
+
+    fn filter_rows(&self, columns: &[FilterColumn], filter: &str) -> Vec<FilterRow> {
+        read_filter(&MySqlDialect, columns, filter)
+    }
+
+    async fn column_values(&self, request: &ValuesRequest) -> DbResult<ColumnValues> {
+        let info = self.table_info(&request.database, &request.table).await?;
+        let column = listed_column(&info, request)?;
+        let search = self.search_filter(std::slice::from_ref(&column.name), &request.search)?;
+        let sql = values_sql(
+            &list_term(column),
+            &format!("{}.{}", quote(&info.database), quote(&info.table)),
+            &list_condition(column, search),
+            request,
+        );
+        let mut conn = get_conn(&self.pool).await?;
+        let key = &request.cancel_key;
+        self.running_queries.start(key, conn.id());
+        let found: Result<Vec<mysql_async::Row>, _> = conn.query(sql).await;
+        self.running_queries.end(key);
+        let values = found
+            .map_err(describe)?
+            .into_iter()
+            .filter_map(|row| row.unwrap().into_iter().next())
+            .map(|value| read_cell(value, column))
+            .collect();
+        Ok(column_values_of(values, request))
     }
 
     async fn database_foreign_keys(&self, database: &str) -> DbResult<Vec<crate::ForeignKey>> {

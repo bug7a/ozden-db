@@ -13,6 +13,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod common;
+#[path = "common/conditions.rs"]
+mod conditions;
 
 use common::{n_of, open, run_safely, safety_table, SAFETY_DATABASE};
 use ozden_db_core::{
@@ -1357,6 +1359,19 @@ async fn a_backslash_is_read_in_the_mode_the_session_has_then() {
     assert_eq!(run.results.len(), 5);
     assert_eq!(text(&run.results[2].rows[0][0]), "a\\");
     assert_eq!(text(&run.results[4].rows[0][0]), "b'c");
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn the_conditions_of_the_window_find_their_rows() {
+    let driver = open().await;
+    let sql = format!(
+        "DROP TABLE IF EXISTS asked; {}",
+        conditions::make_sql("DATETIME")
+    );
+    let made = run_safely(driver.as_ref(), &sql).await;
+    assert_eq!(made.error, None);
+    conditions::check(driver.as_ref(), SAFETY_DATABASE).await;
     driver.close().await;
 }
 

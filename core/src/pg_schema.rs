@@ -13,6 +13,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::filter::{is_plain_number, Dialect};
 use crate::grid::{changed_values_text, check_new_columns};
 use crate::pg_save::{bytea_text, finish, written_bytes};
 use crate::postgres::{
@@ -21,8 +22,8 @@ use crate::postgres::{
 };
 use crate::written::{check_default, ColumnRule, Keeper};
 use crate::{
-    CellValue, ColumnDefault, ColumnDefinition, ColumnDetail, DbResult, ForeignKey, IndexInfo,
-    SchemaChange, TableStructure,
+    CellValue, ColumnDefault, ColumnDefinition, ColumnDetail, DbResult, FilterColumn, ForeignKey,
+    IndexInfo, SchemaChange, TableStructure,
 };
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, Transaction};
@@ -844,17 +845,109 @@ pub(crate) fn value_condition(
     type_name: &str,
     value: &CellValue,
 ) -> DbResult<String> {
-    let lower = type_name.trim().to_lowercase();
-    let base = lower.split(['(', ' ']).next().unwrap_or_default();
-    let is_compared = COMPARED_TYPES.contains(&base) && !lower.ends_with("[]");
-    if is_compared || matches!(value, CellValue::Binary { .. }) {
-        return row_filter(&[column.to_string()], std::slice::from_ref(value));
+    if let CellValue::Text(text) = value {
+        let (term, literals) = compared(column, type_name, &[text]);
+        return Ok(format!("{term} = {}", literals[0]));
     }
-    Ok(format!(
-        "{}::text = {}",
-        quote(column),
-        value_literal(value)?
-    ))
+    row_filter(&[column.to_string()], std::slice::from_ref(value))
+}
+
+/// The first word of a type ("character" of "character varying(80)"); "" for an array
+fn base_of(type_name: &str) -> String {
+    let lower = type_name.trim().to_lowercase();
+    if lower.ends_with("[]") {
+        return String::new();
+    }
+    lower
+        .split(['(', ' '])
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// A column of a type and the texts of its values as a comparison reads them exactly
+fn compared(column: &str, type_name: &str, values: &[&str]) -> (String, Vec<String>) {
+    let base = base_of(type_name);
+    // WHY not a real: 0.1 is a numeric, and the real nearest to it is another number; in quotes it is read as a real
+    let is_exact = EXACT_NUMBERS.contains(&base.as_str());
+    let literals = if is_exact && values.iter().all(|text| is_plain_number(text)) {
+        values.iter().map(|text| text.to_string()).collect()
+    } else {
+        values.iter().map(|text| literal_of(text)).collect()
+    };
+    if is_compared_type(type_name) {
+        return (quote(column), literals);
+    }
+    (format!("{}::text", quote(column)), literals)
+}
+
+/// true: the server compares the values of the type as they are (value_condition)
+pub(crate) fn is_compared_type(type_name: &str) -> bool {
+    COMPARED_TYPES.contains(&base_of(type_name).as_str())
+}
+
+const EXACT_NUMBERS: &[&str] = &["smallint", "integer", "bigint", "numeric"];
+/// The types LIKE reads as they are. WHY not a character(5): LIKE reads the spaces it is filled with, its text has none
+const LIKE_TYPES: &[&str] = &["text", "citext", "name"];
+const LIKE_TYPE_WITH_SIZE: &str = "character varying";
+/// The numbers of PostgreSQL that are not written with digits
+const NUMBER_WORDS: &[&str] = &["nan", "infinity", "-infinity", "inf", "-inf"];
+
+/// The conditions of the window of the WHERE, as PostgreSQL reads them (filter.rs)
+pub(crate) struct PostgresDialect;
+
+impl Dialect for PostgresDialect {
+    fn quote(&self, name: &str) -> String {
+        quote(name)
+    }
+
+    fn equals(&self, column: &FilterColumn, value: &str) -> DbResult<String> {
+        value_condition(
+            &column.name,
+            &column.type_name,
+            &CellValue::Text(value.to_string()),
+        )
+    }
+
+    fn compared(
+        &self,
+        column: &FilterColumn,
+        values: &[&str],
+        _is_list: bool,
+    ) -> DbResult<(String, Vec<String>)> {
+        Ok(compared(&column.name, &column.type_name, values))
+    }
+
+    fn like(&self, column: &FilterColumn) -> (String, &'static str) {
+        let name = quote(&column.name);
+        let type_name = column.type_name.to_lowercase();
+        let is_read = LIKE_TYPES.contains(&type_name.as_str())
+            || (type_name.starts_with(LIKE_TYPE_WITH_SIZE) && !type_name.ends_with("[]"));
+        match is_read {
+            true => (name, "ILIKE"),
+            false => (format!("{name}::text"), "ILIKE"),
+        }
+    }
+
+    fn text_literal(&self, text: &str) -> String {
+        literal_of(text)
+    }
+
+    fn has_hours(&self, type_name: &str) -> bool {
+        base_of(type_name) == "timestamp"
+    }
+
+    // WHY any text of money: its values are written with a sign ("$1,200.00")
+    fn is_number(&self, type_name: &str, text: &str) -> bool {
+        base_of(type_name) == "money"
+            || NUMBER_WORDS.contains(&text.trim().to_lowercase().as_str())
+            || text.trim().parse::<f64>().is_ok_and(f64::is_finite)
+    }
+
+    // WHY: a name with no quotes is read in small letters
+    fn is_same_name(&self, word: &str, name: &str) -> bool {
+        word.to_lowercase() == name
+    }
 }
 
 pub(crate) fn value_literal(value: &CellValue) -> DbResult<String> {

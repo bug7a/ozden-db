@@ -18,9 +18,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    CellRequest, CellValue, CsvImport, DbResult, Driver, ExportFormat, Exported, ForeignKey,
-    PageRequest, QueryRun, SchemaChange, TableColumn, TableEdits, TableInfo, TablePage,
-    TableStructure, TreeNode,
+    CellRequest, CellValue, ColumnValues, CsvImport, DbResult, Driver, ExportFormat, Exported,
+    FilterColumn, FilterRow, FilterText, ForeignKey, PageRequest, QueryRun, SchemaChange,
+    TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode, ValuesRequest,
 };
 use async_trait::async_trait;
 use std::io::{BufRead, Write};
@@ -140,6 +140,18 @@ impl Driver for ReadOnlyDriver {
 
     fn search_filter(&self, columns: &[String], text: &str) -> DbResult<String> {
         self.inner.search_filter(columns, text)
+    }
+
+    fn filter_text(&self, columns: &[FilterColumn], rows: &[FilterRow]) -> FilterText {
+        self.inner.filter_text(columns, rows)
+    }
+
+    fn filter_rows(&self, columns: &[FilterColumn], filter: &str) -> Vec<FilterRow> {
+        self.inner.filter_rows(columns, filter)
+    }
+
+    async fn column_values(&self, request: &ValuesRequest) -> DbResult<ColumnValues> {
+        self.inner.column_values(request).await
     }
 
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>> {

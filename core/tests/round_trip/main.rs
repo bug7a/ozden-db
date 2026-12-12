@@ -24,7 +24,10 @@ mod types;
 
 use bench::{csv_of, insert_of, read_cell, text_of, update_of, Bench, Held, Kind};
 use futures::stream::{self, StreamExt};
-use ozden_db_core::{CellEdit, ColumnDefault, ExportFormat, SchemaChange, TableEdits};
+use ozden_db_core::{
+    CellEdit, CellValue, ColumnDefault, ExportFormat, FilterAsk, FilterColumn, FilterRow,
+    SchemaChange, TableEdits, ValuesRequest,
+};
 use std::collections::BTreeMap;
 use tokio::sync::Mutex;
 use types::{Form, TypeCase, TYPED};
@@ -43,6 +46,22 @@ const WRITTEN_FROM: i64 = 1000;
 const SHOWN_BYTES: usize = 1000;
 // The letters of a value a finding shows
 const SHOWN_LETTERS: usize = 70;
+
+/// What the window of the WHERE asks of a value, and whether the row that has it is found
+const ASKED: &[(FilterAsk, bool)] = &[
+    (FilterAsk::Equals, true),
+    (FilterAsk::InList, true),
+    (FilterAsk::LessOrEqual, true),
+    (FilterAsk::GreaterOrEqual, true),
+    (FilterAsk::Between, true),
+    (FilterAsk::Contains, true),
+    (FilterAsk::StartsWith, true),
+    (FilterAsk::EndsWith, true),
+    (FilterAsk::NotEquals, false),
+    (FilterAsk::NotInList, false),
+    (FilterAsk::Less, false),
+    (FilterAsk::Greater, false),
+];
 
 /// The casts that write the same value in another form the judge does not read
 const RIGHT_CASTS: &[(&str, &str)] = &[
@@ -83,6 +102,13 @@ const MAY_BE_REFUSED: &[(Kind, &[&str], &str, &str, &str)] = &[
         "",
         "-00",
         "the link of a foreign key with a zero date: no row of a strict server has one",
+    ),
+    (
+        Kind::Sqlite,
+        &["conditions"],
+        "",
+        "is a number",
+        "a text in a column of numbers: the window takes numbers there (its list offers the text)",
     ),
     (
         Kind::Sqlite,
@@ -843,6 +869,121 @@ async fn filter(bench: &Bench, case: &TypeCase, table: String) -> Outcome {
     outcome
 }
 
+/// The conditions of the window of the WHERE: what they ask of a value of a row finds that row, or does not, as their
+/// words say; the text they are written in is read back into the same condition; the list of the values of the column
+/// finds every row that has one
+async fn conditions(bench: &Bench, case: &TypeCase, table: String) -> Outcome {
+    let mut outcome = Outcome::default();
+    bench.make_table(&table, case, false).await.unwrap();
+    bench.fill(&table, case, true).await;
+    let held = bench.held(&table, case).await;
+    let page = bench.page(&table, "").await.unwrap();
+    let columns = [FilterColumn {
+        name: "v".to_string(),
+        kind: page.info.columns[1].kind.clone(),
+        type_name: page.info.columns[1].type_name.clone(),
+    }];
+    for row in &page.rows {
+        let CellValue::Text(value) = &row[1] else {
+            continue;
+        };
+        let id: i64 = text_of(&row[0]).expect("an id").parse().expect("an id");
+        for (ask, finds) in ASKED {
+            let count = if *ask == FilterAsk::Between { 2 } else { 1 };
+            let asked = FilterRow {
+                column: "v".to_string(),
+                ask: *ask,
+                values: vec![value.clone(); count],
+                ..Default::default()
+            };
+            let what = format!("{ask:?} {}", shown_held(held.get(&id)));
+            let written = bench
+                .driver
+                .filter_text(&columns, std::slice::from_ref(&asked));
+            if !written.errors[0].is_empty() {
+                // What the window does not offer for this kind of column, or of this text
+                let is_right = written.errors[0].contains("is not asked of")
+                    || (value.is_empty() && written.errors[0].contains("needs its value"));
+                if !is_right {
+                    outcome.refuse(case, &format!("{what}: {}", written.errors[0]));
+                }
+                continue;
+            }
+            // WHY: LIKE of SQLite reads a real in 15 digits, the grid shows it whole
+            let is_part = matches!(
+                ask,
+                FilterAsk::Contains | FilterAsk::StartsWith | FilterAsk::EndsWith
+            );
+            if is_part
+                && held
+                    .get(&id)
+                    .is_some_and(|held| held.print.starts_with("real "))
+            {
+                continue;
+            }
+            match bench.page(&table, &written.filter).await {
+                Err(error) => outcome.refuse(case, &format!("{what}: {error}")),
+                Ok(found) if found.rows.iter().any(|one| one[0] == row[0]) == *finds => {
+                    outcome.kept += 1;
+                }
+                Ok(_) => outcome.lose(case, &format!("{what}: wrong rows: {}", written.filter)),
+            }
+            let read = bench.driver.filter_rows(&columns, &written.filter);
+            // (a list of one value not in it is "not equal")
+            let is_same = match (ask, read.as_slice()) {
+                (FilterAsk::NotInList, [one]) if one.ask == FilterAsk::NotEquals => {
+                    one.values == asked.values
+                }
+                (_, read) => read == [asked],
+            };
+            if !is_same {
+                outcome.lose(case, &format!("{what}: read back as {read:?}"));
+            }
+        }
+    }
+    let request = ValuesRequest {
+        database: bench.place.clone(),
+        table: table.clone(),
+        column: "v".to_string(),
+        search: String::new(),
+        limit: 200,
+        cancel_key: String::new(),
+    };
+    let listed = match bench.driver.column_values(&request).await {
+        Ok(listed) => listed.values,
+        Err(error) if error.contains("are not listed") => return outcome,
+        Err(error) => {
+            outcome.refuse(case, &format!("the values of the column: {error}"));
+            return outcome;
+        }
+    };
+    let written = bench.driver.filter_text(
+        &columns,
+        &[FilterRow {
+            column: "v".to_string(),
+            ask: FilterAsk::InList,
+            values: listed.clone(),
+            ..Default::default()
+        }],
+    );
+    if written.filter.is_empty() {
+        return outcome;
+    }
+    // (bytes in a column of texts are in no list, and neither is a text over 64 KB of MySQL)
+    let is_listed =
+        |cell: &CellValue| matches!(cell, CellValue::Text(text) if text.len() < 1 << 16);
+    let with_value = page.rows.iter().filter(|row| is_listed(&row[1]));
+    match bench.page(&table, &written.filter).await {
+        Err(error) => outcome.refuse(case, &format!("the list {listed:?}: {error}")),
+        Ok(found) if found.rows.len() == with_value.count() => outcome.kept += 1,
+        Ok(_) => outcome.lose(
+            case,
+            &format!("a row is missing: the list {}", written.filter),
+        ),
+    }
+    outcome
+}
+
 /// A new type of a column: the values are the same in it, or the change is refused and nothing is changed
 async fn new_type(bench: &Bench, case: &TypeCase, table: String) -> Outcome {
     let mut outcome = Outcome::default();
@@ -972,14 +1113,14 @@ macro_rules! paths {
 paths! {
     mysql crate::Kind::MySql => {
         save false, show_sql false, csv_file false, sql_file false, query_file false, typed true, typed_csv true,
-        default true, key false, filter false, new_type true, rewrite true, with_float false,
+        default true, key false, filter false, conditions false, new_type true, rewrite true, with_float false,
     }
     postgres crate::Kind::Postgres => {
         save false, show_sql false, csv_file false, sql_file false, query_file false, typed true, typed_csv true,
-        default true, key false, filter false, new_type true, rewrite true,
+        default true, key false, filter false, conditions false, new_type true, rewrite true,
     }
     sqlite crate::Kind::Sqlite => {
         save false, show_sql false, csv_file false, sql_file false, query_file false, typed true, typed_csv true,
-        default true, key false, filter false,
+        default true, key false, filter false, conditions false,
     }
 }

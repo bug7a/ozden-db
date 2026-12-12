@@ -14,8 +14,8 @@
 use crate::conditions::add_condition;
 use crate::written::{ColumnRule, Keeper};
 use crate::{
-    CellEdit, CellRequest, CellValue, ColumnDefinition, ColumnInfo, DbResult, PageRequest,
-    TableInfo,
+    CellEdit, CellRequest, CellValue, ColumnDefinition, ColumnInfo, ColumnValues, DbResult,
+    PageRequest, TableInfo, ValuesRequest,
 };
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -334,6 +334,55 @@ pub(crate) fn check_new_columns(columns: &[ColumnDefinition], key: &str) -> DbRe
         seen.push(name);
     }
     Ok(())
+}
+
+/// The column whose values a list offers (not one of bytes or of JSON: they are only asked for NULL)
+pub(crate) fn listed_column<'a>(
+    info: &'a TableInfo,
+    request: &ValuesRequest,
+) -> DbResult<&'a ColumnInfo> {
+    let column = info
+        .columns
+        .iter()
+        .find(|column| column.name == request.column)
+        .ok_or_else(|| format!("The table has no column \"{}\".", request.column))?;
+    if matches!(column.kind.as_str(), "binary" | "json") {
+        return Err(format!("The values of \"{}\" are not listed.", column.name));
+    }
+    Ok(column)
+}
+
+/// The values of a column, each once, in their order, one more than asked (has_more). term: the column as its value is
+/// read; search: the condition of search_filter ("": none)
+pub(crate) fn values_sql(
+    term: &str,
+    target: &str,
+    search: &str,
+    request: &ValuesRequest,
+) -> String {
+    let and_search = match search {
+        "" => String::new(),
+        _ => format!(" AND ({search})"),
+    };
+    let limit = request.limit.clamp(1, crate::PAGE_LIMIT_MAX) + 1;
+    let rows = format!("{target} WHERE {term} IS NOT NULL{and_search}");
+    format!("SELECT DISTINCT {term} FROM {rows} ORDER BY 1 LIMIT {limit}")
+}
+
+/// The values of values_sql as the page gets them. WHY no bytes: they are no text a condition can ask for (a text of
+/// SQLite that is not UTF-8)
+pub(crate) fn column_values_of(cells: Vec<CellValue>, request: &ValuesRequest) -> ColumnValues {
+    let limit = request.limit.clamp(1, crate::PAGE_LIMIT_MAX) as usize;
+    let has_more = cells.len() > limit;
+    let values = cells
+        .into_iter()
+        .take(limit)
+        .filter_map(|cell| match cell {
+            CellValue::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect();
+    ColumnValues { values, has_more }
 }
 
 pub(crate) fn row_gone_text(row: &str) -> String {

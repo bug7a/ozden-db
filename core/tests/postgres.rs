@@ -16,6 +16,8 @@
 
 #[path = "common/cable.rs"]
 mod cable;
+#[path = "common/conditions.rs"]
+mod conditions;
 #[path = "common/locked.rs"]
 mod locked;
 
@@ -1128,6 +1130,49 @@ async fn a_stop_while_the_table_is_locked_changes_nothing() {
         .unwrap();
     assert_eq!(after.error, None);
     assert!(!after.in_transaction);
+}
+
+#[tokio::test]
+async fn the_conditions_of_the_window_find_their_rows() {
+    let driver = test_schema("t_conditions", &conditions::make_sql("TIMESTAMP")).await;
+    conditions::check(driver.as_ref(), "t_conditions").await;
+}
+
+#[tokio::test]
+async fn stop_ends_a_long_list_of_values() {
+    let driver: Arc<dyn Driver> = Arc::from(
+        test_schema(
+            "t_stop_values",
+            "CREATE VIEW endless AS SELECT g AS i FROM generate_series(1, 2000000000) g",
+        )
+        .await,
+    );
+    let reading = driver.clone();
+    let values = tokio::spawn(async move {
+        let request = ozden_db_core::ValuesRequest {
+            database: "t_stop_values".to_string(),
+            table: "endless".to_string(),
+            column: "i".to_string(),
+            search: String::new(),
+            limit: 200,
+            cancel_key: "values-1".to_string(),
+        };
+        reading.column_values(&request).await
+    });
+    let mut stopped = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if driver.cancel_query("values-1").await.unwrap() {
+            stopped = true;
+            break;
+        }
+    }
+    assert!(stopped);
+    let values = tokio::time::timeout(Duration::from_secs(5), values)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(values.unwrap_err().contains("57014"));
 }
 
 #[tokio::test]

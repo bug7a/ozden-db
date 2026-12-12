@@ -12,9 +12,10 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::filter::{is_plain_number, Dialect};
 use crate::mysql::{describe, quote};
-use crate::mysql_exact::{float_as_double, is_float_type};
-use crate::{CellValue, DbResult, ForeignKey};
+use crate::mysql_exact::{float_as_double, float_text, is_float_type};
+use crate::{CellValue, DbResult, FilterColumn, ForeignKey};
 use mysql_async::prelude::*;
 use mysql_async::Conn;
 
@@ -161,20 +162,106 @@ pub(crate) fn value_condition(
         return Ok(format!("{name} = {number}"));
     }
     if let CellValue::Text(text) = value {
-        if let Some(number) = float_as_double(text).filter(|_| is_float_type(type_name)) {
-            return Ok(format!("({name} * 1E0) = {number}"));
-        }
         // WHY: a JSON is never equal to a text
         if type_name.eq_ignore_ascii_case("json") {
             return Ok(format!("{name} = CAST({} AS JSON)", literal_of(value)?));
         }
-        // WHY as a text: a strict session does not read 0000-00-00 as a date (Error 1525)
-        let has_zero_day = text.starts_with("0000") || text.contains("-00");
-        if has_zero_day && has_day(type_name) {
-            return Ok(format!("CAST({name} AS CHAR) = {}", literal_of(value)?));
-        }
+        let (term, literals) = compared(column, type_name, &[text])?;
+        return Ok(format!("{term} = {}", literals[0]));
     }
     row_filter(&[column.to_string()], std::slice::from_ref(value))
+}
+
+/// What makes a DOUBLE of a FLOAT without rounding it to 6 digits
+const AS_DOUBLE: &str = "1E0";
+
+/// A column of a type and the texts of its values as a comparison reads them exactly
+fn compared(column: &str, type_name: &str, values: &[&str]) -> DbResult<(String, Vec<String>)> {
+    let name = quote(column);
+    if is_float_type(type_name) {
+        let numbers: Option<Vec<String>> =
+            values.iter().map(|text| float_as_double(text)).collect();
+        if let Some(numbers) = numbers {
+            return Ok((format!("({name} * {AS_DOUBLE})"), numbers));
+        }
+    }
+    // WHY with no quotes: a DECIMAL is compared with a text as a DOUBLE, and its last digits are not read then
+    if is_exact_number(type_name) && values.iter().all(|text| is_plain_number(text)) {
+        return Ok((name, values.iter().map(|text| text.to_string()).collect()));
+    }
+    let literals = values
+        .iter()
+        .map(|text| literal_of(&CellValue::Text(text.to_string())))
+        .collect::<DbResult<Vec<_>>>()?;
+    // WHY as a text: a strict session does not read 0000-00-00 as a date (Error 1525)
+    let has_zero_day = |text: &&str| text.starts_with("0000") || text.contains("-00");
+    if has_day(type_name) && values.iter().any(has_zero_day) {
+        return Ok((format!("CAST({name} AS CHAR)"), literals));
+    }
+    Ok((name, literals))
+}
+
+fn is_exact_number(type_name: &str) -> bool {
+    let lower = type_name.to_lowercase();
+    let base = lower.split(['(', ' ']).next().unwrap_or_default();
+    base.ends_with("int") || matches!(base, "integer" | "decimal" | "numeric" | "year")
+}
+
+/// The conditions of the window of the WHERE, as MySQL reads them (filter.rs)
+pub(crate) struct MySqlDialect;
+
+impl Dialect for MySqlDialect {
+    fn quote(&self, name: &str) -> String {
+        quote(name)
+    }
+
+    fn equals(&self, column: &FilterColumn, value: &str) -> DbResult<String> {
+        value_condition(
+            &column.name,
+            &column.type_name,
+            &CellValue::Text(value.to_string()),
+        )
+    }
+
+    fn compared(
+        &self,
+        column: &FilterColumn,
+        values: &[&str],
+        _is_list: bool,
+    ) -> DbResult<(String, Vec<String>)> {
+        compared(&column.name, &column.type_name, values)
+    }
+
+    fn like(&self, column: &FilterColumn) -> (String, &'static str) {
+        (quote(&column.name), "LIKE")
+    }
+
+    fn text_literal(&self, text: &str) -> String {
+        text_literal(text)
+    }
+
+    fn has_hours(&self, type_name: &str) -> bool {
+        let lower = type_name.to_lowercase();
+        lower.starts_with("datetime") || lower.starts_with("timestamp")
+    }
+
+    fn values_of(&self, type_name: &str, literals: Vec<String>) -> Vec<String> {
+        if !is_float_type(type_name) {
+            return literals;
+        }
+        literals
+            .into_iter()
+            .filter(|literal| literal != AS_DOUBLE)
+            .map(|literal| match literal.parse::<f64>() {
+                Ok(number) => float_text(number as f32),
+                Err(_) => literal,
+            })
+            .collect()
+    }
+
+    fn name_mark(&self) -> char {
+        '`'
+    }
 }
 
 /// The number of a bit field. WHY: MariaDB compares it with X'01' as with the letter of that code
@@ -211,17 +298,19 @@ pub(crate) fn literal_of(value: &CellValue) -> DbResult<String> {
             }
             Ok(format!("X'{hex}'"))
         }
-        CellValue::Text(text) => {
-            if text
-                .chars()
-                .any(|letter| letter == '\\' || letter.is_control())
-            {
-                let hex: String = text.bytes().map(|byte| format!("{byte:02X}")).collect();
-                return Ok(format!("_utf8mb4 X'{hex}'"));
-            }
-            Ok(format!("'{}'", text.replace('\'', "''")))
-        }
+        CellValue::Text(text) => Ok(text_literal(text)),
     }
+}
+
+fn text_literal(text: &str) -> String {
+    if text
+        .chars()
+        .any(|letter| letter == '\\' || letter.is_control())
+    {
+        let hex: String = text.bytes().map(|byte| format!("{byte:02X}")).collect();
+        return format!("_utf8mb4 X'{hex}'");
+    }
+    format!("'{}'", text.replace('\'', "''"))
 }
 
 #[cfg(test)]

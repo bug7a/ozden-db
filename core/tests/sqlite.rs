@@ -13,6 +13,8 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "common/conditions.rs"]
+mod conditions;
 #[path = "common/locked.rs"]
 mod locked;
 
@@ -1262,6 +1264,54 @@ async fn stop_ends_a_long_query() {
     assert!(stopped);
     let run = run.await.unwrap().unwrap();
     assert_eq!(run.error.as_deref(), Some("The query was stopped."));
+}
+
+#[tokio::test]
+async fn the_conditions_of_the_window_find_their_rows() {
+    let driver = shop().await;
+    let made = driver
+        .run_query("", &conditions::make_sql("DATETIME"), false)
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
+    conditions::check(driver.as_ref(), "main").await;
+}
+
+/// The list of the values of a column over a table without end
+#[tokio::test]
+async fn stop_ends_a_long_list_of_values() {
+    let driver: Arc<dyn Driver> = Arc::from(shop().await);
+    let made = driver
+        .run_query(
+            "",
+            "CREATE VIEW endless AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
+    let reading = driver.clone();
+    let values = tokio::spawn(async move {
+        let request = ozden_db_core::ValuesRequest {
+            database: "main".to_string(),
+            table: "endless".to_string(),
+            column: "i".to_string(),
+            search: String::new(),
+            limit: 200,
+            cancel_key: "values-1".to_string(),
+        };
+        reading.column_values(&request).await
+    });
+    let mut stopped = false;
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if driver.cancel_query("values-1").await == Ok(true) {
+            stopped = true;
+            break;
+        }
+    }
+    assert!(stopped);
+    assert!(values.await.unwrap().is_err());
 }
 
 #[tokio::test]

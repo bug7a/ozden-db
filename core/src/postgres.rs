@@ -21,18 +21,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::export::export_columns;
+use crate::filter::{read_filter, write_filter};
 use crate::grid::{
-    binary_cell, checked_cell, cut_cell, export_key, known_total, make_order, make_where,
-    order_column, page_sql_text, read_only_reason, takes_file, value_filter, Running,
-    EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
+    binary_cell, checked_cell, column_values_of, cut_cell, export_key, known_total, listed_column,
+    make_order, make_where, order_column, page_sql_text, read_only_reason, takes_file,
+    value_filter, values_sql, Running, EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT,
+    NOT_ALONE_TEXT, PREVIEW_BYTES,
 };
 use crate::mysql_sessions::{say_new_session, LOST_IN_RUN_TEXT, LOST_TEXT};
 use crate::pg_save::{
     cell_select, import_rows, make_statements, params_of, save_sql, write_statements,
 };
 use crate::pg_schema::{
-    read_database_foreign_keys, read_foreign_keys, read_numbers_sql, read_own_sequences,
-    read_structure, row_filter, run_change, statements_of, value_condition, OwnSequence,
+    is_compared_type, read_database_foreign_keys, read_foreign_keys, read_numbers_sql,
+    read_own_sequences, read_structure, row_filter, run_change, statements_of, value_condition,
+    OwnSequence, PostgresDialect,
 };
 use crate::pg_sql::{
     analyzed_statement, check_condition, first_word, one_statement, split_statements,
@@ -40,10 +43,11 @@ use crate::pg_sql::{
 use crate::read_only::check_statement;
 use crate::tunnel::Tunnel;
 use crate::{
-    CellRequest, CellValue, ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver,
-    ExportFormat, ExportWriter, Exported, PageRequest, QueryResult, QueryRun, SchemaChange,
-    SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
-    COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    CellRequest, CellValue, ColumnInfo, ColumnValues, ConnectionSettings, CsvImport, DbResult,
+    Driver, ExportFormat, ExportWriter, Exported, FilterColumn, FilterRow, FilterText, PageRequest,
+    QueryResult, QueryRun, SchemaChange, SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo,
+    TablePage, TableStructure, TreeNode, ValuesRequest, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX,
+    QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -979,6 +983,32 @@ async fn read_page(
     page
 }
 
+/// The values of a column for the list of a condition
+async fn read_column_values(
+    client: &Client,
+    request: &ValuesRequest,
+    driver: &PostgresDriver,
+) -> DbResult<ColumnValues> {
+    let info = read_table_info(client, &request.database, &request.table).await?;
+    let column = listed_column(&info, request)?;
+    let search = driver.search_filter(std::slice::from_ref(&column.name), &request.search)?;
+    let name = quote(&column.name);
+    // WHY the text of the others: an array, a point or an enum of its own is asked by its text (value_condition)
+    let term = match is_compared_type(&column.type_name) {
+        true => name.clone(),
+        false => format!("{name}::text"),
+    };
+    let sql = values_sql(&term, &table_name(&info), &search, request);
+    // WHY around it: the values are ordered as what they are (2 before 10), and come as their texts
+    let sql = format!("SELECT found.value::text FROM ({sql}) AS found(value)");
+    let rows = client.query(&sql, &[]).await.map_err(describe)?;
+    let values = rows
+        .iter()
+        .map(|row| to_cell(row.get::<_, Option<&str>>(0), &column.kind))
+        .collect();
+    Ok(column_values_of(values, request))
+}
+
 async fn read_page_rows(
     client: &Client,
     request: &PageRequest,
@@ -1531,6 +1561,24 @@ impl Driver for PostgresDriver {
             || value_condition(column, type_name, value),
             crate::pg_sql::without_line_comments,
         )
+    }
+
+    fn filter_text(&self, columns: &[FilterColumn], rows: &[FilterRow]) -> FilterText {
+        write_filter(&PostgresDialect, columns, rows)
+    }
+
+    fn filter_rows(&self, columns: &[FilterColumn], filter: &str) -> Vec<FilterRow> {
+        read_filter(&PostgresDialect, columns, filter)
+    }
+
+    async fn column_values(&self, request: &ValuesRequest) -> DbResult<ColumnValues> {
+        let conn = self.pool.get().await?;
+        let key = &request.cancel_key;
+        self.running.start(key, conn.client.cancel_token());
+        let read = read_column_values(&conn.client, request, self).await;
+        self.running.end(key);
+        self.pool.put(conn);
+        read
     }
 
     async fn database_foreign_keys(&self, database: &str) -> DbResult<Vec<crate::ForeignKey>> {
