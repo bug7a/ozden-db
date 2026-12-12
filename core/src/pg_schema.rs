@@ -451,6 +451,38 @@ pub(crate) async fn read_own_sequences(client: &Client, oid: u32) -> DbResult<Ve
     read_sequences_where(client, "d.refobjid = $1", oid).await
 }
 
+/// The sequences the defaults of a table take their numbers from, and that do not belong to it: (the sequence, with the
+/// column of the default; true: the default is the number itself, in a column of whole numbers)
+pub(crate) async fn read_default_sequences(
+    client: &Client,
+    oid: u32,
+) -> DbResult<Vec<(OwnSequence, bool)>> {
+    let rows = client
+        .query(
+            "SELECT DISTINCT s.oid, a.attname::text, t.typname IN ('int2', 'int4', 'int8') \
+                    AND pg_get_expr(x.adbin, x.adrelid) ~ '^nextval\\(.*::regclass\\)$' \
+             FROM pg_attrdef x \
+             JOIN pg_attribute a ON a.attrelid = x.adrelid AND a.attnum = x.adnum AND a.attgenerated = '' \
+             JOIN pg_type t ON t.oid = a.atttypid \
+             JOIN pg_depend d ON d.classid = 'pg_attrdef'::regclass AND d.objid = x.oid AND d.refclassid = 'pg_class'::regclass \
+             JOIN pg_class s ON s.oid = d.refobjid AND s.relkind = 'S' \
+             WHERE x.adrelid = $1 AND NOT EXISTS (SELECT 1 FROM pg_depend o WHERE o.classid = 'pg_class'::regclass \
+                   AND o.objid = s.oid AND o.refobjid = $1 AND o.deptype IN ('a', 'i')) ORDER BY 2",
+            &[&oid],
+        )
+        .await
+        .map_err(describe)?;
+    let mut found = Vec::new();
+    for row in &rows {
+        let read = read_sequences_where(client, "s.oid = $1", row.get(0)).await?;
+        found.extend(read.into_iter().next().map(|sequence| {
+            let column = row.get(1);
+            (OwnSequence { column, ..sequence }, row.get(2))
+        }));
+    }
+    Ok(found)
+}
+
 /// The sequences of a schema (its oid) but the ones of an identity, which are made with their column
 pub(crate) async fn read_sequences(client: &Client, schema: u32) -> DbResult<Vec<OwnSequence>> {
     let condition = "s.relnamespace = $1 AND d.deptype IS DISTINCT FROM 'i' AND NOT EXISTS (SELECT 1 FROM pg_depend e \
@@ -706,7 +738,51 @@ async fn read_create_sql(
     Ok(parts.join("\n\n"))
 }
 
-/// The partitions of a partitioned table, also the ones of its partitions: (oid, the statement that makes it), a
+/// The lines of CREATE TABLE for a partition with a column that has a rule of its own: another default, expression or NOT
+/// NULL than the one of its table (None: it has none, and PARTITION OF makes it whole). Such a table is made alone and
+/// attached: PARTITION OF takes another expression only on the newer servers. place: what goes from a collation
+pub(crate) async fn read_own_lines(
+    client: &Client,
+    oid: u32,
+    parent: u32,
+    place: &str,
+) -> DbResult<Option<Vec<String>>> {
+    let columns = read_columns(client, oid).await?;
+    let of_table = read_columns(client, parent).await?;
+    let is_of_table = |column: &PgColumn| {
+        of_table.iter().any(|other| {
+            other.name == column.name
+                && other.default_expr == column.default_expr
+                && other.is_nullable == column.is_nullable
+                && other.generated == column.generated
+        })
+    };
+    if columns.iter().all(is_of_table) {
+        return Ok(None);
+    }
+    let mut lines = Vec::new();
+    for mut column in columns {
+        // WHY no identity: the partition gets the one of its table when it is attached
+        column.identity.clear();
+        if let Some(collation) = column.collation.strip_prefix(place) {
+            column.collation = collation.to_string();
+        }
+        lines.push(column_line(&column, &[]));
+    }
+    // (a table is attached only with every CHECK of its new parent; the keys are made when it is)
+    let checks = client
+        .query(
+            "SELECT format('CONSTRAINT %I %s', conname, pg_get_constraintdef(oid, true)) FROM pg_constraint \
+             WHERE conrelid = $1 AND contype = 'c' AND coninhcount > 0 AND convalidated ORDER BY conname",
+            &[&oid],
+        )
+        .await
+        .map_err(describe)?;
+    lines.extend(checks.iter().map(|row| row.get::<_, String>(0)));
+    Ok(Some(lines))
+}
+
+/// The partitions of a partitioned table, also the ones of its partitions: (oid, the statements that make it), a
 /// parent before its own
 async fn read_partitions(client: &Client, oid: u32) -> DbResult<Vec<(u32, String)>> {
     let rows = client
@@ -717,7 +793,7 @@ async fn read_partitions(client: &Client, oid: u32) -> DbResult<Vec<(u32, String
                  SELECT i.inhrelid, i.inhparent, parts.depth + 1 FROM pg_inherits i JOIN parts ON i.inhparent = parts.oid \
              ) \
              SELECT c.oid, c.relkind::text, n.nspname::text, c.relname::text, pn.nspname::text, p.relname::text, \
-                    pg_get_expr(c.relpartbound, c.oid), pg_get_partkeydef(c.oid) \
+                    pg_get_expr(c.relpartbound, c.oid), pg_get_partkeydef(c.oid), parts.parent \
              FROM parts JOIN pg_class c ON c.oid = parts.oid JOIN pg_namespace n ON n.oid = c.relnamespace \
              JOIN pg_class p ON p.oid = parts.parent JOIN pg_namespace pn ON pn.oid = p.relnamespace \
              WHERE c.relispartition ORDER BY parts.depth, n.nspname, c.relname",
@@ -725,32 +801,39 @@ async fn read_partitions(client: &Client, oid: u32) -> DbResult<Vec<(u32, String
         )
         .await
         .map_err(describe)?;
-    Ok(rows
-        .iter()
-        .map(|row| {
-            let relkind: String = row.get(1);
-            let word = if relkind == "f" {
-                "FOREIGN TABLE"
-            } else {
-                "TABLE"
+    let mut partitions = Vec::new();
+    for row in &rows {
+        let oid: u32 = row.get(0);
+        let relkind: String = row.get(1);
+        let word = if relkind == "f" {
+            "FOREIGN TABLE"
+        } else {
+            "TABLE"
+        };
+        let name = |place: usize| quote(&row.get::<_, String>(place));
+        // "FOR VALUES FROM (...) TO (...)", "FOR VALUES IN (...)", "DEFAULT"
+        let bound: Option<String> = row.get(6);
+        let bound = bound.unwrap_or_default();
+        let own = format!("{}.{}", name(2), name(3));
+        let table = format!("{}.{}", name(4), name(5));
+        let key = match row.get::<_, Option<String>>(7) {
+            Some(key) => format!(" PARTITION BY {key}"),
+            None => String::new(),
+        };
+        let lines = match relkind.as_str() {
+            "f" => None,
+            _ => read_own_lines(client, oid, row.get(8), "").await?,
+        };
+        let made = match lines {
+                None => format!("CREATE {word} {own} PARTITION OF {table} {bound}{key};"),
+                Some(lines) => format!(
+                    "CREATE {word} {own} (\n    {}\n){key};\nALTER TABLE {table} ATTACH PARTITION {own} {bound};",
+                    lines.join(",\n    ")
+                ),
             };
-            let name = |place: usize| quote(&row.get::<_, String>(place));
-            // "FOR VALUES FROM (...) TO (...)", "FOR VALUES IN (...)", "DEFAULT"
-            let bound: Option<String> = row.get(6);
-            let mut made = format!(
-                "CREATE {word} {}.{} PARTITION OF {}.{} {}",
-                name(2),
-                name(3),
-                name(4),
-                name(5),
-                bound.unwrap_or_default()
-            );
-            if let Some(key) = row.get::<_, Option<String>>(7) {
-                made.push_str(&format!(" PARTITION BY {key}"));
-            }
-            (row.get(0), made + ";")
-        })
-        .collect())
+        partitions.push((oid, made));
+    }
+    Ok(partitions)
 }
 
 /// The statements that make the partitions of a table, then the constraints and the indexes they have of their own

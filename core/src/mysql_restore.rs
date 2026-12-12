@@ -12,8 +12,9 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::doubt::IMPORT_IN_DOUBT_TEXT;
 use crate::dump::{list_names, DumpPart, Progress, COLUMNS_PART, ROWS_PART};
-use crate::mysql::{describe, kept_by_triggers_text, quote};
+use crate::mysql::{describe, has_name_word, is_of_server, kept_by_triggers_text, quote};
 use crate::mysql_dump::{FILE_SQL_MODE, FILE_TIME_ZONE};
 use crate::mysql_schema::check_name;
 use crate::mysql_sql::Script;
@@ -53,8 +54,12 @@ const SETTING_PART: &str = "set";
 /// transaction of a whole database is long to take back
 const COMMIT_BYTES: usize = 16 * 1024 * 1024;
 const IS_THERE_ERROR: u16 = 1007;
+/// How the server begins the error of a row whose parent is not there
+const NO_PARENT_ERROR: &str = "Error 1452 ";
 /// The letters of a collation, a sql_mode or a time zone
 const SETTING_LETTERS: &str = "_,:+-/";
+/// The types whose values stand in their name
+const CHOICE_TYPES: &[&str] = &["enum", "set"];
 /// A number after one of these types is the width the old servers showed, not a part of the type
 const WIDTH_TYPES: &[&str] = &["tinyint", "smallint", "mediumint", "int", "bigint", "year"];
 
@@ -246,27 +251,40 @@ pub(crate) async fn fill_tables(
     mut opened: ImportFile<'_>,
 ) -> DbResult<DatabaseImported> {
     let tables = read_targets(driver, conn, database, &opened).await?;
-    let late = late_tables(&tables);
+    let triggers = read_triggers(conn, database, &tables).await?;
+    let checked = tables_to_check(conn, database, &triggers).await?;
+    let late = late_tables(&tables, &checked);
     open_session(conn, database).await?;
     conn.query_drop("START TRANSACTION")
         .await
         .map_err(describe)?;
-    let filled = fill_and_check(conn, &mut opened, &tables, &late).await;
+    let filled = fill_and_check(conn, &mut opened, &tables, &late)
+        .await
+        .map_err(|error| with_order(error, &tables, &checked));
     let ended = match filled {
-        Ok(()) => conn.query_drop("COMMIT").await.map_err(describe),
+        Ok(()) => match conn.query_drop("COMMIT").await {
+            Err(error) if !is_of_server(&error) => {
+                opened.progress.leaves(IMPORT_IN_DOUBT_TEXT);
+                return Err(IMPORT_IN_DOUBT_TEXT.to_string());
+            }
+            ended => ended.map_err(describe),
+        },
         Err(error) => {
             let _ = conn.query_drop("ROLLBACK").await;
             Err(error)
         }
     };
     if let Err(error) = ended {
-        let kept: Vec<String> = tables.iter().filter_map(kept_by_triggers_text).collect();
-        return Err([vec![error, "Nothing is imported.".to_string()], kept]
-            .concat()
-            .join("\n\n"));
+        let mut texts = vec![error, "Nothing is imported.".to_string()];
+        for kept in tables.iter().filter_map(kept_by_triggers_text) {
+            opened.progress.leaves(&kept);
+            texts.push(kept);
+        }
+        return Err(texts.join("\n\n"));
     }
     let mut notes = Vec::new();
-    note_triggers(&read_triggers(conn, database, &tables).await?, &mut notes);
+    let names: Vec<String> = triggers.into_iter().map(|trigger| trigger.name).collect();
+    note_triggers(&names, &mut notes);
     Ok(opened.finish(notes))
 }
 
@@ -287,10 +305,10 @@ async fn read_targets(
     let mut tables = Vec::new();
     for (name, in_file) in &opened.columns {
         if !here.contains(name) {
-            check_columns(name, in_file, None, plain_type)?;
+            check_columns(name, in_file, None, is_same_type)?;
         }
         let info = driver.table_info(database, name).await?;
-        check_columns(name, in_file, Some(&columns_of(&info)), plain_type)?;
+        check_columns(name, in_file, Some(&columns_of(&info)), is_same_type)?;
         if !info.is_transactional {
             return Err(format!(
                 "The table {name} is {}: it can not take changes back, so an error in the middle would leave a part of the \
@@ -310,24 +328,34 @@ fn columns_of(info: &TableInfo) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Ex: "int(11) unsigned" → "int unsigned"
+fn is_same_type(own: &str, in_file: &str) -> bool {
+    plain_type(own) == plain_type(in_file)
+}
+
+/// Ex: "int(11) unsigned" → "int unsigned". WHY not the choices of an ENUM: one is found without its case, and the table
+/// keeps its own letters
 fn plain_type(type_name: &str) -> String {
     let lower = type_name.to_lowercase();
     let Some((word, rest)) = lower.split_once('(') else {
         return lower;
     };
+    if CHOICE_TYPES.contains(&word) {
+        return format!("{word}{}", &type_name[word.len()..]);
+    }
     match rest.split_once(')') {
         Some((_, after)) if WIDTH_TYPES.contains(&word) => format!("{word}{after}"),
         _ => lower,
     }
 }
 
-/// The tables with a key that points at rows written after its own: at themselves, or at a table that comes later
-fn late_tables(tables: &[TableInfo]) -> Vec<String> {
+/// The tables with a key that points at rows written after its own: at themselves, or at a table that comes later. WHY not the
+/// checked ones (tables_to_check): what their triggers write into another table would not be checked either
+fn late_tables(tables: &[TableInfo], checked: &[String]) -> Vec<String> {
     let place_of = |name: &str| tables.iter().position(|table| table.table == name);
     tables
         .iter()
         .enumerate()
+        .filter(|(_, table)| !checked.contains(&table.table))
         .filter(|(place, table)| {
             table.foreign_keys.iter().any(|key| {
                 key.referenced_database == table.database
@@ -336,6 +364,21 @@ fn late_tables(tables: &[TableInfo]) -> Vec<String> {
         })
         .map(|(_, table)| table.table.clone())
         .collect()
+}
+
+/// The error of a row that points at one that comes after it, in a table whose keys are checked as it comes
+fn with_order(error: String, tables: &[TableInfo], checked: &[String]) -> String {
+    let late = late_tables(tables, &[]);
+    let is_about_one = |table: &&String| {
+        checked.contains(table) && error.contains(&format!("at the rows of {table}:"))
+    };
+    if !error.contains(NO_PARENT_ERROR) || !late.iter().any(|table| is_about_one(&table)) {
+        return error;
+    }
+    format!(
+        "{error}\n\nThe table has a trigger that writes into another table with foreign keys, so the server checks each row \
+         as it comes: a row can not point at one that comes after it in the file."
+    )
 }
 
 async fn fill_and_check(
@@ -403,15 +446,22 @@ async fn check_keys(conn: &mut Conn, table: &TableInfo) -> DbResult<()> {
     Ok(())
 }
 
-/// The triggers that ran for the new rows
+struct Trigger {
+    name: String,
+    table: String,
+    /// Its body in small letters
+    body: String,
+}
+
+/// The triggers that run for the new rows
 async fn read_triggers(
     conn: &mut Conn,
     database: &str,
     tables: &[TableInfo],
-) -> DbResult<Vec<String>> {
-    let found: Vec<(String, String)> = conn
+) -> DbResult<Vec<Trigger>> {
+    let found: Vec<(String, String, String)> = conn
         .exec(
-            "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS \
+            "SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, LOWER(ACTION_STATEMENT) FROM information_schema.TRIGGERS \
              WHERE EVENT_OBJECT_SCHEMA = ? AND EVENT_MANIPULATION = 'INSERT' ORDER BY TRIGGER_NAME",
             (database,),
         )
@@ -419,8 +469,47 @@ async fn read_triggers(
         .map_err(describe)?;
     Ok(found
         .into_iter()
-        .filter(|(_, table)| tables.iter().any(|other| &other.table == table))
-        .map(|(name, _)| name)
+        .filter(|(_, table, _)| tables.iter().any(|other| &other.table == table))
+        .map(|(name, table, body)| Trigger { name, table, body })
+        .collect())
+}
+
+/// The tables with a trigger that may change rows a foreign key is about: it names a table with a key, or one with a
+/// trigger or a routine that may do it. (A trigger that writes into a log without keys is the common one: not here)
+async fn tables_to_check(
+    conn: &mut Conn,
+    database: &str,
+    triggers: &[Trigger],
+) -> DbResult<Vec<String>> {
+    if triggers.is_empty() {
+        return Ok(Vec::new());
+    }
+    const WITH_KEYS: &str = "SELECT DISTINCT LOWER(TABLE_SCHEMA), LOWER(TABLE_NAME) \
+             FROM information_schema.KEY_COLUMN_USAGE WHERE REFERENCED_TABLE_NAME IS NOT NULL \
+         UNION SELECT DISTINCT LOWER(EVENT_OBJECT_SCHEMA), LOWER(EVENT_OBJECT_TABLE) FROM information_schema.TRIGGERS \
+         UNION SELECT DISTINCT LOWER(ROUTINE_SCHEMA), LOWER(ROUTINE_NAME) FROM information_schema.ROUTINES";
+    const POINTED_AT: &str =
+        "SELECT DISTINCT LOWER(REFERENCED_TABLE_SCHEMA), LOWER(REFERENCED_TABLE_NAME) \
+         FROM information_schema.KEY_COLUMN_USAGE WHERE REFERENCED_TABLE_NAME IS NOT NULL";
+    let with_keys: Vec<(String, String)> = conn.query(WITH_KEYS).await.map_err(describe)?;
+    let pointed_at: Vec<(String, String)> = conn.query(POINTED_AT).await.map_err(describe)?;
+    let own = database.to_lowercase();
+    let names_one = |body: &str, list: &[(String, String)]| {
+        list.iter().any(|(place, name)| {
+            (place == &own || has_name_word(body, place)) && has_name_word(body, name)
+        })
+    };
+    let may_break_a_key = |trigger: &&Trigger| {
+        let takes_away = ["delete", "replace"]
+            .iter()
+            .any(|word| has_name_word(&trigger.body, word));
+        names_one(&trigger.body, &with_keys)
+            || (takes_away && names_one(&trigger.body, &pointed_at))
+    };
+    Ok(triggers
+        .iter()
+        .filter(may_break_a_key)
+        .map(|trigger| trigger.table.clone())
         .collect())
 }
 

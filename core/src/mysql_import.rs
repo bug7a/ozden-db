@@ -15,8 +15,9 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::doubt::IMPORT_IN_DOUBT_TEXT;
 use crate::import::{hex_bytes, CsvImport, CsvReader, CsvRecord};
-use crate::mysql::{describe, kept_by_triggers_text, quote};
+use crate::mysql::{describe, is_of_server, kept_by_triggers_text, quote};
 use crate::written::{check_record, ColumnRule, Keeper};
 use crate::{DbResult, TableInfo};
 use mysql_async::prelude::*;
@@ -194,7 +195,11 @@ pub(crate) async fn import_rows(
     let written = write_all_rows(conn, &target, &mut reader).await;
     match written {
         Ok(count) => {
-            conn.query_drop("COMMIT").await.map_err(describe)?;
+            let ended = conn.query_drop("COMMIT").await;
+            ended.map_err(|error| match is_of_server(&error) {
+                true => describe(error),
+                false => IMPORT_IN_DOUBT_TEXT.to_string(),
+            })?;
             Ok(count)
         }
         Err((error, count)) => {

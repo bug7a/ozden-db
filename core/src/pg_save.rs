@@ -13,15 +13,16 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::doubt::SaveError;
 use crate::grid::{
-    cell_sql, changed_text, check_editable, describe_row, fill_marks, row_gone_text, save_sql_text,
-    shown_bytes, NOT_ADDED_TEXT,
+    cell_sql, changed_text, check_editable, deleted_changed_text, describe_row, fill_marks,
+    row_gone_text, save_sql_text, shown_bytes, NOT_ADDED_TEXT,
 };
 use crate::import::{hex_bytes, not_taken_text, CsvImport, CsvReader, CsvRecord};
 use crate::pg_schema::literal_of;
 use crate::postgres::{describe, quote, table_name};
 use crate::written::{check_record, ColumnRule, Keeper};
-use crate::{CellEdit, CellRequest, DbResult, RowChange, TableEdits, TableInfo};
+use crate::{CellEdit, CellRequest, ColumnInfo, DbResult, RowChange, TableEdits, TableInfo};
 use bytes::BytesMut;
 use std::error::Error;
 use std::io::BufRead;
@@ -125,6 +126,25 @@ fn read_bytes_condition(name: &str, old: &CellEdit, params: &mut Params) -> DbRe
     ))
 }
 
+/// The condition that a cell still has the value the page read
+// WHY as texts: the page read the cell as its text, so the text tells whether another session changed it (a number
+// written 12.50 or a json with its keys in another order is the same text it read). WHY "C": a collation of its own
+// may take "a" for "A" (deterministic = false), a change missed
+fn read_value_condition(
+    column: &ColumnInfo,
+    old: &CellEdit,
+    params: &mut Params,
+) -> DbResult<String> {
+    let name = quote(&column.name);
+    if column.kind == "binary" {
+        return read_bytes_condition(&name, old, params);
+    }
+    let mark = params.add(&old.value);
+    Ok(format!(
+        "{name}::text COLLATE \"C\" IS NOT DISTINCT FROM {mark}::text"
+    ))
+}
+
 /// A statement of a Save, and what its error says when it does not change exactly one row
 pub(crate) struct SaveStatement {
     sql: String,
@@ -202,23 +222,7 @@ fn make_update(info: &TableInfo, change: &RowChange) -> DbResult<(String, Params
         let Some(column) = column.filter(|_| is_changed) else {
             continue;
         };
-        if column.kind == "binary" {
-            where_part.push(read_bytes_condition(
-                &quote(&column.name),
-                old,
-                &mut params,
-            )?);
-            compared.push(old.column.clone());
-            continue;
-        }
-        // WHY as texts: the page read the cell as its text, so the text tells whether another session changed it
-        // (a number written 12.50 or a json with its keys in another order is the same text it read). WHY "C": a
-        // collation of its own may take "a" for "A" (deterministic = false), a change missed
-        where_part.push(format!(
-            "{}::text COLLATE \"C\" IS NOT DISTINCT FROM {}::text",
-            quote(&column.name),
-            params.add(&old.value)
-        ));
+        where_part.push(read_value_condition(column, old, &mut params)?);
         compared.push(old.column.clone());
     }
     let sql = format!(
@@ -261,14 +265,30 @@ fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Param
     Ok((sql, params))
 }
 
-fn make_delete(info: &TableInfo, key: &[Option<String>]) -> DbResult<(String, Vec<TextValue>)> {
+/// The DELETE of a row that still has the values the page read (old: empty, they are not compared)
+fn make_delete(
+    info: &TableInfo,
+    key: &[Option<String>],
+    old: &[CellEdit],
+) -> DbResult<(String, Params)> {
     check_key(info, key, "deleted")?;
     let mut params = Params::default();
-    let key_part = find_by_key(info, key, &mut params);
-    Ok((
-        format!("DELETE FROM {} WHERE {key_part}", table_name(info)),
-        params.values,
-    ))
+    let mut where_part = vec![find_by_key(info, key, &mut params)];
+    for cell in old {
+        let column = info
+            .columns
+            .iter()
+            .find(|column| column.name == cell.column);
+        if let Some(column) = column {
+            where_part.push(read_value_condition(column, cell, &mut params)?);
+        }
+    }
+    let sql = format!(
+        "DELETE FROM {} WHERE {}",
+        table_name(info),
+        where_part.join(" AND ")
+    );
+    Ok((sql, params))
 }
 
 /// The SELECT of the whole value of a cell (CellRequest) and its values
@@ -318,16 +338,21 @@ pub(crate) fn make_statements(
             changed,
         });
     }
-    for key in &edits.deletes {
-        let (sql, values) = make_delete(info, key)?;
+    for (place, key) in edits.deletes.iter().enumerate() {
+        let old = edits.old_of_deleted(place);
+        let (sql, params) = make_delete(info, key, old)?;
         let row = describe_row(info, key);
+        let changed = (!old.is_empty()).then(|| {
+            let (find_sql, key_values) = find_row(info, key);
+            (find_sql, key_values, deleted_changed_text(&row))
+        });
         statements.push(SaveStatement {
             sql,
-            shown: vec![None; values.len()],
-            values,
+            values: params.values,
+            shown: params.shown,
             gone: row_gone_text(&row),
             row,
-            changed: None,
+            changed,
         });
     }
     for values in &edits.inserts {
@@ -385,14 +410,55 @@ fn describe_write(error: tokio_postgres::Error) -> String {
     describe(error)
 }
 
+/// The number of a transaction: what the server is asked by whether it was committed (doubt.rs)
+pub(crate) type TransactionId = String;
+
 /// Runs the statements of a Save in one transaction: all of them, or (an error, a row that is gone) none of them
 pub(crate) async fn write_statements(
     client: &mut Client,
     statements: &[SaveStatement],
-) -> DbResult<()> {
+) -> Result<(), SaveError<TransactionId>> {
     let transaction = begin(client).await?;
     let written = write_all(&transaction, statements).await;
-    finish(transaction, written).await
+    finish_known(transaction, written).await
+}
+
+/// finish(), and a COMMIT without an answer is told from one the server refused
+async fn finish_known<T>(
+    transaction: Transaction<'_>,
+    done: DbResult<T>,
+) -> Result<T, SaveError<TransactionId>> {
+    let value = match done {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = transaction.rollback().await;
+            return Err(SaveError::Failed(error));
+        }
+    };
+    let id: String = transaction
+        .query_one("SELECT txid_current()::text", &[])
+        .await
+        .map_err(describe)?
+        .get(0);
+    match transaction.commit().await {
+        Ok(()) => Ok(value),
+        Err(error) if error.as_db_error().is_some() => Err(SaveError::Failed(describe(error))),
+        Err(_) => Err(SaveError::NoAnswer(Some(id))),
+    }
+}
+
+/// true: the transaction was committed; false: it was taken back. None: not known (it may still run on the server)
+pub(crate) async fn was_committed(client: &Client, id: &str) -> Option<bool> {
+    let status: Option<String> = client
+        .query_one("SELECT txid_status($1::text::bigint)", &[&id])
+        .await
+        .ok()?
+        .get(0);
+    match status.as_deref() {
+        Some("committed") => Some(true),
+        Some("aborted") => Some(false),
+        _ => None,
+    }
 }
 
 /// Commits a transaction whose work went well; takes it back when it did not
@@ -539,12 +605,12 @@ pub(crate) async fn import_rows(
     info: &TableInfo,
     import: &CsvImport,
     input: &mut (dyn BufRead + Send),
-) -> DbResult<u64> {
+) -> Result<u64, SaveError<TransactionId>> {
     if info.kind != "table" {
-        return Err(format!(
+        return Err(SaveError::Failed(format!(
             "{} is a view: rows are imported into a table.",
             info.table
-        ));
+        )));
     }
     let target = make_target(info, import)?;
     let mut reader = CsvReader::new(
@@ -557,7 +623,7 @@ pub(crate) async fn import_rows(
     }
     let transaction = begin(client).await?;
     let written = write_rows(&transaction, &target, import, &mut reader).await;
-    finish(transaction, written).await
+    finish_known(transaction, written).await
 }
 
 async fn write_rows(

@@ -14,11 +14,11 @@
 
 use crate::connections::{ExportFile, OpenConnections};
 use ozden_db_core::{
-    DatabaseExport, DatabaseExported, DatabaseImport, DatabaseImported, DumpFile, Progress,
-    ProgressState,
+    check_no_log, DatabaseExport, DatabaseExported, DatabaseImport, DatabaseImported, DumpFile,
+    Progress, ProgressState,
 };
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::State;
 
@@ -91,23 +91,6 @@ pub async fn copy_database(
     let copied = driver.copy_database(&file.part_path, &progress).await;
     works.end(&work);
     file.finish(copied)
-}
-
-/// WHY: SQLite reads the log beside a database into it, so the log of an older file would go into the copy that takes its
-/// place. A log is there while another program has the file open, or when one ended in the middle of a write
-fn check_no_log(path: &Path) -> Result<(), String> {
-    for ending in ["-wal", "-journal"] {
-        let mut name = path.as_os_str().to_owned();
-        name.push(ending);
-        let log = PathBuf::from(name);
-        if log.metadata().is_ok_and(|file| file.len() > 0) {
-            return Err(format!(
-                "The file {} is in use (there is a {ending} file beside it): choose another name.",
-                path.display()
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// What the file at path (chosen by the person in the open dialog) says of itself: the page asks then where it goes
@@ -187,19 +170,6 @@ pub async fn stop_work(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_file_with_a_log_beside_it_is_not_written_over() {
-        let name = format!("ozden-db-test-log-{}.sqlite", std::process::id());
-        let file = std::env::temp_dir().join(name);
-        let log = PathBuf::from(format!("{}-wal", file.display()));
-        assert!(check_no_log(&file).is_ok());
-        std::fs::write(&log, "").unwrap();
-        assert!(check_no_log(&file).is_ok());
-        std::fs::write(&log, "a write on its way").unwrap();
-        assert!(check_no_log(&file).unwrap_err().contains("-wal"));
-        std::fs::remove_file(log).unwrap();
-    }
 
     #[test]
     fn a_work_is_found_only_while_it_runs() {

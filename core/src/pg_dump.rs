@@ -20,7 +20,8 @@ use crate::dump::{
 };
 use crate::export::{export_columns, ExportFormat, SqlDialect, SqlNames};
 use crate::pg_schema::{
-    column_line, index_sql, read_numbers, read_own_sequences, read_sequences, OwnSequence,
+    column_line, index_sql, read_numbers, read_own_lines, read_own_sequences, read_sequences,
+    OwnSequence,
 };
 use crate::postgres::{
     describe, make_dump_sql, quote, quoted_names, read_columns, read_table_info, write_dump_rows,
@@ -42,6 +43,8 @@ const PG_COLLATION: u32 = 3456;
 const PG_CONSTRAINT: u32 = 2606;
 /// The oids under it are of PostgreSQL itself
 const FIRST_OWN_OID: u32 = 16384;
+/// A row type in a row type in a row type...: no deeper
+const TYPE_DEPTH_MAX: usize = 12;
 const OF_NO_EXTENSION: &str = "NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.objid = o.oid \
      AND e.classid = o.tableoid AND e.deptype = 'e')";
 
@@ -142,27 +145,70 @@ async fn columns_of(client: &Client, table: &Table) -> DbResult<Vec<(String, Str
     Ok(types)
 }
 
-/// The columns of a table and their types. WHY a type of the schema itself or of an extension without its schema: it is the
-/// same type in a schema of another name
+/// What stands between a type of the database and what it is made of, in the line of the columns
+const MADE_OF: &str = " = ";
+
+/// A value keeps every digit only in the same type, and a domain or a row type of the same name may be another one here.
+/// WHY not asked of a file that does not say what its type is made of: an older version wrote it
+pub(crate) fn is_same_type(own: &str, in_file: &str) -> bool {
+    if in_file.contains(MADE_OF) {
+        return own == in_file;
+    }
+    own.split(MADE_OF).next() == Some(in_file)
+}
+
+/// The type of an expression as text. WHY a type of the schema of c (the table) or of an extension without its schema: it is
+/// the same type in a schema of another name
+fn type_text_sql(oid: &str, typmod: &str) -> String {
+    format!(
+        "(SELECT CASE WHEN (n.oid = c.relnamespace OR EXISTS (SELECT 1 FROM pg_depend d \
+                     WHERE d.classid = 'pg_type'::regclass AND d.objid = e.oid AND d.deptype = 'e')) \
+                 AND starts_with(f.name, quote_ident(n.nspname) || '.') \
+              THEN substr(f.name, length(quote_ident(n.nspname)) + 2) ELSE f.name END \
+          FROM pg_type w \
+          JOIN pg_type e ON e.oid = CASE WHEN w.typcategory = 'A' AND w.typelem <> 0 THEN w.typelem ELSE w.oid END \
+          JOIN pg_namespace n ON n.oid = e.typnamespace, \
+          LATERAL (SELECT format_type({oid}, {typmod}) AS name) f WHERE w.oid = {oid})"
+    )
+}
+
+/// The columns of a table and their types; a domain and a row type with what they are made of. Ex: "amount = numeric(12,2)"
 pub(crate) async fn read_column_types(
     client: &Client,
     table: u32,
 ) -> DbResult<Vec<(String, String)>> {
-    let rows = query(
-        client,
-        "SELECT a.attname::text, CASE WHEN p.is_near AND starts_with(p.type_name, p.place) \
-                THEN substr(p.type_name, length(p.place) + 1) ELSE p.type_name END \
-         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_type t ON t.oid = a.atttypid, \
-         LATERAL (SELECT format_type(a.atttypid, a.atttypmod) AS type_name, quote_ident(n.nspname) || '.' AS place, \
-                         n.oid = c.relnamespace OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass \
-                              AND d.objid = e.oid AND d.deptype = 'e') AS is_near \
-                  FROM pg_type e JOIN pg_namespace n ON n.oid = e.typnamespace \
-                  WHERE e.oid = CASE WHEN t.typcategory = 'A' AND t.typelem <> 0 THEN t.typelem ELSE t.oid END) p \
+    let sql = format!(
+        "SELECT a.attname::text, {}, \
+             (WITH RECURSIVE inside(path, type_oid, typmod, is_told) AS ( \
+                 SELECT ARRAY[0], a.atttypid, a.atttypmod, false \
+                 UNION ALL \
+                 SELECT inside.path || m.place, m.type_oid, m.typmod, m.is_told \
+                 FROM inside JOIN pg_type t ON t.oid = inside.type_oid CROSS JOIN LATERAL ( \
+                     SELECT 0 AS place, t.typbasetype AS type_oid, t.typtypmod AS typmod, true AS is_told \
+                            WHERE t.typtype = 'd' \
+                     UNION ALL SELECT 0, t.typelem, -1, false \
+                            WHERE t.typtype = 'b' AND t.typcategory = 'A' AND t.typelem <> 0 \
+                     UNION ALL SELECT x.attnum::int, x.atttypid, x.atttypmod, true FROM pg_attribute x \
+                            WHERE t.typtype = 'c' AND x.attrelid = t.typrelid AND x.attnum > 0 AND NOT x.attisdropped) m \
+                 WHERE cardinality(inside.path) < {TYPE_DEPTH_MAX}) \
+              SELECT string_agg({}, ', ' ORDER BY path) FROM inside WHERE is_told) \
+         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid \
          WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
-        &[&table],
-    )
-    .await?;
-    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+        type_text_sql("a.atttypid", "a.atttypmod"),
+        type_text_sql("inside.type_oid", "inside.typmod")
+    );
+    let rows = query(client, &sql, &[&table]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let type_name: String = row.get(1);
+            let type_name = match row.get::<_, Option<String>>(2) {
+                Some(inside) => format!("{type_name}{MADE_OF}{inside}"),
+                None => type_name,
+            };
+            (row.get(0), type_name)
+        })
+        .collect())
 }
 
 // *** THE THINGS OF THE SCHEMA
@@ -180,8 +226,9 @@ struct Object {
 struct Table {
     oid: u32,
     info: TableInfo,
-    /// Others inherit from it: its own rows are read with ONLY
-    is_parent: bool,
+    is_partitioned: bool,
+    /// Its partitions that are not in the file: their rows are not either
+    without: Vec<u32>,
     sequences: Vec<OwnSequence>,
 }
 
@@ -201,6 +248,8 @@ struct Schema {
 struct Relation {
     oid: u32,
     name: String,
+    /// "" in the schema itself; else the place of a partition of one of its tables. Ex: "archive.log_2025"
+    far_name: String,
     relkind: String,
     is_unlogged: bool,
     /// " WITH (fillfactor='70')" or ""
@@ -240,6 +289,9 @@ impl Schema {
         let oid = read_schema_oid(client, &request.database).await?;
         let relations = read_relations(client, oid).await?;
         let taken = choose_relations(&relations, request, notes);
+        if request.content.has_rows() {
+            note_children(client, &taken, notes).await?;
+        }
         let mut schema = Self {
             tables: read_tables(client, &request.database, &taken, &relations, progress).await?,
             ..Default::default()
@@ -259,9 +311,14 @@ impl Schema {
         for relation in &taken {
             progress.add(&relation.name, 0);
             progress.check()?;
-            objects.push(make_relation(client, relation, &relations, &request.database).await?);
+            objects.extend(make_relation(client, relation, &relations, &request.database).await?);
         }
-        let owners = read_owners(client, oid).await?;
+        let far: Vec<u32> = taken
+            .iter()
+            .filter(|relation| !relation.far_name.is_empty())
+            .map(|relation| relation.oid)
+            .collect();
+        let owners = read_owners(client, oid, &far).await?;
         let sequences = read_sequences(client, oid).await?;
         let needs = read_needs(client, &objects, &sequences, &owners).await?;
         for sequence in sequences {
@@ -286,8 +343,7 @@ impl Schema {
                 schema.sequences.push(sequence);
             }
         }
-        schema.after_rows =
-            read_after_rows(client, &request.database, &taken, &schema.tables).await?;
+        schema.after_rows = read_after_rows(client, &taken, &schema.tables).await?;
         note_policies(client, &taken, notes).await?;
         let left = read_left(client, oid, &objects, &schema.after_rows, &missing, &owners).await?;
         if !left.is_empty() {
@@ -308,7 +364,7 @@ impl Schema {
         schema.note_outside(client, oid, &owners, notes).await?;
         schema.note_names(&request.database, notes);
         if request.content == DumpContent::All {
-            schema.refresh_views(&taken);
+            schema.refresh_views(&taken, notes);
         } else {
             note_empty_views(&taken, notes);
         }
@@ -429,7 +485,7 @@ impl Schema {
     }
 
     /// WHY after the rows: a materialized view is made empty, and keeps the rows its tables have when it is refreshed
-    fn refresh_views(&mut self, taken: &[&Relation]) {
+    fn refresh_views(&mut self, taken: &[&Relation], notes: &mut Vec<String>) {
         let refreshed: Vec<Object> = self
             .objects
             .iter()
@@ -445,6 +501,14 @@ impl Schema {
                 statement: format!("REFRESH MATERIALIZED VIEW {}", quote(&object.name)),
             })
             .collect();
+        if !refreshed.is_empty() {
+            let names: Vec<String> = refreshed.iter().map(|view| view.name.clone()).collect();
+            notes.push(format!(
+                "The rows of the materialized views {} are not in the file: REFRESH MATERIALIZED VIEW makes them again in the \
+                 copy, from what their tables hold now.",
+                list_names(&names)
+            ));
+        }
         self.after_rows.splice(0..0, refreshed);
     }
 
@@ -512,17 +576,24 @@ pub(crate) async fn read_schema_oid(client: &Client, schema: &str) -> DbResult<u
 
 // *** THE TABLES AND THE VIEWS
 
+/// The relations of the schema, and the partitions its tables have in other schemas
 async fn read_relations(client: &Client, schema: u32) -> DbResult<Vec<Relation>> {
     let sql = format!(
-        "SELECT o.oid, o.relname::text, o.relkind::text, o.relpersistence = 'u', \
+        "WITH RECURSIVE parts AS ( \
+             SELECT i.inhrelid AS oid FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent \
+                    WHERE p.relnamespace = $1 AND p.relkind = 'p' \
+             UNION SELECT i.inhrelid FROM pg_inherits i JOIN parts ON parts.oid = i.inhparent) \
+         SELECT o.oid, o.relname::text, o.relkind::text, o.relpersistence = 'u', \
                 (SELECT ' WITH (' || string_agg(format('%I=%L', split_part(v, '=', 1), substr(v, strpos(v, '=') + 1)), ', ') \
                         || ')' FROM unnest(o.reloptions) v), \
                 o.relispartition, o.relispopulated, pg_get_expr(o.relpartbound, o.oid), \
                 CASE WHEN o.relkind = 'p' THEN pg_get_partkeydef(o.oid) END, \
                 ARRAY(SELECT i.inhparent FROM pg_inherits i WHERE i.inhrelid = o.oid ORDER BY i.inhseqno), \
-                o.relrowsecurity, o.relforcerowsecurity \
-         FROM pg_class o WHERE o.relnamespace = $1 AND o.relkind IN ('r', 'p', 'f', 'v', 'm') AND {OF_NO_EXTENSION} \
-         ORDER BY o.relname"
+                o.relrowsecurity, o.relforcerowsecurity, \
+                CASE WHEN o.relnamespace = $1 THEN '' ELSE format('%s.%I', o.relnamespace::regnamespace, o.relname) END \
+         FROM pg_class o WHERE (o.relnamespace = $1 OR o.oid IN (SELECT oid FROM parts)) \
+               AND o.relkind IN ('r', 'p', 'f', 'v', 'm') AND {OF_NO_EXTENSION} \
+         ORDER BY o.relname, o.relnamespace <> $1, o.oid"
     );
     let rows = query(client, &sql, &[&schema]).await?;
     Ok(rows
@@ -545,6 +616,7 @@ async fn read_relations(client: &Client, schema: u32) -> DbResult<Vec<Relation>>
                 partition_key: row.get(8),
                 parents: row.get(9),
                 security,
+                far_name: row.get(12),
             }
         })
         .collect())
@@ -576,7 +648,9 @@ fn choose_relations<'a>(
 ) -> Vec<&'a Relation> {
     let mut foreign = Vec::new();
     let mut alone = Vec::new();
-    let mut taken = Vec::new();
+    let mut far = Vec::new();
+    let mut doubled = Vec::new();
+    let mut taken: Vec<&Relation> = Vec::new();
     for relation in relations {
         let root = root_of(relation, relations);
         if !request.takes(&root.name) {
@@ -586,10 +660,36 @@ fn choose_relations<'a>(
             foreign.push(relation.name.clone());
             continue;
         }
-        if root.is_partition && root.oid == relation.oid {
+        // (a file of only the rows makes no table: their names do not meet)
+        if request.content.has_structure() && has_taken_name(relation, relations) {
+            let root = &root.name;
+            doubled.push(format!("{} of {root}", relation.far_name));
+            continue;
+        }
+        if !relation.far_name.is_empty() {
+            far.push(relation.far_name.clone());
+        }
+        let is_child = relation
+            .parents
+            .iter()
+            .any(|oid| find(relations, *oid).is_none());
+        if is_child && root.oid == relation.oid {
             alone.push(relation.name.clone());
         }
         taken.push(relation);
+    }
+    if !far.is_empty() && request.content.has_structure() {
+        notes.push(format!(
+            "The partitions {} are in other schemas, and come with their tables: the copy has them in its own schema.",
+            list_names(&far)
+        ));
+    }
+    if !doubled.is_empty() {
+        notes.push(format!(
+            "Not in the file: the partitions {} and their rows. They are in other schemas, and this one has tables of the \
+             same names.",
+            list_names(&doubled)
+        ));
     }
     if !foreign.is_empty() {
         notes.push(format!(
@@ -599,11 +699,51 @@ fn choose_relations<'a>(
     }
     if !alone.is_empty() {
         notes.push(format!(
-            "{} is a partition of a table of another schema: in the file it is a table of its own.",
+            "{} belongs to a table of another schema (a partition, or INHERITS): in the file it is a table of its own.",
             list_names(&alone)
         ));
     }
     taken
+}
+
+/// true: a partition of another schema can not be made beside a relation of the same name (its own, or the one of a partition
+/// before it), or beside its table when that one is left out so
+fn has_taken_name(relation: &Relation, relations: &[Relation]) -> bool {
+    if relation.far_name.is_empty() {
+        return false;
+    }
+    let first = relations.iter().find(|other| other.name == relation.name);
+    let is_second = first.is_some_and(|first| first.oid != relation.oid);
+    let parent = relation
+        .parents
+        .first()
+        .and_then(|oid| find(relations, *oid));
+    is_second || parent.is_some_and(|parent| has_taken_name(parent, relations))
+}
+
+/// The tables that inherit from the ones of the file and are not in it. WHY: a read of the table gives their rows too
+async fn note_children(
+    client: &Client,
+    taken: &[&Relation],
+    notes: &mut Vec<String>,
+) -> DbResult<()> {
+    let oids: Vec<u32> = taken.iter().map(|relation| relation.oid).collect();
+    let rows = query(
+        client,
+        "SELECT DISTINCT format('%I.%I', n.nspname, c.relname) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE i.inhparent = ANY($1) AND NOT c.relispartition AND NOT c.oid = ANY($1) ORDER BY 1",
+        &[&oids],
+    )
+    .await?;
+    let names: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    if !names.is_empty() {
+        notes.push(format!(
+            "Not in the file: the rows of {}, which a read of the tables they inherit from shows too.",
+            list_names(&names)
+        ));
+    }
+    Ok(())
 }
 
 async fn read_tables(
@@ -624,10 +764,15 @@ async fn read_tables(
         tables.push(Table {
             oid: relation.oid,
             info: read_table_info(client, schema, &relation.name).await?,
-            is_parent: relation.relkind == "r"
-                && relations
-                    .iter()
-                    .any(|other| other.parents.contains(&relation.oid)),
+            is_partitioned: relation.relkind == "p",
+            without: relations
+                .iter()
+                .filter(|other| {
+                    root_of(other, relations).oid == relation.oid
+                        && !taken.iter().any(|one| one.oid == other.oid)
+                })
+                .map(|other| other.oid)
+                .collect(),
             sequences: read_own_sequences(client, relation.oid).await?,
         });
     }
@@ -668,10 +813,11 @@ async fn make_relation(
     relation: &Relation,
     relations: &[Relation],
     schema: &str,
-) -> DbResult<Object> {
+) -> DbResult<Vec<Object>> {
     let name = quote(&relation.name);
     let options = &relation.options;
     let mut part = "view";
+    let mut attached = None;
     let statement = if relation.is_view() {
         let rows = query(
             client,
@@ -703,7 +849,21 @@ async fn make_relation(
         match parents.first() {
             Some(parent) if relation.is_partition => {
                 part = "partition";
-                format!("CREATE {word} {name} PARTITION OF {parent} {bound}{key}{options}")
+                let place = format!("{}.", quoted_by_need(client, schema).await?);
+                let own = read_own_lines(client, relation.oid, relation.parents[0], &place).await?;
+                match own {
+                    None => {
+                        format!("CREATE {word} {name} PARTITION OF {parent} {bound}{key}{options}")
+                    }
+                    Some(lines) => {
+                        attached = Some((
+                            find(relations, relation.parents[0]).map(|table| table.name.clone()),
+                            format!("ALTER TABLE {parent} ATTACH PARTITION {name} {bound}"),
+                        ));
+                        let lines = lines.join(",\n    ");
+                        format!("CREATE {word} {name} (\n    {lines}\n){key}{options}")
+                    }
+                }
             }
             _ => {
                 let lines = table_lines(client, relation, schema).await?.join(",\n    ");
@@ -715,12 +875,21 @@ async fn make_relation(
             }
         }
     };
-    Ok(Object {
+    let mut objects = vec![Object {
         key: relation.key(),
         part,
         name: relation.name.clone(),
         statement,
-    })
+    }];
+    if let Some((table, statement)) = attached {
+        objects.push(Object {
+            key: relation.key(),
+            part: "attach",
+            name: table.unwrap_or_default(),
+            statement,
+        });
+    }
+    Ok(objects)
 }
 
 fn names_of_parents(relation: &Relation, relations: &[Relation]) -> Vec<String> {
@@ -871,31 +1040,30 @@ async fn read_functions(client: &Client, name: &str, schema: u32) -> DbResult<Ve
 
 /// The parts of the things of the schema, each with the thing it belongs to: a default, a constraint and the row type
 /// of a table, the rule of a view, the array of a type
-async fn read_owners(client: &Client, schema: u32) -> DbResult<HashMap<Key, Key>> {
-    let rows = query(
-        client,
+async fn read_owners(client: &Client, schema: u32, far: &[u32]) -> DbResult<HashMap<Key, Key>> {
+    const IS_TAKEN: &str = "(c.relnamespace = $1 OR c.oid = ANY($2))";
+    let sql = format!(
         "SELECT 'pg_class'::regclass::oid, c.oid, 'pg_type'::regclass::oid, c.reltype \
-                FROM pg_class c WHERE c.relnamespace = $1 AND c.relkind = 'c' \
+                FROM pg_class c WHERE {IS_TAKEN} AND c.relkind = 'c' \
          UNION ALL SELECT t.tableoid, t.oid, c.tableoid, c.oid FROM pg_type t JOIN pg_class c ON c.oid = t.typrelid \
-                WHERE c.relnamespace = $1 AND c.relkind <> 'c' \
+                WHERE {IS_TAKEN} AND c.relkind <> 'c' \
          UNION ALL SELECT t.tableoid, t.oid, t.tableoid, t.typelem FROM pg_type t \
                 WHERE t.typnamespace = $1 AND t.typcategory = 'A' AND t.typelem <> 0 \
          UNION ALL SELECT t.tableoid, (to_jsonb(r)->>'rngmultitypid')::oid, t.tableoid, r.rngtypid \
                 FROM pg_range r JOIN pg_type t ON t.oid = r.rngtypid \
                 WHERE t.typnamespace = $1 AND to_jsonb(r) ? 'rngmultitypid' \
          UNION ALL SELECT d.tableoid, d.oid, c.tableoid, c.oid FROM pg_attrdef d JOIN pg_class c ON c.oid = d.adrelid \
-                WHERE c.relnamespace = $1 \
+                WHERE {IS_TAKEN} \
          UNION ALL SELECT n.tableoid, n.oid, c.tableoid, c.oid FROM pg_constraint n JOIN pg_class c ON c.oid = n.conrelid \
-                WHERE c.relnamespace = $1 AND n.contype <> 'f' AND n.convalidated \
+                WHERE {IS_TAKEN} AND n.contype <> 'f' AND n.convalidated \
          UNION ALL SELECT n.tableoid, n.oid, t.tableoid, t.oid FROM pg_constraint n JOIN pg_type t ON t.oid = n.contypid \
                 WHERE t.typnamespace = $1 \
          UNION ALL SELECT r.tableoid, r.oid, c.tableoid, c.oid FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class \
-                WHERE c.relnamespace = $1 AND r.rulename = '_RETURN' \
+                WHERE {IS_TAKEN} AND r.rulename = '_RETURN' \
          UNION ALL SELECT x.tableoid, x.oid, c.tableoid, c.oid FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid \
-                JOIN pg_class c ON c.oid = i.indrelid WHERE c.relnamespace = $1",
-        &[&schema],
-    )
-    .await?;
+                JOIN pg_class c ON c.oid = i.indrelid WHERE {IS_TAKEN}"
+    );
+    let rows = query(client, &sql, &[&schema, &far]).await?;
     Ok(rows
         .iter()
         .map(|row| ((row.get(0), row.get(1)), (row.get(2), row.get(3))))
@@ -968,7 +1136,7 @@ fn leave_out(
             .filter(|(user, _)| *user == object.key)
             .find_map(|(_, need)| missing.get(need).cloned())
     };
-    let is_table = |object: &Object| object.part == "table" || object.part == "partition";
+    let is_table = |object: &Object| ["table", "partition", "attach"].contains(&object.part);
     loop {
         let found = objects
             .iter()
@@ -1033,12 +1201,10 @@ async fn read_left(
 /// the security of the rows of the taken relations
 async fn read_after_rows(
     client: &Client,
-    schema: &str,
     taken: &[&Relation],
     tables: &[Table],
 ) -> DbResult<Vec<Object>> {
     let oids: Vec<u32> = taken.iter().map(|relation| relation.oid).collect();
-    let place = format!("{}.", quoted_by_need(client, schema).await?);
     let mut objects = owned_sequences(tables);
     // WHY the ones of a partition here: PARTITION OF takes the ones of its table, and these are its own
     objects.extend(
@@ -1057,19 +1223,20 @@ async fn read_after_rows(
          ORDER BY c.relname, x.relname", index_sql("pg_get_indexdef(i.indexrelid, 0, true)"));
     objects.extend(read_objects(client, PG_CLASS, "index", &indexes, &[&oids]).await?);
     objects.extend(read_constraints(client, "key", "n.contype = 'f'", &oids).await?);
-    let statistics =
-        "SELECT s.oid, s.stxname::text, pg_get_statisticsobjdef(s.oid) FROM pg_statistic_ext s \
-         WHERE s.stxrelid = ANY($1) ORDER BY s.stxname";
-    let mut statistics =
-        read_objects(client, PG_STATISTIC_EXT, "statistics", statistics, &[&oids]).await?;
-    for object in &mut statistics {
-        object.statement = object.statement.replacen(&place, "", 1);
-    }
-    objects.extend(statistics);
+    let statistics = "SELECT s.oid, s.stxname::text, replace(pg_get_statisticsobjdef(s.oid), \
+                'CREATE STATISTICS ' || s.stxnamespace::regnamespace || '.', 'CREATE STATISTICS ') \
+         FROM pg_statistic_ext s WHERE s.stxrelid = ANY($1) ORDER BY s.stxname";
+    objects
+        .extend(read_objects(client, PG_STATISTIC_EXT, "statistics", statistics, &[&oids]).await?);
     let rules = "SELECT r.oid, r.rulename::text, rtrim(pg_get_ruledef(r.oid, true), ';') \
          FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class \
          WHERE r.ev_class = ANY($1) AND r.rulename <> '_RETURN' ORDER BY c.relname, r.rulename";
     objects.extend(read_objects(client, PG_REWRITE, "rule", rules, &[&oids]).await?);
+    let switches = "SELECT r.oid, r.rulename::text, format('ALTER TABLE %I %s RULE %I', c.relname, \
+                CASE r.ev_enabled WHEN 'D' THEN 'DISABLE' WHEN 'R' THEN 'ENABLE REPLICA' ELSE 'ENABLE ALWAYS' END, r.rulename) \
+         FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class \
+         WHERE r.ev_class = ANY($1) AND r.rulename <> '_RETURN' AND r.ev_enabled <> 'O' ORDER BY c.relname, r.rulename";
+    objects.extend(read_objects(client, PG_REWRITE, "rule", switches, &[&oids]).await?);
     // WHY to_jsonb: the column is of PostgreSQL 13 and later. A trigger with a parent is the copy a partition gets
     let triggers = "SELECT t.oid, t.tgname::text, pg_get_triggerdef(t.oid, true) \
          FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
@@ -1103,7 +1270,29 @@ async fn read_after_rows(
          FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid \
          WHERE p.polrelid = ANY($1) AND p.polroles = '{0}' ORDER BY c.relname, p.polname";
     objects.extend(read_objects(client, PG_POLICY, "policy", policies, &[&oids]).await?);
+    for relation in taken.iter().filter(|one| !one.far_name.is_empty()) {
+        bring_home(client, &mut objects, relation).await?;
+    }
     Ok(objects)
+}
+
+/// The server writes a table of another schema with its place: the statement of the file must be about the one of the copy
+async fn bring_home(client: &Client, objects: &mut [Object], relation: &Relation) -> DbResult<()> {
+    let home_name = quoted_by_need(client, &relation.name).await?;
+    for object in objects {
+        for word in [" ON ", " TO ", " FROM "] {
+            let far = format!("{word}{}", relation.far_name);
+            let home = format!("{word}{home_name}");
+            // (the name ends there: log_2025 is not log_2025b)
+            let is_whole = |rest: &str| rest.starts_with([' ', '\n', '(']) || rest.is_empty();
+            if let Some((start, rest)) = object.statement.split_once(&far) {
+                if is_whole(rest) {
+                    object.statement = format!("{start}{home}{rest}");
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn note_policies(
@@ -1233,7 +1422,7 @@ async fn write_table(conn: &Conn, table: &Table, file: &mut DumpWriter<'_>) -> D
         structure: String::new(),
         after_rows: String::new(),
     };
-    let select = make_dump_sql(&table.info, &columns, table.is_parent);
+    let select = make_dump_sql(&table.info, &columns, table.is_partitioned, &table.without);
     write_dump_rows(conn, &select, &columns, names, file).await
 }
 

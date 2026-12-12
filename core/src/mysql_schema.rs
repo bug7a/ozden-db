@@ -88,7 +88,7 @@ const RAW_DEFAULT_TYPES: &[&str] = &[
     "longblob",
 ];
 /// The digits the server writes of a default of a FLOAT
-const FLOAT_SHOWN_DIGITS: usize = 6;
+pub(crate) const FLOAT_SHOWN_DIGITS: usize = 6;
 /// The collation MariaDB gives a JSON column (another one would change if it were written as JSON again)
 const MARIADB_JSON_COLLATION: &str = "utf8mb4_bin";
 const TYPE_WORDS: &[&str] = &["unsigned", "signed", "zerofill"];
@@ -370,7 +370,7 @@ fn is_shown_as_another(parsed: &ParsedType, row: &ColumnRow) -> bool {
 }
 
 /// The digits of a number without the zeros at both ends ("0.0150": 2)
-fn significant_digits(number: &str) -> usize {
+pub(crate) fn significant_digits(number: &str) -> usize {
     let mantissa = number.split(['e', 'E']).next().unwrap_or_default();
     let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
     digits.trim_matches('0').len()

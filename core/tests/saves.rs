@@ -1,0 +1,440 @@
+// Bismillah
+//
+// saves.rs - Ozden DB v0.4
+// WHAT A SAVE MUST NOT DO, on the three kinds: a deleted row takes the change of another session with it; the values of
+// a key find another row after the key changed; a COMMIT whose answer was lost (common/cable.rs cuts the network at it)
+// is called failed though it is written, or written twice when the person saves again; a Save that stopped at its first
+// row on a table without transactions says a part of it is written.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+#[path = "common/cable.rs"]
+mod cable;
+
+use cable::{Cable, CutAt};
+use ozden_db_core::{
+    connect, create_sqlite_file, CellEdit, CellValue, ConnectionSettings, Driver, RowChange,
+    Secrets, SshTrust, TableEdits,
+};
+
+const IN_DOUBT: &str = "SAVE_IN_DOUBT ";
+const PART_WRITTEN: &str = "SAVE_PART_WRITTEN ";
+const KINDS: &[&str] = &["mysql", "postgres", "sqlite"];
+/// The kinds that are reached over a network
+const SERVERS: &[&str] = &["mysql", "postgres"];
+
+struct Place {
+    settings: ConnectionSettings,
+    driver: Box<dyn Driver>,
+    /// The database (MySQL), the schema (PostgreSQL) or "main"
+    name: String,
+}
+
+async fn open(settings: &ConnectionSettings) -> Box<dyn Driver> {
+    match connect(settings, &Secrets::default(), &SshTrust::default()).await {
+        Ok(driver) => driver,
+        Err(error) => panic!(
+            "The test server of {} does not answer ({error}). Start it: ./tools/test-{}.sh start",
+            settings.kind, settings.kind
+        ),
+    }
+}
+
+/// A place of its own for a test, empty
+async fn make_place(kind: &str, test: &str) -> Place {
+    let (variable, server, user, database) = match kind {
+        "mysql" => ("OZDEN_DB_TEST_MYSQL", "127.0.0.1:3307", "root", ""),
+        "postgres" => (
+            "OZDEN_DB_TEST_POSTGRES",
+            "127.0.0.1:5433",
+            "postgres",
+            "ozden_test",
+        ),
+        _ => ("", "127.0.0.1:0", "", ""),
+    };
+    let server = std::env::var(variable).unwrap_or_else(|_| server.to_string());
+    let (host, port) = server.split_once(':').expect("host:port");
+    let mut settings = ConnectionSettings {
+        kind: kind.to_string(),
+        host: host.to_string(),
+        port: port.parse().expect("a port number"),
+        user: user.to_string(),
+        file: String::new(),
+        database: database.to_string(),
+        use_tls: false,
+        ssh: None,
+        read_only: false,
+    };
+    let name = format!("ozden_safety_{test}");
+    if kind == "sqlite" {
+        let file = std::env::temp_dir().join(format!("ozden-db-test-{test}.sqlite"));
+        let _ = std::fs::remove_file(&file);
+        settings.file = file.to_string_lossy().to_string();
+        create_sqlite_file(&settings.file).expect("a new file");
+        let driver = open(&settings).await;
+        return Place {
+            settings,
+            driver,
+            name: "main".to_string(),
+        };
+    }
+    if kind == "postgres" {
+        // WHY its error is not looked at: the database is there already, or the next line says it is not
+        let server = ConnectionSettings {
+            database: "postgres".to_string(),
+            ..settings.clone()
+        };
+        let driver = open(&server).await;
+        let _ = driver
+            .run_query("", "CREATE DATABASE ozden_test", false)
+            .await;
+        driver.close().await;
+    }
+    let driver = open(&settings).await;
+    let sql = match kind {
+        "mysql" => format!("DROP DATABASE IF EXISTS {name}; CREATE DATABASE {name}"),
+        _ => format!("DROP SCHEMA IF EXISTS {name} CASCADE; CREATE SCHEMA {name}"),
+    };
+    let run = driver.run_query("", &sql, true).await.unwrap();
+    assert_eq!(run.error, None, "{sql}");
+    Place {
+        settings,
+        driver,
+        name,
+    }
+}
+
+impl Place {
+    async fn run(&self, sql: &str) {
+        let run = self.driver.run_query(&self.name, sql, true).await.unwrap();
+        assert_eq!(run.error, None, "{sql}");
+    }
+
+    /// The rows of a SELECT: the values of a row with a space between them
+    async fn rows(&self, sql: &str) -> Vec<String> {
+        let run = self.driver.run_query(&self.name, sql, true).await.unwrap();
+        assert_eq!(run.error, None, "{sql}");
+        let text_of = |cell: &CellValue| match cell {
+            CellValue::Null => "NULL".to_string(),
+            CellValue::Text(text) => text.clone(),
+            CellValue::Binary { hex, .. } => hex.clone(),
+        };
+        let row_of = |row: &Vec<CellValue>| row.iter().map(text_of).collect::<Vec<_>>().join(" ");
+        run.results[0].rows.iter().map(row_of).collect()
+    }
+
+    /// A driver of its own whose network the test can cut
+    async fn open_by_cable(&self) -> (Cable, Box<dyn Driver>) {
+        let cable = Cable::to(format!("{}:{}", self.settings.host, self.settings.port)).await;
+        let by_cable = ConnectionSettings {
+            host: "127.0.0.1".to_string(),
+            port: cable.port,
+            ..self.settings.clone()
+        };
+        let driver = open(&by_cable).await;
+        (cable, driver)
+    }
+
+    async fn close(self) {
+        match self.settings.kind.as_str() {
+            "mysql" => self.run(&format!("DROP DATABASE {}", self.name)).await,
+            "postgres" => {
+                self.run(&format!("DROP SCHEMA {} CASCADE", self.name))
+                    .await
+            }
+            _ => {}
+        }
+        self.driver.close().await;
+        if !self.settings.file.is_empty() {
+            let _ = std::fs::remove_file(&self.settings.file);
+        }
+    }
+}
+
+fn cell(column: &str, value: &str) -> CellEdit {
+    CellEdit {
+        column: column.to_string(),
+        value: Some(value.to_string()),
+        ..Default::default()
+    }
+}
+
+fn texts(values: &[&str]) -> Vec<Option<String>> {
+    values.iter().map(|value| Some(value.to_string())).collect()
+}
+
+fn names(columns: &[&str]) -> Vec<String> {
+    columns.iter().map(|name| name.to_string()).collect()
+}
+
+#[tokio::test]
+async fn a_deleted_row_another_session_changed_stays() {
+    for kind in KINDS {
+        let place = make_place(kind, "deleted").await;
+        place
+            .run("CREATE TABLE notes (id INT PRIMARY KEY, title VARCHAR(40), price DECIMAL(10,2))")
+            .await;
+        place
+            .run("INSERT INTO notes VALUES (1, 'one', 1.50), (2, 'two', 2.50), (3, 'three', NULL)")
+            .await;
+        let delete = |title: &str| TableEdits {
+            key_columns: names(&["id"]),
+            deletes: vec![texts(&["1"]), texts(&["2"])],
+            deleted_old: vec![
+                vec![cell("id", "1"), cell("title", "one"), cell("price", "1.50")],
+                vec![cell("id", "2"), cell("title", title), cell("price", "2.50")],
+            ],
+            ..Default::default()
+        };
+        // Another session writes into the second one after the page read it
+        place
+            .run("UPDATE notes SET title = 'important' WHERE id = 2")
+            .await;
+        let refused = place
+            .driver
+            .save_changes(&place.name, "notes", &delete("two"))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.starts_with("Another session changed the row id = 2 after it was read"),
+            "{kind}: {refused}"
+        );
+        let kept = place.rows("SELECT id, title FROM notes ORDER BY id").await;
+        assert_eq!(
+            kept,
+            ["1 one", "2 important", "3 three"],
+            "{kind}: nothing is saved"
+        );
+
+        let saved = place
+            .driver
+            .save_changes(&place.name, "notes", &delete("important"))
+            .await;
+        assert_eq!(saved, Ok(2), "{kind}");
+        assert_eq!(place.rows("SELECT id FROM notes").await, ["3"], "{kind}");
+        place.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_changed_after_the_rows_were_read_finds_no_other_row() {
+    for kind in KINDS {
+        let place = make_place(kind, "key_order").await;
+        let make = |key: &str| {
+            format!(
+                "CREATE TABLE seats (hall INT NOT NULL, seat INT NOT NULL, holder VARCHAR(20), PRIMARY KEY ({key})); \
+                 INSERT INTO seats VALUES (1, 2, 'Ada'), (2, 1, 'Ada')"
+            )
+        };
+        place.run(&make("hall, seat")).await;
+        // The page read the row (1, 2); then the table gets the same key in another order
+        place.run("DROP TABLE seats").await;
+        place.run(&make("seat, hall")).await;
+        let change = TableEdits {
+            key_columns: names(&["hall", "seat"]),
+            updates: vec![RowChange {
+                key: texts(&["1", "2"]),
+                values: vec![cell("holder", "Grace")],
+                old: vec![cell("hall", "1"), cell("seat", "2"), cell("holder", "Ada")],
+            }],
+            ..Default::default()
+        };
+        let delete = TableEdits {
+            key_columns: names(&["hall", "seat"]),
+            deletes: vec![texts(&["1", "2"])],
+            ..Default::default()
+        };
+        for edits in [&change, &delete] {
+            let refused = place
+                .driver
+                .save_changes(&place.name, "seats", edits)
+                .await
+                .unwrap_err();
+            assert!(
+                refused.starts_with("The key of seats changed after its rows were read"),
+                "{kind}: {refused}"
+            );
+        }
+        let kept = place
+            .rows("SELECT hall, seat, holder FROM seats ORDER BY hall")
+            .await;
+        assert_eq!(kept, ["1 2 Ada", "2 1 Ada"], "{kind}");
+        place.close().await;
+    }
+}
+
+/// A new row whose key the server gives, a changed and a deleted one
+fn three_changes() -> TableEdits {
+    TableEdits {
+        key_columns: names(&["id"]),
+        updates: vec![RowChange {
+            key: texts(&["1"]),
+            values: vec![cell("title", "changed")],
+            old: vec![cell("id", "1"), cell("title", "one")],
+        }],
+        inserts: vec![vec![cell("title", "new")]],
+        deletes: vec![texts(&["2"])],
+        deleted_old: vec![vec![cell("id", "2"), cell("title", "two")]],
+        ..Default::default()
+    }
+}
+
+/// The edits of a test, by what its Save holds: the answer of a COMMIT is found by another witness for each
+fn cases() -> Vec<(&'static str, TableEdits, &'static [&'static str])> {
+    let all = three_changes();
+    let only_new = TableEdits {
+        updates: Vec::new(),
+        deletes: Vec::new(),
+        deleted_old: Vec::new(),
+        ..all.clone()
+    };
+    let only_changed = TableEdits {
+        inserts: Vec::new(),
+        deletes: Vec::new(),
+        deleted_old: Vec::new(),
+        ..all.clone()
+    };
+    let only_deleted = TableEdits {
+        updates: Vec::new(),
+        inserts: Vec::new(),
+        ..all.clone()
+    };
+    vec![
+        ("all", all, &["changed", "new"]),
+        ("a new row", only_new, &["new", "one", "two"]),
+        ("a changed row", only_changed, &["changed", "two"]),
+        ("a deleted row", only_deleted, &["one"]),
+    ]
+}
+
+const BEFORE: &[&str] = &["one", "two"];
+const TITLES: &str = "SELECT title FROM notes ORDER BY title";
+
+async fn make_notes(place: &Place) {
+    let id = match place.settings.kind.as_str() {
+        "mysql" => "id INT AUTO_INCREMENT PRIMARY KEY",
+        _ => "id INT GENERATED BY DEFAULT AS IDENTITY (START WITH 10) PRIMARY KEY",
+    };
+    let sql = format!(
+        "DROP TABLE IF EXISTS notes; CREATE TABLE notes ({id}, title VARCHAR(40)); \
+         INSERT INTO notes (id, title) VALUES (1, 'one'), (2, 'two')"
+    );
+    place.run(&sql).await;
+}
+
+#[tokio::test]
+async fn a_commit_without_an_answer_is_settled_when_the_server_answers_again() {
+    for kind in SERVERS {
+        let place = make_place(kind, "lost_answer").await;
+        for (name, edits, after) in cases() {
+            for at in [CutAt::BeforeCommit, CutAt::AfterCommit] {
+                make_notes(&place).await;
+                let (cable, driver) = place.open_by_cable().await;
+                cable.cut_at_commit(at, false);
+                let saved = driver.save_changes(&place.name, "notes", &edits).await;
+                let held = place.rows(TITLES).await;
+                if at == CutAt::AfterCommit {
+                    assert_eq!(
+                        saved,
+                        Ok(edits.count() as u64),
+                        "{kind}, {name}: it is written"
+                    );
+                    assert_eq!(held, after, "{kind}, {name}");
+                } else {
+                    let error = saved.unwrap_err();
+                    assert!(
+                        error.ends_with("nothing is saved. Save again."),
+                        "{kind}, {name}: {error}"
+                    );
+                    assert_eq!(held, BEFORE, "{kind}, {name}: nothing is written");
+                    // The person saves again: once
+                    let again = driver.save_changes(&place.name, "notes", &edits).await;
+                    assert_eq!(again, Ok(edits.count() as u64), "{kind}, {name}");
+                    assert_eq!(place.rows(TITLES).await, after, "{kind}, {name}");
+                }
+                driver.close().await;
+            }
+        }
+        place.close().await;
+    }
+}
+
+async fn check_doubt(kind: &str, number: usize, at: CutAt) {
+    let (name, edits, after) = cases().swap_remove(number);
+    let when = if at == CutAt::AfterCommit {
+        "after"
+    } else {
+        "before"
+    };
+    let place = make_place(kind, &format!("doubt_{number}_{when}")).await;
+    make_notes(&place).await;
+    let (cable, driver) = place.open_by_cable().await;
+    cable.cut_at_commit(at, true);
+    let error = driver
+        .save_changes(&place.name, "notes", &edits)
+        .await
+        .unwrap_err();
+    assert!(error.starts_with(IN_DOUBT), "{kind}, {name}: {error}");
+    // The server is back, and the page sends the same changes again
+    cable.mend();
+    let again = TableEdits {
+        is_again: true,
+        ..edits.clone()
+    };
+    let saved = driver.save_changes(&place.name, "notes", &again).await;
+    assert_eq!(saved, Ok(edits.count() as u64), "{kind}, {name}");
+    assert_eq!(
+        place.rows(TITLES).await,
+        after,
+        "{kind}, {name}: written once"
+    );
+    driver.close().await;
+    place.close().await;
+}
+
+// WHY side by side: each one waits some seconds for a server that is away
+#[tokio::test]
+async fn a_save_in_doubt_is_asked_about_before_it_is_written_again() {
+    let mut checks = Vec::new();
+    for kind in SERVERS {
+        for number in 0..cases().len() {
+            checks.push(check_doubt(kind, number, CutAt::BeforeCommit));
+            checks.push(check_doubt(kind, number, CutAt::AfterCommit));
+        }
+    }
+    futures::future::join_all(checks).await;
+}
+
+/// A table without transactions keeps the changes before the failed one: the page reads its rows again only then, else
+/// the changes of the person would be lost for an error in the first one
+#[tokio::test]
+async fn a_save_without_transactions_says_whether_a_part_is_written() {
+    let place = make_place("mysql", "in_parts").await;
+    place.run("CREATE TABLE parts (id INT PRIMARY KEY, n INT NOT NULL) ENGINE = MyISAM; INSERT INTO parts VALUES (1, 1), (2, 2)").await;
+    let change = |id: &str, old: &str| RowChange {
+        key: texts(&[id]),
+        values: vec![cell("n", "9")],
+        old: vec![cell("n", old)],
+    };
+    for (first, second, is_part) in [("5", "2", false), ("1", "5", true)] {
+        let edits = TableEdits {
+            updates: vec![change("1", first), change("2", second)],
+            ..Default::default()
+        };
+        let error = place
+            .driver
+            .save_changes(&place.name, "parts", &edits)
+            .await
+            .unwrap_err();
+        assert_eq!(error.starts_with(PART_WRITTEN), is_part, "{error}");
+    }
+    assert_eq!(
+        place.rows("SELECT id, n FROM parts ORDER BY id").await,
+        ["1 9", "2 2"]
+    );
+    place.close().await;
+}

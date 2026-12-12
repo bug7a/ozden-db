@@ -24,6 +24,7 @@ use crate::mysql::{
     TRANSACTIONAL_ENGINES,
 };
 use crate::mysql_databases::is_of_server;
+use crate::mysql_kept::{note_changed_values, with_exact_defaults};
 use crate::{DbResult, Driver, PageRequest, TableInfo};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Row};
@@ -243,9 +244,15 @@ async fn read_tables(
         progress.check()?;
         progress.add(&name, 0);
         let info = driver.table_info(database, &name).await?;
-        let made = read_made(conn, &format!("SHOW CREATE TABLE {}", quote(&name)), 1)
+        let mut made = read_made(conn, &format!("SHOW CREATE TABLE {}", quote(&name)), 1)
             .await?
             .ok_or_else(|| format!("The server does not show how the table {name} is made."))?;
+        if request.content.has_rows() {
+            note_changed_values(conn, &info, &made, progress, notes).await?;
+        }
+        if request.content.has_structure() {
+            made = with_exact_defaults(conn, &info, made, notes).await?;
+        }
         tables.push(Table { name, info, made });
     }
     if !sequences.is_empty() {

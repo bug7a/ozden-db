@@ -43,7 +43,7 @@ impl Drop for TextFile {
     }
 }
 
-async fn import(driver: &dyn Driver, database: &str, text: &str) -> DbResult<DatabaseImported> {
+pub async fn import(driver: &dyn Driver, database: &str, text: &str) -> DbResult<DatabaseImported> {
     let file = TextFile::new(text);
     let request = DatabaseImport {
         database: database.to_string(),
@@ -70,7 +70,7 @@ fn by_name(tables: &[DumpedTable]) -> Vec<(&str, u64)> {
 }
 
 /// The error of an import that changes nothing
-async fn refusal(driver: &dyn Driver, database: &str, text: &str) -> String {
+pub async fn refusal(driver: &dyn Driver, database: &str, text: &str) -> String {
     import(driver, database, text).await.unwrap_err()
 }
 
@@ -93,7 +93,7 @@ fn changed(file: &str, old: &str, new: &str) -> String {
 }
 
 /// The rows of a query as texts. Ex: ["1 10", "2 NULL"]
-async fn rows_of(driver: &dyn Driver, database: &str, sql: &str) -> Vec<String> {
+pub async fn rows_of(driver: &dyn Driver, database: &str, sql: &str) -> Vec<String> {
     let run = driver.run_query(database, sql, false).await.unwrap();
     assert_eq!(run.error, None, "{sql}");
     let text = |cell: &CellValue| match cell {
@@ -129,7 +129,7 @@ async fn check_refused_files(driver: &dyn Driver, database: &str, file: &str, ki
 }
 
 /// Stops an import when its first rows are in
-async fn stop_in_the_middle(driver: Arc<dyn Driver>, database: &str, text: &str) -> String {
+pub async fn stop_in_the_middle(driver: Arc<dyn Driver>, database: &str, text: &str) -> String {
     let file = TextFile::new(text);
     let progress = Arc::new(Progress::default());
     let request = DatabaseImport {
@@ -599,11 +599,13 @@ async fn the_rows_of_postgresql_go_into_the_same_tables() {
         let error = refusal(driver, OTHER, &file).await;
         assert!(error.contains(reason), "{reason}: {error}");
     }
-    // A rule that leaves the rows out without an error is found by their count
+    // A trigger that leaves the rows out without an error is found by their count
     run(
         driver,
         OTHER,
-        "CREATE TABLE no_key (n int, t text); CREATE RULE out AS ON INSERT TO no_key DO INSTEAD NOTHING",
+        "CREATE TABLE no_key (n int, t text);
+         CREATE FUNCTION leave_out() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+         CREATE TRIGGER outs BEFORE INSERT ON no_key FOR EACH ROW EXECUTE FUNCTION leave_out()",
     )
     .await;
     let error = refusal(driver, OTHER, &file).await;
@@ -621,13 +623,13 @@ async fn the_rows_of_postgresql_go_into_the_same_tables() {
 // *** SQLITE
 
 /// WHY the driver is dropped first: Windows does not delete a file that is open
-async fn end_sqlite(driver: impl Deref<Target = dyn Driver>, file: PathBuf) {
+pub async fn end_sqlite(driver: impl Deref<Target = dyn Driver>, file: PathBuf) {
     driver.close().await;
     drop(driver);
     std::fs::remove_file(file).unwrap();
 }
 
-fn import_to_file(text: &str, new_file: &Path) -> DbResult<DatabaseImported> {
+pub fn import_to_file(text: &str, new_file: &Path) -> DbResult<DatabaseImported> {
     let file = TextFile::new(text);
     import_to_new_sqlite_file(&file.0, new_file, &Progress::default())
 }

@@ -12,8 +12,11 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "../common/cable.rs"]
+mod cable;
 #[path = "../common/mod.rs"]
 mod common;
+mod losses;
 mod restore;
 mod samples;
 
@@ -69,7 +72,8 @@ async fn a_schema_of_postgresql_comes_back_from_its_file() {
 
     let (file, exported) = export(driver.as_ref(), NAME, DumpContent::All).await;
     keep("postgres.sql", &file);
-    assert_eq!(exported.notes.len(), 1, "{:?}", exported.notes);
+    assert_eq!(exported.notes.len(), 2, "{:?}", exported.notes);
+    assert!(has_note(&exported, "materialized views counted"));
     let copied = file.replacen(
         &format!("CREATE SCHEMA IF NOT EXISTS \"{NAME}\";\nSET LOCAL search_path TO \"{NAME}\""),
         &format!("CREATE SCHEMA IF NOT EXISTS \"{COPY}\";\nSET LOCAL search_path TO \"{COPY}\""),

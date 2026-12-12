@@ -13,8 +13,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::grid::{
-    cell_sql, changed_text, check_editable, checked_cell, describe_row, fill_marks, row_gone_text,
-    save_sql_text, shown_bytes, NOT_ADDED_TEXT,
+    cell_sql, changed_text, check_editable, checked_cell, deleted_changed_text, describe_row,
+    fill_marks, row_gone_text, save_sql_text, shown_bytes, NOT_ADDED_TEXT,
 };
 use crate::import::{hex_bytes, not_taken_text, CsvImport, CsvReader, CsvRecord};
 use crate::sqlite::{
@@ -131,14 +131,16 @@ fn rowid_moved_text(row: &str) -> String {
     )
 }
 
-/// The conditions that a row still has the cells the page read: its changed cells, or every cell of a table found
-/// by its rowid. Returns the conditions, their values and the names of the compared columns.
+/// The conditions that a row still has the cells the page read: its changed cells; every cell of a deleted row
+/// (changed: None) and of a table found by its rowid. Returns the conditions, their values and the names of the
+/// compared columns.
 fn read_conditions(
     info: &TableInfo,
     old: &[CellEdit],
-    changed: &[CellEdit],
+    changed: Option<&[CellEdit]>,
 ) -> DbResult<(Vec<String>, Vec<Value>, Vec<String>)> {
-    let compares_every_cell = is_rowid_key(info);
+    let compares_every_cell = is_rowid_key(info) || changed.is_none();
+    let changed = changed.unwrap_or_default();
     let mut conditions = Vec::new();
     let mut values = Vec::new();
     let mut names = Vec::new();
@@ -183,7 +185,8 @@ fn make_update(
     let (key_part, key_values) = find_by_key(info, &change.key);
     let mut where_part = vec![key_part];
     values.extend(key_values);
-    let (conditions, read_values, compared) = read_conditions(info, &change.old, &change.values)?;
+    let (conditions, read_values, compared) =
+        read_conditions(info, &change.old, Some(&change.values))?;
     where_part.extend(conditions);
     values.extend(read_values);
     let sql = format!(
@@ -218,8 +221,7 @@ fn make_insert(info: &TableInfo, values: &[CellEdit]) -> DbResult<(String, Vec<V
     Ok((sql, edit_values(info, values)))
 }
 
-/// The DELETE of a row, and the names of the cells it compares with the values the page read (a table found by its
-/// rowid only)
+/// The DELETE of a row, and the names of the cells it compares with the values the page read
 fn make_delete(
     info: &TableInfo,
     key: &[Option<String>],
@@ -230,7 +232,7 @@ fn make_delete(
     }
     let (key_part, mut values) = find_by_key(info, key);
     let mut where_part = vec![key_part];
-    let (conditions, read_values, compared) = read_conditions(info, old, &[])?;
+    let (conditions, read_values, compared) = read_conditions(info, old, None)?;
     where_part.extend(conditions);
     values.extend(read_values);
     let sql = format!(
@@ -316,10 +318,20 @@ pub(crate) fn make_statements(
         });
     }
     for (place, key) in edits.deletes.iter().enumerate() {
-        let old = edits.deleted_old.get(place).map_or(&[][..], Vec::as_slice);
-        let (sql, values, compared) = make_delete(info, key, old)?;
+        let (sql, values, compared) = make_delete(info, key, edits.old_of_deleted(place))?;
         let row = describe_row(info, key);
-        let changed = find_changed(info, key, &compared, &row);
+        let changed = find_changed(info, key, &compared, &row).map(|(find_sql, key, error)| {
+            let is_moved = is_rowid_key(info);
+            (
+                find_sql,
+                key,
+                if is_moved {
+                    error
+                } else {
+                    deleted_changed_text(&row)
+                },
+            )
+        });
         statements.push(SaveStatement {
             sql,
             values,

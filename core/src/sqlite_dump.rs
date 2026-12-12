@@ -95,8 +95,8 @@ fn write_file(
     } else {
         for table in &tables {
             let columns: Vec<_> = written_columns(table, request.content)
-                .into_iter()
-                .map(|column| (column.name, column.type_name))
+                .iter()
+                .map(name_and_type)
                 .collect();
             file.columns(&table.table, &columns)?;
         }
@@ -384,6 +384,21 @@ fn write_table(
 }
 
 /// WHY no rowid in a file of only the rows: they go beside the rows of a table that is there, and its rowids are taken
+/// The type of a column that keeps every value as it is given, in the line of the columns of a file. WHY not "ANY": out of
+/// a STRICT table a column of that type makes a number of '00123'
+pub(crate) const STRICT_ANY: &str = "ANY (STRICT)";
+
+/// A column as the file of only the rows names it, to be compared with the one the rows go into
+pub(crate) fn name_and_type(column: &ColumnInfo) -> (String, String) {
+    let is_strict_any = column.base_type.as_deref() == Some("BLOB");
+    let type_name = if is_strict_any {
+        STRICT_ANY
+    } else {
+        &column.type_name
+    };
+    (column.name.clone(), type_name.to_string())
+}
+
 fn written_columns(info: &TableInfo, content: DumpContent) -> Vec<ColumnInfo> {
     let mut columns = export_columns_of(info, ExportFormat::Sql);
     if content == DumpContent::Rows {

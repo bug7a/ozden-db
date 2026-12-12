@@ -581,6 +581,21 @@ pub fn insert_of(id: i64, value: CellEdit) -> TableEdits {
     }
 }
 
+/// The row with this id is deleted, with what the page read of it
+pub fn delete_of(id: i64, read: CellEdit) -> TableEdits {
+    let id_read = CellEdit {
+        column: "id".to_string(),
+        value: Some(id.to_string()),
+        ..Default::default()
+    };
+    TableEdits {
+        key_columns: vec!["id".to_string()],
+        deletes: vec![vec![Some(id.to_string())]],
+        deleted_old: vec![vec![id_read, read]],
+        ..Default::default()
+    }
+}
+
 /// A CSV file of one row: every value in quotes, so an empty text is no NULL
 pub fn csv_of(id: i64, text: &str) -> Vec<u8> {
     format!("id,v\r\n{id},\"{}\"\r\n", text.replace('"', "\"\"")).into_bytes()

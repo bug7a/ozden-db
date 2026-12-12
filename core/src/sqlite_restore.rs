@@ -12,27 +12,32 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::dump::{DumpContent, DumpPart, Progress, COLUMNS_PART, ROWS_PART};
+use crate::new_file::{check_no_log, create_part_file};
 use crate::restore::{
     check_columns, check_part, named, note_triggers, refused, stopped_at, unnamed,
     DatabaseImported, ImportFile, PartRule,
 };
 use crate::sqlite::{describe, guard, read_table_info, MAIN};
+use crate::sqlite_dump::{name_and_type, STRICT_ANY};
 use crate::DbResult;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
 const KIND: &str = "sqlite";
 const SETTING_PART: &str = "set";
+const INSERT_START: &str = "INSERT INTO ";
+/// WHY: a UNIQUE ON CONFLICT REPLACE of the table would delete a row that is there, and ON DELETE CASCADE the rows of it
+const INSERT_KEPT: &str = "INSERT OR ABORT INTO ";
 const RULES: &[PartRule] = &[
     unnamed(
         SETTING_PART,
         &["PRAGMA application_id = ", "PRAGMA user_version = "],
     ),
     unnamed("table", &["CREATE TABLE "]),
-    named(ROWS_PART, &["INSERT INTO "]),
+    named(ROWS_PART, &[INSERT_START]),
     unnamed(
         "number",
         &[
@@ -44,7 +49,6 @@ const RULES: &[PartRule] = &[
     unnamed("view", &["CREATE VIEW "]),
     unnamed("trigger", &["CREATE TRIGGER "]),
 ];
-const PART_ENDING: &str = ".part";
 /// How often a long statement (an index of many rows) looks whether it was stopped
 const STOP_LOOK_STEPS: i32 = 10_000;
 
@@ -81,6 +85,7 @@ fn make_file(file: &Path, new_file: &Path, progress: &Progress) -> DbResult<Data
                 .to_string(),
         );
     }
+    check_no_log(new_file)?;
     // WHY made now, empty: nobody else gets the name while the import runs
     fs::File::create_new(new_file).map_err(|error| match error.kind() {
         std::io::ErrorKind::AlreadyExists => format!(
@@ -89,16 +94,21 @@ fn make_file(file: &Path, new_file: &Path, progress: &Progress) -> DbResult<Data
         ),
         _ => format!("{} could not be made: {error}", new_file.display()),
     })?;
-    let mut part_name = new_file.as_os_str().to_owned();
-    part_name.push(PART_ENDING);
-    let part_file = PathBuf::from(part_name);
-    let made = fill_file(&part_file, opened, progress).and_then(|imported| {
-        fs::rename(&part_file, new_file)
-            .map(|()| imported)
-            .map_err(|error| format!("{} could not be written: {error}", new_file.display()))
-    });
+    let written = |error| format!("{} could not be written: {error}", new_file.display());
+    let made = create_part_file(new_file)
+        .map_err(written)
+        .and_then(|(part_file, _)| {
+            let made = fill_file(&part_file, opened, progress).and_then(|imported| {
+                fs::rename(&part_file, new_file)
+                    .map_err(written)
+                    .map(|()| imported)
+            });
+            if made.is_err() {
+                let _ = fs::remove_file(&part_file);
+            }
+            made
+        });
     if made.is_err() {
-        let _ = fs::remove_file(&part_file);
         let _ = fs::remove_file(new_file);
     }
     made.map_err(|error| format!("{error}\n\nNo file was made."))
@@ -112,12 +122,7 @@ fn fill_file(
     progress: &Progress,
 ) -> DbResult<DatabaseImported> {
     let written = |error: std::io::Error| format!("The file could not be written: {error}");
-    if part_file.exists() {
-        fs::remove_file(part_file).map_err(written)?;
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-        | OpenFlags::SQLITE_OPEN_CREATE
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(part_file, flags).map_err(describe)?;
     // WHY no journal: a file that is not whole is deleted, never rolled back. WHY the keys are off: a table may point at one
     // that comes after it
@@ -157,9 +162,13 @@ fn run(conn: &Connection, part: &DumpPart, opened: &mut ImportFile<'_>) -> DbRes
     if part.part == COLUMNS_PART {
         return Ok(());
     }
+    let statement = match part.statement.strip_prefix(INSERT_START) {
+        Some(rest) => format!("{INSERT_KEPT}{rest}"),
+        None => part.statement.clone(),
+    };
     // WHY execute: it refuses a text with a second statement
     let rows = conn
-        .execute(&part.statement, [])
+        .execute(&statement, [])
         .map_err(|error| stopped_at(part, &describe(error)))?;
     if part.part == ROWS_PART {
         opened
@@ -209,15 +218,18 @@ fn check_and_fill(conn: &Connection, opened: &mut ImportFile<'_>) -> DbResult<Ve
             )
             .map_err(describe)?;
         if !is_there {
-            check_columns(name, in_file, None, str::to_lowercase)?;
+            check_columns(name, in_file, None, str::eq_ignore_ascii_case)?;
         }
         let info = read_table_info(conn, MAIN, name)?;
-        let here: Vec<(String, String)> = info
-            .columns
-            .iter()
-            .map(|column| (column.name.clone(), column.type_name.clone()))
-            .collect();
-        check_columns(name, in_file, Some(&here), str::to_lowercase)?;
+        let here: Vec<(String, String)> = info.columns.iter().map(name_and_type).collect();
+        // WHY: a strict ANY keeps every value as it is, also the ones of a file that does not say it was strict
+        let is_strict = here.iter().any(|(_, type_name)| type_name == STRICT_ANY);
+        let plain_type = |type_name: &str| match is_strict && type_name == STRICT_ANY {
+            true => "any".to_string(),
+            false => type_name.to_lowercase(),
+        };
+        let is_same = |own: &str, in_file: &str| plain_type(own) == plain_type(in_file);
+        check_columns(name, in_file, Some(&here), is_same)?;
         tables.push(name.clone());
     }
     while let Some(part) = opened.next_part()? {

@@ -139,6 +139,8 @@ pub struct ProgressState {
 pub struct Progress {
     state: Mutex<ProgressState>,
     is_stopped: Arc<AtomicBool>,
+    /// What a work that did not end leaves behind (or may leave): sentences for the person
+    left: Mutex<Vec<String>>,
 }
 
 impl Progress {
@@ -182,12 +184,26 @@ impl Progress {
         state.percent = Some(percent.clamp(0, 100) as u8);
     }
 
-    /// The end of the work: a Stop says it was stopped, whatever the server said of it
+    /// The end of the work: a Stop says it was stopped, whatever the server said of it, and what it left behind
     pub(crate) fn end<T>(&self, done: DbResult<T>) -> DbResult<T> {
         match done {
-            Err(_) if self.is_stopped() => Err(STOPPED_TEXT.to_string()),
+            Err(_) if self.is_stopped() => {
+                let mut texts = vec![STOPPED_TEXT.to_string()];
+                texts.append(&mut self.lock_left());
+                Err(texts.join("\n\n"))
+            }
             done => done,
         }
+    }
+
+    pub(crate) fn leaves(&self, text: &str) {
+        self.lock_left().push(text.to_string());
+    }
+
+    fn lock_left(&self) -> MutexGuard<'_, Vec<String>> {
+        self.left
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn lock(&self) -> MutexGuard<'_, ProgressState> {

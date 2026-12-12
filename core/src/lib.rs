@@ -15,6 +15,7 @@
 
 mod conditions;
 mod databases;
+mod doubt;
 mod dump;
 mod export;
 mod filter;
@@ -26,12 +27,14 @@ mod mysql_databases;
 mod mysql_dump;
 mod mysql_exact;
 mod mysql_import;
+mod mysql_kept;
 mod mysql_links;
 mod mysql_restore;
 mod mysql_schema;
 mod mysql_sessions;
 mod mysql_sql;
 mod mysql_type;
+mod new_file;
 mod pg_databases;
 mod pg_dump;
 mod pg_restore;
@@ -65,6 +68,7 @@ pub use dump::{
 };
 pub use export::{structure_text, ExportFormat, ExportWriter, SqlDialect, SqlNames};
 pub use import::{preview as csv_preview, CsvImport, CsvOptions, CsvPreview, PREVIEW_ROWS};
+pub use new_file::{check_no_log, create_part_file};
 pub use restore::{read_dump_file, DatabaseImport, DatabaseImported, DumpFile};
 pub use sql::{check_condition, is_one_statement, one_statement};
 pub use sqlite::{
@@ -542,6 +546,12 @@ pub struct CellRequest {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableEdits {
+    /// The names of the key the page found its rows by, in the order of the values of each key (empty: not checked)
+    #[serde(default)]
+    pub key_columns: Vec<String>,
+    /// The same changes again after a Save whose answer was lost: the server is asked first whether it was written
+    #[serde(default)]
+    pub is_again: bool,
     #[serde(default)]
     pub updates: Vec<RowChange>,
     /// A new row: the values the person gave (the other columns take their defaults)
@@ -550,8 +560,8 @@ pub struct TableEdits {
     /// A deleted row: the values of TableInfo::key, in its order
     #[serde(default)]
     pub deletes: Vec<Vec<Option<String>>>,
-    /// The cells of each deleted row as the page read them, in the order of deletes (may be empty): SQLite compares
-    /// them for a table it finds by its rowid; the other kinds find a row by its primary key alone
+    /// The cells of each deleted row as the page read them, in the order of deletes (may be empty): a row another
+    /// session changed since is not deleted with that change
     #[serde(default)]
     pub deleted_old: Vec<Vec<CellEdit>>,
 }
@@ -559,6 +569,26 @@ pub struct TableEdits {
 impl TableEdits {
     pub fn count(&self) -> usize {
         self.updates.len() + self.inserts.len() + self.deletes.len()
+    }
+
+    /// WHY: the values of a key go without their names, so a key with its columns in another order (or other columns)
+    /// would find another row
+    pub(crate) fn check_key(&self, info: &TableInfo) -> DbResult<()> {
+        if self.key_columns.is_empty() || self.key_columns == info.key {
+            return Ok(());
+        }
+        Err(format!(
+            "The key of {} changed after its rows were read: it was ({}), now it is ({}). Nothing is saved: show the \
+             rows again, then make the changes again.",
+            info.table,
+            self.key_columns.join(", "),
+            info.key.join(", ")
+        ))
+    }
+
+    /// The cells of a deleted row as the page read them (empty: it did not send them)
+    pub(crate) fn old_of_deleted(&self, place: usize) -> &[CellEdit] {
+        self.deleted_old.get(place).map_or(&[][..], Vec::as_slice)
     }
 }
 

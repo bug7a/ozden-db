@@ -15,12 +15,11 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use ozden_db_core::{ConnectionSettings, SshSettings, KINDS};
+use ozden_db_core::{create_part_file, ConnectionSettings, SshSettings, KINDS};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
@@ -34,10 +33,6 @@ const KEYCHAIN_SERVICE: &str = "io.github.bug7a.ozden-db";
 
 // WHY a lock: two connections saved at once would both read the list, and the second would write over the first
 static FILE_LOCK: Mutex<()> = Mutex::new(());
-// The number of the last part file (create_part_file), and how many names it tries that other files have
-static LAST_PART: AtomicU32 = AtomicU32::new(0);
-const PART_TRIES: u32 = 100;
-
 /// A connection in the list of the app
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,26 +105,6 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = fs::remove_file(&part);
     }
     moved
-}
-
-/// A new file next to path, written before it takes the place of path: "rows.csv.4512-3.part". WHY a name of its own,
-/// made only when no file has it: a file of the name "rows.csv.part" may be another's (Firefox downloads into one),
-/// and two writes of one file at once (two exports) must not write into the same file
-pub fn create_part_file(path: &Path) -> std::io::Result<(PathBuf, File)> {
-    let mut tries = 0;
-    loop {
-        let number = LAST_PART.fetch_add(1, Ordering::Relaxed);
-        let mut name = path.as_os_str().to_owned();
-        name.push(format!(".{}-{number}.part", std::process::id()));
-        let part = PathBuf::from(name);
-        match OpenOptions::new().write(true).create_new(true).open(&part) {
-            Ok(file) => return Ok((part, file)),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists && tries < PART_TRIES => {
-                tries += 1;
-            }
-            Err(error) => return Err(error),
-        }
-    }
 }
 
 /// Reads the list, changes it and writes it again

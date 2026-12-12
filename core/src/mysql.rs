@@ -13,15 +13,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::databases::{DatabaseChange, DatabaseContent};
+use crate::doubt::{Doubts, SaveError, NOT_SAVED_TEXT};
 use crate::dump::{DatabaseExport, DatabaseExported, DumpContent, Progress, STOPPED_TEXT};
 use crate::export::export_columns;
 use crate::filter::{read_filter, write_filter};
 use crate::grid::{
     binary_cell, cell_sql, changed_text, check_editable, checked_cell, column_values_of, cut_cell,
-    describe_row, export_key, fill_marks, known_total, listed_column, make_order, make_where,
-    order_column, page_sql_text, read_only_reason, row_gone_text, save_sql_text, shown_bytes,
-    takes_file, value_filter, values_sql, Running, EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT,
-    NOT_ADDED_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
+    deleted_changed_text, describe_row, export_key, fill_marks, known_total, listed_column,
+    make_order, make_where, order_column, page_sql_text, read_only_reason, row_gone_text,
+    save_sql_text, shown_bytes, takes_file, value_filter, values_sql, Running,
+    EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT, NOT_ADDED_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
+    SAVE_PART_WRITTEN,
 };
 use crate::mysql_databases::{self, read_content};
 use crate::mysql_dump;
@@ -107,9 +109,6 @@ const READ_ONLY_SESSION: &str = "SET SESSION TRANSACTION READ ONLY";
 const LEFT_OPEN_TEXT: &str = "The run left a transaction open (START TRANSACTION, or autocommit = 0, without \
      COMMIT): Ozden DB took it back, so its changes are not saved. Write COMMIT in the same run to keep them.";
 
-// The types the server writes back rounded: their text is not compared with the value read (a Save)
-const FLOAT_TYPES: &[&str] = &["float", "double", "real"];
-
 const NUMBER_TYPES: &[&str] = &[
     "tinyint",
     "smallint",
@@ -158,6 +157,7 @@ pub struct MySqlDriver {
     // KILL QUERY
     running_queries: Running<u32>,
     sessions: QuerySessions,
+    doubts: Doubts<Witness>,
     // WHY kept: the connections of the pool reach the server through it while the driver lives
     _tunnel: Option<Tunnel>,
 }
@@ -184,8 +184,16 @@ impl MySqlDriver {
             is_read_only: settings.read_only,
             running_queries: Running::default(),
             sessions: QuerySessions::default(),
+            doubts: Doubts::default(),
             _tunnel: tunnel,
         })
+    }
+
+    async fn ask_witness(&self, witness: Witness) -> Option<bool> {
+        let mut conn = open_alone(&self.opts).await.ok()?;
+        let answer = witness.ask(&mut conn).await;
+        let _ = conn.disconnect().await;
+        answer
     }
 
     fn keeper(&self) -> Keeper {
@@ -476,6 +484,9 @@ fn make_options(
     }
     options
 }
+
+/// How long the question about a Save in doubt waits for the server to end its transaction (Witness)
+const WITNESS_WAIT: Duration = Duration::from_secs(4);
 
 async fn get_conn(pool: &Pool) -> DbResult<Conn> {
     in_time(pool.get_conn()).await
@@ -939,7 +950,7 @@ fn list_condition(column: &ColumnInfo, search: String) -> String {
 
 /// "1.2345678806304932" (a FLOAT read as a DOUBLE) as the shortest text of the same FLOAT ("1.2345679"); None for a
 /// text that is not a number
-fn shortest_float(text: &str) -> Option<String> {
+pub(crate) fn shortest_float(text: &str) -> Option<String> {
     // WHY as f32: the DOUBLE of a FLOAT is that FLOAT exactly, and the shortest text of an f32 gives it back
     let value = text.trim().parse::<f64>().ok()? as f32;
     value.is_finite().then(|| float_text(value))
@@ -1292,21 +1303,56 @@ fn key_values(info: &TableInfo, key: &[Option<String>]) -> Vec<Value> {
 
 /// How a cell is compared with the value the page read, so a change of another session is found. None: it can not be
 /// compared exactly (the server writes a float rounded, a JSON is compared as JSON, the page has only the first bytes)
-fn read_value_condition(column: &ColumnInfo) -> Option<String> {
-    let name = quote(&column.name);
-    let type_name = column.type_name.to_lowercase();
-    let is_float = FLOAT_TYPES.iter().any(|float| type_name.starts_with(float));
-    if is_float || column.kind == "json" || column.kind == "binary" {
-        return None;
+fn read_value_condition(
+    column: &ColumnInfo,
+    old: &CellEdit,
+    marks: &mut Marks,
+) -> DbResult<String> {
+    if column.kind == "binary" {
+        return read_bytes_condition(column, old, marks);
     }
+    let name = quote(&column.name);
+    // WHY as a DOUBLE: the text of a FLOAT is the shortest one of it, and the server compares it as a DOUBLE (float_keys)
+    if is_float_type(&column.type_name) {
+        let exact = old.value.as_deref().and_then(float_as_double);
+        marks.add(to_value(&exact.or_else(|| old.value.clone())));
+        return Ok(format!("({name} * 1E0) <=> ?"));
+    }
+    marks.add(to_value(&old.value));
     // WHY the bytes: in the collation of its column "a" would be taken for "A", and utf8mb4_bin takes "A" for "A "
-    // (it fills the shorter text with spaces), a change missed
-    if column.kind == "text" {
-        return Some(format!(
+    // (it fills the shorter text with spaces), a change missed. A JSON as its text: it is equal to no text as a JSON
+    if column.kind == "text" || column.kind == "json" {
+        return Ok(format!(
             "CAST(CONVERT({name} USING utf8mb4) AS BINARY) <=> CAST(CONVERT(? USING utf8mb4) AS BINARY)"
         ));
     }
-    Some(format!("{name} <=> ?"))
+    Ok(format!("{name} <=> ?"))
+}
+
+/// The conditions that a row still has the values of old (the cells the page read; changed: only these of them), and
+/// the names of their columns
+fn read_conditions(
+    info: &TableInfo,
+    old: &[CellEdit],
+    changed: Option<&[CellEdit]>,
+    marks: &mut Marks,
+) -> DbResult<(Vec<String>, Vec<String>)> {
+    let mut conditions = Vec::new();
+    let mut names = Vec::new();
+    for cell in old {
+        let is_compared =
+            changed.is_none_or(|edits| edits.iter().any(|edit| edit.column == cell.column));
+        let column = info
+            .columns
+            .iter()
+            .find(|column| column.name == cell.column);
+        let Some(column) = column.filter(|_| is_compared) else {
+            continue;
+        };
+        conditions.push(read_value_condition(column, cell, marks)?);
+        names.push(cell.column.clone());
+    }
+    Ok((conditions, names))
 }
 
 /// The UPDATE of a changed row, and the names of the cells it compares with the values the page read
@@ -1335,25 +1381,9 @@ fn make_update(
     key_values(info, &change.key)
         .into_iter()
         .for_each(|key| marks.add(key));
-    let mut compared = Vec::new();
-    for old in &change.old {
-        let is_changed = change.values.iter().any(|edit| edit.column == old.column);
-        let column = info.columns.iter().find(|column| column.name == old.column);
-        let Some(column) = column.filter(|_| is_changed) else {
-            continue;
-        };
-        if column.kind == "binary" {
-            where_part.push(read_bytes_condition(column, old, &mut marks)?);
-            compared.push(old.column.clone());
-            continue;
-        }
-        let Some(condition) = read_value_condition(column) else {
-            continue;
-        };
-        where_part.push(condition);
-        marks.add(to_value(&old.value));
-        compared.push(old.column.clone());
-    }
+    let (conditions, compared) =
+        read_conditions(info, &change.old, Some(&change.values), &mut marks)?;
+    where_part.extend(conditions);
     let sql = format!(
         "UPDATE {}.{} SET {} WHERE {} LIMIT 1",
         quote(&info.database),
@@ -1396,27 +1426,126 @@ fn gives_zero_id(info: &TableInfo, values: &[CellEdit]) -> bool {
         .any(|edit| is_auto(&edit.column) && edit.value.as_ref().is_some_and(is_zero))
 }
 
-/// "DELETE FROM `db`.`table` WHERE `id` = ? LIMIT 1" and the values of the key
-fn make_delete(info: &TableInfo, key: &[Option<String>]) -> DbResult<(String, Vec<Value>)> {
+/// "DELETE FROM `db`.`table` WHERE `id` = ? LIMIT 1", the row as the page read it (old: empty, only its key)
+fn make_delete(
+    info: &TableInfo,
+    key: &[Option<String>],
+    old: &[CellEdit],
+) -> DbResult<(String, Marks)> {
     if key.len() != info.key.len() || key.iter().any(Option::is_none) {
         return Err("A deleted row has no key: nothing is saved.".to_string());
     }
-    let where_part = key_conditions(info);
+    let mut marks = Marks::default();
+    key_values(info, key)
+        .into_iter()
+        .for_each(|value| marks.add(value));
+    let mut where_part = key_conditions(info);
+    where_part.extend(read_conditions(info, old, None, &mut marks)?.0);
     let sql = format!(
         "DELETE FROM {}.{} WHERE {} LIMIT 1",
         quote(&info.database),
         quote(&info.table),
         where_part.join(" AND ")
     );
-    Ok((sql, key_values(info, key)))
+    Ok((sql, marks))
+}
+
+/// The last row a Save wrote, which tells on another connection whether the Save was committed (doubt.rs): a statement
+/// that finds it
+#[derive(Clone, Debug)]
+pub(crate) struct Witness {
+    find_sql: String,
+    values: Vec<Value>,
+    /// true: the row is there only after the Save (a new one); false: only before it (a deleted one, the old values)
+    is_new: bool,
+}
+
+impl Witness {
+    fn new(info: &TableInfo, key: &[Option<String>], is_new: bool) -> Self {
+        Self {
+            find_sql: find_row_sql(info),
+            values: key_values(info, key),
+            is_new,
+        }
+    }
+
+    /// The one of a Save: a new row (the Save that must not run twice), else a deleted one, else a changed one with the
+    /// values from before. None: nothing tells (the key of the new row is made by the server)
+    fn of(info: &TableInfo, edits: &TableEdits, new_id: Option<u64>) -> Option<Self> {
+        if let Some(values) = edits.inserts.last() {
+            let key: Vec<Option<String>> = info
+                .key
+                .iter()
+                .map(|name| given_key(info, values, name, new_id))
+                .collect();
+            return (!key.iter().any(Option::is_none)).then(|| Self::new(info, &key, true));
+        }
+        if let Some(key) = edits.deletes.last() {
+            return Some(Self::new(info, key, false));
+        }
+        let change = edits.updates.last()?;
+        let mut marks = Marks::default();
+        let (conditions, _) =
+            read_conditions(info, &change.old, Some(&change.values), &mut marks).ok()?;
+        if conditions.is_empty() {
+            return None;
+        }
+        let mut witness = Self::new(info, &change.key, false);
+        witness.find_sql = format!(
+            "SELECT 1 FROM {}.{} WHERE {} AND {} LIMIT 1",
+            quote(&info.database),
+            quote(&info.table),
+            key_conditions(info).join(" AND "),
+            conditions.join(" AND ")
+        );
+        witness.values.extend(marks.values);
+        Some(witness)
+    }
+
+    /// true: the Save was committed; false: it was not; None: the server does not say
+    async fn ask(&self, conn: &mut Conn) -> Option<bool> {
+        let wait = format!(
+            "SET SESSION innodb_lock_wait_timeout = {}",
+            WITNESS_WAIT.as_secs()
+        );
+        conn.query_drop(wait).await.ok()?;
+        // WHY LOCK IN SHARE MODE: while the server still ends the transaction its row is locked, so the answer waits for
+        // the end of it (a plain SELECT would say what was there before)
+        let locking_sql = format!("{} LOCK IN SHARE MODE", self.find_sql);
+        let found: Option<u8> = conn
+            .exec_first(locking_sql, self.values.clone())
+            .await
+            .ok()?;
+        Some(found.is_some() == self.is_new)
+    }
+}
+
+/// A value of the key of a new row: the one the person gave, else the number the server gave it
+fn given_key(
+    info: &TableInfo,
+    values: &[CellEdit],
+    name: &str,
+    new_id: Option<u64>,
+) -> Option<String> {
+    let given = values.iter().find(|edit| edit.column == name);
+    let is_auto = info
+        .columns
+        .iter()
+        .any(|column| column.is_auto && column.name == name);
+    match given.and_then(|edit| edit.value.clone()) {
+        Some(value) => Some(value),
+        None if is_auto => new_id.map(|id| id.to_string()),
+        None => None,
+    }
 }
 
 /// Runs the statements of a Save in one transaction: all of them, or (an error, a row that is gone) none of them
 async fn write_statements(
     conn: &mut Conn,
     info: &TableInfo,
+    edits: &TableEdits,
     statements: Vec<SaveStatement>,
-) -> DbResult<()> {
+) -> Result<(), SaveError<Witness>> {
     let mut transaction = conn
         .start_transaction(TxOpts::default())
         .await
@@ -1424,6 +1553,13 @@ async fn write_statements(
     for (done, statement) in statements.into_iter().enumerate() {
         let written = transaction.exec_drop(statement.sql, statement.values).await;
         let error = match written {
+            // WHY: such a table keeps each statement at once, so this one may be written too
+            Err(error) if !info.is_transactional && !is_of_server(&error) => {
+                return Err(SaveError::Failed(format!(
+                    "{SAVE_PART_WRITTEN}{}",
+                    describe(error)
+                )));
+            }
             Err(error) => Some(describe(error)),
             Ok(()) if transaction.affected_rows() != 1 => {
                 Some(why_not_written(&mut transaction, statement.gone, statement.changed).await)
@@ -1432,10 +1568,20 @@ async fn write_statements(
         };
         if let Some(error) = error {
             let _ = transaction.rollback().await;
-            return Err(with_written_part(info, error, done));
+            return Err(SaveError::Failed(with_written_part(info, error, done)));
         }
     }
-    transaction.commit().await.map_err(describe)
+    let new_id = transaction.last_insert_id();
+    match transaction.commit().await {
+        Ok(()) => Ok(()),
+        Err(error) if is_of_server(&error) => Err(SaveError::Failed(describe(error))),
+        Err(_) => Err(SaveError::NoAnswer(Witness::of(info, edits, new_id))),
+    }
+}
+
+/// true: the server answered with this error; false: no answer came (the connection was lost)
+pub(crate) fn is_of_server(error: &mysql_async::Error) -> bool {
+    matches!(error, mysql_async::Error::Server(_))
 }
 
 /// The error of a statement that changed no row: the row is there (so another session changed a cell of it) or not
@@ -1502,7 +1648,7 @@ async fn read_kept_by_triggers(
 }
 
 /// true: text has name as a word of its own ("log" is not in "catalog" or in "log_lines")
-fn has_name_word(text: &str, name: &str) -> bool {
+pub(crate) fn has_name_word(text: &str, name: &str) -> bool {
     let is_name_letter = |letter: Option<char>| {
         letter.is_some_and(|letter| letter.is_alphanumeric() || letter == '_' || letter == '$')
     };
@@ -1534,7 +1680,7 @@ fn with_written_part(info: &TableInfo, error: String, done: usize) -> String {
     }
     let what = if done == 1 { "change" } else { "changes" };
     format!(
-        "{error}\n\nThe table is {}: it can not take changes back, so the {done} {what} before this one stay written.",
+        "{SAVE_PART_WRITTEN}{error}\n\nThe table is {}: it can not take changes back, so the {done} {what} before this one stay written.",
         info.engine
     )
 }
@@ -1574,14 +1720,20 @@ fn make_statements(
             changed,
         });
     }
-    for key in &edits.deletes {
-        let (sql, values) = make_delete(info, key)?;
+    for (place, key) in edits.deletes.iter().enumerate() {
+        let old = edits.old_of_deleted(place);
+        let (sql, marks) = make_delete(info, key, old)?;
+        let row = describe_row(info, key);
+        let changed = (!old.is_empty()).then(|| {
+            let text = deleted_changed_text(&row);
+            (find_row_sql(info), key_values(info, key), text)
+        });
         statements.push(SaveStatement {
             sql,
-            shown: vec![None; values.len()],
-            values,
-            gone: row_gone_text(&describe_row(info, key)),
-            changed: None,
+            values: marks.values,
+            shown: marks.shown,
+            gone: row_gone_text(&row),
+            changed,
         });
     }
     for values in &edits.inserts {
@@ -2117,22 +2269,42 @@ impl Driver for MySqlDriver {
     }
 
     async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64> {
+        let doubt = self.doubts.take(database, table).filter(|_| edits.is_again);
+        let ask = |witness| self.ask_witness(witness);
+        if let Some(witness) = doubt {
+            if self
+                .doubts
+                .settle(database, table, Some(witness), ask)
+                .await?
+            {
+                return Ok(edits.count() as u64);
+            }
+        }
         let info = self.table_info(database, table).await?;
         if !info.can_edit {
             return Err(info.read_only_reason);
         }
+        edits.check_key(&info)?;
         let statements = make_statements(&info, edits, self.keeper())?;
         let mut conn = get_conn(&self.pool).await?;
         let session_mode = read_session_mode(&mut conn).await?;
         conn.query_drop(STRICT_SESSION).await.map_err(describe)?;
         conn.query_drop(KEEP_ZERO_SESSION).await.map_err(describe)?;
-        let written = write_statements(&mut conn, &info, statements).await;
+        let written = write_statements(&mut conn, &info, edits, statements).await;
         // WHY back: the connection goes back to the pool, and the next query runs as the server is set
         let _ = conn
             .exec_drop("SET SESSION sql_mode = ?", (session_mode,))
             .await;
-        written?;
-        Ok(edits.count() as u64)
+        match written {
+            Ok(()) => Ok(edits.count() as u64),
+            Err(SaveError::Failed(error)) => Err(error),
+            Err(SaveError::NoAnswer(witness)) => {
+                match self.doubts.settle(database, table, witness, ask).await? {
+                    true => Ok(edits.count() as u64),
+                    false => Err(NOT_SAVED_TEXT.to_string()),
+                }
+            }
+        }
     }
 
     async fn cell_bytes(
@@ -2541,11 +2713,12 @@ mod tests {
         assert_eq!(
             sql,
             "UPDATE `shop`.`odd ``name` SET `city` = ?, `score` = ? WHERE `id` = ? AND \
-             CAST(CONVERT(`city` USING utf8mb4) AS BINARY) <=> CAST(CONVERT(? USING utf8mb4) AS BINARY) LIMIT 1",
-            "a float is not compared, nor a cell that is not changed"
+             CAST(CONVERT(`city` USING utf8mb4) AS BINARY) <=> CAST(CONVERT(? USING utf8mb4) AS BINARY) \
+             AND `score` <=> ? LIMIT 1",
+            "a cell that is not changed is not compared"
         );
-        assert_eq!(marks.values.len(), 4);
-        assert_eq!(compared, vec!["city"]);
+        assert_eq!(marks.values.len(), 5);
+        assert_eq!(compared, vec!["city", "score"]);
         let edits = TableEdits {
             updates: vec![change],
             inserts: Vec::new(),
@@ -2559,7 +2732,7 @@ mod tests {
             "SELECT 1 FROM `shop`.`odd ``name` WHERE `id` = ? LIMIT 1"
         );
         assert!(
-            text.starts_with("Another session changed city of the row id = 7 "),
+            text.starts_with("Another session changed city, score of the row id = 7 "),
             "{text}"
         );
         assert!(statements[1]
@@ -2611,14 +2784,14 @@ mod tests {
 
     #[test]
     fn a_deleted_row_is_found_by_its_key_and_the_edits_run_in_order() {
-        let (sql, values) = make_delete(&customers(), &[Some("9".to_string())]).unwrap();
+        let (sql, marks) = make_delete(&customers(), &[Some("9".to_string())], &[]).unwrap();
         assert_eq!(
             sql,
             "DELETE FROM `shop`.`odd ``name` WHERE `id` = ? LIMIT 1"
         );
-        assert_eq!(values.len(), 1);
-        assert!(make_delete(&customers(), &[None]).is_err());
-        assert!(make_delete(&customers(), &[]).is_err());
+        assert_eq!(marks.values.len(), 1);
+        assert!(make_delete(&customers(), &[None], &[]).is_err());
+        assert!(make_delete(&customers(), &[], &[]).is_err());
         let edits = TableEdits {
             updates: vec![RowChange {
                 key: vec![Some("7".to_string())],

@@ -305,6 +305,53 @@ async fn a_cell_another_session_changed_is_not_written_over() {
 }
 
 #[tokio::test]
+async fn a_float_or_a_json_another_session_changed_is_not_written_over() {
+    let driver = open().await;
+    safety_table(driver.as_ref(), "measured", "InnoDB").await;
+    let made = run_safely(
+        driver.as_ref(),
+        "ALTER TABLE measured ADD ratio DOUBLE NULL, ADD small_ratio FLOAT NULL, ADD note JSON NULL; \
+         UPDATE measured SET ratio = 0.1, small_ratio = 0.1, note = '{\"a\": 1}' WHERE id > 0",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    let read = first_page(driver.as_ref(), "measured").await;
+    let row = |id: &str| {
+        let mut rows = read.rows.iter();
+        rows.find(|row| text_of(&row[0]) == Some(Some(id.to_string())))
+            .unwrap()
+    };
+    // The last digit of a number, a word of a JSON
+    run_safely(
+        driver.as_ref(),
+        "UPDATE measured SET ratio = 0.10000000000000002, small_ratio = 0.10000001, note = '{\"a\": 2}' WHERE id = 1",
+    )
+    .await;
+    for (name, value) in [("ratio", "5"), ("small_ratio", "5"), ("note", "{}")] {
+        let mut columns = read.info.columns.iter();
+        let place = columns.position(|column| column.name == name).unwrap();
+        let edits = |id: &str| {
+            let old = text_of(&row(id)[place]).flatten();
+            change(id, name, value, old.as_deref())
+        };
+        let refused = driver
+            .save_changes(SAFETY_DATABASE, "measured", &edits("1"))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.starts_with(&format!("Another session changed {name} of the row id = 1")),
+            "{name}: {refused}"
+        );
+        let saved = driver
+            .save_changes(SAFETY_DATABASE, "measured", &edits("2"))
+            .await;
+        assert_eq!(saved, Ok(1), "{name}: the row nobody else changed");
+    }
+    run_safely(driver.as_ref(), "DROP TABLE measured").await;
+    driver.close().await;
+}
+
+#[tokio::test]
 async fn a_space_another_session_wrote_at_the_end_is_a_change() {
     let driver = open().await;
     safety_table(driver.as_ref(), "space_values", "InnoDB").await;

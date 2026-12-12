@@ -392,6 +392,18 @@ pub(crate) fn row_gone_text(row: &str) -> String {
     )
 }
 
+/// The error of a deleted row whose cells are not the ones the page read
+pub(crate) fn deleted_changed_text(row: &str) -> String {
+    format!(
+        "Another session changed the row {row} after it was read, and a delete would take that change with it. Nothing \
+         is saved: show the rows again to see its values, then delete it again."
+    )
+}
+
+/// The start of the error the page reads the rows again after: a table that can not take changes back holds a part of
+/// the Save (ui/table-tab.js)
+pub(crate) const SAVE_PART_WRITTEN: &str = "SAVE_PART_WRITTEN ";
+
 /// The error of a changed row whose cells are not the ones the page read
 pub(crate) fn changed_text(columns: &[String], row: &str) -> String {
     format!(

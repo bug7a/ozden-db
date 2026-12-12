@@ -12,11 +12,12 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::doubt::IMPORT_IN_DOUBT_TEXT;
 use crate::dump::{
     list_names, DumpContent, DumpPart, Progress, COLUMNS_PART, EXTENSION_PART, ROWS_PART,
 };
-use crate::pg_dump::{read_column_types, read_schema_oid};
-use crate::pg_schema::{check_name, read_own_sequences};
+use crate::pg_dump::{is_same_type, read_column_types, read_schema_oid};
+use crate::pg_schema::{check_name, read_default_sequences, read_own_sequences, OwnSequence};
 use crate::postgres::{describe, quote, SAME_TEXT_IN_ANY_SESSION};
 use crate::restore::{
     check_columns, check_part, named, note_triggers, stopped_at, unnamed, DatabaseImported,
@@ -43,6 +44,7 @@ const RULES: &[PartRule] = &[
     named("sequence", &["CREATE SEQUENCE "]),
     named("table", &["CREATE TABLE ", "CREATE UNLOGGED TABLE "]),
     named("partition", &["CREATE TABLE ", "CREATE UNLOGGED TABLE "]),
+    named("attach", &["ALTER TABLE "]),
     named("view", &["CREATE VIEW ", "CREATE MATERIALIZED VIEW "]),
     named(ROWS_PART, &["INSERT INTO "]),
     named("refresh", &["REFRESH MATERIALIZED VIEW "]),
@@ -51,7 +53,7 @@ const RULES: &[PartRule] = &[
     unnamed("index", &["CREATE INDEX ", "CREATE UNIQUE INDEX "]),
     unnamed("key", &["ALTER TABLE "]),
     unnamed("statistics", &["CREATE STATISTICS "]),
-    unnamed("rule", &["CREATE RULE "]),
+    unnamed("rule", &["CREATE RULE ", "ALTER TABLE "]),
     unnamed(
         "trigger",
         &[
@@ -86,12 +88,13 @@ pub(crate) async fn import_file(
         _ => fill_schema(client, schema, &mut opened).await,
     };
     let ended = match filled {
-        // (a key that waits for the end of the transaction is checked here)
-        Ok(notes) => client
-            .batch_execute("COMMIT")
-            .await
-            .map(|()| notes)
-            .map_err(describe),
+        Ok(notes) => match client.batch_execute("COMMIT").await {
+            Err(error) if error.as_db_error().is_none() => {
+                opened.progress.leaves(IMPORT_IN_DOUBT_TEXT);
+                return Err(IMPORT_IN_DOUBT_TEXT.to_string());
+            }
+            ended => ended.map(|()| notes).map_err(describe),
+        },
         Err(error) => {
             let _ = client.batch_execute("ROLLBACK").await;
             Err(error)
@@ -258,6 +261,8 @@ async fn fill_tables(
     let extensions = read_extensions(client).await?;
     open_session(client, &search_path(schema, &extensions)).await?;
     let targets = read_targets(client, schema, opened).await?;
+    let oids: Vec<u32> = targets.iter().map(|target| target.oid).collect();
+    let rules = read_rules(client, &oids).await?;
     let mut waiting: Option<Waiting> = None;
     while let Some(part) = opened.next_part()? {
         if part.part == COLUMNS_PART {
@@ -276,12 +281,23 @@ async fn fill_tables(
         }
     }
     give(client, &targets, waiting.take()).await?;
-    let oids: Vec<u32> = targets.iter().map(|target| target.oid).collect();
-    for target in &targets {
-        move_numbers(client, target).await?;
-    }
+    // WHY here: a sequence does not go back with the transaction, so the keys that wait for its end are checked before one
+    // is moved
+    client
+        .batch_execute("SET CONSTRAINTS ALL IMMEDIATE")
+        .await
+        .map_err(describe)?;
     let mut notes = Vec::new();
+    for target in &targets {
+        move_numbers(client, target, &mut notes).await?;
+    }
     note_triggers(&read_triggers(client, &oids).await?, &mut notes);
+    if !rules.is_empty() {
+        notes.push(format!(
+            "The rules of the tables ran for the new rows: {}.",
+            list_names(&rules)
+        ));
+    }
     Ok(notes)
 }
 
@@ -302,13 +318,12 @@ async fn read_targets(
             )
             .await
             .map_err(describe)?;
-        let same = |type_name: &str| type_name.to_string();
         let Some(row) = rows.first() else {
-            check_columns(name, in_file, None, same)?;
+            check_columns(name, in_file, None, is_same_type)?;
             continue;
         };
         let here = read_column_types(client, row.get(0)).await?;
-        check_columns(name, in_file, Some(&here), same)?;
+        check_columns(name, in_file, Some(&here), is_same_type)?;
         let names: Vec<String> = in_file.iter().map(|(name, _)| name.clone()).collect();
         let quoted: Vec<String> = names.iter().map(|name| quote(name)).collect();
         targets.push(Target {
@@ -398,8 +413,20 @@ async fn give(client: &Client, targets: &[Target], waiting: Option<Waiting>) -> 
 
 /// The next number of a column is after the biggest one of the new rows. WHY: PostgreSQL does not look at a number that is
 /// given, so the next new row would meet one that is there
-async fn move_numbers(client: &Client, target: &Target) -> DbResult<()> {
-    for sequence in read_own_sequences(client, target.oid).await? {
+async fn move_numbers(client: &Client, target: &Target, notes: &mut Vec<String>) -> DbResult<()> {
+    let mut sequences: Vec<OwnSequence> = read_own_sequences(client, target.oid).await?;
+    for (sequence, is_number) in read_default_sequences(client, target.oid).await? {
+        if is_number {
+            sequences.push(sequence);
+        } else if target.names.contains(&sequence.column) {
+            notes.push(format!(
+                "The default of {} of {} makes its value with the sequence {}, which is where it was: see that its next number \
+                 is not one of the new rows.",
+                sequence.column, target.name, sequence.name
+            ));
+        }
+    }
+    for sequence in sequences {
         if !target.names.contains(&sequence.column) || !sequence.grows() {
             continue;
         }
@@ -417,6 +444,29 @@ async fn move_numbers(client: &Client, target: &Target) -> DbResult<()> {
         client.execute(&sql, &[]).await.map_err(describe)?;
     }
     Ok(())
+}
+
+/// The rules that run beside an INSERT into the tables (ev_type 3). Err: one that runs in place of it, so the rows would go
+/// to another table, or nowhere, and be counted as written
+async fn read_rules(client: &Client, tables: &[u32]) -> DbResult<Vec<String>> {
+    let rows = client
+        .query(
+            "SELECT r.rulename::text, c.relname::text, r.is_instead FROM pg_rewrite r JOIN pg_class c ON c.oid = r.ev_class \
+             WHERE r.ev_class = ANY($1) AND r.ev_type = '3' AND r.ev_enabled IN ('O', 'A') ORDER BY 2, 1",
+            &[&tables],
+        )
+        .await
+        .map_err(describe)?;
+    if let Some(row) = rows.iter().find(|row| row.get(2)) {
+        let (rule, table): (String, String) = (row.get(0), row.get(1));
+        return Err(format!(
+            "The table {table} has the rule {rule}, which does something else in place of a new row: the rows of the file \
+             would not be in it. Switch it off first: ALTER TABLE {} DISABLE RULE {};",
+            quote(&table),
+            quote(&rule)
+        ));
+    }
+    Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
 /// The triggers of the tables that ran for the new rows (4: the bit of INSERT)

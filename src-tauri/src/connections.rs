@@ -547,7 +547,7 @@ impl ExportFile {
                 "This is the file of the database itself: choose another name.".to_string(),
             );
         }
-        let (part_path, file) = settings::create_part_file(Path::new(path))
+        let (part_path, file) = ozden_db_core::create_part_file(Path::new(path))
             .map_err(|error| format!("The file could not be made: {error}"))?;
         Ok(Self {
             out: BufWriter::new(file),

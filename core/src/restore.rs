@@ -189,7 +189,7 @@ pub(crate) fn name_of(part: &DumpPart) -> String {
 pub(crate) struct ImportFile<'a> {
     reader: DumpReader<BufReader<File>>,
     size: u64,
-    progress: &'a Progress,
+    pub progress: &'a Progress,
     /// The bytes of its longest statement
     pub longest: u64,
     /// The columns of each table of a file of only the rows
@@ -333,12 +333,12 @@ pub(crate) fn stopped_at(part: &DumpPart, error: &str) -> String {
 
 /// The columns of the rows of a table of the file, compared with the ones that are here (here: None: no such table).
 /// WHY the same types, letter by letter: a server rounds a number or cuts the hours of a time without an error, when the
-/// column is narrower
+/// column is narrower. is_same: the type of here and the one of the file
 pub(crate) fn check_columns(
     table: &str,
     in_file: &[(String, String)],
     here: Option<&[(String, String)]>,
-    plain_type: impl Fn(&str) -> String,
+    is_same: impl Fn(&str, &str) -> bool,
 ) -> DbResult<()> {
     let Some(here) = here else {
         return Err(format!(
@@ -367,7 +367,7 @@ pub(crate) fn check_columns(
         let own = own
             .map(|(_, type_name)| type_name.as_str())
             .unwrap_or_default();
-        if plain_type(own) != plain_type(type_name) {
+        if !is_same(own, type_name) {
             return Err(format!(
                 "The column {name} of {table} is {} here and {} in the file: a value could be changed on its way. Nothing \
                  is imported.",
@@ -440,15 +440,15 @@ mod tests {
 
     #[test]
     fn the_rows_go_only_into_the_same_columns() {
+        let is_same = |own: &str, in_file: &str| own.eq_ignore_ascii_case(in_file);
         let columns = |list: &[(&str, &str)]| -> Vec<(String, String)> {
             let owned =
                 |(name, type_name): &(&str, &str)| (name.to_string(), type_name.to_string());
             list.iter().map(owned).collect()
         };
         let in_file = columns(&[("id", "int"), ("price", "decimal(12,4)")]);
-        let check = |here: &[(&str, &str)]| {
-            check_columns("t", &in_file, Some(&columns(here)), str::to_lowercase)
-        };
+        let check =
+            |here: &[(&str, &str)]| check_columns("t", &in_file, Some(&columns(here)), is_same);
         assert_eq!(
             check(&[("new", "int"), ("price", "DECIMAL(12,4)"), ("id", "int")]),
             Ok(())
@@ -461,7 +461,7 @@ mod tests {
             error.contains("decimal(8,2) here and decimal(12,4) in the file"),
             "{error}"
         );
-        let error = check_columns("t", &in_file, None, str::to_lowercase).unwrap_err();
+        let error = check_columns("t", &in_file, None, is_same).unwrap_err();
         assert!(error.contains("no table t"), "{error}");
     }
 }

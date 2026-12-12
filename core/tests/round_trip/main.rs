@@ -3,7 +3,7 @@
 // main.rs - Ozden DB v0.4
 // ROUND TRIP: every type of a column, through every way a value is written, on the three kinds of database. The rule
 // is one: a value arrives as it is, or the app refuses it with an error and nothing changes; never a third thing. The
-// ways: a Save of a copied cell (an UPDATE, a new row), Show SQL run as it is, a CSV file, an SQL file, the result of
+// ways: a Save of a copied cell (an UPDATE, a new row), a deleted row, Show SQL run as it is, a CSV file, an SQL file, the result of
 // a query as a file, a text typed or imported into a column of another type, a default, a new type of a column, and a
 // row found again by its key and by "Filter by this value".
 //   types.rs   the types and their values: a new one goes there
@@ -22,7 +22,7 @@ mod bench;
 mod judge;
 mod types;
 
-use bench::{csv_of, insert_of, read_cell, text_of, update_of, Bench, Held, Kind};
+use bench::{csv_of, delete_of, insert_of, read_cell, text_of, update_of, Bench, Held, Kind};
 use futures::stream::{self, StreamExt};
 use ozden_db_core::{
     CellEdit, CellValue, ColumnDefault, ExportFormat, FilterAsk, FilterColumn, FilterRow,
@@ -356,6 +356,52 @@ async fn save(bench: &Bench, case: &TypeCase, table: String) -> Outcome {
         }
     }
     outcome.add(compare_copies(bench, case, &table, &written, &before).await);
+    outcome
+}
+
+/// A deleted row is compared with every cell the page read: an untouched one goes, whatever its type; one another
+/// session changed since stays
+async fn delete(bench: &Bench, case: &TypeCase, table: String) -> Outcome {
+    let mut outcome = Outcome::default();
+    bench.make_table(&table, case, false).await.unwrap();
+    bench.fill(&table, case, true).await;
+    let before = bench.held(&table, case).await;
+    let cells = bench.copied(&table, case).await;
+    let mut gone = Vec::new();
+    for (place, cell) in cells.iter().enumerate() {
+        let edits = delete_of(cell.id, cell.read.clone());
+        let is_null = cell.edit.value.is_none() && cell.edit.bytes.is_none();
+        // WHY every other one: both are tried with each type
+        if place % 2 == 1 && !is_null {
+            let sql = format!("UPDATE {table} SET v = NULL WHERE id = {}", cell.id);
+            bench.run(&table, &sql).await;
+            match bench.save(&table, &edits).await {
+                Ok(_) => outcome.lose(
+                    case,
+                    &format!(
+                        "deleted with the change of another session, {}",
+                        shown_held(before.get(&cell.id))
+                    ),
+                ),
+                Err(_) => outcome.kept += 1,
+            }
+            continue;
+        }
+        match bench.save(&table, &edits).await {
+            Ok(_) => gone.push(cell.id),
+            Err(error) => outcome.refuse(
+                case,
+                &format!("{}: {error}", shown_held(before.get(&cell.id))),
+            ),
+        }
+    }
+    let after = bench.held(&table, case).await;
+    for cell in &cells {
+        match gone.contains(&cell.id) == after.contains_key(&cell.id) {
+            true => outcome.lose(case, &format!("the row {} is not as it was said", cell.id)),
+            false => outcome.kept += 1,
+        }
+    }
     outcome
 }
 
@@ -1150,15 +1196,15 @@ macro_rules! paths {
 
 paths! {
     mysql crate::Kind::MySql => {
-        save false, show_sql false, csv_file false, sql_file false, query_file false, database_file false, typed true, typed_csv true,
+        save false, delete false, show_sql false, csv_file false, sql_file false, query_file false, database_file false, typed true, typed_csv true,
         default true, key false, filter false, conditions false, new_type true, rewrite true, with_float false,
     }
     postgres crate::Kind::Postgres => {
-        save false, show_sql false, csv_file false, sql_file false, query_file false, database_file false, typed true, typed_csv true,
+        save false, delete false, show_sql false, csv_file false, sql_file false, query_file false, database_file false, typed true, typed_csv true,
         default true, key false, filter false, conditions false, new_type true, rewrite true,
     }
     sqlite crate::Kind::Sqlite => {
-        save false, show_sql false, csv_file false, sql_file false, query_file false, database_file false, typed true, typed_csv true,
+        save false, delete false, show_sql false, csv_file false, sql_file false, query_file false, database_file false, typed true, typed_csv true,
         default true, key false, filter false, conditions false,
     }
 }

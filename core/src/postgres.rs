@@ -21,6 +21,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::databases::{DatabaseChange, DatabaseContent};
+use crate::doubt::{Doubts, SaveError, IMPORT_IN_DOUBT_TEXT, NOT_SAVED_TEXT};
 use crate::dump::{DatabaseExport, DatabaseExported, DumpWriter, Progress};
 use crate::export::export_columns;
 use crate::filter::{read_filter, write_filter};
@@ -35,7 +36,8 @@ use crate::pg_databases::{self, read_content};
 use crate::pg_dump;
 use crate::pg_restore;
 use crate::pg_save::{
-    cell_select, import_rows, make_statements, params_of, save_sql, write_statements,
+    cell_select, import_rows, make_statements, params_of, save_sql, was_committed,
+    write_statements, TransactionId,
 };
 use crate::pg_schema::{
     is_compared_type, read_database_foreign_keys, read_foreign_keys, read_numbers_sql,
@@ -216,6 +218,7 @@ pub struct PostgresDriver {
     sessions: Mutex<HashMap<String, Slot>>,
     // The cancel key of the query that runs now in each session ("": a run_query)
     running: Running<CancelToken>,
+    doubts: Doubts<TransactionId>,
     // WHY kept: the connections reach the server through it while the driver lives
     _tunnel: Option<Tunnel>,
 }
@@ -237,8 +240,15 @@ impl PostgresDriver {
             version,
             sessions: Mutex::default(),
             running: Running::default(),
+            doubts: Doubts::default(),
             _tunnel: tunnel,
         })
+    }
+
+    /// Asks the server on a new connection whether a transaction was committed (None: it does not say)
+    async fn ask_committed(&self, id: TransactionId) -> Option<bool> {
+        let conn = open_conn(&self.pool.target).await.ok()?;
+        was_committed(&conn.client, &id).await
     }
 
     fn slot(&self, session: &str) -> Slot {
@@ -790,12 +800,22 @@ fn make_select_sql(request: &PageRequest, info: &TableInfo, read: &[ColumnInfo])
     select_sql(request, info, &table_name(info), &terms, &[])
 }
 
-/// Every row of a table, for the file of a whole database. is_parent: without the rows of the tables that inherit from it
-pub(crate) fn make_dump_sql(info: &TableInfo, read: &[ColumnInfo], is_parent: bool) -> String {
+/// Every row of a table, for the file of a whole database. is_partitioned: its rows are in its partitions; else the ones
+/// of the tables that inherit from it are not its own, and are left out. without: the partitions whose rows are left out
+pub(crate) fn make_dump_sql(
+    info: &TableInfo,
+    read: &[ColumnInfo],
+    is_partitioned: bool,
+    without: &[u32],
+) -> String {
     let terms: Vec<String> = read.iter().map(|column| quote(&column.name)).collect();
-    let only = if is_parent { "ONLY " } else { "" };
+    let only = if is_partitioned { "" } else { "ONLY " };
     let source = format!("{only}{}", table_name(info));
-    let request = PageRequest::whole(&info.database, &info.table);
+    let mut request = PageRequest::whole(&info.database, &info.table);
+    if !without.is_empty() {
+        let oids: Vec<String> = without.iter().map(u32::to_string).collect();
+        request.filter = format!("tableoid <> ALL ('{{{}}}'::oid[])", oids.join(","));
+    }
     select_sql(&request, info, &source, &terms, &[])
 }
 
@@ -1073,15 +1093,23 @@ async fn read_page_rows(
     })
 }
 
+/// The relations (c) a schema shows: not the partitions, whose rows are the rows of their table, but the ones whose table is
+/// in another schema: without them, a schema that holds their rows would look empty
+pub(crate) const SHOWN_RELATION: &str =
+    "(NOT c.relispartition OR NOT EXISTS (SELECT 1 FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent \
+        WHERE i.inhrelid = c.oid AND p.relnamespace = c.relnamespace))";
+
 async fn read_database_columns(client: &Client, schema: &str) -> DbResult<Vec<TableColumn>> {
     let rows = client
         .query(
-            "SELECT c.relname::text, a.attname::text, format_type(a.atttypid, a.atttypmod) \
+            &format!(
+                "SELECT c.relname::text, a.attname::text, format_type(a.atttypid, a.atttypmod) \
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              JOIN pg_attribute a ON a.attrelid = c.oid \
-             WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') AND NOT c.relispartition \
+             WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') AND {SHOWN_RELATION} \
                AND a.attnum > 0 AND NOT a.attisdropped \
-             ORDER BY c.relname, a.attnum LIMIT $2",
+             ORDER BY c.relname, a.attnum LIMIT $2"
+            ),
             &[&schema, &(COLUMN_NAMES_MAX as i64)],
         )
         .await
@@ -1545,10 +1573,10 @@ impl Driver for PostgresDriver {
             [schema] => conn
                 .client
                 .query(
-                    "SELECT c.relname::text, c.relkind::text FROM pg_class c \
+                    &format!("SELECT c.relname::text, c.relkind::text FROM pg_class c \
                      JOIN pg_namespace n ON n.oid = c.relnamespace \
-                     WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') AND NOT c.relispartition \
-                     ORDER BY c.relname",
+                     WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') AND {SHOWN_RELATION} \
+                     ORDER BY c.relname"),
                     &[schema],
                 )
                 .await
@@ -1688,19 +1716,39 @@ impl Driver for PostgresDriver {
     }
 
     async fn save_changes(&self, database: &str, table: &str, edits: &TableEdits) -> DbResult<u64> {
+        let doubt = self.doubts.take(database, table).filter(|_| edits.is_again);
+        let ask = |id| self.ask_committed(id);
+        if let Some(witness) = doubt {
+            if self
+                .doubts
+                .settle(database, table, Some(witness), ask)
+                .await?
+            {
+                return Ok(edits.count() as u64);
+            }
+        }
         let mut conn = self.pool.get().await?;
         let saved = async {
             let info = read_table_info(&conn.client, database, table).await?;
             if !info.can_edit {
-                return Err(info.read_only_reason);
+                return Err(SaveError::Failed(info.read_only_reason));
             }
+            edits.check_key(&info)?;
             let statements = make_statements(&info, edits)?;
-            write_statements(&mut conn.client, &statements).await?;
-            Ok(edits.count() as u64)
+            write_statements(&mut conn.client, &statements).await
         }
         .await;
         self.pool.put(conn);
-        saved
+        match saved {
+            Ok(()) => Ok(edits.count() as u64),
+            Err(SaveError::Failed(error)) => Err(error),
+            Err(SaveError::NoAnswer(witness)) => {
+                match self.doubts.settle(database, table, witness, ask).await? {
+                    true => Ok(edits.count() as u64),
+                    false => Err(NOT_SAVED_TEXT.to_string()),
+                }
+            }
+        }
     }
 
     async fn cell_bytes(
@@ -1899,7 +1947,11 @@ impl Driver for PostgresDriver {
     ) -> DbResult<u64> {
         let mut conn = open_conn(&self.pool.target).await?;
         let info = read_table_info(&conn.client, &import.database, &import.table).await?;
-        import_rows(&mut conn.client, &info, import, input).await
+        match import_rows(&mut conn.client, &info, import, input).await {
+            Ok(count) => Ok(count),
+            Err(SaveError::Failed(error)) => Err(error),
+            Err(SaveError::NoAnswer(_)) => Err(IMPORT_IN_DOUBT_TEXT.to_string()),
+        }
     }
 
     async fn export_query(

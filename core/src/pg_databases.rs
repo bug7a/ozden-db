@@ -14,12 +14,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::databases::{counted, DatabaseChange, DatabaseContent, RowCount};
+use crate::dump::list_names;
 use crate::pg_save::finish;
 use crate::pg_schema::{check_name, describe_change, LOCK_WAIT};
-use crate::postgres::{describe, quote};
+use crate::postgres::{describe, quote, SHOWN_RELATION};
 use crate::DbResult;
 use std::collections::HashSet;
-use tokio_postgres::{Client, IsolationLevel, Transaction};
+use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 // The most things of other schemas the error names
 const NAMED_OBJECTS_MAX: usize = 5;
@@ -100,6 +101,10 @@ async fn drop_schema(client: &mut Client, schema: &str, sql: &str) -> DbResult<(
         .start()
         .await
         .map_err(describe)?;
+    let reason = read_outside_tables(&transaction, schema).await?;
+    if !reason.is_empty() {
+        return Err(format!("{reason} Nothing is dropped."));
+    }
     let gone = drop_and_compare(&transaction, schema, sql).await;
     let lost = match gone {
         Ok(lost) if !lost.is_empty() => lost,
@@ -110,6 +115,35 @@ async fn drop_schema(client: &mut Client, schema: &str, sql: &str) -> DbResult<(
     Err(format!(
         "Other schemas use it, and these would be dropped with it: {names}. Nothing is dropped. Drop or change them \
          first."
+    ))
+}
+
+/// The partitions of the schema whose table is in another one, as the reason not to drop it ("": none). WHY: the table
+/// stays, so OUTSIDE_SQL finds nothing gone, and its rows go
+async fn read_outside_tables(client: &impl GenericClient, schema: &str) -> DbResult<String> {
+    let rows = client
+        .query(
+            "SELECT c.relname::text, format('%I.%I', pn.nspname, p.relname), format('%I.%I', n.nspname, c.relname) \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_inherits i ON i.inhrelid = c.oid \
+             JOIN pg_class p ON p.oid = i.inhparent JOIN pg_namespace pn ON pn.oid = p.relnamespace \
+             WHERE n.nspname = $1 AND c.relispartition AND p.relnamespace <> c.relnamespace ORDER BY c.relname",
+            &[&schema],
+        )
+        .await
+        .map_err(describe)?;
+    let Some(first) = rows.first() else {
+        return Ok(String::new());
+    };
+    let names: Vec<String> = rows
+        .iter()
+        .map(|row| format!("{} of {}", row.get::<_, String>(0), row.get::<_, String>(1)))
+        .collect();
+    Ok(format!(
+        "It holds partitions of tables of other schemas, and their rows are the rows of those tables: {}. Take them \
+         out first: ALTER TABLE {} DETACH PARTITION {};",
+        list_names(&names),
+        first.get::<_, String>(1),
+        first.get::<_, String>(2)
     ))
 }
 
@@ -175,12 +209,13 @@ async fn describe_objects(client: &Client, objects: &[ObjectAddress]) -> DbResul
 }
 
 pub(crate) async fn read_content(client: &Client, schema: &str) -> DbResult<DatabaseContent> {
-    // WHY not the partitions: they are the rows of their table
     let tables = client
         .query(
-            "SELECT c.relname::text, c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') AND NOT c.relispartition \
-             ORDER BY c.relname",
+            &format!(
+                "SELECT c.relname::text, c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') AND {SHOWN_RELATION} \
+                 ORDER BY c.relname"
+            ),
             &[&schema],
         )
         .await
@@ -220,6 +255,7 @@ pub(crate) async fn read_content(client: &Client, schema: &str) -> DbResult<Data
         count.add(row.get::<_, i64>(0) as u64);
     }
     count.write_into(&mut content);
+    content.locked_reason = read_outside_tables(client, schema).await?;
     Ok(content)
 }
 

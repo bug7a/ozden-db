@@ -25,6 +25,7 @@ use crate::grid::{
     order_column, page_sql_text, read_only_reason, value_filter, values_sql, EXPORT_LOST_TEXT,
     NOT_ALONE_TEXT, STOPPED_TEXT,
 };
+use crate::new_file::{check_no_log, create_part_file};
 use crate::restore::{DatabaseImport, DatabaseImported};
 use crate::sqlite_dump::{self, export_columns_of};
 use crate::sqlite_plan::may_change_every_row;
@@ -213,6 +214,7 @@ pub fn create_file(path: &str) -> DbResult<()> {
     if file.exists() {
         return Err(format!("There is a file {} already.", file.display()));
     }
+    check_no_log(&file)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -224,7 +226,6 @@ pub fn create_file(path: &str) -> DbResult<()> {
 
 /// The sample database of the app: a small shop (customers, products, orders), as a SQLite file
 const SAMPLE_SQL: &str = include_str!("../../tools/sample-database.sql");
-const PART_ENDING: &str = ".part";
 
 /// The sample database in a new file (the sample of the app, and of a release); a file that is there is never written
 /// over
@@ -232,11 +233,10 @@ pub fn create_sample_file(file: &Path) -> DbResult<()> {
     if file.exists() {
         return Err(format!("There is a file {} already.", file.display()));
     }
-    let mut part_name = file.as_os_str().to_owned();
-    part_name.push(PART_ENDING);
-    let part = PathBuf::from(part_name);
+    check_no_log(file)?;
     // WHY a part file: a sample stopped halfway is never left under the name of the sample
-    remove_file_if_there(&part)?;
+    let (part, _) = create_part_file(file)
+        .map_err(|error| format!("The sample database is not written: {error}"))?;
     if let Err(error) = write_sample(&part) {
         let _ = fs::remove_file(&part);
         return Err(error);
@@ -249,13 +249,6 @@ pub fn create_sample_file(file: &Path) -> DbResult<()> {
 fn write_sample(file: &Path) -> DbResult<()> {
     let conn = Connection::open(file).map_err(describe)?;
     conn.execute_batch(SAMPLE_SQL).map_err(describe)
-}
-
-fn remove_file_if_there(file: &Path) -> DbResult<()> {
-    if !file.exists() {
-        return Ok(());
-    }
-    fs::remove_file(file).map_err(|error| format!("{} is not deleted: {error}", file.display()))
 }
 
 async fn blocking<T: Send + 'static>(
@@ -1312,6 +1305,7 @@ impl Driver for SqliteDriver {
             if !info.can_edit {
                 return Err(info.read_only_reason);
             }
+            edits.check_key(&info)?;
             let statements = make_statements(&info, &edits)?;
             write_statements(conn, &statements)?;
             Ok(edits.count() as u64)
