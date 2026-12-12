@@ -1979,7 +1979,7 @@ WindowCheck.run = async function () {
         await Backend.savePreferences(Object.assign({}, App.preferences, { theme: name })).catch(function (error) { coloredThemeError += String(error); });
     }
     const isEveryThemeListed = coloredNames.every(function (name) { return themeNames.includes(name) && THEME_NAMES.includes(name); });
-    WindowCheck.expect(coloredNames.length == 3 && isEveryThemeListed && coloredThemeError == "", "Settings: Night blue, Warm brown and Forest green are in the list and kept by Rust " + coloredThemeError);
+    WindowCheck.expect(coloredNames.length == 4 && isEveryThemeListed && coloredThemeError == "", "Settings: Night blue, Warm brown, Forest green and Deep teal are in the list and kept by Rust " + coloredThemeError);
     SettingsDialog.selTheme.setValue("warmBrown");
     const isNoteShown = SettingsDialog.lblThemeNote.elem.offsetWidth > 0;
     SettingsDialog.selTheme.setValue("system");

@@ -253,13 +253,14 @@ To add one or to take a newer copy, change that list and run, from the root of j
 ```
 
 The window uses the `minimal` / `minimalDark` packages (`STYLE_NAME` in `app.js`), chosen once at the start from the
-look of the system or from Settings. The colored themes (Night blue, Warm brown, Forest green: `COLORED_THEMES`) are
-packages of MinimalAccent made at the start: `MinimalAccent.addPackages(name, { dark: { accent, ground, focus, code } })`
-puts every component on their ground with the accent of the theme (`danger` there changes the red too); the colors of meaning (`MEANING_COLORS`,
-`getMeaningColor`) are the app's own. **A color says one thing:** a theme moves what is near its accent (`meaning`,
-`code`, `colors` of its entry). Their draft: `_designs/ozden-db.htm` of js-components. A new component needs nothing for
-them (it is in `MinimalAccent.COMPONENTS` of the kit); a new color of the page reads on their grounds (4.5:1). A new
-theme: its entry, `THEME_NAMES`, `THEMES` (settings-dialog.js), `Theme` (preferences.rs: its title bar too).
+look of the system or from Settings. The colored themes (Night blue, Warm brown, Forest green, Deep teal: `COLORED_THEMES`)
+are packages of MinimalAccent made at the start: `MinimalAccent.addPackages(name, { dark: { accent, ground, focus, code } })`
+puts every component on their ground with the accent of the theme (`danger` there would change the red too); the colors
+of meaning (`MEANING_COLORS`, `getMeaningColor`) are the app's own. **A color says one thing:** a theme moves what is
+near its accent (`meaning`, `code`, `colors` of its entry). Their draft: `_designs/ozden-db.htm` of js-components. A new
+component needs nothing for them (it is in `MinimalAccent.COMPONENTS` of the kit); a new color of the page reads on
+their grounds (4.5:1), and the red of an error on the fill of a new row too ("required" stands there). A new theme: its
+entry, `THEME_NAMES`, `THEMES` (settings-dialog.js), `Theme` (preferences.rs: its title bar too).
 
 **No animation without end** in the page (a spinner, a busy ring, dots): it keeps the display link of WebKit running,
 and on a slow Mac (a VM, a macOS runner of CI) the main thread then never rests, so the events of Tauri stop coming

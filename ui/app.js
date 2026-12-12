@@ -5,8 +5,8 @@
 app.js - Ozden DB v0.4
 
 THE WINDOW OF THE APP: a small editor of MySQL, PostgreSQL and SQLite databases, in the minimal theme of OzdenUI: light or
-dark (as the system is when the app starts, or as Settings says), or one of the two dark themes with meaningful colors,
-Night blue, Warm brown and Forest green. The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
+dark (as the system is when the app starts, or as Settings says), or one of the dark themes with meaningful colors,
+Night blue, Warm brown, Forest green and Deep teal. The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
 - The tool bar: the connection (a list of the saved ones), a new one, its settings, refresh, a new query; Run.
 - The side: a filter and the tree of the databases and their tables (the tables are asked when a database opens).
 - The main part: the tabs of the open tables (table-tab.js) and of the queries (query-tab.js).
@@ -34,11 +34,11 @@ SPDX-License-Identifier: Apache-2.0
 // openConnection: the connection that was open when the app was closed (not a choice: Rust keeps it, see below)
 const PREFERENCES_AT_START = Object.assign({ theme: "system", zoom: 1, openConnection: "" }, window.OZDEN_DB_PREFERENCES);
 
-// The themes of Settings ("system" is light or dark). The last three are dark, on a colored ground, with a color where
+// The themes of Settings ("system" is light or dark). The last four are dark, on a colored ground, with a color where
 // it says something (_designs/ozden-db.htm of OzdenUI).
-const THEME_NAMES = ["light", "dark", "nightBlue", "warmBrown", "forestGreen"];
+const THEME_NAMES = ["light", "dark", "nightBlue", "warmBrown", "forestGreen", "deepTeal"];
 
-// ?dark / ?light / ?nightBlue / ?warmBrown / ?forestGreen: a page in a browser can be drawn in another theme
+// ?dark / ?light / ?nightBlue... (a name of THEME_NAMES): a page in a browser can be drawn in another theme
 const chooseTheme = function () {
     const params = new URLSearchParams(location.search);
     const asked = THEME_NAMES.find(function (name) { return params.has(name); });
@@ -103,7 +103,7 @@ const MEANING_COLORS = {
     database: "#C3A6FF", // a database (a schema of PostgreSQL) in the tree
 };
 const WARM_BLUE = "#8AB4F8";
-const FOREST_BLUE = "#8FC0F5";
+const SKY_BLUE = "#8FC0F5";
 const COLORED_THEMES = {
     nightBlue: { packageName: "minimalNightBlue", ground: "#161B27", sideGround: "#121722", accent: "#7AB8FF" },
     // The accent is the hue of cadetblue, lighter: a date had it, so a date is blue
@@ -115,10 +115,24 @@ const COLORED_THEMES = {
     // The accent is gold: a number is blue and a change orange, not two more yellows
     forestGreen: {
         packageName: "minimalForestGreen", ground: "#14211A", sideGround: "#101B15", accent: "#E3C15A", ring: "#E3C15A",
-        meaning: { number: FOREST_BLUE },
-        code: { number: FOREST_BLUE },
+        meaning: { number: SKY_BLUE },
+        code: { number: SKY_BLUE },
         // WHY stronger than in the other themes: a thin red or orange over green turns gray, as a row under the mouse
         colors: { changed: "rgba(245, 150, 60, 0.26)", changedDot: "#F5A25D", deleted: "rgba(255, 110, 95, 0.24)" },
+    },
+    // The accent is yellow: a number is blue and a change orange, as on the forest green
+    deepTeal: {
+        packageName: "minimalDeepTeal", ground: "#0D2A35", sideGround: "#09202A", accent: "#D9B656", ring: "#D9B656",
+        meaning: { number: SKY_BLUE },
+        code: { number: SKY_BLUE },
+        // WHY its own fills: over teal a thin orange or red turns gray, and the green of the others is the teal itself. Not
+        // stronger than these: a NULL and a "required" are read on them
+        colors: {
+            changed: "rgba(255, 140, 50, 0.24)",
+            changedDot: "#F79A52",
+            added: "rgba(127, 227, 140, 0.12)",
+            deleted: "rgba(255, 80, 70, 0.3)",
+        },
     },
 };
 
