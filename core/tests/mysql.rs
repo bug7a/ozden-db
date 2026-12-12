@@ -1155,6 +1155,77 @@ async fn a_running_query_is_stopped() {
 }
 
 #[tokio::test]
+async fn a_stop_does_not_run_the_statements_after_it() {
+    let driver: Arc<dyn Driver> = Arc::from(open().await);
+    safety_table(driver.as_ref(), "stop_after", "InnoDB").await;
+    let running = driver.clone();
+    let query = tokio::spawn(async move {
+        let sql = "SELECT SLEEP(5); UPDATE stop_after SET n = 11 WHERE id = 1; SELECT 2";
+        run_safely(running.as_ref(), sql).await
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(driver.cancel_query("").await.unwrap(), "the SLEEP runs");
+    let run = query.await.unwrap();
+    assert_eq!(
+        run.error.as_deref(),
+        Some("The query was stopped: the statements after it were not run.")
+    );
+    assert_eq!(run.results.len(), 1, "only the SLEEP gave a result");
+    assert_eq!(
+        n_of(driver.as_ref(), "stop_after", 1).await,
+        "10",
+        "the UPDATE did not run"
+    );
+    run_safely(driver.as_ref(), "DROP TABLE stop_after").await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_routine_is_made_with_delimiter_or_without_it() {
+    let driver = open().await;
+    let made = driver
+        .run_query(
+            "",
+            &format!("CREATE DATABASE IF NOT EXISTS {SAFETY_DATABASE}"),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
+    let with_delimiter = "DROP PROCEDURE IF EXISTS two_rows;\n-- the procedure\nDELIMITER //\n\
+        CREATE PROCEDURE two_rows()\nBEGIN\n  SELECT 1 AS one;\n  SELECT 2 AS two;\nEND//\nDELIMITER ;\nCALL two_rows();";
+    let without =
+        "DROP PROCEDURE IF EXISTS two_rows; CREATE PROCEDURE two_rows() BEGIN SELECT 1 AS one; \
+        IF 1 THEN SELECT 2 AS two; END IF; END; CALL two_rows();";
+    for sql in [with_delimiter, without] {
+        let run = run_safely(driver.as_ref(), sql).await;
+        assert_eq!(run.error, None, "{sql}");
+        let shown: Vec<&str> = run
+            .results
+            .iter()
+            .filter(|result| result.has_rows)
+            .map(|result| result.columns[0].name.as_str())
+            .collect();
+        assert_eq!(shown, ["one", "two"], "{sql}");
+    }
+    run_safely(driver.as_ref(), "DROP PROCEDURE two_rows").await;
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn a_backslash_is_read_in_the_mode_the_session_has_then() {
+    let driver = open().await;
+    let sql = "SET @kept = @@SESSION.sql_mode; SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'; \
+        SELECT 'a\\' AS a; SET SESSION sql_mode = @kept; SELECT 'b\\'c' AS b";
+    let run = driver.run_query("", sql, false).await.unwrap();
+    assert_eq!(run.error, None);
+    assert_eq!(run.results.len(), 5);
+    assert_eq!(text(&run.results[2].rows[0][0]), "a\\");
+    assert_eq!(text(&run.results[4].rows[0][0]), "b'c");
+    driver.close().await;
+}
+
+#[tokio::test]
 async fn stop_ends_a_long_page() {
     let driver: std::sync::Arc<dyn Driver> = std::sync::Arc::from(open().await);
     let reading = driver.clone();

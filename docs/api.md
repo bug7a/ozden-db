@@ -258,9 +258,13 @@ closed or unknown gives the error "The connection is closed: open it again."
   It runs with `sql_safe_updates = 1`: an `UPDATE` or a `DELETE` with no key column in its `WHERE` and no `LIMIT`
   stops before it runs (`Error 1175`). When it is the one statement of the run, `everyRow` is true: the page asks
   the person, and a yes runs it again with `allowEveryRow: true` (a comment after its `;` is no statement of its
-  own). After another statement it is not asked about: the error tells to run it alone. The text goes to the server
-  as it is (its statements split there): `DELIMITER` of the `mysql` client is not known, and a Stop (`KILL QUERY`)
-  of `SLEEP()` or `BENCHMARK()`, which end with no error, lets the statements after them run.
+  own). After another statement it is not asked about: the error tells to run it alone. The statements are sent
+  one by one, as the `mysql` client sends them (`mysql_sql.rs`): `DELIMITER //` changes the end of a statement (its
+  line is never sent), a `;` in the body of a routine written without it (`CREATE PROCEDURE ... BEGIN ...; END`,
+  MariaDB's `BEGIN NOT ATOMIC`) does not end it, and a backslash in a text is read in the `sql_mode` the session
+  has at that statement. A Stop marks the run and kills its statement (`KILL QUERY`); the next one is not sent, so
+  a `SLEEP()` that ends with no error stops the run too ("The query was stopped: the statements after it were not
+  run."). The price: a round trip a statement (an SQL file of 1,000 `INSERT`s over a slow tunnel takes longer).
   **An SQL tab has a session of its own** (`session`: its key, `"query-1"`...): a connection opened on its first
   run, not from the pool, kept until the tab closes (`close_query_session`) or the connection closes. A transaction
   a run leaves open (`START TRANSACTION`, or `autocommit = 0`) stays open for the next run (`inTransaction`), so

@@ -21,6 +21,7 @@ mod mysql_import;
 mod mysql_links;
 mod mysql_schema;
 mod mysql_sessions;
+mod mysql_sql;
 mod mysql_type;
 mod pg_save;
 mod pg_schema;

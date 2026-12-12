@@ -27,13 +27,14 @@ use crate::mysql_schema::{
 use crate::mysql_sessions::{
     answers, end_session, make_ready, read_state, say_new_session, QuerySessions, LOST_IN_RUN_TEXT,
 };
+use crate::mysql_sql::Script;
 use crate::mysql_type::{changed_json_number, TypeCheck};
 use crate::{
-    check_condition, is_one_statement, one_statement, CellEdit, CellRequest, CellValue,
-    ColumnDetail, ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat,
-    ExportWriter, IndexInfo, PageRequest, QueryResult, QueryRun, RowChange, SchemaChange,
-    SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
-    Tunnel, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    check_condition, one_statement, CellEdit, CellRequest, CellValue, ColumnDetail, ColumnInfo,
+    ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter, IndexInfo,
+    PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlDialect, SqlNames, TableColumn,
+    TableEdits, TableInfo, TablePage, TableStructure, TreeNode, Tunnel, COLUMN_NAMES_MAX,
+    PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use mysql_async::consts::ColumnType;
@@ -65,6 +66,8 @@ const KEEP_ZERO_SESSION: &str =
     "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO')";
 // The error of sql_safe_updates: an UPDATE or a DELETE without a key in its WHERE and without a LIMIT
 const SAFE_UPDATE_ERROR: u16 = 1175;
+// WHY its own text: the statement that ran when Stop came ended (a SLEEP with no error), the ones after it were not sent
+const STOPPED_BEFORE_TEXT: &str = "The query was stopped: the statements after it were not run.";
 // WHY our own text: the one of the server tells to change a setting of MySQL Workbench
 const EVERY_ROW_TEXT: &str =
     "Error 1175 (HY000): This UPDATE or DELETE has no WHERE on a key column and no LIMIT: \
@@ -217,23 +220,90 @@ impl MySqlDriver {
             return run;
         }
         let started = Instant::now();
-        let (results, error) = read_results(conn, sql).await;
+        let script = self.run_script(conn, session, sql).await;
         self.running_queries.end(session);
         run.millis = started.elapsed().as_millis() as u64;
-        run.warnings = match (&error, results.last()) {
+        run.warnings = match (&script.error, script.results.last()) {
             (None, Some(last)) if last.warnings > 0 => read_warnings(conn).await,
             _ => Vec::new(),
         };
-        let stopped_at_every_row = is_server_error(&error, SAFE_UPDATE_ERROR);
-        run.every_row = stopped_at_every_row && results.is_empty() && is_one_statement(sql);
-        run.error = match error {
-            Some(_) if run.every_row => Some(EVERY_ROW_TEXT.to_string()),
-            Some(_) if stopped_at_every_row => Some(format!("{EVERY_ROW_TEXT}{NOT_ALONE_TEXT}")),
-            other => other.map(describe),
-        };
-        run.results = results;
+        run.every_row = script.every_row;
+        run.error = script.error;
+        run.results = script.results;
         run
     }
+
+    /// The statements of sql one by one, as the mysql client sends them. WHY not the whole text at once: a Stop
+    /// (KILL QUERY) of a SLEEP ends it with no error, and the server would run the statements after it; here the
+    /// next one is not sent. DELIMITER is read here too
+    async fn run_script(&self, conn: &mut Conn, session: &str, sql: &str) -> ScriptRun {
+        let mut script = Script::new(sql);
+        // WHY only with a backslash in the text: it is the one letter the mode of the session reads otherwise
+        let reads_mode = sql.contains('\\');
+        let mut backslashes = !reads_mode || session_reads_backslashes(conn).await;
+        let mut ran = 0;
+        let mut results = Vec::new();
+        loop {
+            let statement = match script.next_statement(backslashes) {
+                Ok(Some(statement)) => statement,
+                Ok(None) => return ScriptRun::of(results, None, false),
+                Err(error) => return ScriptRun::of(results, Some(error), false),
+            };
+            if ran > 0 && self.running_queries.check(session).is_err() {
+                return ScriptRun::of(results, Some(STOPPED_BEFORE_TEXT.to_string()), false);
+            }
+            ran += 1;
+            let (mut read, error) = read_results(conn, statement).await;
+            results.append(&mut read);
+            if let Some(error) = error {
+                let is_alone = ran == 1 && results.is_empty() && !script.has_more(backslashes);
+                return ScriptRun::of_error(results, error, is_alone);
+            }
+            if reads_mode && statement.to_ascii_lowercase().contains("sql_mode") {
+                backslashes = session_reads_backslashes(conn).await;
+            }
+        }
+    }
+}
+
+/// What the statements of a run gave: their results, the error that stopped them, the every-row ask
+struct ScriptRun {
+    results: Vec<QueryResult>,
+    error: Option<String>,
+    every_row: bool,
+}
+
+impl ScriptRun {
+    fn of(results: Vec<QueryResult>, error: Option<String>, every_row: bool) -> Self {
+        Self {
+            results,
+            error,
+            every_row,
+        }
+    }
+
+    /// is_alone: the statement that failed is the one statement of the run (only it can be asked about)
+    fn of_error(results: Vec<QueryResult>, error: mysql_async::Error, is_alone: bool) -> Self {
+        let stopped_at_every_row = matches!(&error, mysql_async::Error::Server(server) if server.code == SAFE_UPDATE_ERROR);
+        if stopped_at_every_row && is_alone {
+            return Self::of(results, Some(EVERY_ROW_TEXT.to_string()), true);
+        }
+        if stopped_at_every_row {
+            return Self::of(
+                results,
+                Some(format!("{EVERY_ROW_TEXT}{NOT_ALONE_TEXT}")),
+                false,
+            );
+        }
+        Self::of(results, Some(describe(error)), false)
+    }
+}
+
+/// false: the session has NO_BACKSLASH_ESCAPES (a mode that can not be read keeps the default of the server, true)
+async fn session_reads_backslashes(conn: &mut Conn) -> bool {
+    read_session_mode(conn)
+        .await
+        .map_or(true, |mode| reads_backslashes(&mode))
 }
 
 fn empty_run() -> QueryRun {
@@ -478,10 +548,6 @@ async fn read_results(
             return (results, error);
         }
     }
-}
-
-fn is_server_error(error: &Option<mysql_async::Error>, code: u16) -> bool {
-    matches!(error, Some(mysql_async::Error::Server(server)) if server.code == code)
 }
 
 /// The warnings of the last statement: "Warning 1265: Data truncated for column 'n' at row 1"
