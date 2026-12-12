@@ -52,6 +52,13 @@ The details are in [Your data](#your-data).
   are shown exactly as the server wrote them; `NULL` and binary values are marked. A binary cell takes a file
   (**Load from a file**), its whole value goes to a file (**Save to a file**), and a picture is shown in its window. **Structure** shows the columns
   (type, null, key, default, extra, comment), the foreign keys and the `CREATE` statement with its indexes.
+- **A condition without SQL**: the first button in the `WHERE` field opens a window where each condition is a row: the
+  column, what is asked of it (=, contains, between, in a list, is NULL…, by its type) and the value; `AND` and `OR`
+  together stand in frames, which are the parentheses. The values of a list are read from the column and chosen with
+  check boxes (for a foreign key: the key and the name of its row). The SQL is shown while you choose, and a condition
+  you wrote by hand stays as you wrote it. It also says what is easy to miss: the hours of the last day are in, the rows
+  with `NULL` are not (one press adds them). **Filter between…** and **Filter by a list…** in the menu of a cell open it
+  with their row ready.
 - **Changing the structure**: in Structure, **Change** adds a column or an index, drops an index, renames or drops
   the table; a column is changed with a double-click (or added after it, or dropped, with a right-click), and a new
   table is made from the tree (a right-click), its columns written in its dialog. A type is written as you like

@@ -613,13 +613,16 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     kilit. Engel düğmelerde değil, Rust'ta ve sunucu oturumunda. SQLite'ta tam koruma (dosya salt okunur açılır); MySQL ve
     PostgreSQL'de oturum salt okunur transaction'dadır, kesin güvence yine yalnız okuma yetkili kullanıcıdır: pencere
     bunu yazar.
-12. **Koşul penceresi** (12A, taslağı `_designs/ozden-db-where.htm`, js-components; Buğra beğendi): her koşul yerinde
+12. **Koşul penceresi** (12–17 bitti, 2026-12-12: `core/src/filter.rs`, `ui/filter-dialog.js`, `ui/filter-values.js`; 12A,
+    taslağı `_designs/ozden-db-where.htm`, js-components; Buğra beğendi): her koşul yerinde
     düzenlenen bir satır `[AND] [sütun] [ne sorulduğu] [değer] [×]`, altta Rust'ın yazdığı SQL'in önizlemesi. WHERE
-    alanının üç düğmesinden ortadaki açar. SQL'i sayfa değil Rust yazar.
+    alanının üç düğmesinden ilki açar. SQL'i sayfa değil Rust yazar. Her tür ve her soru üç sunucuda denenir
+    (`core/tests/round_trip`, `conditions`): sorulan değerin satırı bulunur, yazılan metin aynı koşula geri okunur.
 13. **Sorular sütunun türüne göre**: hepsinde =, ≠, in a list, not in a list, is NULL, is not NULL; sayı ve tarihte <, ≤, >, ≥,
-    between; metinde contains, starts with, ends with; JSON ve baytta yalnız NULL soruları.
+    between; metinde contains, starts with, ends with; JSON ve baytta yalnız NULL soruları. Saatli bir sütunda tek bir
+    gün sorulunca satırın altında ne olduğu yazar ("Only the first moment of …", tek basışla bütün gün).
 14. **In listesi**: bağlantılı sütunda id ve ad, ötekilerde sütundaki farklı değerler; aramalı, işaret kutulu, ilk 200 değer,
-    okurken Stop.
+    okurken Stop. MySQL'de 64 KB'tan uzun bir metin listeye girmez (sıralama belleği yetmiyor).
 15. **Üç tuzak**: AND ile OR karışınca parantezler açıkça yazılır (AND'ler bir çerçevede, çerçeve = parantez); between
     tarihte son günün saatlerini de kapsar; ≠ seçilince NULL satırların gizlendiği söylenir ve tek basışla eklenir.
 16. **Elle yazılmış koşul**: pencere kendi yazdığını satır satır açar, tanımadığını tek bir SQL satırı olarak korur.

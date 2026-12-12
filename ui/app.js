@@ -206,6 +206,8 @@ const ICON_PATHS = {
     key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2M17 6l3 3M15 8l2 2"/>',
     lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
     undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+    check: '<path d="m5 12 5 5 9-10"/>',
+    filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
     chevronDown: '<path d="m6 9 6 6 6-6"/>',
     chevronLeft: '<path d="m15 6-6 6 6 6"/>',
     chevronRight: '<path d="m9 6 6 6-6 6"/>',
@@ -360,6 +362,21 @@ const createQuietButton = function (text, iconName, onClick) {
         style: { box: { borderColor: "transparent" } },
         onClick: onClick,
     });
+};
+
+// LABEL: A button that is only its text, underlined, in a line of small texts
+const createTextLink = function (text, onClick) {
+    const link = Label({ plainText: text, fontSize: SIZE.small, textColor: COLORS.text, shrink: 0, role: "button", tabIndex: 0 });
+    link.css = { textDecoration: "underline", textUnderlineOffset: "3px" };
+    link.clickable = 1;
+    link.cursor = "pointer";
+    link.on("click", onClick);
+    link.on("keydown", function (self, event) {
+        if (event.key != "Enter" && event.key != " ") return;
+        event.preventDefault();
+        onClick();
+    });
+    return link;
 };
 
 // *** A TEXT CUT WITH "…" (the chosen connection, a long name in the tree): its whole text in a bubble while the mouse

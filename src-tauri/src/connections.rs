@@ -15,9 +15,10 @@
 use crate::cell_files::ChosenFiles;
 use crate::settings;
 use ozden_db_core::{
-    csv_preview, CellValue, ConnectionSettings, CsvImport, CsvPreview, DbResult, Driver,
-    ExportFormat, Exported, ForeignKey, PageRequest, QueryRun, SchemaChange, Secrets, SshSettings,
-    SshTrust, TableColumn, TableEdits, TablePage, TableStructure, TreeNode,
+    csv_preview, CellValue, ColumnValues, ConnectionSettings, CsvImport, CsvPreview, DbResult,
+    Driver, ExportFormat, Exported, FilterColumn, FilterRow, FilterText, ForeignKey, PageRequest,
+    QueryRun, SchemaChange, Secrets, SshSettings, SshTrust, TableColumn, TableEdits, TablePage,
+    TableStructure, TreeNode, ValuesRequest,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -280,6 +281,38 @@ pub fn value_filter(
 ) -> Result<String, String> {
     open.get(handle)?
         .value_filter(&filter, &column, &type_name, &value)
+}
+
+/// The conditions of the window of the WHERE as a text, and the error of each (no text while one is wrong)
+#[tauri::command]
+pub fn filter_text(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    columns: Vec<FilterColumn>,
+    rows: Vec<FilterRow>,
+) -> Result<FilterText, String> {
+    Ok(open.get(handle)?.filter_text(&columns, &rows))
+}
+
+/// The text after WHERE as the conditions of the window: what is no condition of it stays a text of SQL
+#[tauri::command]
+pub fn filter_rows(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    columns: Vec<FilterColumn>,
+    filter: String,
+) -> Result<Vec<FilterRow>, String> {
+    Ok(open.get(handle)?.filter_rows(&columns, &filter))
+}
+
+/// The values of a column, each once, for the list of a condition (cancel_query stops it by its cancelKey)
+#[tauri::command]
+pub async fn column_values(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    request: ValuesRequest,
+) -> Result<ColumnValues, String> {
+    open.get(handle)?.column_values(&request).await
 }
 
 /// Writes the edits of a table, all or nothing; the bytes of a chosen file go into its cell (cell_files.rs)

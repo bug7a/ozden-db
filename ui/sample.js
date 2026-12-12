@@ -565,9 +565,12 @@ Sample.createSqlOfKind = function (database, table, columns, indexes) {
     return statements.join("\n");
 };
 
-// The sample knows one kind of condition: column = 'text' (or a number). Any other condition shows every row.
+// The sample knows the conditions of filter_text (the window of the WHERE) and column = 'text' (or a number). Any other
+// condition shows every row.
 Sample.filterRows = function (table, filter) {
     if (filter.includes(";")) throw "The condition is one expression: it can not have a \";\" in it.";
+    const written = Sample.writtenFilters.get(filter.trim());
+    if (written) return table.rows.filter(function (row) { return Sample.isFound(table, row, written); });
     const searched = Sample.readSearch(table, filter);
     if (searched) return searched;
     const match = filter.trim().match(/^[`"]?(\w+)[`"]?\s*=\s*'?([^']*)'?$/);
@@ -575,6 +578,92 @@ Sample.filterRows = function (table, filter) {
     const index = table.columns.findIndex(function (column) { return column.name == match[1]; });
     if (index == -1) throw "Error 1054 (42S22): Unknown column '" + match[1] + "' in 'where clause'";
     return table.rows.filter(function (row) { return row[index] == match[2]; });
+};
+
+// *** THE WINDOW OF THE WHERE, in small (Rust: core/src/filter.rs)
+
+Sample.writtenFilters = new Map(); // a text filter_text wrote -> its rows
+
+Sample.ASK_SIGNS = { equals: "=", notEquals: "<>", less: "<", lessOrEqual: "<=", greater: ">", greaterOrEqual: ">=" };
+
+Sample.literal = function (column, value) {
+    const isNumber = (column.kind == "number" && /^-?\d+(\.\d+)?$/.test(value));
+    return isNumber ? value : "'" + String(value).replace(/'/g, "''") + "'";
+};
+
+Sample.dayAfter = function (day) {
+    const date = new Date(day + "T00:00:00Z");
+    date.setUTCDate(date.getUTCDate() + 1);
+    return date.toISOString().slice(0, 10);
+};
+
+// "`city` IN ('Ankara', 'İzmir')"
+Sample.writeCondition = function (columns, row) {
+    if (row.ask == "sql") return "(" + row.values[0] + ")";
+    const column = columns.find(function (one) { return one.name == row.column; });
+    const name = Sample.quote(row.column);
+    const values = row.values.map(function (value) { return Sample.literal(column, value); });
+    const like = (Sample.kind == "postgres") ? " ILIKE '" : " LIKE '";
+    const part = String(row.values[0] || "").replace(/'/g, "''");
+    if (row.ask == "isNull") return name + " IS NULL";
+    if (row.ask == "isNotNull") return name + " IS NOT NULL";
+    if (row.ask == "contains") return name + like + "%" + part + "%'";
+    if (row.ask == "startsWith") return name + like + part + "%'";
+    if (row.ask == "endsWith") return name + like + "%" + part + "'";
+    const isDays = (row.ask == "between" && /^(datetime|timestamp)/i.test(column.typeName) && /^\d{4}-\d\d-\d\d$/.test(row.values[1]));
+    if (isDays) return name + " >= " + values[0] + " AND " + name + " < '" + Sample.dayAfter(row.values[1]) + "'";
+    if (row.ask == "between") return name + " BETWEEN " + values.join(" AND ");
+    let text = "";
+    if (row.ask == "inList" && values.length) text = name + " IN (" + values.join(", ") + ")";
+    if (row.ask == "notInList" && values.length) text = name + " NOT IN (" + values.join(", ") + ")";
+    if (Sample.ASK_SIGNS[row.ask]) text = name + " " + Sample.ASK_SIGNS[row.ask] + " " + values[0];
+    if (!row.withNull) return text;
+    return text ? "(" + text + " OR " + name + " IS NULL)" : name + " IS NULL";
+};
+
+// The conditions an OR joins: [[the ones joined with AND], ...]
+Sample.groupConditions = function (rows) {
+    const groups = [];
+    rows.forEach(function (row, index) {
+        if (index == 0 || row.isOr) groups.push([]);
+        groups[groups.length - 1].push(row);
+    });
+    return groups;
+};
+
+Sample.isFound = function (table, cells, rows) {
+    return Sample.groupConditions(rows).some(function (group) {
+        return group.every(function (row) { return Sample.isAnswer(table, cells, row); });
+    });
+};
+
+Sample.isAnswer = function (table, cells, row) {
+    if (row.ask == "sql") return true;
+    const index = table.columns.findIndex(function (column) { return column.name == row.column; });
+    const cell = cells[index];
+    if (row.ask == "isNull") return cell === null;
+    if (cell === null) return row.withNull;
+    if (row.ask == "isNotNull") return true;
+    const isNumber = (table.columns[index].kind == "number");
+    const compare = function (value) { return isNumber ? parseFloat(cell) - parseFloat(value) : String(cell).localeCompare(String(value)); };
+    const text = String(cell).toLowerCase();
+    const part = String(row.values[0] || "").toLowerCase();
+    const isDay = /^\d{4}-\d\d-\d\d$/.test(row.values[1] || "");
+    const answers = {
+        equals: function () { return compare(row.values[0]) == 0; },
+        notEquals: function () { return compare(row.values[0]) != 0; },
+        less: function () { return compare(row.values[0]) < 0; },
+        lessOrEqual: function () { return compare(row.values[0]) <= 0; },
+        greater: function () { return compare(row.values[0]) > 0; },
+        greaterOrEqual: function () { return compare(row.values[0]) >= 0; },
+        between: function () { return compare(row.values[0]) >= 0 && (isDay ? String(cell) < Sample.dayAfter(row.values[1]) : compare(row.values[1]) <= 0); },
+        contains: function () { return text.includes(part); },
+        startsWith: function () { return text.startsWith(part); },
+        endsWith: function () { return text.endsWith(part); },
+        inList: function () { return row.values.includes(String(cell)); },
+        notInList: function () { return !row.values.includes(String(cell)); },
+    };
+    return answers[row.ask]();
 };
 
 // The rows of a condition of search_filter ("`id` LIKE '%8%' OR `name` LIKE '%8%'"), or null for another condition
@@ -721,6 +810,50 @@ Sample.commands = {
         if (!text) return Sample.later("");
         const parts = args.columns.map(function (column) { return Sample.quote(column) + " LIKE '%" + text.replace(/'/g, "''") + "%'"; });
         return Sample.later(parts.join(" OR "));
+    },
+
+    filter_text: function (args) {
+        const errors = args.rows.map(function (row) {
+            const column = args.columns.find(function (one) { return one.name == row.column; });
+            if (!column || column.kind != "number" || ["inList", "notInList"].includes(row.ask)) return "";
+            const wrong = row.values.find(function (value) { return !/^\s*[+-]?\d+(\.\d+)?\s*$/.test(value); });
+            return (wrong === undefined) ? "" : column.name + " is a number: \"" + wrong + "\" is not one.";
+        });
+        if (errors.some(Boolean)) return Sample.later({ filter: "", errors: errors });
+        const groups = Sample.groupConditions(args.rows);
+        const texts = groups.map(function (group) {
+            const text = group.map(function (row) { return Sample.writeCondition(args.columns, row); }).join(" AND ");
+            return (groups.length > 1 && group.length > 1) ? "(" + text + ")" : text;
+        });
+        const isByHand = (args.rows.length == 1 && args.rows[0].ask == "sql");
+        const filter = isByHand ? args.rows[0].values[0].trim() : texts.join(" OR ");
+        if (filter && !isByHand) Sample.writtenFilters.set(filter, args.rows);
+        return Sample.later({ filter: filter, errors: errors });
+    },
+
+    // (the rows of a text it wrote, and column = 'text'; Rust reads every text it can write)
+    filter_rows: function (args) {
+        const filter = args.filter.trim();
+        const written = Sample.writtenFilters.get(filter);
+        if (written) return Sample.later(JSON.parse(JSON.stringify(written)));
+        const parts = filter ? filter.split(" AND ") : [];
+        return Sample.later(parts.map(function (part) {
+            const match = part.match(/^[`"]?(\w+)[`"]?\s*=\s*'?([^']*)'?$/);
+            const isRow = match && args.columns.some(function (column) { return column.name == match[1]; });
+            if (isRow) return { isOr: false, column: match[1], ask: "equals", values: [match[2]], withNull: false };
+            return { isOr: false, column: "", ask: "sql", values: [part], withNull: false };
+        }));
+    },
+
+    column_values: function (args) {
+        const request = args.request;
+        const table = Sample.findTable(request.database, request.table);
+        const index = table.columns.findIndex(function (column) { return column.name == request.column; });
+        const isNumber = (table.columns[index].kind == "number");
+        const text = request.search.trim().toLowerCase();
+        const all = table.rows.map(function (row) { return row[index]; }).filter(function (value) { return value !== null && String(value).toLowerCase().includes(text); });
+        const values = Array.from(new Set(all)).sort(function (a, b) { return isNumber ? parseFloat(a) - parseFloat(b) : String(a).localeCompare(String(b)); });
+        return Sample.later({ values: values.slice(0, request.limit), hasMore: values.length > request.limit });
     },
 
     value_filter: function (args) {

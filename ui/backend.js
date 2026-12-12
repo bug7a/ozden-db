@@ -177,6 +177,23 @@ Backend.searchFilter = function (handle, columns, text) {
     return Backend.call("search_filter", { handle: handle, columns: columns, text: text });
 };
 
+// The window of the WHERE (filter-dialog.js). columns: [{ name, kind, typeName }] of the table; rows: its conditions
+// [{ isOr, column, ask, values: [text], withNull }]. The answer: { filter, errors: ["" or why, for each row] }; filter is
+// "" while a row is wrong
+Backend.filterText = function (handle, columns, rows) {
+    return Backend.call("filter_text", { handle: handle, columns: columns, rows: rows });
+};
+
+// The text after WHERE as the conditions of the window: what is no condition of it is a row of SQL (ask: "sql")
+Backend.filterRows = function (handle, columns, filter) {
+    return Backend.call("filter_rows", { handle: handle, columns: columns, filter: filter });
+};
+
+// request: { database, table, column, search, limit, cancelKey }. The answer: { values: [text], hasMore }, each value once
+Backend.columnValues = function (handle, request) {
+    return Backend.call("column_values", { handle: handle, request: request });
+};
+
 // edits: { updates: [{ key: [values of info.key], values: [{ column, value }], old: [{ column, value }] }],
 // inserts: [[{ column, value }]], deletes: [[values of info.key]], deletedOld: [[{ column, value }]] }. All or none;
 // the answer: the count of the changed, new and deleted rows

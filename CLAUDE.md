@@ -52,6 +52,9 @@ ui/table-tab.js          the rows of a table: pages, WHERE (its buttons stand in
                          SQL (the SELECT of the page, written by Rust: page_sql), Show SQL (what Save runs: save_sql)
 ui/table-undo.js         the steps of the changes not saved (⌘Z, ⇧⌘Z, the button of the footer): a new act that changes rows
                          runs in TableUndo.asStep() and calls rememberRow() before it changes one
+ui/filter-dialog.js      THE WINDOW OF THE CONDITIONS (the first button of the WHERE field, two lines of the menu of a
+                         cell): the WHERE with rows in place of SQL; Rust writes the text and reads it back (filter.rs)
+ui/filter-values.js      its list of the values of a column with check boxes (a foreign key: the key and the name)
 ui/query-tab.js          the SQL tab: CodeEditor (the names of the database, JOIN ... ON from its foreign keys), Run /
                          Stop, the results (a cell opens in the value window), Export, the history of a run
 ui/connection-dialog.js  the dialog of a connection (its SSH server too) and the question of its secrets
@@ -110,6 +113,9 @@ core/src/pg_sql.rs       the SQL text as PostgreSQL reads it: statements split, 
 core/src/grid.rs         what the drivers share for the grid: the WHERE and ORDER BY of a page, the texts of a Save
 core/src/conditions.rs   the conditions of a WHERE joined with AND: one is not added twice; a text that is not plainly such a
                          list stays one condition
+core/src/filter.rs       the conditions of the window of the WHERE as the text after WHERE, and that text read back into
+                         them: a row is tried and written again, and kept when it gives the same words; the SQL of each
+                         kind is in its Dialect (mysql_links.rs, pg_schema.rs, sqlite_schema.rs)
 core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the login (a password, a key file or the
                          SSH agent), a port of 127.0.0.1
 core/src/ssh_test_server.rs  an SSH server and an SSH agent (Unix) for the tests and the window check only (feature
@@ -123,7 +129,8 @@ src-tauri/src/           main.rs (the commands in generate_handler!), connection
                          notices.rs (THIRD-PARTY-NOTICES.txt of the resources, for About),
                          check.rs (the window check)
 src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
-core/tests/mysql.rs      the driver on the test server (common/: what the test files share)
+core/tests/mysql.rs      the driver on the test server (common/: what the test files share; common/conditions.rs: the
+                         conditions of the window of the WHERE, on every kind)
 core/tests/schema.rs     the changes of the structure; a column written again changes nothing
 core/tests/import.rs     a table exported and imported again is the same; a bad row writes nothing
 core/tests/links.rs      the foreign keys of the sample tables; a link finds exactly its row (a quote, a backslash...)

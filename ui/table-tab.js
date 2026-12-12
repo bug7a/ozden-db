@@ -5,8 +5,9 @@
 table-tab.js - Ozden DB v0.3
 
 A TAB OF A TABLE: the rows of a table, a page of TABLE_PAGE_SIZE at a time, asked from the server in its order.
-- WHERE: a condition of the rows (Enter applies it, Escape clears it; the two buttons at the end of its field do the
-  same, the first in the main color while the text is not applied). A click on a title orders by that column.
+- WHERE: a condition of the rows (Enter applies it, Escape clears it; the last two buttons of its field do the same, the
+  last in the main color while the text is not applied). The first one makes it with rows in place of SQL
+  (filter-dialog.js), and the menu of a cell opens the same window. A click on a title orders by that column.
 - A double click on a cell writes it (Enter keeps it, Escape leaves it); the right click: write, NULL, copy, undo.
   A changed cell is yellow until Save (⌘S) writes all the changes in one transaction, found by the primary key; until
   then ⌘Z takes them back step by step (table-undo.js).
@@ -44,7 +45,7 @@ const COLUMN_WIDTHS = { number: 110, date: 160, json: 220, binary: 180 }; // a t
 const COLUMN_MIN_WIDTH = 120;
 const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
 // The field of the condition: where its text starts, and the buttons over its right end (room: what the text leaves them)
-const WHERE_BUTTONS = { textLeft: 10, size: 22, gap: 2, margin: 3, room: 54 };
+const WHERE_BUTTONS = { textLeft: 10, size: 22, gap: 2, margin: 3, room: 78 };
 const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8, narrowGap: 4 }; // narrowGap: a narrow tab (BUTTON_ICONS_WIDTH)
 // Under this width of the tab its named buttons (Open as SQL above, Add row, Import and Export below) show only their
 // icons, their names in a bubble: the field of the condition keeps its room, and in the footer a change not saved and
@@ -310,9 +311,11 @@ TableTab.createWhereBar = function (view) {
 
 };
 
-// GROUP: The buttons in the field of the condition: clear (seen when there is a text), then apply at the end
+// GROUP: The buttons in the field of the condition: its window (filter-dialog.js), clear (seen when there is a text),
+// then apply at the end
 TableTab.createWhereButtons = function (view) {
     const group = HGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "right center", gap: WHERE_BUTTONS.gap, padding: [WHERE_BUTTONS.margin, 0] });
+        view.btnFilter = TableTab.createWhereButton("filter", "Make the condition with rows", function () { FilterDialog.open(view); });
         view.btnClearWhere = TableTab.createWhereButton("cross", "Clear (Esc)", function () {
             TableTab.clearFilter(view);
             view.txtWhere.focus();
@@ -1616,7 +1619,8 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
     TableTab.readValueLabel(view, editor, handle);
 };
 
-TableTab.askLinkedPage = function (handle, search, filter, limit) {
+// search: { link, labelColumn }; cancelKey: the key cancel_query stops it by ("": none)
+TableTab.askLinkedPage = function (handle, search, filter, limit, cancelKey = "") {
     return Backend.tablePage(handle, {
         database: search.link.referencedDatabase,
         table: search.link.referencedTable,
@@ -1626,7 +1630,7 @@ TableTab.askLinkedPage = function (handle, search, filter, limit) {
         offset: 0,
         limit: limit,
         knownTotal: null,
-        cancelKey: "",
+        cancelKey: cancelKey,
         skipCount: true,
     });
 };
@@ -2257,6 +2261,10 @@ TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
         "-",
         { key: "filterByValue", text: "Filter by this value", enabled: TableTab.canFilterByValue(view, rowIndex, columnIndex) }
     );
+    // (what the window offers for the kind of the column: filter-dialog.js)
+    const isSaved = (rowIndex < view.serverRowCount);
+    if (ASKS_OF_KIND[column.kind].includes("between")) items.push({ key: "filterBetween", text: "Filter between…", enabled: isSaved && view.rows[rowIndex][columnIndex] !== null });
+    if (ASKS_OF_KIND[column.kind].includes("inList")) items.push({ key: "filterByList", text: "Filter by a list…", enabled: isSaved });
     if (view.menuLinks.length) items.push("-");
     view.menuLinks.forEach(function (link, index) {
         items.push({ key: "link" + index, text: link.text, enabled: link.canOpen });
@@ -2341,6 +2349,9 @@ TableTab.onMenuClick = function (view, key) {
     if (key == "addRow") TableTab.addRow(view);
     if (key == "deleteRow") TableTab.toggleDeleteRows(view, TableTab.findMenuRows(view, cell.rowIndex));
     if (key == "filterByValue") TableTab.filterByValue(view, cell);
+    const column = view.info.columns[cell.columnIndex];
+    if (key == "filterBetween") FilterDialog.open(view, FilterDialog.makeRange(column, view.rows[cell.rowIndex][cell.columnIndex]));
+    if (key == "filterByList") FilterDialog.open(view, FilterDialog.makeList(column, view.rows[cell.rowIndex][cell.columnIndex]));
     if (key.startsWith("link")) TableTab.openLink(view.menuLinks[Number(key.slice(4))]);
 };
 

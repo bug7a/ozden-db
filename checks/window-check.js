@@ -239,6 +239,84 @@ WindowCheck.cellText = function (view, rowIndex, columnName) {
     return view.rows[rowIndex][columnIndex];
 };
 
+// THE WINDOW OF THE CONDITIONS (its button in the field, the menu of a cell): rows in place of SQL, the text Rust
+// writes found by MySQL, the same rows read back from it; the rows with NULL a "not equal" leaves out; a list of the
+// values of the column; a wrong value waits
+WindowCheck.checkFilterWindow = async function (customers) {
+    const filterBefore = customers.filter;
+    const filterTo = async function (conditions) {
+        FilterDialog.open(customers);
+        await WindowCheck.until(function () { return FilterDialog.opened != null; }, "the window of the conditions");
+        const filter = FilterDialog.opened;
+        if (conditions) {
+            filter.conditions = conditions.map(FilterDialog.makeCondition);
+            FilterDialog.drawConditions(filter);
+            FilterDialog.refresh(filter);
+        }
+        return filter;
+    };
+    const applyFilterWindow = async function (filter) {
+        await WindowCheck.until(function () { return filter.dialog.getButton("apply").enabled == 1; }, "Apply of the window of the conditions");
+        WindowCheck.pressDialogButton("Apply");
+        await WindowCheck.until(function () {
+            return Dialog.getTop() == null && customers.filter == customers.txtWhere.value && !customers.isLoading();
+        }, "the rows of the window of the conditions");
+    };
+    const threeConditions = [
+        { column: "city", ask: "inList", values: ["Ankara", "İzmir"] },
+        { column: "created_at", ask: "between", values: ["2026-11-01", "2026-11-30"] },
+        { column: "email", ask: "isNull", isOr: true },
+    ];
+    await applyFilterWindow(await filterTo(threeConditions));
+    const filterWanted = await WindowCheck.firstValue("SELECT COUNT(*) FROM customers WHERE (city IN ('Ankara', 'İzmir') AND DATE(created_at) BETWEEN '2026-11-01' AND '2026-11-30') OR email IS NULL");
+    const readBack = await filterTo(null);
+    const readAsks = readBack.conditions.map(function (condition) { return (condition.isOr ? "or " : "") + condition.ask; }).join(", ");
+    const frameText = readBack.lblPreview.elem.textContent;
+    WindowCheck.expect(Number(filterWanted) > 0 && String(customers.total) == filterWanted && readAsks == "inList, between, or isNull", "the window of the conditions: " + customers.total + " of " + filterWanted + " rows, read back as " + readAsks + " " + frameText);
+    // a wrong number is said under its row and Apply waits; Clear all and Apply show every row
+    readBack.conditions = [FilterDialog.makeCondition({ column: "balance", ask: "greater", values: ["1oo"] })];
+    FilterDialog.drawConditions(readBack);
+    FilterDialog.refresh(readBack);
+    await WindowCheck.until(function () { return readBack.rowErrors.some(Boolean); }, "the error of a wrong number");
+    const wrongText = readBack.conditions[0].parts.lblNote.elem.textContent;
+    const isApplyOff = (readBack.dialog.getButton("apply").enabled == 0);
+    WindowCheck.pressDialogButton("Clear all");
+    await applyFilterWindow(readBack);
+    WindowCheck.expect(wrongText == "balance is a number: \"1oo\" is not one." && isApplyOff && customers.filter == "" && customers.total > Number(filterWanted), "the window of the conditions: " + wrongText + " Clear all: " + customers.total + " rows");
+    // the menu of a cell: the list opens with the value of the cell, a search asks the server, a press chooses
+    const cityColumn = customers.info.columns.findIndex(function (column) { return column.name == "city"; });
+    const cityOfRow = customers.rows[0][cityColumn];
+    const otherCity = (cityOfRow == "Berlin") ? "Ankara" : "Berlin";
+    customers.menuCell = { rowIndex: 0, columnIndex: cityColumn };
+    TableTab.onMenuClick(customers, "filterByList");
+    await WindowCheck.until(function () { return FilterDialog.opened != null && Tooltip.openedPopover != null; }, "the list of the values");
+    const cityFilter = FilterDialog.opened;
+    const bubble = Tooltip.openedPopover.bubble;
+    const rowOf = function (text) {
+        return Array.from(bubble.elem.querySelectorAll("[role='option']")).find(function (row) { return row.textContent == text; });
+    };
+    await WindowCheck.until(function () { return Boolean(rowOf(cityOfRow)) && Boolean(rowOf(otherCity)); }, "the cities of the table");
+    const search = bubble.elem.querySelector("input");
+    search.value = otherCity.slice(0, 4).toLowerCase();
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await WindowCheck.until(function () { return Boolean(rowOf(otherCity)) && !rowOf(cityOfRow); }, "the cities of a search");
+    rowOf(otherCity).click();
+    const chosenCities = cityFilter.conditions[0].values.join(", ");
+    Tooltip.closePopover();
+    await applyFilterWindow(cityFilter);
+    const twoCities = await WindowCheck.firstValue("SELECT COUNT(*) FROM customers WHERE city IN ('" + cityOfRow + "', '" + otherCity + "')");
+    WindowCheck.expect(chosenCities == cityOfRow + ", " + otherCity && String(customers.total) == twoCities, "Filter by a list: " + chosenCities + ": " + customers.total + " of " + twoCities + " rows");
+    // "not equal" says that NULL is left out, and takes it in with one press
+    const notFilter = await filterTo([{ column: "email", ask: "notEquals", values: ["nobody@example.com"] }]);
+    const nullNote = notFilter.conditions[0].parts.note.elem.textContent;
+    notFilter.conditions[0].parts.lblAction.elem.click();
+    await applyFilterWindow(notFilter);
+    const allCustomers = await WindowCheck.firstValue("SELECT COUNT(*) FROM customers");
+    WindowCheck.expect(nullNote.includes("NULL are not shown") && String(customers.total) == allCustomers, "the window of the conditions: " + nullNote + ": " + customers.total + " of " + allCustomers + " rows");
+    TableTab.setWhereText(customers, filterBefore);
+    await WindowCheck.reload(customers, function () { return TableTab.applyFilter(customers, filterBefore); });
+};
+
 // A drag of the edge of the title of a column, dx px to the right. Returns the width of the title after it.
 WindowCheck.dragTitleEdge = function (view, columnName, dx) {
     const columnIndex = view.info.columns.findIndex(function (column) { return column.name == columnName; });
@@ -873,6 +951,8 @@ WindowCheck.run = async function () {
         typeWhere("city = 'İzmir'");
         return TableTab.applyFilter(view, "city = 'İzmir'");
     });
+
+    await WindowCheck.checkFilterWindow(view);
 
     // A CONDITION LET GO: with a change not saved, Enter (and Escape) in the field asks first; after Cancel the field
     // shows the condition of the rows (and of Export) again, not the one let go
