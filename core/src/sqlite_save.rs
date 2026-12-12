@@ -91,10 +91,12 @@ fn read_value_condition(
     ))
 }
 
-/// The new value of a cell: the bytes of a file, or its text as its column keeps it
+/// The new value of a cell: the bytes of a file, or its text as its column keeps it (a copied '5' stays a text: in a
+/// column with a type SQLite makes of it what the column keeps)
 fn edit_value(info: &TableInfo, edit: &CellEdit) -> Value {
     match &edit.bytes {
         Some(bytes) => Value::Blob(bytes.to_vec()),
+        None if edit.is_text => text_value(&edit.value),
         None => column_value(type_of(info, &edit.column), &edit.value),
     }
 }
@@ -449,15 +451,20 @@ fn row_values(targets: &[Target], field_count: usize, record: CsvRecord) -> DbRe
     let mut values = record.values;
     Ok(targets
         .iter()
-        .map(|target| match values[target.place].take() {
-            None => Value::Null,
-            Some(text) if target.column.kind == "binary" => match hex_bytes(&text) {
-                Some(bytes) => Value::Blob(bytes),
-                None => Value::Blob(text.into_bytes()),
-            },
-            text => column_value(&target.column.type_name, &text),
-        })
+        .map(|target| imported_value(target.column, values[target.place].take()))
         .collect())
+}
+
+/// A value of a CSV file as an import gives it to a column: bytes from their 0x hex, a text as its column keeps it
+pub(crate) fn imported_value(column: &ColumnInfo, text: Option<String>) -> Value {
+    match text {
+        None => Value::Null,
+        Some(text) if column.kind == "binary" => match hex_bytes(&text) {
+            Some(bytes) => Value::Blob(bytes),
+            None => Value::Blob(text.into_bytes()),
+        },
+        text => column_value(&column.type_name, &text),
+    }
 }
 
 /// Writes the rows of the file in one transaction; returns their count (an error names the line of the file, and no

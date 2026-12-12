@@ -31,10 +31,10 @@ use crate::mysql_sql::Script;
 use crate::mysql_type::{changed_json_number, TypeCheck};
 use crate::{
     check_condition, one_statement, CellEdit, CellRequest, CellValue, ColumnDetail, ColumnInfo,
-    ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter, IndexInfo,
-    PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlDialect, SqlNames, TableColumn,
-    TableEdits, TableInfo, TablePage, TableStructure, TreeNode, Tunnel, COLUMN_NAMES_MAX,
-    PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter, Exported,
+    IndexInfo, PageRequest, QueryResult, QueryRun, RowChange, SchemaChange, SqlDialect, SqlNames,
+    TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode, Tunnel,
+    COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use mysql_async::consts::ColumnType;
@@ -867,7 +867,7 @@ async fn export_read_only(
     statement: &str,
     format: ExportFormat,
     out: &mut (dyn Write + Send),
-) -> DbResult<u64> {
+) -> DbResult<Exported> {
     if !database.is_empty() {
         conn.query_drop(format!("USE {}", quote(database)))
             .await
@@ -919,7 +919,7 @@ async fn export_result(
     sql: &str,
     format: ExportFormat,
     out: &mut (dyn Write + Send),
-) -> DbResult<u64> {
+) -> DbResult<Exported> {
     let mut result = conn.query_iter(sql).await.map_err(describe)?;
     let columns = result
         .columns()
@@ -1730,6 +1730,7 @@ impl Driver for MySqlDriver {
             offset: request.offset,
             order_by,
             millis: started.elapsed().as_millis() as u64,
+            number_texts: Vec::new(),
         })
     }
 
@@ -1878,7 +1879,7 @@ impl Driver for MySqlDriver {
         request: &PageRequest,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
-    ) -> DbResult<u64> {
+    ) -> DbResult<Exported> {
         check_condition(&request.filter)?;
         let info = self.table_info(&request.database, &request.table).await?;
         let columns = export_columns(&info, format);
@@ -1932,7 +1933,7 @@ impl Driver for MySqlDriver {
         sql: &str,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
-    ) -> DbResult<u64> {
+    ) -> DbResult<Exported> {
         let statement = one_statement(sql)?;
         if session.is_empty() {
             let mut conn = get_conn(&self.pool).await?;

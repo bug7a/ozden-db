@@ -544,7 +544,7 @@ async fn export_table(driver: &dyn Driver, filter: &str, format: ExportFormat) -
         .export_table(&page("customers", filter, 0, 1), format, &mut out)
         .await
         .unwrap();
-    (count, String::from_utf8(out).unwrap())
+    (count.rows, String::from_utf8(out).unwrap())
 }
 
 async fn export_query(driver: &dyn Driver, sql: &str) -> Result<(u64, String), String> {
@@ -552,7 +552,7 @@ async fn export_query(driver: &dyn Driver, sql: &str) -> Result<(u64, String), S
     let count = driver
         .export_query("", "shop", sql, ExportFormat::Sql, &mut out)
         .await?;
-    Ok((count, String::from_utf8(out).unwrap()))
+    Ok((count.rows, String::from_utf8(out).unwrap()))
 }
 
 #[tokio::test]
@@ -837,7 +837,7 @@ async fn an_export_with_its_structure_starts_with_its_create_table() {
         )
         .await
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count.rows, 2);
     let sql = String::from_utf8(out).unwrap();
     let create = sql
         .find("CREATE TABLE `orders` (")

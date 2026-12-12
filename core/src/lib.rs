@@ -407,6 +407,10 @@ pub struct TablePage {
     /// more
     pub order_by: String,
     pub millis: u64,
+    /// SQLite: the cells ([row, column], from 0) whose value is a text that reads as a number ('5'), in a column
+    /// without a type: the page has the same "5" for 5. A copy of one of them keeps it a text (CellEdit::is_text)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub number_texts: Vec<(usize, usize)>,
 }
 
 /// The changed cells of one row, found by the values of its primary key
@@ -439,6 +443,20 @@ pub struct CellEdit {
     /// compares them with the cell (a binary cell is compared only when it is written).
     #[serde(default)]
     pub bytes_start: Option<BytesStart>,
+    /// SQLite: the value stays a text though it reads as a number (a copy of a cell of TablePage::number_texts)
+    #[serde(default)]
+    pub is_text: bool,
+}
+
+/// What an export wrote
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Exported {
+    pub rows: u64,
+    /// The columns of a CSV file of SQLite with a value an import of the file would give another type: SQLite keeps
+    /// the type of each value, a CSV file only its text ('5' comes back as 5, the bytes 414243 as 'ABC'). An SQL file
+    /// keeps them
+    pub retyped: Vec<String>,
 }
 
 /// The size of a value of bytes and the hex of its first bytes (CellValue::Binary)
@@ -630,7 +648,7 @@ pub trait Driver: Send + Sync {
         request: &PageRequest,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
-    ) -> DbResult<u64>;
+    ) -> DbResult<Exported>;
     /// Writes the rows of a CSV file into a table, all or none (one transaction, a strict sql_mode); the error names
     /// the line of the file. Returns the count of the rows.
     async fn import_csv(
@@ -648,7 +666,7 @@ pub trait Driver: Send + Sync {
         sql: &str,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
-    ) -> DbResult<u64>;
+    ) -> DbResult<Exported>;
     /// Stops the query that runs now (its run_query ends with an error). false: no query was running yet (a Stop
     /// that came before its query reached the server: the page asks again while it waits for the answer)
     /// session: the session of the run ("": a run_query)

@@ -101,6 +101,7 @@ const TableTab = function (database, table, filter = "") {
         orderBy: "",
         descending: false,
         changes: new Map(), // the index of a row -> Map(the name of a column -> its new value; null: NULL)
+        textCells: new Set(), // SQLite: "row:column" of the texts that read as a number in a column without a type ('5')
         added: new Set(), // the indexes of the new rows (at the end of rows; a value not given yet: undefined)
         deleted: new Set(), // the indexes of the rows Save deletes
         isSaving: false, // a Save is on its way (its questions, then the server)
@@ -366,7 +367,12 @@ TableTab.createDataTable = function (view) {
             paintCell: function (cell, value, row, self) { TableTab.paintCell(view, cell, row, self); },
             onSort: function (self) { TableTab.onSort(view, self); },
             onCopy: function (self, text) {
-                TableTab.rememberCopy(text, self, function (rowIndex, columnIndex) { return TableTab.getCellValue(view, rowIndex, columnIndex); });
+                TableTab.rememberCopy(
+                    text,
+                    self,
+                    function (rowIndex, columnIndex) { return TableTab.getCellValue(view, rowIndex, columnIndex); },
+                    function (rowIndex, columnIndex) { return TableTab.isTextCell(view, rowIndex, columnIndex); }
+                );
             },
             onColumnResize: function (self, column) {
                 view.columnWidths[column.key] = Math.round(column.width);
@@ -767,6 +773,7 @@ TableTab.showPage = function (view, page) {
     const signature = JSON.stringify(page.info.columns.map(function (column) { return [column.name, column.kind, column.isKey]; }));
     view.info = page.info;
     view.rows = page.rows;
+    view.textCells = new Set((page.numberTexts || []).map(function (cell) { return cell[0] + ":" + cell[1]; }));
     view.serverRowCount = page.rows.length;
     view.total = page.total;
     view.knownTotal = page.total;
@@ -1613,19 +1620,44 @@ TableTab.readTypedValue = function (view, columnIndex, text) {
     return { value: clean, reason: CellValues.check(column, clean, TableTab.connectionKind()) };
 };
 
-// A new value of a cell (null: NULL). The value the server sent takes the change away.
-TableTab.setCell = function (view, rowIndex, columnIndex, value) {
+// The changes of a row -> the names of its cells whose new value is a copied text that reads as a number (setCell);
+// WHY a WeakMap: they go with the changes, wherever these are cleared
+TableTab.keptTexts = new WeakMap();
+
+// true: the value of the cell now is a text that reads as a number, in a column of SQLite without a type ('5' beside 5)
+TableTab.isTextCell = function (view, rowIndex, columnIndex) {
+    const edits = view.changes.get(rowIndex);
+    const name = view.info.columns[columnIndex].name;
+    if (edits && edits.has(name)) return Boolean(TableTab.keptTexts.get(edits)?.has(name));
+    return view.textCells.has(rowIndex + ":" + columnIndex);
+};
+
+// A new value of a cell (null: NULL). The value the server sent takes the change away. isText: a copy of a value of
+// one cell: true, a text that reads as a number stays a text ('5'); false, a number (undefined: a text written here,
+// read as its column reads it)
+TableTab.setCell = function (view, rowIndex, columnIndex, value, isText) {
     if (TableTab.refuseWhileBusy(view)) return;
     const name = view.info.columns[columnIndex].name;
     const original = view.rows[rowIndex][columnIndex];
+    const wasText = view.textCells.has(rowIndex + ":" + columnIndex);
+    const isTextNow = (isText === undefined) ? (wasText && value === original) : Boolean(isText);
     const edits = view.changes.get(rowIndex) || new Map();
-    if (value === original) edits.delete(name);
+    // WHY the kind too: the number 5 pasted over the text '5' shows the same, and is a change
+    if (value === original && isTextNow == wasText) edits.delete(name);
     else edits.set(name, value);
+    TableTab.keepText(edits, name, edits.has(name) && isTextNow);
     if (edits.size) view.changes.set(rowIndex, edits);
     else view.changes.delete(rowIndex);
     view.dataTable.updateRow(TableTab.makeShownRow(view, rowIndex));
     TableTab.paintCells(view);
     TableTab.paintFooter(view);
+};
+
+TableTab.keepText = function (edits, name, isKept) {
+    const names = TableTab.keptTexts.get(edits) || new Set();
+    if (isKept) names.add(name);
+    else names.delete(name);
+    TableTab.keptTexts.set(edits, names);
 };
 
 TableTab.discardChanges = function (view) {
@@ -1779,6 +1811,7 @@ TableTab.makeEdits = function (view) {
         return Array.from(edits, function (edit) {
             const value = edit[1];
             if (value !== null && typeof value == "object") return { column: edit[0], value: null, file: value.file };
+            if (TableTab.keptTexts.get(edits)?.has(edit[0])) return { column: edit[0], value: value, isText: true };
             return { column: edit[0], value: value };
         });
     };
@@ -2073,7 +2106,7 @@ TableTab.onMenuClick = function (view, key) {
     if (key == "saveFile") TableTab.saveFile(view, cell.rowIndex, cell.columnIndex);
     if (key == "revert") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, view.rows[cell.rowIndex][cell.columnIndex]);
     if (key == "copy") TableTab.copyValue(view, cell);
-    if (key == "paste" && TableTab.copied) TableTab.pasteInto(view, cell.rowIndex, cell.columnIndex, { value: TableTab.copied.value });
+    if (key == "paste" && TableTab.copied) TableTab.pasteInto(view, cell.rowIndex, cell.columnIndex, { value: TableTab.copied.value, isText: TableTab.copied.isText });
     if (key == "copyRows" || key == "copyRowsWithNames") TableTab.copyRows(view, cell.rowIndex, (key == "copyRowsWithNames") ? 1 : 0);
     if (key == "addRow") TableTab.addRow(view);
     if (key == "deleteRow") TableTab.toggleDeleteRows(view, TableTab.findMenuRows(view, cell.rowIndex));
@@ -2108,8 +2141,9 @@ TableTab.filterByValue = async function (view, cell) {
 TableTab.copyValue = function (view, cell) {
     const value = TableTab.getCellValue(view, cell.rowIndex, cell.columnIndex);
     const text = (typeof value == "object" && value !== null) ? "0x" + value.hex : TableTab.getShownText(view, cell.rowIndex, cell.columnIndex);
+    const isText = TableTab.isTextCell(view, cell.rowIndex, cell.columnIndex);
     navigator.clipboard.writeText(text).then(function () {
-        TableTab.copied = { text: text, value: (value === undefined) ? null : value };
+        TableTab.copied = { text: text, value: (value === undefined) ? null : value, isText: isText };
         TableTab.sayCopied();
     }, function (error) {
         showError(error);
@@ -2117,13 +2151,14 @@ TableTab.copyValue = function (view, cell) {
 };
 
 // The text of one cell went to the clipboard (Cmd / Ctrl + C on a grid): its value is kept for Paste; rows are not
-// (valueAt(rowIndex, columnIndex): the value of a cell of that grid)
-TableTab.rememberCopy = function (text, dataTable, valueAt) {
+// (valueAt(rowIndex, columnIndex): the value of a cell of that grid; isTextAt: setCell's isText, undefined: not known)
+TableTab.rememberCopy = function (text, dataTable, valueAt, isTextAt) {
     const selected = dataTable.getSelectedIds();
     const columnIndex = dataTable.columns.indexOf(dataTable.selectedColumn);
     const isOneCell = (selected.length == 1 && columnIndex != -1);
     const value = isOneCell ? valueAt(selected[0], columnIndex) : undefined;
-    TableTab.copied = isOneCell ? { text: text, value: (value === undefined) ? null : value } : null;
+    const isText = (isOneCell && isTextAt) ? isTextAt(selected[0], columnIndex) : undefined;
+    TableTab.copied = isOneCell ? { text: text, value: (value === undefined) ? null : value, isText: isText } : null;
     TableTab.sayCopied();
 };
 
@@ -2153,7 +2188,7 @@ TableTab.onPasteEvent = function (view, event) {
     const copied = TableTab.copied;
     if (!copied || copied.text != text) return TableTab.pasteInto(view, rowIndex, columnIndex, { text: text });
     if (TableTab.mayBeTheWordNull(view, rowIndex, columnIndex)) return TableTab.askWhichNull(view, rowIndex, columnIndex);
-    TableTab.pasteInto(view, rowIndex, columnIndex, { value: copied.value });
+    TableTab.pasteInto(view, rowIndex, columnIndex, { value: copied.value, isText: copied.isText });
 };
 
 // A NULL cell copies the text "NULL", and another app may have copied that word since: true where both could be written
@@ -2183,7 +2218,8 @@ TableTab.askWhichNull = function (view, rowIndex, columnIndex) {
     });
 };
 
-// pasted: { value } (a value of a cell: a text, null or bytes) or { text } (the clipboard: read as a text written)
+// pasted: { value, isText } (a value of a cell: a text, null or bytes; isText: setCell's) or { text } (the clipboard:
+// read as a text written)
 TableTab.pasteInto = function (view, rowIndex, columnIndex, pasted) {
     if (!view.rows[rowIndex] || TableTab.refuseWhileBusy(view)) return;
     const reason = TableTab.whyNotEditable(view, rowIndex, columnIndex);
@@ -2192,7 +2228,7 @@ TableTab.pasteInto = function (view, rowIndex, columnIndex, pasted) {
         setStatus("Not pasted: " + read.reason, "warn", EDIT_WARNING_MS);
         return;
     }
-    TableTab.setCell(view, rowIndex, columnIndex, read.value);
+    TableTab.setCell(view, rowIndex, columnIndex, read.value, pasted.isText);
 };
 
 // { value, reason }: what a paste writes into a column, or why it does not

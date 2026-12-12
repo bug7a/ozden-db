@@ -66,17 +66,20 @@ PageRequest     { database, table, filter, orderBy, descending, offset, limit, k
                   cancelKey: the key cancel_query stops the page by while it is read (a key of its own for each
                   page: a Stop that comes late never stops the next one; "": none)
                   skipCount: true: no COUNT (a short list to choose from), total is the rows read
-TablePage       { info: TableInfo, rows: [[Cell]], total, offset, orderBy, millis }
+TablePage       { info: TableInfo, rows: [[Cell]], total, offset, orderBy, millis, numberTexts }
                   orderBy: the column of the order: the one of the request, or "" when the table has it no more (a
                   tab keeps the name of a column renamed or dropped since: the key, ascending); json, xml and the
                   geometric types of PostgreSQL are ordered by their text
+                  numberTexts: only SQLite, left out when empty: [[row, column]] the texts that read as a number
+                  in a column without a type ('5' beside 5; the grid shows both as 5)
 RowChange       { key: [the values of info.key, as the page got them], values: [CellEdit],
                   old: [CellEdit: the cells as the page read them (at least the changed ones); may be
                   empty] }  The changed cells are compared; SQLite compares every cell of a table it finds by its
                   rowid (VACUUM gives its rows new numbers)
-CellEdit        { column, value, file, bytesStart }  value: a text, null = NULL. file: the token of keep_cell_file
+CellEdit        { column, value, file, bytesStart, isText }  value: a text, null = NULL. file: the token of keep_cell_file
                   (a new value: the bytes of a file the app keeps; value is null). bytesStart: { binary, hex } (an
-                  old value of bytes: its size and the hex of its first bytes, all the page has of it)
+                  old value of bytes: its size and the hex of its first bytes, all the page has of it). isText:
+                  a copied value of numberTexts: SQLite keeps it a text (a column with a type makes of it its kind)
 CellRequest     { key: [the values of info.key], column, bytesStart: { binary, hex } }  a cell of bytes whose whole
                   value is read; it must still have the size and the first bytes the page shows
 TableEdits      { updates: [RowChange], inserts: [[CellEdit]], deletes: [[the values of info.key]],
@@ -179,8 +182,8 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `run_query` | `handle`, `database`, `sql`, `allowEveryRow` (default false), `session` (default `""`: no session) | `QueryRun` |
 | `cancel_query` | `handle`, `session` (default `""`; or the `cancelKey` of a page) | `true`: the running query was asked to stop; `false`: none was running yet |
 | `close_query_session` | `handle`, `session` | nothing: the session ends, a transaction still open in it is taken back |
-| `export_table` | `handle`, `request: PageRequest`, `format`, `path` | the count of the rows written |
-| `export_query` | `handle`, `session` (default `""`: no session), `database`, `sql`, `format`, `path` | the count of the rows written |
+| `export_table` | `handle`, `request: PageRequest`, `format`, `path` | `{ rows, retyped }`: the count of the rows written; `retyped`: the columns of a CSV file of SQLite whose values an import of it would give another type (empty for the others) |
+| `export_query` | `handle`, `session` (default `""`: no session), `database`, `sql`, `format`, `path` | `{ rows, retyped }` (`retyped` is empty) |
 | `preview_csv` | `path`, `delimiter` (`""`: found from the first line), `hasHeader` | `CsvPreview` |
 | `import_csv` | `handle`, `import: CsvImport`, `path` | the count of the rows written |
 | `keep_cell_file` | `path` | `{ token, name, binary, hex }`: the app reads the file (at most 64 MB) and keeps it until a Save writes it into a cell (`CellEdit.file`); the page gets its name, its size and the hex of its first 16 bytes, never its bytes |
@@ -358,7 +361,9 @@ The same commands and shapes; what is not the same as MySQL:
   `1e20`); a blob and a text that is not UTF-8 as bytes. A value the page sends to a column of texts (`TEXT`,
   `VARCHAR`...: the affinity TEXT) is stored letter by letter: as a number, SQLite would write `1e20` there as
   `1.0e+20`. In another column it is stored as a number when the text is one and comes back the same, else as a text
-  (the column's type affinity does the rest, as in SQLite itself).
+  (the column's type affinity does the rest, as in SQLite itself). The text `'5'` beside the number `5` in a column
+  without a type: the page shows both as `5`; a copy of the text (`numberTexts`, the copy of one cell) is pasted and
+  saved as a text (`isText`), a typed `5` is a number.
 - **A table with no primary key** is changed by its `rowid`: `info.key` is `["rowid"]` and the grid shows it as a
   column (its name is `_rowid_` or `oid` when a column has the name `rowid`). A `WITHOUT ROWID` table always has a key.
   **A table whose key keeps every value as it is given** (a key with no type, `BLOB` or `ANY`) is changed by its
@@ -383,6 +388,9 @@ The same commands and shapes; what is not the same as MySQL:
   a `BLOB` column stays a text, `'5'` and `5` of a column without a type stay apart. The texts are as SQLite reads
   them (no `SET NAMES`, `''` for a quote, a text with a NUL or not UTF-8 as `CAST(X'..' AS TEXT)`), an infinite number
   is `9e999`.
+- **An export as CSV** has only the text of each value: an import of it gives `'5'` back as `5` and bytes in a column
+  of texts back as a text. Each value is read as the import would read it while the file is written; the columns
+  where a value would get another type are `retyped`, and the page says so after the file (an SQL file keeps them).
 
 ### PostgreSQL (`core/src/postgres.rs`, `pg_save.rs`, `pg_schema.rs`, `pg_sql.rs`)
 

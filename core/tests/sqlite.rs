@@ -1507,7 +1507,7 @@ async fn an_export_writes_the_rows_as_sqlite_reads_them_back() {
         .export_table(&request("customers", ""), ExportFormat::Sql, &mut out)
         .await
         .unwrap();
-    assert_eq!(count, 3);
+    assert_eq!(count.rows, 3);
     let sql = String::from_utf8(out).unwrap();
     assert!(sql.starts_with("-- Exported by Ozden DB from \"main\".\"customers\"\n"));
     assert!(!sql.contains("SET NAMES"));
@@ -1541,7 +1541,7 @@ async fn an_export_writes_the_rows_as_sqlite_reads_them_back() {
         )
         .await
         .unwrap();
-    assert_eq!(count, 3);
+    assert_eq!(count.rows, 3);
     let mut out: Vec<u8> = Vec::new();
     assert!(driver
         .export_query("", "main", "DELETE FROM notes", ExportFormat::Csv, &mut out)
@@ -1572,7 +1572,7 @@ async fn an_export_has_the_rows_its_tab_shows() {
             &mut out,
         )
         .await;
-    assert_eq!(count, Ok(2));
+    assert_eq!(count.map(|exported| exported.rows), Ok(2));
     assert_eq!(
         String::from_utf8(out).unwrap(),
         "\u{feff}id\r\n10\r\n12\r\n"
@@ -1668,6 +1668,87 @@ async fn an_sql_file_keeps_the_type_of_each_value() {
         first_value(other.as_ref(), kept).await,
         first_value(driver.as_ref(), kept).await,
         "{sql}"
+    );
+}
+
+#[tokio::test]
+async fn a_csv_file_says_the_columns_whose_values_lose_their_type() {
+    let columns = ["id", "payload", "raw", "label", "size", "note"];
+    let driver = file_of(
+        "CREATE TABLE mixed (id INTEGER PRIMARY KEY, payload, raw BLOB, label TEXT, size REAL, note TEXT);
+         CREATE TABLE back (id INTEGER PRIMARY KEY, payload, raw BLOB, label TEXT, size REAL, note TEXT);
+         INSERT INTO mixed VALUES (1, 5, X'414243', 'abc', 1.5, 'x'), (2, 'abc', X'00FF', X'4142', 2, NULL),
+            (3, '5', 'text', '7', 3, '');",
+    )
+    .await;
+    let mut file: Vec<u8> = Vec::new();
+    let exported = driver
+        .export_table(&request("mixed", ""), ExportFormat::Csv, &mut file)
+        .await
+        .unwrap();
+    assert_eq!(exported.rows, 3);
+    assert_eq!(exported.retyped, ["payload", "raw", "label"]);
+    // an import of the file into a table of the same columns gives exactly these another type
+    let imported = driver
+        .import_csv(&import_of("back", &columns), &mut file.as_slice())
+        .await;
+    assert_eq!(imported, Ok(3));
+    for column in columns {
+        let sql = format!(
+            "SELECT count(*) = 0 FROM mixed a JOIN back b ON a.id = b.id WHERE typeof(a.{column}) <> typeof(b.{column})"
+        );
+        let is_retyped = exported.retyped.iter().any(|name| name == column);
+        let expected = if is_retyped { "0" } else { "1" };
+        assert_eq!(
+            first_value(driver.as_ref(), &sql).await,
+            text(expected),
+            "{column}"
+        );
+    }
+    let mut sql: Vec<u8> = Vec::new();
+    let as_sql = driver
+        .export_table(&request("mixed", ""), ExportFormat::Sql, &mut sql)
+        .await
+        .unwrap();
+    assert!(as_sql.retyped.is_empty(), "an SQL file keeps the types");
+}
+
+#[tokio::test]
+async fn a_copied_text_that_reads_as_a_number_stays_a_text() {
+    let driver = file_of(
+        "CREATE TABLE codes (id INTEGER PRIMARY KEY, code, n INTEGER);
+         INSERT INTO codes VALUES (1, '5', 1), (2, 5, 2), (3, 'a5', 3), (4, '1.50', 4), (5, '1.5', 5);",
+    )
+    .await;
+    let page = driver.table_page(&request("codes", "")).await.unwrap();
+    // WHY not '1.50': written back it stays a text ("1.50" is not how a REAL 1.5 is written)
+    assert_eq!(page.number_texts, [(0, 1), (4, 1)]);
+    let copied = |column: &str, value: &str| CellEdit {
+        column: column.to_string(),
+        value: Some(value.to_string()),
+        is_text: true,
+        ..Default::default()
+    };
+    let typed = change(
+        &["1"],
+        vec![edit("code", Some("5"))],
+        vec![edit("code", Some("5"))],
+    );
+    let into_loose = change(
+        &["2"],
+        vec![copied("code", "5")],
+        vec![edit("code", Some("5"))],
+    );
+    let into_number = change(&["3"], vec![copied("n", "7")], vec![edit("n", Some("3"))]);
+    for edits in [typed, into_loose, into_number] {
+        assert_eq!(driver.save_changes("main", "codes", &edits).await, Ok(1));
+    }
+    let types = "SELECT (SELECT typeof(code) FROM codes WHERE id = 1) || ' ' || \
+                 (SELECT typeof(code) FROM codes WHERE id = 2) || ' ' || (SELECT typeof(n) FROM codes WHERE id = 3)";
+    assert_eq!(
+        first_value(driver.as_ref(), types).await,
+        text("integer text integer"),
+        "a typed 5 is a number, a copied '5' a text, a column of numbers keeps a number"
     );
 }
 
@@ -2001,7 +2082,7 @@ async fn a_null_of_a_file_of_one_column_comes_back() {
             &mut file,
         )
         .await;
-    assert_eq!(exported, Ok(5));
+    assert_eq!(exported.map(|exported| exported.rows), Ok(5));
     let mut input: &[u8] = &file;
     let imported = driver
         .import_csv(&import_of("back", &["v"]), &mut input)

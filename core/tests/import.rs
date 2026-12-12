@@ -89,7 +89,7 @@ async fn an_exported_table_comes_back_the_same() {
         let import = import_of(&copy.replace("``", "`"), &names);
         let mut input: &[u8] = &file;
         let imported = driver.import_csv(&import, &mut input).await.unwrap();
-        assert_eq!(imported, exported, "{table}");
+        assert_eq!(imported, exported.rows, "{table}");
         assert_eq!(
             checksum(driver.as_ref(), &format!("shop.`{quoted}`")).await,
             checksum(driver.as_ref(), &format!("{SAFETY_DATABASE}.`{copy}`")).await,

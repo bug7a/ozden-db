@@ -386,11 +386,25 @@ const exportToFile = async function (fileName, format, writeFile) {
     const shownName = path.split(/[\\/]/).pop();
     setStatus("Exporting to " + shownName + "...", "info");
     try {
-        const count = await writeFile(path);
+        const exported = await writeFile(path);
+        const count = exported.rows;
         setStatus("Exported " + formatCount(count) + (count == 1 ? " row" : " rows") + " to " + shownName, "success", EXPORT_DONE_MS);
+        if (exported.retyped && exported.retyped.length) sayRetyped(exported.retyped);
     } catch (error) {
         showError(error);
     }
+};
+
+// WHY a dialog: the file was written and looks whole; the loss shows only when it is imported
+const sayRetyped = function (columns) {
+    const names = columns.map(function (name) { return "\"" + name + "\""; }).join(", ");
+    const isOne = (columns.length == 1);
+    Dialog.alert({
+        styleName: STYLE_NAME,
+        titleText: "The CSV file keeps no types",
+        messageText: "SQLite keeps the type of each value, a CSV file only its text. An import of this file would give values of "
+            + (isOne ? "the column " : "the columns ") + names + " another type (the text '5' becomes the number 5, bytes become a text). To keep them, export as SQL.",
+    });
 };
 
 // *** THE QUERY HISTORY: the queries of the open connection, the newest first (history.json, next to connections.json)

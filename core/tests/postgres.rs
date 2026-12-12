@@ -1588,7 +1588,7 @@ async fn an_export_with_its_structure_makes_the_table_again() {
         )
         .await
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count.rows, 2);
     let sql = String::from_utf8(file).unwrap();
     let create = sql.find("CREATE TABLE").expect("the CREATE TABLE");
     assert!(sql.find("SET client_encoding").unwrap() < create, "{sql}");
@@ -1792,7 +1792,7 @@ async fn an_export_writes_the_rows_as_postgresql_reads_them_back() {
         .export_table(&request(schema, "things", ""), ExportFormat::Sql, &mut file)
         .await
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count.rows, 2);
     let sql = String::from_utf8(file).unwrap();
     assert!(sql.contains("E'it''s \\\\ a\nline'"), "{sql}");
     assert!(sql.contains("decode('00FF', 'hex')"), "{sql}");
@@ -1818,7 +1818,7 @@ async fn an_export_writes_the_rows_as_postgresql_reads_them_back() {
         )
         .await
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count.rows, 2);
     let csv = String::from_utf8(csv).unwrap();
     assert_eq!(
         csv,

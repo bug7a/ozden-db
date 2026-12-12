@@ -16,8 +16,8 @@ use crate::cell_files::ChosenFiles;
 use crate::settings;
 use ozden_db_core::{
     csv_preview, CellValue, ConnectionSettings, CsvImport, CsvPreview, DbResult, Driver,
-    ExportFormat, ForeignKey, PageRequest, QueryRun, SchemaChange, Secrets, SshSettings, SshTrust,
-    TableColumn, TableEdits, TablePage, TableStructure, TreeNode,
+    ExportFormat, Exported, ForeignKey, PageRequest, QueryRun, SchemaChange, Secrets, SshSettings,
+    SshTrust, TableColumn, TableEdits, TablePage, TableStructure, TreeNode,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -395,7 +395,7 @@ pub async fn export_table(
     request: PageRequest,
     format: String,
     path: String,
-) -> Result<u64, String> {
+) -> Result<Exported, String> {
     let format = ExportFormat::parse(&format)?;
     let driver = open.get(handle)?;
     let mut file = ExportFile::create(&path)?;
@@ -444,7 +444,7 @@ pub async fn export_query(
     sql: String,
     format: String,
     path: String,
-) -> Result<u64, String> {
+) -> Result<Exported, String> {
     let format = ExportFormat::parse(&format)?;
     if format == ExportFormat::SqlWithStructure {
         return Err(
@@ -485,7 +485,7 @@ impl ExportFile {
         })
     }
 
-    fn finish(self, exported: DbResult<u64>) -> DbResult<u64> {
+    fn finish(self, exported: DbResult<Exported>) -> DbResult<Exported> {
         drop(self.out);
         let moved = exported.and_then(|count| {
             fs::rename(&self.part_path, &self.path)

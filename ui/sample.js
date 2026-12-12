@@ -957,7 +957,7 @@ Sample.commands = {
         const table = Sample.findTable(request.database, request.table);
         if (!table) return Sample.fail("Error 1146 (42S02): Table '" + request.database + "." + request.table + "' doesn't exist");
         try {
-            return Sample.later(Sample.filterRows(table, request.filter || "").length);
+            return Sample.later({ rows: Sample.filterRows(table, request.filter || "").length, retyped: [] });
         } catch (error) {
             return Sample.fail(String(error));
         }
@@ -968,7 +968,7 @@ Sample.commands = {
         if (!/^\s*(select|with|show|desc|explain|table|values|\()/i.test(withoutComments)) {
             return Sample.fail("An export runs a statement that reads rows (SELECT, SHOW...).");
         }
-        return Sample.later(5);
+        return Sample.later({ rows: 5, retyped: [] });
     },
 
 };

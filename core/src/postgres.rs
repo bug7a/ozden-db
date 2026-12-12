@@ -40,8 +40,8 @@ use crate::pg_sql::{
 use crate::tunnel::Tunnel;
 use crate::{
     CellRequest, CellValue, ColumnInfo, ConnectionSettings, CsvImport, DbResult, Driver,
-    ExportFormat, ExportWriter, PageRequest, QueryResult, QueryRun, SchemaChange, SqlDialect,
-    SqlNames, TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
+    ExportFormat, ExportWriter, Exported, PageRequest, QueryResult, QueryRun, SchemaChange,
+    SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
     COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
@@ -904,6 +904,7 @@ async fn read_page(
         offset: request.offset,
         order_by,
         millis: started.elapsed().as_millis() as u64,
+        number_texts: Vec::new(),
     })
 }
 
@@ -1193,7 +1194,7 @@ async fn write_cursor(
     names: SqlNames,
     format: ExportFormat,
     out: &mut (dyn Write + Send),
-) -> DbResult<u64> {
+) -> DbResult<Exported> {
     let mut writer = ExportWriter::start(out, format, columns, names)?;
     let stream = conn
         .client
@@ -1239,7 +1240,7 @@ async fn export_select(
     sequences: &[OwnSequence],
     format: ExportFormat,
     out: &mut (dyn Write + Send),
-) -> DbResult<u64> {
+) -> DbResult<Exported> {
     conn.client
         .batch_execute("BEGIN READ ONLY")
         .await
@@ -1272,7 +1273,7 @@ async fn export_read_only(
     statement: &str,
     format: ExportFormat,
     out: &mut (dyn Write + Send),
-) -> DbResult<u64> {
+) -> DbResult<Exported> {
     set_search_path(conn, database).await;
     let prepared = conn.client.prepare(statement).await.map_err(describe)?;
     let columns: Vec<ColumnInfo> = prepared
@@ -1593,7 +1594,7 @@ impl Driver for PostgresDriver {
         request: &PageRequest,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
-    ) -> DbResult<u64> {
+    ) -> DbResult<Exported> {
         check_condition(&request.filter)?;
         let conn = open_conn(&self.pool.target).await?;
         let info = read_table_info(&conn.client, &request.database, &request.table).await?;
@@ -1635,7 +1636,7 @@ impl Driver for PostgresDriver {
         sql: &str,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
-    ) -> DbResult<u64> {
+    ) -> DbResult<Exported> {
         let statement = one_statement(sql)?;
         if session.is_empty() {
             let conn = open_conn(&self.pool.target).await?;

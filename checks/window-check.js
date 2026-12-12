@@ -841,11 +841,11 @@ WindowCheck.run = async function () {
     // EXPORT, into the folder of the check (WHY not through the button: the save dialog waits for a person)
     const request = TableTab.makeRequest(view);
     const exported = await Backend.exportTable(App.open.handle, request, "csv", WindowCheck.exportPath("izmir.csv")).catch(String);
-    WindowCheck.expect(exported === WindowCheck.IZMIR_COUNT && view.btnExport.visible == 1, "Export: every row of the condition, not only the page: " + exported);
+    WindowCheck.expect(exported.rows === WindowCheck.IZMIR_COUNT && exported.retyped.length == 0 && view.btnExport.visible == 1, "Export: every row of the condition, not only the page: " + JSON.stringify(exported));
     const asSql = await Backend.exportTable(App.open.handle, request, "sql", WindowCheck.exportPath("izmir.sql")).catch(String);
-    WindowCheck.expect(asSql === WindowCheck.IZMIR_COUNT, "Export as SQL INSERT statements: " + asSql);
+    WindowCheck.expect(asSql.rows === WindowCheck.IZMIR_COUNT, "Export as SQL INSERT statements: " + JSON.stringify(asSql));
     const withStructure = await Backend.exportTable(App.open.handle, request, "sqlWithStructure", WindowCheck.exportPath("izmir-table.sql")).catch(String);
-    WindowCheck.expect(withStructure === WindowCheck.IZMIR_COUNT, "Export as SQL with its CREATE TABLE: " + withStructure);
+    WindowCheck.expect(withStructure.rows === WindowCheck.IZMIR_COUNT, "Export as SQL with its CREATE TABLE: " + JSON.stringify(withStructure));
     view.btnExport.elem.click();
     const structureItem = WindowCheck.menuItem("SQL with CREATE TABLE…");
     view.btnExport.menu.close();
@@ -946,7 +946,7 @@ WindowCheck.run = async function () {
     WindowCheck.pressDialogButton("Close");
     WindowCheck.expect(isResultShown && ValueDialog.current == null, "a cell of a result opens in the value window, only to read: " + query.shownResult.rows[0][0]);
     const cities = await Backend.exportQuery(App.open.handle, "shop", query.lastSql, "csv", WindowCheck.exportPath("cities.csv")).catch(String);
-    WindowCheck.expect(cities === WindowCheck.CITY_COUNT, "Export of a query: " + cities + " rows");
+    WindowCheck.expect(cities.rows === WindowCheck.CITY_COUNT, "Export of a query: " + JSON.stringify(cities));
     const change = await WindowCheck.errorOf(Backend.exportQuery(App.open.handle, "shop", "DELETE FROM log_lines", "csv", WindowCheck.exportPath("change.csv")));
     WindowCheck.expect(change.includes("reads rows"), "an export does not run a statement that changes data: " + change);
 
@@ -1470,6 +1470,35 @@ WindowCheck.run = async function () {
     const keptNote = await WindowCheck.firstValueIn("main", "SELECT group_concat(rowid || ' ' || body, ' | ') FROM notes;");
     WindowCheck.expect(keptNote == "1 second (check)" && notes.getChangeCount() == 1, "SQLite: a rowid VACUUM gave to another row deletes nothing: " + keptNote);
     TableTab.discardChanges(notes);
+
+    // A TEXT '5' BESIDE A NUMBER 5 in a column without a type: the page shows both as 5; a copy of the text stays a text
+    // (a Save would write the number), and a CSV file, which would give it back as a number, says so
+    await Backend.runQuery(App.open.handle, "main",
+        "CREATE TABLE codes (id INTEGER PRIMARY KEY, code); INSERT INTO codes VALUES (1, '5'), (2, 5), (3, 'x');", true, "");
+    const codes = await openFileTable("codes");
+    const codeIndex = codes.info.columns.findIndex(function (column) { return column.name == "code"; });
+    const clipboardOfCodes = navigator.clipboard.writeText;
+    navigator.clipboard.writeText = function () { return Promise.resolve(); };
+    TableTab.copied = null;
+    TableTab.copyValue(codes, { rowIndex: 0, columnIndex: codeIndex });
+    await WindowCheck.until(function () { return Boolean(TableTab.copied); }, "the copy of the text '5'");
+    navigator.clipboard.writeText = clipboardOfCodes;
+    const copiedCode = TableTab.copied;
+    if (copiedCode) TableTab.pasteInto(codes, 1, codeIndex, { value: copiedCode.value, isText: copiedCode.isText });
+    const codeChanges = codes.getChangeCount();
+    await WindowCheck.reload(codes, function () { return codes.save(); });
+    const codeTypes = await WindowCheck.firstValueIn("main", "SELECT group_concat(typeof(code), ' ') FROM (SELECT code FROM codes ORDER BY id);");
+    WindowCheck.expect(codeChanges == 1 && codeTypes == "text text text", "SQLite: the text '5' copied over the number 5 is a change and stays a text: " + codeChanges + " change(s), " + codeTypes);
+    const chooseFileOfCodes = Backend.chooseSaveFile;
+    Backend.chooseSaveFile = function (name) { return Promise.resolve(WindowCheck.exportPath(name)); };
+    TableTab.exportRows(codes, "csv");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("keeps no types"); }, "the note of a CSV file that keeps no types");
+    const typesNote = WindowCheck.dialogText();
+    WindowCheck.pressDialogButton("OK");
+    TableTab.exportRows(codes, "sql");
+    await WindowCheck.until(function () { return App.statusBar.elem.textContent.includes("codes.sql"); }, "the export as SQL");
+    Backend.chooseSaveFile = chooseFileOfCodes;
+    WindowCheck.expect(typesNote.includes('the column "code"') && Dialog.getTop() == null, "SQLite: a CSV file with the text '5' says it keeps no types, an SQL file does not: " + typesNote);
 
     // PAGES: a turn keeps the count; the rows of the last page deleted (a Save, another session): the last page that
     // has rows comes, not an empty page

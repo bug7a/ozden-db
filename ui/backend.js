@@ -242,13 +242,14 @@ Backend.saveTabs = function (connectionId, saved) {
 // *** EXPORT (format: "csv", "sql" or "sqlWithStructure" (a table: its CREATE first); path: a file the person chose
 // with Backend.chooseSaveFile)
 
-// Every row of the condition of request, in its order (its offset and limit are not used). The answer: the count of the rows
+// Every row of the condition of request, in its order (its offset and limit are not used). The answer: { rows: their count,
+// retyped: the columns of a CSV file of SQLite whose values an import of it would give another type }
 Backend.exportTable = function (handle, request, format, path) {
     return Backend.call("export_table", { handle: handle, request: request, format: format, path: path });
 };
 
 // sql: one statement that reads rows; it runs again and can not change data, in the session of its SQL tab ("": in a
-// connection of its own). The answer: the count of the rows
+// connection of its own). The answer: { rows, retyped } as exportTable's (retyped is empty)
 Backend.exportQuery = function (handle, database, sql, format, path, sessionId = "") {
     return Backend.call("export_query", { handle: handle, session: sessionId, database: database, sql: sql, format: format, path: path });
 };

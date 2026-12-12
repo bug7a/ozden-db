@@ -16,13 +16,15 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::export::{export_columns, StoredValue};
+use crate::export::{csv_cell, export_columns, StoredValue};
 use crate::grid::{
     binary_cell, export_key, known_total, make_order, make_where, order_column, page_sql_text,
     read_only_reason, value_filter, EXPORT_LOST_TEXT, NOT_ALONE_TEXT, STOPPED_TEXT,
 };
 use crate::sqlite_plan::may_change_every_row;
-use crate::sqlite_save::{import_rows, make_statements, read_cell, save_sql, write_statements};
+use crate::sqlite_save::{
+    import_rows, imported_value, make_statements, read_cell, save_sql, write_statements,
+};
 use crate::sqlite_schema::{
     read_database_foreign_keys, read_export_structure, read_foreign_keys, read_structure,
     row_filter, statement_of,
@@ -30,8 +32,8 @@ use crate::sqlite_schema::{
 use crate::tunnel::expand_home;
 use crate::{
     check_condition, one_statement, CellRequest, CellValue, ColumnInfo, ConnectionSettings,
-    CsvImport, DbResult, Driver, ExportFormat, ExportWriter, PageRequest, QueryResult, QueryRun,
-    SchemaChange, SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage,
+    CsvImport, DbResult, Driver, ExportFormat, ExportWriter, Exported, PageRequest, QueryResult,
+    QueryRun, SchemaChange, SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage,
     TableStructure, TreeNode, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
@@ -641,7 +643,13 @@ fn read_page(conn: &Connection, request: &PageRequest) -> DbResult<TablePage> {
     let count = statement.column_count();
     let mut found = statement.raw_query();
     let mut rows = Vec::new();
+    let mut number_texts = Vec::new();
     while let Some(row) = found.next().map_err(describe)? {
+        for (place, column) in info.columns.iter().enumerate() {
+            if is_number_text(column, row.get_ref(place).map_err(describe)?) {
+                number_texts.push((rows.len(), place));
+            }
+        }
         rows.push(read_cells(row, count).map_err(describe)?);
     }
     let total = match known_total(request, rows.len(), limit) {
@@ -666,7 +674,20 @@ fn read_page(conn: &Connection, request: &PageRequest) -> DbResult<TablePage> {
         offset: request.offset,
         order_by,
         millis: started.elapsed().as_millis() as u64,
+        number_texts,
     })
+}
+
+/// true: a text of a column without a type that a Save of the same text would keep as a number ('5' beside 5)
+fn is_number_text(column: &ColumnInfo, value: ValueRef) -> bool {
+    let ValueRef::Text(bytes) = value else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    affinity_of(&column.type_name) == Affinity::Unchanged
+        && !matches!(value_of(&Some(text.to_string())), Value::Text(_))
 }
 
 fn read_database_columns(conn: &Connection, database: &str) -> DbResult<Vec<TableColumn>> {
@@ -903,15 +924,19 @@ fn end_session(slot: &Slot) {
     }
 }
 
-/// Writes the rows of a statement one by one, as their bytes are (the cells of the page keep only 16 bytes of a BLOB)
+/// Writes the rows of a statement one by one, as their bytes are (the cells of the page keep only 16 bytes of a BLOB).
+/// of_table: a CSV file of a table says the columns an import of it would give another type
 fn export_rows(
     statement: &mut Statement,
     columns: &[ColumnInfo],
     names: SqlNames,
     format: ExportFormat,
     out: &mut (dyn Write + Send),
-) -> DbResult<u64> {
+    of_table: bool,
+) -> DbResult<Exported> {
     let count = statement.column_count();
+    let checks_types = of_table && format == ExportFormat::Csv;
+    let mut retyped = vec![false; count];
     let mut writer = ExportWriter::start(out, format, columns, names)?;
     let mut found = statement.raw_query();
     while let Some(row) = found.next().map_err(describe)? {
@@ -919,9 +944,35 @@ fn export_rows(
             .map(|place| row.get_ref(place).map(stored_value))
             .collect::<Result<_, _>>()
             .map_err(describe)?;
+        if checks_types {
+            for (place, value) in values.iter().enumerate() {
+                retyped[place] = retyped[place] || !comes_back_as_it_is(&columns[place], value);
+            }
+        }
         writer.write_stored_row(&values)?;
     }
-    writer.finish()
+    let exported = writer.finish()?;
+    let retyped_columns = columns
+        .iter()
+        .zip(retyped)
+        .filter(|(_, is_retyped)| *is_retyped);
+    Ok(Exported {
+        retyped: retyped_columns
+            .map(|(column, _)| column.name.clone())
+            .collect(),
+        ..exported
+    })
+}
+
+/// true: an import of the CSV file gives the value back with its type
+fn comes_back_as_it_is(column: &ColumnInfo, value: &StoredValue) -> bool {
+    let back = imported_value(column, csv_cell(value, &column.kind));
+    match value {
+        StoredValue::Null => back == Value::Null,
+        StoredValue::Number(_) => matches!(back, Value::Integer(_) | Value::Real(_)),
+        StoredValue::Text(_) => matches!(back, Value::Text(_)),
+        StoredValue::Blob(_) => matches!(back, Value::Blob(_)),
+    }
 }
 
 /// The table the INSERT statements of a result name: the table of its columns when they all come from one
@@ -944,7 +995,7 @@ fn export_statement(
     sql: &str,
     format: ExportFormat,
     out: &mut (dyn Write + Send),
-) -> DbResult<u64> {
+) -> DbResult<Exported> {
     let mut statement = conn.prepare(sql).map_err(describe)?;
     if !statement.readonly() {
         return Err("An export runs a statement that only reads rows.".to_string());
@@ -972,7 +1023,7 @@ fn export_statement(
         structure: String::new(),
         after_rows: String::new(),
     };
-    export_rows(&mut statement, &columns, names, format, out)
+    export_rows(&mut statement, &columns, names, format, out, false)
 }
 
 #[async_trait]
@@ -1218,7 +1269,7 @@ impl Driver for SqliteDriver {
         request: &PageRequest,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
-    ) -> DbResult<u64> {
+    ) -> DbResult<Exported> {
         check_condition(&request.filter)?;
         let (structure, after_rows) = if format == ExportFormat::SqlWithStructure {
             let (database, table) = (
@@ -1250,7 +1301,7 @@ impl Driver for SqliteDriver {
                 after_rows,
             };
             let mut statement = conn.prepare(&sql).map_err(describe)?;
-            export_rows(&mut statement, &columns, names, format, out)
+            export_rows(&mut statement, &columns, names, format, out, true)
         })
     }
 
@@ -1273,7 +1324,7 @@ impl Driver for SqliteDriver {
         sql: &str,
         format: ExportFormat,
         out: &mut (dyn Write + Send),
-    ) -> DbResult<u64> {
+    ) -> DbResult<Exported> {
         let statement = one_statement(sql)?;
         if session.is_empty() {
             return in_place(|| export_statement(&open(&self.file)?, statement, format, out));

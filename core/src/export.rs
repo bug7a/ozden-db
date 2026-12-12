@@ -12,7 +12,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{ColumnInfo, DbResult, TableInfo, TableStructure};
+use crate::{ColumnInfo, DbResult, Exported, TableInfo, TableStructure};
 use std::io::Write;
 
 // WHY the mark: Excel reads a CSV file as UTF-8 only when it starts with it (without it "İzmir" is broken)
@@ -238,7 +238,7 @@ impl<'a> ExportWriter<'a> {
     }
 
     /// Ends the last statement and writes what waits in the buffer; returns the count of the rows
-    pub fn finish(mut self) -> DbResult<u64> {
+    pub fn finish(mut self) -> DbResult<Exported> {
         if self.format != ExportFormat::Csv && self.rows > 0 {
             self.write_text(";\n")?;
         }
@@ -250,7 +250,10 @@ impl<'a> ExportWriter<'a> {
             self.write_text(MYSQL_END)?;
         }
         self.out.flush().map_err(|error| error.to_string())?;
-        Ok(self.rows)
+        Ok(Exported {
+            rows: self.rows,
+            retyped: Vec::new(),
+        })
     }
 
     fn csv_line(&self, values: &[Option<&[u8]>]) -> String {
@@ -301,8 +304,18 @@ fn csv_value(value: Option<&[u8]>, kind: &str) -> String {
     match text_of(bytes, kind) {
         Some("") => "\"\"".to_string(),
         Some(text) => csv_text(text),
-        None => format!("0x{}", hex(bytes)),
+        None => bytes_text(bytes),
     }
+}
+
+/// The text an import of a CSV file reads for a value (without the quotes of the file); None: NULL
+pub(crate) fn csv_cell(value: &StoredValue, kind: &str) -> Option<String> {
+    let bytes = value.bytes()?;
+    Some(text_of(bytes, kind).map_or_else(|| bytes_text(bytes), str::to_string))
+}
+
+fn bytes_text(bytes: &[u8]) -> String {
+    format!("0x{}", hex(bytes))
 }
 
 fn csv_text(text: &str) -> String {
@@ -432,7 +445,7 @@ mod tests {
         for row in rows {
             writer.write_row(row).unwrap();
         }
-        assert_eq!(writer.finish().unwrap(), rows.len() as u64);
+        assert_eq!(writer.finish().unwrap().rows, rows.len() as u64);
         String::from_utf8(out).unwrap()
     }
 
