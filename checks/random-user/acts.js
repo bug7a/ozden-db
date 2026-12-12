@@ -125,7 +125,8 @@ const checkSaved = function (user, model, before, foreseen, now) {
     foreseen.given.forEach(function (row) {
         const index = left.findIndex(function (item) { return isSameRow(columns.slice(1), item, row); });
         user.expect(index != -1, "the new row " + JSON.stringify(row) + " is not in the table");
-        const isOld = before.some(function (item) { return item[model.key] == left[index][model.key]; });
+        // (SQLite gives the greatest key and one more: the key of a last row that went in the same Save is free again)
+        const isOld = user.kindName != "sqlite" && before.some(function (item) { return item[model.key] == left[index][model.key]; });
         user.expect(!isOld, "the new row took the key of another one");
         left.splice(index, 1);
     });
