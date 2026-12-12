@@ -6,7 +6,7 @@ app.js - Ozden DB v0.4
 
 THE WINDOW OF THE APP: a small editor of MySQL, PostgreSQL and SQLite databases, in the minimal theme of OzdenUI: light or
 dark (as the system is when the app starts, or as Settings says), or one of the two dark themes with meaningful colors,
-Night blue and Warm brown. The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
+Night blue, Warm brown and Forest green. The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
 - The tool bar: the connection (a list of the saved ones), a new one, its settings, refresh, a new query; Run.
 - The side: a filter and the tree of the databases and their tables (the tables are asked when a database opens).
 - The main part: the tabs of the open tables (table-tab.js) and of the queries (query-tab.js).
@@ -34,11 +34,11 @@ SPDX-License-Identifier: Apache-2.0
 // openConnection: the connection that was open when the app was closed (not a choice: Rust keeps it, see below)
 const PREFERENCES_AT_START = Object.assign({ theme: "system", zoom: 1, openConnection: "" }, window.OZDEN_DB_PREFERENCES);
 
-// The themes of Settings ("system" is light or dark). The last two are dark, on a colored ground, with a color where
-// it says something (_designs/ozden-db.htm of OzdenUI: colorDark, colorWarm).
-const THEME_NAMES = ["light", "dark", "nightBlue", "warmBrown"];
+// The themes of Settings ("system" is light or dark). The last three are dark, on a colored ground, with a color where
+// it says something (_designs/ozden-db.htm of OzdenUI).
+const THEME_NAMES = ["light", "dark", "nightBlue", "warmBrown", "forestGreen"];
 
-// ?dark / ?light / ?nightBlue / ?warmBrown: a page in a browser can be drawn in another theme
+// ?dark / ?light / ?nightBlue / ?warmBrown / ?forestGreen: a page in a browser can be drawn in another theme
 const chooseTheme = function () {
     const params = new URLSearchParams(location.search);
     const asked = THEME_NAMES.find(function (name) { return params.has(name); });
@@ -90,34 +90,59 @@ const DARK_COLORS = {
     keyword: "#D7A2E8",
 };
 
-// The two colored themes: the colors of the dark one on another ground, the side a tone darker, a blue accent (the
-// selected row and tab, the main button, a field while typing) and the colors of meaning. Every text and color reads
-// on their grounds (4.65:1 at least). The title bar of macOS takes its own color from Rust (preferences.rs).
-const ACCENT = { light: "#2A78D6", dark: "#7AB8FF" }; // the light one is not drawn: MinimalAccent asks for it
+// The colored themes: the colors of the dark one on another ground, the side a tone darker, an accent (the selected row
+// and tab, the main button, a field while typing) and the colors of meaning. Every text and color reads on their
+// grounds (4.5:1 at least). The title bar of macOS takes its own color from Rust (preferences.rs).
+// WHY a theme moves some colors: a color says one thing. What was near its accent takes another color, in the grid
+// (meaning), in the code (code: the kinds of CodeEditor) and in the states (colors).
+const LIGHT_ACCENT = "#2A78D6"; // not drawn: MinimalAccent asks for the color of a light window too
 const MEANING_COLORS = {
     number: "#F0B56A", // a number in the grid (the color of a number in the code)
-    date: "#6FC6CD", // a date or a time
+    date: "#6FC6CD", // a date or a time (the color of a function in the code)
     json: "#F2A2C8", // a JSON value
     key: "#E5C07B", // the key of the primary key in the head of the grid
     database: "#C3A6FF", // a database (a schema of PostgreSQL) in the tree
 };
+const WARM_BLUE = "#8AB4F8";
+const FOREST_BLUE = "#8FC0F5";
 const COLORED_THEMES = {
-    nightBlue: { packageName: "minimalNightBlue", ground: "#161B27", sideGround: "#121722" },
-    warmBrown: { packageName: "minimalWarmBrown", ground: "#201B15", sideGround: "#1A1611" },
+    nightBlue: { packageName: "minimalNightBlue", ground: "#161B27", sideGround: "#121722", accent: "#7AB8FF" },
+    // The accent is the hue of cadetblue, lighter: a date had it, so a date is blue
+    warmBrown: {
+        packageName: "minimalWarmBrown", ground: "#201B15", sideGround: "#1A1611", accent: "#7FBFC2", ring: "#7FBFC2",
+        meaning: { date: WARM_BLUE },
+        code: { builtin: WARM_BLUE },
+    },
+    // The accent is gold: a number is blue and a change orange, not two more yellows
+    forestGreen: {
+        packageName: "minimalForestGreen", ground: "#14211A", sideGround: "#101B15", accent: "#E3C15A", ring: "#E3C15A",
+        meaning: { number: FOREST_BLUE },
+        code: { number: FOREST_BLUE },
+        // WHY stronger than in the other themes: a thin red or orange over green turns gray, as a row under the mouse
+        colors: { changed: "rgba(245, 150, 60, 0.26)", changedDot: "#F5A25D", deleted: "rgba(255, 110, 95, 0.24)" },
+    },
 };
 
 const makeColoredTheme = function (colored) {
     return Object.assign({}, DARK_COLORS, {
         ground: colored.ground,
         sideGround: colored.sideGround,
-        ink: ACCENT.dark,
-        meaning: MEANING_COLORS,
-    });
+        ink: colored.accent,
+        meaning: Object.assign({}, MEANING_COLORS, colored.meaning),
+    }, colored.colors);
+};
+
+// The packages of the components in the colors of the theme: { light, dark }, their names
+const addColoredLook = function (colored) {
+    const look = MinimalAccent.addPackages(colored.packageName, LIGHT_ACCENT, colored.accent, colored.ground, colored.ring);
+    const codeLook = CodeEditor.styles[look.dark];
+    codeLook.kinds = Object.assign({}, codeLook.kinds, colored.code);
+    return look;
 };
 
 const COLORED = COLORED_THEMES[THEME] || null;
 // WHY here: the packages of MinimalAccent are made from the components loaded before this file (components.min.js)
-const COLORED_LOOK = COLORED ? MinimalAccent.addPackages(COLORED.packageName, ACCENT.light, ACCENT.dark, COLORED.ground) : null;
+const COLORED_LOOK = COLORED ? addColoredLook(COLORED) : null;
 const STYLE_NAME = COLORED_LOOK ? COLORED_LOOK.dark : (IS_DARK ? "minimalDark" : "minimal");
 const INK_TONE = COLORED_LOOK ? COLORED_LOOK.dark : (IS_DARK ? "inkDark" : "ink");
 const COLORS = COLORED ? makeColoredTheme(COLORED) : (IS_DARK ? DARK_COLORS : LIGHT_COLORS);

@@ -5,7 +5,8 @@
 // preferences.json of the folder of the settings (next to connections.json).
 // - The page gets them before its own scripts (an initialization script of the window): the theme is chosen before
 //   anything is drawn, so a change of the theme is taken when the app starts again. The window takes its look too:
-//   the title bar dark in a dark theme, and on macOS in the color of a colored theme (Night blue, Warm brown).
+//   the title bar dark in a dark theme, and on macOS in the color of a colored theme (Night blue, Warm brown,
+//   Forest green).
 // - The size of the text is the zoom of the webview, as the ⌘+ of a browser: every part of the window grows together
 //   and the places of the mouse stay right (page.zoom of basic.js is a CSS transform: the places would need a fix in
 //   every component). It changes at once.
@@ -49,6 +50,8 @@ pub enum Theme {
     NightBlue,
     /// Dark on a warm brown ground, with meaningful colors
     WarmBrown,
+    /// Dark on a forest green ground, with meaningful colors
+    ForestGreen,
 }
 
 impl Theme {
@@ -57,7 +60,9 @@ impl Theme {
         match self {
             Theme::System => None,
             Theme::Light => Some(tauri::Theme::Light),
-            Theme::Dark | Theme::NightBlue | Theme::WarmBrown => Some(tauri::Theme::Dark),
+            Theme::Dark | Theme::NightBlue | Theme::WarmBrown | Theme::ForestGreen => {
+                Some(tauri::Theme::Dark)
+            }
         }
     }
 
@@ -68,6 +73,7 @@ impl Theme {
         match self {
             Theme::NightBlue => Some(Color(0x1E, 0x24, 0x33, 0xFF)),
             Theme::WarmBrown => Some(Color(0x2A, 0x24, 0x1C, 0xFF)),
+            Theme::ForestGreen => Some(Color(0x1B, 0x2C, 0x23, 0xFF)),
             _ => None,
         }
     }
@@ -293,11 +299,16 @@ mod tests {
             from_text(r#"{ "theme": "warmBrown" }"#).theme,
             Theme::WarmBrown
         );
-        assert_eq!(Theme::WarmBrown.window_theme(), Some(tauri::Theme::Dark));
-        assert_eq!(Theme::System.window_theme(), None);
-        assert!(
-            Theme::NightBlue.title_bar_color().is_some() && Theme::Dark.title_bar_color().is_none()
+        assert_eq!(
+            from_text(r#"{ "theme": "forestGreen" }"#).theme,
+            Theme::ForestGreen
         );
+        for colored in [Theme::NightBlue, Theme::WarmBrown, Theme::ForestGreen] {
+            assert_eq!(colored.window_theme(), Some(tauri::Theme::Dark));
+            assert!(colored.title_bar_color().is_some());
+        }
+        assert_eq!(Theme::System.window_theme(), None);
+        assert!(Theme::Dark.title_bar_color().is_none());
     }
 
     #[test]

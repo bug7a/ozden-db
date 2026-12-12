@@ -1971,13 +1971,15 @@ WindowCheck.run = async function () {
     App.tree.elem.style.marginBottom = "";
     const roomUnderRows = treeArea.clientHeight - App.tree.list.elem.offsetHeight;
     WindowCheck.expect(roomUnderRows > 0 && treeBarAt == "", "Settings: at 125% the tree has no scroll bar while its rows fit (" + roomUnderRows + " px under them)" + treeBarAt);
-    // (the two colored themes: Rust keeps them, an unknown name would be refused)
+    // (the colored themes: Rust keeps them, an unknown name would be refused)
     const themeNames = THEMES.map(function (theme) { return theme.value; });
     let coloredThemeError = "";
-    for (const name of ["nightBlue", "warmBrown"]) {
+    const coloredNames = Object.keys(COLORED_THEMES);
+    for (const name of coloredNames) {
         await Backend.savePreferences(Object.assign({}, App.preferences, { theme: name })).catch(function (error) { coloredThemeError += String(error); });
     }
-    WindowCheck.expect(themeNames.includes("nightBlue") && themeNames.includes("warmBrown") && coloredThemeError == "", "Settings: Night blue and Warm brown are in the list and kept by Rust " + coloredThemeError);
+    const isEveryThemeListed = coloredNames.every(function (name) { return themeNames.includes(name) && THEME_NAMES.includes(name); });
+    WindowCheck.expect(coloredNames.length == 3 && isEveryThemeListed && coloredThemeError == "", "Settings: Night blue, Warm brown and Forest green are in the list and kept by Rust " + coloredThemeError);
     SettingsDialog.selTheme.setValue("warmBrown");
     const isNoteShown = SettingsDialog.lblThemeNote.elem.offsetWidth > 0;
     SettingsDialog.selTheme.setValue("system");
