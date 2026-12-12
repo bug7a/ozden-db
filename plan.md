@@ -676,6 +676,10 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       saklanmayan bir SQL metni (içinde "password" geçen, çok uzun) kapanışta sessizce gidiyordu: artık sorulur.
     - PostgreSQL 14 ve öncesinde bir sütun silinince ondan hesaplanan (generated) sütun da sessizce siliniyordu (rastgele
       veritabanı testi eski sunucuda buldu).
+    - MariaDB'de bir `TIMESTAMP` sütunu NOT NULL yapılınca her NULL'a sessizce o anki saat yazılıyordu: NULL varken artık
+      reddedilir (`mysql_type.rs`). Varsayılanı bayt olan bir tablo, MariaDB'nin dışa aktarmasını durduruyordu.
+    - MySQL'de bir sütunun türü, başka bir oturum tabloyu açık bir transaction'da tutarken değiştirilince uygulama sonsuza dek
+      bekliyordu (tabloyu okuyan herkes de arkasında): artık 5 saniye.
     - Veritabanı dosyası: PostgreSQL'de başka şemadaki partition'ların satırları eksikti, kalıtımlı tabloların satırları iki
       kez yazılıyordu; MySQL'de FLOAT varsayılanı 6 basamağa iniyordu; Stop'tan sonra trigger'ların yazdıkları
       söylenmiyordu.
@@ -684,6 +688,9 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     rastgele bir veritabanı kurar; dosyaya yazıp geri alır, hücre kaydeder, yapıyı değiştirir; başka hiçbir şeyin
     değişmediğini uygulamanın dışından okuyarak denetler. Bilinen sınır: MySQL, içinde 6 basamaktan uzun bir `FLOAT`
     varsayılanı olan tabloyu her `ALTER TABLE`'da kendisi 6 basamağa indirir (uygulamadan bağımsız).
+
+    Dördüncü yol **rastgele SQL sekmesi** (`core/tests/random_session/`): rastgele betikler hem sekmede hem sunucunun kendi
+    kitaplığında çalışır; sonuçlar, dışarıdan görünen satırlar ve "transaction açık mı" aynı olmalıdır. 12 000 betikte fark yok.
 
 ## Daha sonra
 

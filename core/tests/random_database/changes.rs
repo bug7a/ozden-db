@@ -248,6 +248,10 @@ async fn change_structure(place: &Place, table: &MadeTable, rng: &mut Rng) -> Ve
         .iter()
         .map(|one| one.name.clone())
         .collect();
+    // (PostgreSQL lets the last column of a table go)
+    if names.is_empty() {
+        return Vec::new();
+    }
     let definitions: Vec<ColumnDefinition> = structure
         .columns
         .iter()

@@ -179,6 +179,9 @@ core/tests/round_trip/   every type, through every way a value is written, on th
 core/tests/random_database/  A RANDOM DATABASE of each kind (a seed): into a file and back, a cell saved, a column, an index or a
                          table changed: nothing else may change. mysql.rs, postgres.rs, sqlite.rs: what it is made of (a new
                          type or a new thing of a table gets its line there), seen.rs: the database read past the app
+core/tests/random_session/  A RANDOM SQL TAB of each kind: scripts nobody chose run in the session of a tab and, one statement at a
+                         time, through the library of the server (twin.rs): the same results, the same rows seen from outside, and
+                         the tab knows when a transaction is open. script.rs: a new sort of statement gets its line there
 core/tests/read_only.rs  nothing writes through a read-only connection (MySQL; the same in sqlite.rs and postgres.rs,
                          what every kind must do in common/locked.rs: a new way of writing gets its line there)
 core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is not written over, and a cell saved with
@@ -226,9 +229,11 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   `node checks/random-user/run.js --seeds 1-20 --steps 150` (about 5 min). A failure names its seed, which plays the same
   acts again (`--kind mysql --seeds 37 --steps 240 --verbose`). First ask which of the two is wrong, the page or the model;
   a new way of changing a cell gets its act in `acts.js`.
-- **The random databases** run with `cargo test` (6 seeds a kind, a few seconds); after a change of an export, an import, a
-  Save or the structure run more: `OZDEN_DB_SEEDS=1-200 OZDEN_DB_KINDS=sqlite,mysql cargo test -p ozden-db-core --test
-  random_database -- --nocapture` (PostgreSQL: 2 s a seed); `OZDEN_DB_SHOW=1` prints every statement.
+- **The random databases** and **the random SQL tabs** run with `cargo test` (a few seeds a kind, a few seconds); after a change
+  of an export, an import, a Save or the structure (of a run or a session: `--test random_session`) run more:
+  `OZDEN_DB_SEEDS=1-200 OZDEN_DB_KINDS=sqlite,mysql cargo test -p ozden-db-core --test random_database -- --nocapture`
+  (PostgreSQL: 2 s a seed); `OZDEN_DB_SHOW=1` prints every statement. `servers.yml` plays 60 seeds on the older servers: what
+  only they do (MariaDB, PostgreSQL 14) is seen nowhere else.
 - The look: the page in a browser with the sample answers. From the root of js-components (Live Server, port 5505):
   `node test/screenshot.js __projects/ozden-db/ui/index.html` (`?dark` / `?light` force the theme, `?empty` no
   connection; `--run` code is the body of an async function: `await` at the top level, no IIFE).
