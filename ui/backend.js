@@ -272,6 +272,7 @@ Backend.loadTabs = function (connectionId) {
     return Backend.call("load_tabs", { connectionId: connectionId });
 };
 
+// The answer: the SQL tabs whose text is not written, [{ place, reason: "password" | "long" | "many" }]
 Backend.saveTabs = function (connectionId, saved) {
     return Backend.call("save_tabs", { connectionId: connectionId, saved: saved });
 };

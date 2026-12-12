@@ -256,6 +256,8 @@ const App = {
     tabCount: 0,
     tabsTimer: null, // the waiting write of the open tabs (rememberTabs)
     hasTabsToWrite: false, // a change of the tabs is not written yet
+    textsNotKept: [], // the SQL tabs whose text the last write left out: { title, reason } (TEXT_NOT_KEPT_REASONS)
+    tabsNotRead: "", // why the saved tabs of the open connection could not be read: no list is written over them
     isRestoringTabs: false, // the tabs of the connection come back: they are not written while they are made
     isClosingTabs: false, // the connection closes: its tabs were written before they close
     tabsRead: Promise.resolve(), // the read of the tabs of the open connection (restoreTabs): its close waits for it
@@ -1225,6 +1227,13 @@ const closeAllTabs = function () {
 
 const TABS_WRITE_MS = 800; // the tabs are written when the changes rest
 
+// Why Rust leaves the text of an SQL tab out of the file (tabs.rs)
+const TEXT_NOT_KEPT_REASONS = {
+    password: "A text with the word \"password\" or \"identified\" is never written to a file.",
+    long: "A text of more than 200 KB is not kept.",
+    many: "Only the first 40 tabs are kept.",
+};
+
 const rememberTabs = function () {
     if (!App.open || App.isRestoringTabs || App.isClosingTabs) return;
     const connectionId = App.open.connection.id;
@@ -1237,13 +1246,22 @@ const rememberTabs = function () {
 // The answer: "" when written, else the error. WHY a failed write keeps its mark and is said: the next change or the
 // close of the window tries again, and the close asks before the last text of an SQL tab is lost (a full disk)
 const writeTabs = async function (connectionId) {
+    const isStillOpen = function () { return Boolean(App.open && App.open.connection.id == connectionId); };
     clearTimeout(App.tabsTimer);
+    // WHY: the saved tabs come a moment after the connection; a list written before them would take their place
+    await App.tabsRead;
+    if (!isStillOpen()) return "";
     App.hasTabsToWrite = false;
+    const titles = App.tabs.map(function (tab) { return tab.title; });
     try {
-        await Backend.saveTabs(connectionId, describeTabs());
+        if (App.tabsNotRead) throw App.tabsNotRead;
+        const notKept = await Backend.saveTabs(connectionId, describeTabs());
+        if (!isStillOpen()) return "";
+        App.textsNotKept = notKept.map(function (text) { return { title: titles[text.place], reason: text.reason }; });
         return "";
     } catch (error) {
-        if (App.open && App.open.connection.id == connectionId) App.hasTabsToWrite = true;
+        if (!isStillOpen()) return "";
+        App.hasTabsToWrite = true;
         setStatus("The tabs could not be written: " + error, "error");
         return String(error);
     }
@@ -1265,7 +1283,9 @@ const restoreTabs = async function (handle, connectionId) {
     try {
         saved = await Backend.loadTabs(connectionId);
     } catch (error) {
-        console.error(error);
+        if (!isOpenHandle(handle)) return;
+        App.tabsNotRead = "the saved ones could not be read: " + error;
+        setStatus("The tabs of this connection could not be read, they come back when it opens again: " + error, "error");
         return;
     }
     if (!isOpenHandle(handle) || saved.tabs.length == 0) return;
@@ -1713,18 +1733,14 @@ const closeConnection = async function (isForgotten = false) {
     await App.tabsRead;
     // WHY written before the tabs close: the connection may be opened again at once, and it reads them; a write that
     // fails would lose the text of an SQL tab with no word
-    if (!isForgotten && App.open == open && App.hasTabsToWrite) {
-        const error = await writeTabs(open.connection.id);
-        if (error && App.open == open && !(await confirmTabsLost(error, "connection"))) {
-            App.hasTabsToWrite = true;
-            return false;
-        }
-    }
+    if (!isForgotten && App.open == open && !(await confirmTabsWritten("connection"))) return false;
     // WHY: another close (a connection chosen meanwhile) closed it already
     if (App.open != open) return true;
     const handle = open.handle;
     clearTimeout(App.tabsTimer);
     App.hasTabsToWrite = false;
+    App.textsNotKept = [];
+    App.tabsNotRead = "";
     App.isClosingTabs = true;
     closeAllTabs();
     App.isClosingTabs = false;
@@ -1810,9 +1826,15 @@ const onWindowClose = async function () {
     const changedTabs = getChangedTabs();
     if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
     // WHY only then: while a connection opens, its tabs are not here yet, and an empty list would be written over them
-    if (!App.open || !App.hasTabsToWrite) return true;
-    const error = await writeTabs(App.open.connection.id);
-    return !error || confirmTabsLost(error, "window");
+    return confirmTabsWritten("window");
+};
+
+// The tabs are written before the window or the connection closes (what). false: a text would be lost, and the person
+// keeps it open
+const confirmTabsWritten = async function (what) {
+    if (!App.open) return true;
+    const error = App.hasTabsToWrite ? await writeTabs(App.open.connection.id) : "";
+    return error ? confirmTabsLost(error, what) : confirmTextsNotKept(what);
 };
 
 // A value written in its own window, not applied to its cell yet
@@ -1832,6 +1854,22 @@ const confirmTabsLost = function (error, what) {
         styleName: STYLE_NAME,
         titleText: "Close without the last change of the tabs?",
         messageText: "The tabs could not be written (" + error + "). The text an SQL tab got since their last write is lost with the " + what + ".",
+        confirmText: "Close the " + what,
+        danger: 1,
+    });
+};
+
+// The text of an SQL tab that is not written to a file (it may hold a password) is gone with its tab: true when there is
+// none, or the person closes all the same
+const confirmTextsNotKept = async function (what) {
+    const texts = App.textsNotKept;
+    if (texts.length == 0) return true;
+    const titles = texts.map(function (text) { return text.title; });
+    const reasons = Array.from(new Set(texts.map(function (text) { return TEXT_NOT_KEPT_REASONS[text.reason]; })));
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Close without the text of " + titles.join(", ") + "?",
+        messageText: "The other tabs come back when the connection is opened again, this text does not. " + reasons.join(" ") + " Copy it first if you need it.",
         confirmText: "Close the " + what,
         danger: 1,
     });

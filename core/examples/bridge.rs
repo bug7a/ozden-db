@@ -115,7 +115,7 @@ impl Bridge {
                 .unwrap_or(json!({ "tabs": [], "active": 0 }))),
             "save_tabs" => {
                 kept.insert(tabs_of(&args["connectionId"]), args["saved"].clone());
-                Ok(Value::Null)
+                Ok(json!([]))
             }
             "list_history" | "take_opened_files" => Ok(json!([])),
             "add_history" | "clear_history" | "save_preferences" | "remember_open_connection" => {

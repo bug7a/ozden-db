@@ -672,6 +672,8 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       sorulmadan yanlış satırları siliyordu, bir view'un kullandığı sütun sessizce silinebiliyordu
       (`core/src/sqlite_names.rs`; `core/tests/random_database/` buldu).
     - Silinen satır karşılaştırılmıyordu: başka bir oturumun o satırdaki değişikliği de gidiyordu.
+    - Açık sekmelerin dosyası (`tabs.json`) bir an okunamazsa bütün bağlantıların SQL metinlerinin üzerine yazılıyordu;
+      saklanmayan bir SQL metni (içinde "password" geçen, çok uzun) kapanışta sessizce gidiyordu: artık sorulur.
     - Veritabanı dosyası: PostgreSQL'de başka şemadaki partition'ların satırları eksikti, kalıtımlı tabloların satırları iki
       kez yazılıyordu; MySQL'de FLOAT varsayılanı 6 basamağa iniyordu; Stop'tan sonra trigger'ların yazdıkları
       söylenmiyordu.

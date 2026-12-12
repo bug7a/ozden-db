@@ -602,7 +602,7 @@ The same commands and shapes; what is not the same as MySQL:
 | Command | Arguments | Answer |
 |---|---|---|
 | `load_tabs` | `connectionId` | `SavedTabs`: the tabs of the connection when it was closed (`tabs: []` the first time) |
-| `save_tabs` | `connectionId`, `saved: SavedTabs` | `null` |
+| `save_tabs` | `connectionId`, `saved: SavedTabs` | `[{ place, reason }]`: the SQL tabs whose text is not written (`"password"`, `"long"`, `"many"`) |
 
 ```text
 SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql, isLink, widths }], active }
@@ -613,7 +613,10 @@ SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql
 - `tabs.json` in the folder of the settings: the tabs of each connection, written when they change (the page waits
   for the changes to rest) and when the connection or the window closes; they come back when it opens again. A tab whose text may
   hold a password (the rule of the history, on the condition too) is not written, nor an SQL text over 200 000
-  bytes, nor more than 40 tabs. Deleting a connection deletes its tabs.
+  bytes, nor more than 40 tabs: the page says which SQL tab it is before the connection or the window closes. Deleting a
+  connection deletes its tabs.
+- A `tabs.json` that can not be read is an error, never "no tabs": nothing is written over it, and the page writes no list
+  for a connection whose saved tabs it could not read. One with a broken text is put aside as `tabs-not-read-<time>.json`.
 
 ### Settings
 

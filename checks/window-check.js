@@ -1688,7 +1688,7 @@ WindowCheck.run = async function () {
     await Backend.runQuery(App.open.handle, "shop", "DROP TABLE check_child, check_parent;");
 
     // THE TABS COME BACK when the connection opens again: a table with its condition, an SQL tab with its text, the
-    // tab that was shown; an SQL tab that may hold a password is not written
+    // tab that was shown; an SQL tab that may hold a password is not written, and the close says so
     const mainConnection = App.open.connection;
     closeAllTabs();
     const keptTable = await WindowCheck.openTable("customers");
@@ -1697,7 +1697,24 @@ WindowCheck.run = async function () {
     openQueryTab("shop").view.editor.setValue("SELECT COUNT(*) FROM orders;");
     openQueryTab("shop").view.editor.setValue("CREATE USER 'check' IDENTIFIED BY 'not kept';");
     bringTab(App.tabs[1]);
-    await closeConnection();
+    const notKeptTitle = App.tabs[2].title;
+    const answerNotKept = async function (button) {
+        await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Close without the text of " + notKeptTitle + "?"); }, "the question of the text not kept");
+        const text = WindowCheck.dialogText();
+        WindowCheck.pressDialogButton(button);
+        await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the question of the text not kept closes");
+        return text;
+    };
+    const windowLeft = onWindowClose();
+    const notKeptQuestion = await answerNotKept("Cancel");
+    const isWindowKept = !(await windowLeft);
+    const connectionLeft = closeConnection();
+    await answerNotKept("Cancel");
+    const isConnectionKept = !(await connectionLeft) && App.tabs.length == 3 && App.tabs[2].view.editor.getValue().includes("not kept");
+    WindowCheck.expect(isWindowKept && isConnectionKept && notKeptQuestion.includes("never written to a file"), "Tabs: a text that may hold a password is not kept: the close of the window and of the connection say it, and Cancel keeps it: " + notKeptQuestion);
+    const isClosing = closeConnection();
+    await answerNotKept("Close the connection");
+    await isClosing;
     WindowCheck.expect(App.tabs.length == 0, "Tabs: they close with the connection");
     await openConnection(mainConnection);
     await WindowCheck.until(function () { return App.tabs.length == 2 && Boolean(App.tabs[0].view.info) && !App.tabs[0].view.isLoading(); }, "the tabs come back");
@@ -2266,7 +2283,23 @@ WindowCheck.run = async function () {
     Backend.saveTabs = realSaveTabsOfFile;
     const isFileKept = Boolean(App.open && App.open.connection.id == fileSaved.id) && App.selConnection.value == fileSaved.id;
     WindowCheck.expect(isFileKept && App.tabs.length == 1 && App.tabs[0].view.editor.getValue() == "SELECT 'kept';" && App.hasTabsToWrite, "Tabs: a write that fails asks before the connection closes, and a no keeps it open with the text");
+
+    // SAVED TABS THAT COULD NOT BE READ (another program holds the file) are not written over
+    await writeTabs(fileSaved.id);
+    App.selConnection.setValue(sampleId);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == sampleId); }, "the sample open before the tabs that can not be read");
+    Backend.loadTabs = function () {
+        Backend.loadTabs = realLoadTabs;
+        return Promise.reject("tabs.json: the file is used by another process");
+    };
+    App.selConnection.setValue(fileSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id && App.tabsNotRead); }, "the file of the check open, its tabs not read");
+    openQueryTab("main").view.editor.setValue("SELECT 'new';");
+    const writeError = await writeTabs(fileSaved.id);
+    const tabsStillSaved = await Backend.loadTabs(fileSaved.id);
+    WindowCheck.expect(writeError.includes("used by another process") && tabsStillSaved.tabs.length == 1 && tabsStillSaved.tabs[0].sql == "SELECT 'kept';", "Tabs: saved tabs that could not be read are not written over: " + JSON.stringify(tabsStillSaved.tabs.map(function (tab) { return tab.sql; })));
     closeAllTabs();
+    App.tabsNotRead = "";
 
     // POSTGRESQL: a connection to the database shop of the test server saved and opened; the tree shows its schemas
     // and opens public; the values as the server wrote them; a cell saved and put back; the every-row ask; a session;

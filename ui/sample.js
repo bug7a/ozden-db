@@ -1192,7 +1192,7 @@ Sample.commands = {
 
     save_tabs: function (args) {
         Sample.savedTabs.set(args.connectionId, args.saved);
-        return Sample.later(null);
+        return Sample.later([]);
     },
 
     // WHY nothing more: a browser has no zoom of the app (settings-dialog.js says its own ⌘+ does it)
