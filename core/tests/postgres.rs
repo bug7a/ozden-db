@@ -1025,7 +1025,12 @@ async fn stop_ends_a_long_query() {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert!(run.error.unwrap().contains("57014"));
+    // (on a slow computer the Stop comes before the statement goes to the server)
+    let error = run.error.unwrap();
+    assert!(
+        error.contains("57014") || error.contains("stopped"),
+        "{error}"
+    );
     assert!(!driver.cancel_query("slow").await.unwrap());
 }
 
