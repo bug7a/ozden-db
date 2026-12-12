@@ -25,8 +25,10 @@ use crate::grid::{
     order_column, page_sql_text, read_only_reason, value_filter, values_sql, EXPORT_LOST_TEXT,
     NOT_ALONE_TEXT, STOPPED_TEXT,
 };
+use crate::restore::{DatabaseImport, DatabaseImported};
 use crate::sqlite_dump::{self, export_columns_of};
 use crate::sqlite_plan::may_change_every_row;
+use crate::sqlite_restore;
 use crate::sqlite_save::{
     import_rows, imported_value, make_statements, read_cell, save_sql, write_statements,
 };
@@ -194,7 +196,7 @@ fn open(place: &Place) -> DbResult<Connection> {
 /// The guards of a file that may come from anybody (a double-click on a file from a mail): its schema (a view, a
 /// trigger, a default) may use only the functions that change nothing (trusted_schema off), and no statement can
 /// write the file into a broken one (defensive: no writable_schema, no journal_mode=OFF...)
-fn guard(conn: &Connection) -> DbResult<()> {
+pub(crate) fn guard(conn: &Connection) -> DbResult<()> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
         .map_err(describe)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
@@ -264,9 +266,10 @@ async fn blocking<T: Send + 'static>(
         .map_err(|error| format!("The work of SQLite stopped: {error}"))?
 }
 
+// (an import of a whole database reads its file in place too, on every kind)
 // WHY in place: an export writes into out and an import reads from input, which a thread of its own can not take;
 // tokio moves the other work of this thread away while SQLite reads the file
-fn in_place<T>(work: impl FnOnce() -> T) -> T {
+pub(crate) fn in_place<T>(work: impl FnOnce() -> T) -> T {
     let is_multi_thread = Handle::try_current()
         .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread);
     if is_multi_thread {
@@ -1475,6 +1478,22 @@ impl Driver for SqliteDriver {
             sqlite_dump::copy_database(&conn, file, &self.place.name(), progress)
         });
         progress.end(copied)
+    }
+
+    async fn import_database(
+        &self,
+        request: &DatabaseImport,
+        file: &Path,
+        progress: &Progress,
+    ) -> DbResult<DatabaseImported> {
+        let imported = in_place(|| {
+            let opened = sqlite_restore::open_file(file, progress)?;
+            let conn = open(&self.place)?;
+            watched(&self.running, &request.cancel_key, &conn, || {
+                sqlite_restore::fill_tables(&conn, opened)
+            })
+        });
+        progress.end(imported)
     }
 
     fn is_own_file(&self, file: &Path) -> bool {

@@ -27,21 +27,25 @@ mod mysql_dump;
 mod mysql_exact;
 mod mysql_import;
 mod mysql_links;
+mod mysql_restore;
 mod mysql_schema;
 mod mysql_sessions;
 mod mysql_sql;
 mod mysql_type;
 mod pg_databases;
 mod pg_dump;
+mod pg_restore;
 mod pg_save;
 mod pg_schema;
 mod pg_sql;
 mod postgres;
 mod read_only;
+mod restore;
 mod sql;
 mod sqlite;
 mod sqlite_dump;
 mod sqlite_plan;
+mod sqlite_restore;
 mod sqlite_save;
 mod sqlite_schema;
 #[cfg(any(test, feature = "test-ssh-server"))]
@@ -56,15 +60,17 @@ use std::path::Path;
 
 pub use databases::{DatabaseChange, DatabaseContent};
 pub use dump::{
-    check_dump, read_dump_head, DatabaseExport, DatabaseExported, DumpContent, DumpCounts,
-    DumpHead, DumpedTable, Progress, ProgressState,
+    check_dump, DatabaseExport, DatabaseExported, DumpContent, DumpCounts, DumpHead, DumpedTable,
+    Progress, ProgressState,
 };
 pub use export::{structure_text, ExportFormat, ExportWriter, SqlDialect, SqlNames};
 pub use import::{preview as csv_preview, CsvImport, CsvOptions, CsvPreview, PREVIEW_ROWS};
+pub use restore::{read_dump_file, DatabaseImport, DatabaseImported, DumpFile};
 pub use sql::{check_condition, is_one_statement, one_statement};
 pub use sqlite::{
     create_file as create_sqlite_file, create_sample_file as create_sample_sqlite_file,
 };
+pub use sqlite_restore::import_to_new_file as import_to_new_sqlite_file;
 pub use tunnel::{SshTrust, Tunnel, UNKNOWN_HOST_KEY};
 
 /// The kinds of database the app can open (ConnectionSettings::kind)
@@ -788,6 +794,14 @@ pub trait Driver: Send + Sync {
                 .to_string(),
         )
     }
+    /// Reads a file of export_database() into a new database, or only rows into the tables of one that is there (restore.rs):
+    /// all of it, or nothing. A SQLite database takes only rows so: import_to_new_sqlite_file() makes a new one
+    async fn import_database(
+        &self,
+        request: &DatabaseImport,
+        file: &Path,
+        progress: &Progress,
+    ) -> DbResult<DatabaseImported>;
     /// true: file is the one the database itself is in. An export is never written over it
     fn is_own_file(&self, _file: &Path) -> bool {
         false

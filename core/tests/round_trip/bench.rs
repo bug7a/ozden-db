@@ -14,11 +14,13 @@
 
 use crate::types::{mysql_types, postgres_types, sqlite_types, Form, TypeCase, POSTGRES_OWN_TYPES};
 use ozden_db_core::{
-    connect, create_sqlite_file, BytesStart, CellEdit, CellRequest, CellValue, ConnectionSettings,
-    CsvImport, CsvOptions, Driver, ExportFormat, PageRequest, QueryRun, RowChange, Secrets,
-    SshTrust, TableEdits, TablePage,
+    connect, create_sqlite_file, import_to_new_sqlite_file, BytesStart, CellEdit, CellRequest,
+    CellValue, ConnectionSettings, CsvImport, CsvOptions, DatabaseExport, DatabaseImport, Driver,
+    DumpContent, ExportFormat, PageRequest, Progress, QueryRun, RowChange, Secrets, SshTrust,
+    TableEdits, TablePage,
 };
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const MYSQL_SERVER: &str = "127.0.0.1:3307";
@@ -419,6 +421,94 @@ impl Bench {
         };
         let mut input = file;
         self.driver.import_csv(&import, &mut input).await
+    }
+
+    /// The table in a file of a whole database
+    async fn database_file(&self, table: &str, content: DumpContent) -> PathBuf {
+        let request = DatabaseExport {
+            database: self.place.clone(),
+            content,
+            tables: Some(vec![table.to_string()]),
+            cancel_key: String::new(),
+        };
+        let mut text = Vec::new();
+        let progress = Progress::default();
+        let exported = self.driver.export_database(&request, &progress, &mut text);
+        if let Err(error) = exported.await {
+            panic!("{:?} {table}: the export: {error}", self.kind);
+        }
+        let name = format!("{SQLITE_FILE_START}{:?}-{table}.sql", self.kind);
+        let file = std::env::temp_dir().join(name);
+        std::fs::write(&file, &text).unwrap();
+        file
+    }
+
+    /// The table in a new database, made from a file of the whole one
+    pub async fn new_database(&self, table: &str) -> Result<Bench, String> {
+        let file = self.database_file(table, DumpContent::All).await;
+        let mut copy = Bench {
+            kind: self.kind,
+            driver: self.driver.clone(),
+            place: format!("{MYSQL_DATABASE}_{table}"),
+            path: self.path.clone(),
+        };
+        copy.drop_database().await;
+        let progress = Progress::default();
+        let imported = if self.kind == Kind::Sqlite {
+            let new_file = copy.sqlite_file();
+            let imported = import_to_new_sqlite_file(&file, &new_file, &progress);
+            if imported.is_ok() {
+                let new_file = new_file.to_string_lossy().to_string();
+                copy.driver = open(&settings(self.kind, new_file)).await;
+                copy.place = "main".to_string();
+            }
+            imported
+        } else {
+            let request = DatabaseImport {
+                database: copy.place.clone(),
+                cancel_key: String::new(),
+            };
+            let imported = self.driver.import_database(&request, &file, &progress);
+            imported.await
+        };
+        std::fs::remove_file(file).unwrap();
+        // WHY: the session of the table stays in its own database
+        self.driver.close_session(table).await;
+        imported.map(|_| copy)
+    }
+
+    fn sqlite_file(&self) -> PathBuf {
+        std::env::temp_dir().join(format!("{SQLITE_FILE_START}{}-new.sqlite", self.path))
+    }
+
+    /// Drops the database of new_database()
+    pub async fn drop_database(&self) {
+        let word = match self.kind {
+            Kind::MySql => format!("DATABASE IF EXISTS {}", self.place),
+            Kind::Postgres => format!("SCHEMA IF EXISTS {} CASCADE", self.place),
+            Kind::Sqlite => {
+                let _ = std::fs::remove_file(self.sqlite_file());
+                return;
+            }
+        };
+        let drop = format!("DROP {word}");
+        let run = self.driver.run_query("", &drop, true).await.unwrap();
+        assert_eq!(run.error, None, "{drop}");
+    }
+
+    /// Empties the table and gives it its rows again, from a file of only the rows
+    pub async fn rows_again(&self, table: &str) -> Result<(), String> {
+        let file = self.database_file(table, DumpContent::Rows).await;
+        self.run(table, &format!("DELETE FROM {table}")).await;
+        let request = DatabaseImport {
+            database: self.place.clone(),
+            cancel_key: String::new(),
+        };
+        let progress = Progress::default();
+        let imported = self.driver.import_database(&request, &file, &progress);
+        let imported = imported.await.map(|_| ());
+        std::fs::remove_file(file).unwrap();
+        imported
     }
 
     /// The tables of a path that passed are not kept

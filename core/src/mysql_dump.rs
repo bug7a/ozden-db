@@ -88,6 +88,15 @@ pub(crate) async fn export_database(
         for table in &tables {
             file.statement("table", &table.name, &table.create_sql(request.content))?;
         }
+    } else {
+        for table in &tables {
+            let written = export_columns(&table.info, ExportFormat::Sql);
+            let columns: Vec<_> = written
+                .into_iter()
+                .map(|column| (column.name, column.type_name))
+                .collect();
+            file.columns(&table.name, &columns)?;
+        }
     }
     let mut exported = DatabaseExported::default();
     for table in &tables {

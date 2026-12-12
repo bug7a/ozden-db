@@ -17,7 +17,9 @@
 mod common;
 
 use common::{open, run_safely, SAFETY_DATABASE};
-use ozden_db_core::{CellValue, CsvImport, CsvOptions, Driver};
+use ozden_db_core::{
+    CellValue, CsvImport, CsvOptions, DatabaseExport, DatabaseImport, Driver, DumpContent, Progress,
+};
 
 /// Bytes: the smallest packet a server of shared hosting may have is far bigger; this one is small enough to be met
 /// by 500 rows of TEXT_LENGTH letters
@@ -74,8 +76,46 @@ async fn check_long_rows() {
             CellValue::Text((ROW_COUNT * TEXT_LENGTH).to_string())
         ]
     );
+    check_database_file(driver.as_ref()).await;
     run_safely(driver.as_ref(), "DROP TABLE long_rows").await;
     driver.close().await;
+}
+
+/// The file of a whole database has longer statements: this server would cut the connection in the middle, so the import
+/// says it before it makes anything
+async fn check_database_file(driver: &dyn Driver) {
+    const NEW: &str = "ozden_safety_packet";
+    let widen =
+        format!("UPDATE long_rows SET note = REPEAT('x', {SMALL_PACKET} / 50) WHERE id > 0");
+    let widened = driver.run_query(SAFETY_DATABASE, &widen, true).await;
+    assert_eq!(widened.unwrap().error, None);
+    let export = DatabaseExport {
+        database: SAFETY_DATABASE.to_string(),
+        content: DumpContent::All,
+        tables: Some(vec!["long_rows".to_string()]),
+        cancel_key: String::new(),
+    };
+    let mut text = Vec::new();
+    let progress = Progress::default();
+    driver
+        .export_database(&export, &progress, &mut text)
+        .await
+        .unwrap();
+    let file =
+        std::env::temp_dir().join(format!("ozden-db-test-packet-{}.sql", std::process::id()));
+    std::fs::write(&file, text).unwrap();
+    let request = DatabaseImport {
+        database: NEW.to_string(),
+        cancel_key: String::new(),
+    };
+    let imported = driver
+        .import_database(&request, &file, &Progress::default())
+        .await;
+    std::fs::remove_file(file).unwrap();
+    let error = imported.unwrap_err();
+    assert!(error.contains("max_allowed_packet"), "{error}");
+    let databases = driver.children(&[]).await.unwrap();
+    assert!(databases.iter().all(|node| node.name != NEW));
 }
 
 async fn set_global_packet(driver: &dyn Driver, size: &str) {

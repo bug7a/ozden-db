@@ -404,8 +404,13 @@ impl OwnSequence {
         Ok((row.get(0), row.get(1)))
     }
 
-    fn target(&self) -> String {
+    pub(crate) fn target(&self) -> String {
         format!("{}.{}", quote(&self.schema), quote(&self.name))
+    }
+
+    /// false: its numbers get smaller
+    pub(crate) fn grows(&self) -> bool {
+        self.increment > 0
     }
 
     /// The options that are not the ones PostgreSQL gives by itself ("": none). Ex: "INCREMENT BY 10 START WITH 100"

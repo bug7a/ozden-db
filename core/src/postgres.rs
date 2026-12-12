@@ -33,6 +33,7 @@ use crate::grid::{
 use crate::mysql_sessions::{say_new_session, LOST_IN_RUN_TEXT, LOST_TEXT};
 use crate::pg_databases::{self, read_content};
 use crate::pg_dump;
+use crate::pg_restore;
 use crate::pg_save::{
     cell_select, import_rows, make_statements, params_of, save_sql, write_statements,
 };
@@ -45,6 +46,7 @@ use crate::pg_sql::{
     analyzed_statement, check_condition, first_word, one_statement, split_statements,
 };
 use crate::read_only::check_statement;
+use crate::restore::{DatabaseImport, DatabaseImported};
 use crate::tunnel::Tunnel;
 use crate::{
     CellRequest, CellValue, ColumnInfo, ColumnValues, ConnectionSettings, CsvImport, DbResult,
@@ -58,6 +60,7 @@ use futures::StreamExt;
 use serde_json::Value as Json;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -1842,6 +1845,21 @@ impl Driver for PostgresDriver {
         let exported = pg_dump::export_database(&conn, &self.version, request, progress, out).await;
         self.running.end(key);
         progress.end(exported)
+    }
+
+    async fn import_database(
+        &self,
+        request: &DatabaseImport,
+        file: &Path,
+        progress: &Progress,
+    ) -> DbResult<DatabaseImported> {
+        let opened = progress.end(pg_restore::open_file(file, progress))?;
+        let conn = open_conn(&self.pool.target).await?;
+        let key = &request.cancel_key;
+        self.running.start(key, conn.client.cancel_token());
+        let imported = pg_restore::import_file(&conn.client, &request.database, opened).await;
+        self.running.end(key);
+        progress.end(imported)
     }
 
     async fn export_table(

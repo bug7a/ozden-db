@@ -11,8 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use ozden_db_core::{
-    CellEdit, CellValue, CsvImport, CsvOptions, DatabaseChange, DatabaseExport, Driver,
-    DumpContent, ExportFormat, PageRequest, Progress, RowChange, SchemaChange, TableEdits,
+    CellEdit, CellValue, CsvImport, CsvOptions, DatabaseChange, DatabaseExport, DatabaseImport,
+    Driver, DumpContent, ExportFormat, PageRequest, Progress, RowChange, SchemaChange, TableEdits,
 };
 
 const TABLE: &str = "kept";
@@ -90,7 +90,7 @@ async fn check_what_reads(locked: &dyn Driver, database: &str) {
     assert_eq!(exported.rows, 2);
 }
 
-/// WHY: a file of the whole database only reads
+/// A file of the whole database only reads; a file read back writes
 async fn check_whole_database(locked: &dyn Driver, database: &str) {
     let request = DatabaseExport {
         database: database.to_string(),
@@ -104,6 +104,23 @@ async fn check_whole_database(locked: &dyn Driver, database: &str) {
         .await
         .unwrap();
     assert_eq!((exported.tables.len(), exported.tables[0].rows), (1, 2));
+
+    // WHY the file is a right one: only the lock refuses it
+    let name = format!("ozden-db-test-locked-{}.sql", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, &file).unwrap();
+    for place in ["kept_not", database] {
+        let request = DatabaseImport {
+            database: place.to_string(),
+            cancel_key: String::new(),
+        };
+        let imported = locked
+            .import_database(&request, &path, &Progress::default())
+            .await;
+        let error = imported.unwrap_err();
+        assert!(error.contains("This connection is read only"), "{error}");
+    }
+    std::fs::remove_file(path).unwrap();
 }
 
 async fn check_the_writers(locked: &dyn Driver, database: &str) {

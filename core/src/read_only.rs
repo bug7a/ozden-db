@@ -20,9 +20,10 @@
 
 use crate::{
     CellRequest, CellValue, ColumnValues, CsvImport, DatabaseChange, DatabaseContent,
-    DatabaseExport, DatabaseExported, DbResult, Driver, ExportFormat, Exported, FilterColumn,
-    FilterRow, FilterText, ForeignKey, PageRequest, Progress, QueryRun, SchemaChange, TableColumn,
-    TableEdits, TableInfo, TablePage, TableStructure, TreeNode, ValuesRequest,
+    DatabaseExport, DatabaseExported, DatabaseImport, DatabaseImported, DbResult, Driver,
+    ExportFormat, Exported, FilterColumn, FilterRow, FilterText, ForeignKey, PageRequest, Progress,
+    QueryRun, SchemaChange, TableColumn, TableEdits, TableInfo, TablePage, TableStructure,
+    TreeNode, ValuesRequest,
 };
 use async_trait::async_trait;
 use std::io::{BufRead, Write};
@@ -275,6 +276,15 @@ impl Driver for ReadOnlyDriver {
         out: &mut (dyn Write + Send),
     ) -> DbResult<Exported> {
         self.inner.export_table(request, format, out).await
+    }
+
+    async fn import_database(
+        &self,
+        _: &DatabaseImport,
+        _: &Path,
+        _: &Progress,
+    ) -> DbResult<DatabaseImported> {
+        refuse("the file is not imported")
     }
 
     async fn import_csv(&self, _: &CsvImport, _: &mut (dyn BufRead + Send)) -> DbResult<u64> {

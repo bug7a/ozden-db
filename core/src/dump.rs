@@ -16,6 +16,8 @@
 //   -- [rows 8120 100] customers             100 rows
 //   INSERT INTO `customers` ...;
 //   -- End of the export: 12 tables, 48210 rows, sha256 9f86d0...
+// A file of only the rows has the columns of each table and their types first ("columns", a comment for the others): an
+// import writes into tables that are there only when they are the same.
 //
 // WHY the bytes of each statement: a reader takes a statement of any size from the file without reading the SQL in it.
 // WHY the sum at the end: a file cut half way, or changed by an editor, is not taken for a whole one.
@@ -33,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) const STOPPED_TEXT: &str = "It was stopped.";
 
@@ -136,7 +138,7 @@ pub struct ProgressState {
 #[derive(Default)]
 pub struct Progress {
     state: Mutex<ProgressState>,
-    is_stopped: AtomicBool,
+    is_stopped: Arc<AtomicBool>,
 }
 
 impl Progress {
@@ -150,6 +152,11 @@ impl Progress {
 
     pub(crate) fn is_stopped(&self) -> bool {
         self.is_stopped.load(Ordering::Relaxed)
+    }
+
+    /// What a long statement of SQLite asks while it runs
+    pub(crate) fn stop_mark(&self) -> Arc<AtomicBool> {
+        self.is_stopped.clone()
     }
 
     pub(crate) fn check(&self) -> DbResult<()> {
@@ -202,6 +209,12 @@ const PART_START: &str = "-- [";
 const END_START: &str = "-- End of the export: ";
 /// The part of the rows of a table (the others are the statements of the structure)
 pub(crate) const ROWS_PART: &str = "rows";
+/// The part of a table in a file of only the rows: the columns the rows have, and their types
+pub(crate) const COLUMNS_PART: &str = "columns";
+/// PostgreSQL: an extension the file needs
+pub(crate) const EXTENSION_PART: &str = "extension";
+/// The columns are a comment: the other programs that run the file skip them
+const COMMENT_START: &str = "-- ";
 
 /// The first lines of a file: what it is
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -263,6 +276,12 @@ impl<'a> DumpWriter<'a> {
         ))
     }
 
+    /// The columns the rows of a table have: [(name, type)]
+    pub fn columns(&mut self, table: &str, columns: &[(String, String)]) -> DbResult<()> {
+        let text = serde_json::to_string(columns).map_err(|error| error.to_string())?;
+        self.statement(COLUMNS_PART, table, &format!("{COMMENT_START}{text}"))
+    }
+
     /// A statement with ";" in it (the body of a trigger): the mysql client needs another end for it
     pub fn statement_with_body(&mut self, part: &str, name: &str, statement: &str) -> DbResult<()> {
         self.other_lines("\nDELIMITER ;;")?;
@@ -315,6 +334,15 @@ pub(crate) struct DumpPart {
     pub rows: u64,
 }
 
+impl DumpPart {
+    /// The columns of a part of DumpWriter::columns()
+    pub fn columns(&self) -> DbResult<Vec<(String, String)>> {
+        let text = self.statement.strip_prefix(COMMENT_START);
+        text.and_then(|text| serde_json::from_str(text).ok())
+            .ok_or_else(|| CHANGED_TEXT.to_string())
+    }
+}
+
 /// The counts of the last line of a file
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct DumpCounts {
@@ -331,16 +359,18 @@ const CHANGED_TEXT: &str =
     "The file was changed after Ozden DB wrote it: the sum at its end is not the one of its text. Nothing is imported.";
 
 /// Reads a file of DumpWriter, statement by statement
-pub(crate) struct DumpReader<'a> {
-    input: &'a mut (dyn BufRead + Send),
+pub(crate) struct DumpReader<R: BufRead> {
+    input: R,
     sum: Sha256,
+    /// The bytes read so far
+    pub bytes: u64,
     pub head: DumpHead,
 }
 
-impl<'a> DumpReader<'a> {
-    pub fn open(input: &'a mut (dyn BufRead + Send)) -> DbResult<Self> {
+impl<R: BufRead> DumpReader<R> {
+    pub fn open(mut input: R) -> DbResult<Self> {
         let mut sum = Sha256::new();
-        let first = read_line(input, &mut sum)?.unwrap_or_default();
+        let first = read_line(&mut input, &mut sum)?.unwrap_or_default();
         if !first.starts_with(FIRST_LINE_START) {
             return Err(NOT_OURS_TEXT.to_string());
         }
@@ -351,7 +381,7 @@ impl<'a> DumpReader<'a> {
             );
         }
         let mut value_of = |start: &str| -> DbResult<String> {
-            let line = read_line(input, &mut sum)?.unwrap_or_default();
+            let line = read_line(&mut input, &mut sum)?.unwrap_or_default();
             line.strip_prefix(start)
                 .map(str::to_string)
                 .ok_or_else(|| CHANGED_TEXT.to_string())
@@ -367,6 +397,7 @@ impl<'a> DumpReader<'a> {
         Ok(Self {
             input,
             sum,
+            bytes: 0,
             head: DumpHead {
                 kind,
                 content,
@@ -380,16 +411,28 @@ impl<'a> DumpReader<'a> {
     pub fn next_part(&mut self) -> DbResult<Option<DumpPart>> {
         loop {
             let sum_before = self.sum.clone();
-            let Some(line) = read_line(self.input, &mut self.sum)? else {
+            let Some(line) = read_line(&mut self.input, &mut self.sum)? else {
                 return Err(CUT_TEXT.to_string());
             };
+            self.bytes += line.len() as u64 + 1;
             if let Some(end) = line.strip_prefix(END_START) {
                 let sum = hex(&sum_before.finalize()).to_lowercase();
-                let is_right = end.rsplit(' ').next() == Some(sum.as_str());
-                return is_right.then_some(None).ok_or(CHANGED_TEXT.to_string());
+                let written = end.rsplit(' ').next().unwrap_or_default();
+                return match written == sum {
+                    true => Ok(None),
+                    // (the file was cut in its last line)
+                    false if written.len() < sum.len() => Err(CUT_TEXT.to_string()),
+                    false => Err(CHANGED_TEXT.to_string()),
+                };
             }
             if let Some(mark) = line.strip_prefix(PART_START) {
-                return self.read_part(mark).map(Some);
+                let part = self.read_part(mark);
+                let is_at_end = part.is_err() && self.input.fill_buf().is_ok_and(<[u8]>::is_empty);
+                // (cut in the line of the part)
+                return match is_at_end {
+                    true => Err(CUT_TEXT.to_string()),
+                    false => part.map(Some),
+                };
             }
         }
     }
@@ -407,13 +450,14 @@ impl<'a> DumpReader<'a> {
         let rows = number(Some(0)).ok_or(CHANGED_TEXT)?;
         let mut bytes = Vec::new();
         // WHY take: a wrong number of a broken file must not ask for that much memory
-        let read = Read::take(&mut *self.input, size)
+        let read = Read::take(&mut self.input, size)
             .read_to_end(&mut bytes)
             .map_err(not_read)?;
         if read as u64 != size {
             return Err(CUT_TEXT.to_string());
         }
         self.sum.update(&bytes);
+        self.bytes += size;
         Ok(DumpPart {
             part,
             name: name.to_string(),
@@ -431,9 +475,9 @@ fn not_read(error: std::io::Error) -> String {
 const LINE_BYTES_MAX: u64 = 1024 * 1024;
 
 /// A line without its end; None at the end of the file
-fn read_line(input: &mut (dyn BufRead + Send), sum: &mut Sha256) -> DbResult<Option<String>> {
+fn read_line(input: &mut impl BufRead, sum: &mut Sha256) -> DbResult<Option<String>> {
     let mut bytes = Vec::new();
-    Read::take(&mut *input, LINE_BYTES_MAX)
+    Read::take(input, LINE_BYTES_MAX)
         .read_until(b'\n', &mut bytes)
         .map_err(not_read)?;
     if bytes.is_empty() {
@@ -447,12 +491,21 @@ fn read_line(input: &mut (dyn BufRead + Send), sum: &mut Sha256) -> DbResult<Opt
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-/// The first lines of a file, for the page that asks where it goes
-pub fn read_dump_head(input: &mut (dyn BufRead + Send)) -> DbResult<DumpHead> {
-    Ok(DumpReader::open(input)?.head)
+/// The counts of a file, from its last line (text: its last bytes). They are only shown: an import counts again
+pub(crate) fn counts_of_end(text: &str) -> DbResult<DumpCounts> {
+    let line = text.trim_end().lines().next_back().unwrap_or_default();
+    let counts = line.strip_prefix(END_START).and_then(|end| {
+        let mut numbers = end.split(", ").map(|words| words.split(' ').next());
+        let mut number = || numbers.next()??.parse::<u64>().ok();
+        Some(DumpCounts {
+            tables: number()?,
+            rows: number()?,
+        })
+    });
+    counts.ok_or_else(|| CUT_TEXT.to_string())
 }
 
-/// Reads a file to its end: whole and unchanged, or an error. An import does it before it touches the server.
+/// Reads a file to its end: whole and unchanged, or an error
 pub fn check_dump(
     input: &mut (dyn BufRead + Send),
     progress: &Progress,
@@ -461,7 +514,7 @@ pub fn check_dump(
     let mut counts = DumpCounts { tables: 0, rows: 0 };
     while let Some(part) = reader.next_part()? {
         progress.check()?;
-        counts.tables += u64::from(part.part == "table");
+        counts.tables += u64::from(["table", COLUMNS_PART].contains(&part.part.as_str()));
         counts.rows += part.rows;
     }
     Ok((reader.head, counts))

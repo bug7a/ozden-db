@@ -480,6 +480,44 @@ async fn sql_file(bench: &Bench, case: &TypeCase, table: String) -> Outcome {
     outcome
 }
 
+/// PostgreSQL: a print has the number of the type, and a type made again in another schema has another one
+fn without_oid(bench: &Bench, held: &BTreeMap<i64, Held>) -> BTreeMap<i64, Held> {
+    const OID: std::ops::Range<usize> = 8..16;
+    let mut held = held.clone();
+    if bench.kind == Kind::Postgres {
+        for value in held.values_mut() {
+            value.print.replace_range(OID, "");
+        }
+    }
+    held
+}
+
+/// A file of the whole database read back: into a new database, then only its rows into the emptied table
+async fn database_file(bench: &Bench, case: &TypeCase, table: String) -> Outcome {
+    let mut outcome = Outcome::default();
+    bench.make_table(&table, case, false).await.unwrap();
+    bench.fill(&table, case, true).await;
+    let before = bench.held(&table, case).await;
+    match bench.new_database(&table).await {
+        Ok(copy) => {
+            let after = copy.held(&table, case).await;
+            let (old, new) = (without_oid(bench, &before), without_oid(bench, &after));
+            outcome.add(compare_rows(case, &old, &new, false));
+            copy.driver.close_session(&table).await;
+            copy.drop_database().await;
+        }
+        Err(error) => outcome.refuse(case, &error),
+    }
+    match bench.rows_again(&table).await {
+        Ok(()) => {
+            let after = bench.held(&table, case).await;
+            outcome.add(compare_rows(case, &before, &after, false));
+        }
+        Err(error) => outcome.refuse(case, &error),
+    }
+    outcome
+}
+
 /// The rows of a SELECT of the SQL tab: exported as SQL and as CSV, and put back
 async fn query_file(bench: &Bench, case: &TypeCase, table: String) -> Outcome {
     let mut outcome = Outcome::default();
@@ -1112,15 +1150,15 @@ macro_rules! paths {
 
 paths! {
     mysql crate::Kind::MySql => {
-        save false, show_sql false, csv_file false, sql_file false, query_file false, typed true, typed_csv true,
+        save false, show_sql false, csv_file false, sql_file false, query_file false, database_file false, typed true, typed_csv true,
         default true, key false, filter false, conditions false, new_type true, rewrite true, with_float false,
     }
     postgres crate::Kind::Postgres => {
-        save false, show_sql false, csv_file false, sql_file false, query_file false, typed true, typed_csv true,
+        save false, show_sql false, csv_file false, sql_file false, query_file false, database_file false, typed true, typed_csv true,
         default true, key false, filter false, conditions false, new_type true, rewrite true,
     }
     sqlite crate::Kind::Sqlite => {
-        save false, show_sql false, csv_file false, sql_file false, query_file false, typed true, typed_csv true,
+        save false, show_sql false, csv_file false, sql_file false, query_file false, database_file false, typed true, typed_csv true,
         default true, key false, filter false, conditions false,
     }
 }

@@ -16,7 +16,7 @@
 
 use crate::dump::{
     list_names, names_database, order_by_needs, DatabaseExport, DatabaseExported, DumpContent,
-    DumpHead, DumpWriter, DumpedTable, Progress, NEVER_IN_FILE_TEXT,
+    DumpHead, DumpWriter, DumpedTable, Progress, EXTENSION_PART, NEVER_IN_FILE_TEXT,
 };
 use crate::export::{export_columns, ExportFormat, SqlDialect, SqlNames};
 use crate::pg_schema::{
@@ -62,14 +62,19 @@ pub(crate) async fn export_database(
         charset: String::new(),
     };
     let mut file = DumpWriter::start(out, &head, progress)?;
-    file.other_lines(&start_lines(
-        &request.database,
-        request.content,
-        &schema.extensions,
-    ))?;
+    file.other_lines(START_LINES)?;
+    for extension in &schema.extensions {
+        let statement = format!("CREATE EXTENSION IF NOT EXISTS {}", quote(extension));
+        file.statement(EXTENSION_PART, extension, &statement)?;
+    }
+    file.other_lines(&place_lines(&request.database, request.content))?;
     if request.content.has_structure() {
         for object in &schema.objects {
             file.statement(object.part, &object.name, &object.statement)?;
+        }
+    } else {
+        for table in &schema.tables {
+            file.columns(&table.info.table, &columns_of(&conn.client, table).await?)?;
         }
     }
     let mut exported = DatabaseExported::default();
@@ -105,31 +110,59 @@ async fn open_snapshot(client: &Client, schema: &str) -> DbResult<()> {
     client
         .batch_execute(&format!(
             "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; {SAME_TEXT_IN_ANY_SESSION}; \
-             SET LOCAL TimeZone = 'UTC'; SET LOCAL row_security = off; SET LOCAL search_path TO {}",
+             SET LOCAL TimeZone = 'UTC'; SET LOCAL row_security = off; SET LOCAL statement_timeout = 0; \
+             SET LOCAL search_path TO {}",
             quote(schema)
         ))
         .await
         .map_err(describe)
 }
 
-/// The lines for psql (an import of Ozden DB makes the schema itself, with the name the person writes). WHY one
-/// transaction: a file run where its tables are stops at the first one, and changes nothing
-fn start_lines(schema: &str, content: DumpContent, extensions: &[String]) -> String {
+/// The lines for psql (an import of Ozden DB sets its session itself). WHY one transaction: a file run where its tables are
+/// stops at the first one, and changes nothing
+const START_LINES: &str =
+    "\nSET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\n\
+                           SET check_function_bodies = off;\nSET xmloption = content;\nBEGIN;\n";
+
+/// Where psql makes the things of the file (an import of Ozden DB makes the schema with the name the person writes)
+fn place_lines(schema: &str, content: DumpContent) -> String {
     let schema = quote(schema);
-    let mut lines = "\nSET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\n\
-                     SET check_function_bodies = off;\nSET xmloption = content;\nBEGIN;\n"
-        .to_string();
-    if content.has_structure() {
-        for extension in extensions {
-            lines.push_str(&format!(
-                "CREATE EXTENSION IF NOT EXISTS {};\n",
-                quote(extension)
-            ));
-        }
-        lines.push_str(&format!("CREATE SCHEMA IF NOT EXISTS {schema};\n"));
-    }
-    lines.push_str(&format!("SET LOCAL search_path TO {schema};\n"));
-    lines
+    let make = match content.has_structure() {
+        true => format!("CREATE SCHEMA IF NOT EXISTS {schema};\n"),
+        false => String::new(),
+    };
+    format!("\n{make}SET LOCAL search_path TO {schema};\n")
+}
+
+/// The columns the rows of a table have in the file, and their types
+async fn columns_of(client: &Client, table: &Table) -> DbResult<Vec<(String, String)>> {
+    let written = export_columns(&table.info, ExportFormat::Sql);
+    let mut types = read_column_types(client, table.oid).await?;
+    types.retain(|(name, _)| written.iter().any(|column| &column.name == name));
+    Ok(types)
+}
+
+/// The columns of a table and their types. WHY a type of the schema itself or of an extension without its schema: it is the
+/// same type in a schema of another name
+pub(crate) async fn read_column_types(
+    client: &Client,
+    table: u32,
+) -> DbResult<Vec<(String, String)>> {
+    let rows = query(
+        client,
+        "SELECT a.attname::text, CASE WHEN p.is_near AND starts_with(p.type_name, p.place) \
+                THEN substr(p.type_name, length(p.place) + 1) ELSE p.type_name END \
+         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_type t ON t.oid = a.atttypid, \
+         LATERAL (SELECT format_type(a.atttypid, a.atttypmod) AS type_name, quote_ident(n.nspname) || '.' AS place, \
+                         n.oid = c.relnamespace OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_type'::regclass \
+                              AND d.objid = e.oid AND d.deptype = 'e') AS is_near \
+                  FROM pg_type e JOIN pg_namespace n ON n.oid = e.typnamespace \
+                  WHERE e.oid = CASE WHEN t.typcategory = 'A' AND t.typelem <> 0 THEN t.typelem ELSE t.oid END) p \
+         WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
+        &[&table],
+    )
+    .await?;
+    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
 }
 
 // *** THE THINGS OF THE SCHEMA
@@ -145,6 +178,7 @@ struct Object {
 
 /// A table whose rows are written (a partitioned one: with the rows of its partitions)
 struct Table {
+    oid: u32,
     info: TableInfo,
     /// Others inherit from it: its own rows are read with ONLY
     is_parent: bool,
@@ -463,7 +497,7 @@ async fn describe_one(client: &Client, key: Key) -> DbResult<String> {
     Ok(rows.first().and_then(|row| row.get(0)).unwrap_or_default())
 }
 
-async fn read_schema_oid(client: &Client, schema: &str) -> DbResult<u32> {
+pub(crate) async fn read_schema_oid(client: &Client, schema: &str) -> DbResult<u32> {
     let rows = query(
         client,
         "SELECT oid FROM pg_namespace WHERE nspname = $1",
@@ -588,6 +622,7 @@ async fn read_tables(
         progress.add(&relation.name, 0);
         progress.check()?;
         tables.push(Table {
+            oid: relation.oid,
             info: read_table_info(client, schema, &relation.name).await?,
             is_parent: relation.relkind == "r"
                 && relations

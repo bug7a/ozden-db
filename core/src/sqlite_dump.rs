@@ -92,11 +92,19 @@ fn write_file(
         for item in items.iter().filter(|item| item.kind == "table") {
             file.statement("table", &item.name, &item.sql)?;
         }
+    } else {
+        for table in &tables {
+            let columns: Vec<_> = written_columns(table, request.content)
+                .into_iter()
+                .map(|column| (column.name, column.type_name))
+                .collect();
+            file.columns(&table.table, &columns)?;
+        }
     }
     let mut exported = DatabaseExported::default();
     for table in &tables {
         let rows = match request.content.has_rows() {
-            true => write_table(conn, table, &mut file)?,
+            true => write_table(conn, table, request.content, &mut file)?,
             false => 0,
         };
         exported.tables.push(DumpedTable {
@@ -345,8 +353,13 @@ fn note_keys(tables: &[TableInfo], notes: &mut Vec<String>) {
 
 // *** THE ROWS AND THE NUMBERS
 
-fn write_table(conn: &Connection, info: &TableInfo, file: &mut DumpWriter<'_>) -> DbResult<u64> {
-    let columns = export_columns_of(info, ExportFormat::Sql);
+fn write_table(
+    conn: &Connection,
+    info: &TableInfo,
+    content: DumpContent,
+    file: &mut DumpWriter<'_>,
+) -> DbResult<u64> {
+    let columns = written_columns(info, content);
     let names = SqlNames {
         table: quote(&info.table),
         columns: quoted_names(&columns),
@@ -368,6 +381,15 @@ fn write_table(conn: &Connection, info: &TableInfo, file: &mut DumpWriter<'_>) -
         writer.write_stored_row(&values)?;
     }
     Ok(writer.finish()?.rows)
+}
+
+/// WHY no rowid in a file of only the rows: they go beside the rows of a table that is there, and its rowids are taken
+fn written_columns(info: &TableInfo, content: DumpContent) -> Vec<ColumnInfo> {
+    let mut columns = export_columns_of(info, ExportFormat::Sql);
+    if content == DumpContent::Rows {
+        columns.retain(|column| column.type_name != ROWID_TYPE);
+    }
+    columns
 }
 
 /// The columns a file has of a table: its rowid too when nothing else tells its rows apart

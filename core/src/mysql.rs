@@ -13,7 +13,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::databases::{DatabaseChange, DatabaseContent};
-use crate::dump::{DatabaseExport, DatabaseExported, Progress};
+use crate::dump::{DatabaseExport, DatabaseExported, DumpContent, Progress, STOPPED_TEXT};
 use crate::export::export_columns;
 use crate::filter::{read_filter, write_filter};
 use crate::grid::{
@@ -31,6 +31,7 @@ use crate::mysql_links::{
     literal_of, read_database_foreign_keys, read_foreign_keys, row_filter, value_condition,
     MySqlDialect,
 };
+use crate::mysql_restore;
 use crate::mysql_schema::{
     definition_of, is_mariadb_json, read_mariadb_check, statement_of, ColumnRow, SchemaContext,
 };
@@ -40,6 +41,7 @@ use crate::mysql_sessions::{
 use crate::mysql_sql::Script;
 use crate::mysql_type::TypeCheck;
 use crate::read_only::{check_statement, READ_ONLY_TEXT};
+use crate::restore::{DatabaseImport, DatabaseImported};
 use crate::sql::first_word;
 use crate::written::Keeper;
 use crate::{
@@ -59,6 +61,7 @@ use mysql_async::{
 };
 use std::future::Future;
 use std::io::{BufRead, Write};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -188,6 +191,30 @@ impl MySqlDriver {
     fn keeper(&self) -> Keeper {
         Keeper::MySql {
             is_mariadb: self.is_mariadb(),
+        }
+    }
+
+    /// Drops the new database of an import that did not end. The answer: the error, and what became of the database
+    // WHY a new connection: the one of the import may be lost
+    async fn drop_half(&self, database: &str, error: String) -> String {
+        let dropped = match open_alone(&self.opts).await {
+            Ok(mut conn) => {
+                let dropped = conn
+                    .query_drop(format!("DROP DATABASE {}", quote(database)))
+                    .await
+                    .map_err(describe);
+                let _ = conn.disconnect().await;
+                dropped
+            }
+            Err(reason) => Err(reason),
+        };
+        match dropped {
+            Ok(()) if error == STOPPED_TEXT => error,
+            Ok(()) => format!("{error}\n\nThe new database {database} was removed again: nothing is imported."),
+            Err(reason) => format!(
+                "{error}\n\nThe new database {database} has only a part of the file, and it could not be removed \
+                 ({reason}). Drop it."
+            ),
         }
     }
 
@@ -2023,6 +2050,37 @@ impl Driver for MySqlDriver {
         self.running_queries.end(key);
         let _ = conn.disconnect().await;
         progress.end(exported)
+    }
+
+    async fn import_database(
+        &self,
+        request: &DatabaseImport,
+        file: &Path,
+        progress: &Progress,
+    ) -> DbResult<DatabaseImported> {
+        let mut conn = open_alone(&self.opts).await?;
+        let opened = progress.end(mysql_restore::open_file(&mut conn, file, progress).await)?;
+        let database = &request.database;
+        let key = &request.cancel_key;
+        self.running_queries.start(key, conn.id());
+        let mut is_made = false;
+        let imported = if opened.head().content == DumpContent::Rows {
+            mysql_restore::fill_tables(self, &mut conn, database, opened).await
+        } else {
+            match mysql_restore::make_database(&mut conn, database, &opened).await {
+                Ok(()) => {
+                    is_made = true;
+                    mysql_restore::fill_database(&mut conn, database, opened).await
+                }
+                Err(error) => Err(error),
+            }
+        };
+        self.running_queries.end(key);
+        let _ = conn.disconnect().await;
+        match progress.end(imported) {
+            Err(error) if is_made => Err(self.drop_half(database, error).await),
+            imported => imported,
+        }
     }
 
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage> {
