@@ -668,10 +668,18 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       (`core/src/doubt.rs`: artık önce sunucuya sorulur).
     - ⌘S, sütunun kabul etmediği bir metni sessizce atıp "Saved" diyordu; Discard açık alanın metnini geri dönüşsüz
       siliyordu.
+    - SQLite'ta çift tırnaklı yanlış bir sütun adı metin sayılıyordu: `DELETE ... WHERE id > 1 AND "stauts" <> 'done'`
+      sorulmadan yanlış satırları siliyordu, bir view'un kullandığı sütun sessizce silinebiliyordu
+      (`core/src/sqlite_names.rs`; `core/tests/random_database/` buldu).
     - Silinen satır karşılaştırılmıyordu: başka bir oturumun o satırdaki değişikliği de gidiyordu.
     - Veritabanı dosyası: PostgreSQL'de başka şemadaki partition'ların satırları eksikti, kalıtımlı tabloların satırları iki
       kez yazılıyordu; MySQL'de FLOAT varsayılanı 6 basamağa iniyordu; Stop'tan sonra trigger'ların yazdıkları
       söylenmiyordu.
+
+    Üçüncü yol **rastgele veritabanı testi** (`core/tests/random_database/`): her tür sütun, anahtar, indeks, view ve trigger'la
+    rastgele bir veritabanı kurar; dosyaya yazıp geri alır, hücre kaydeder, yapıyı değiştirir; başka hiçbir şeyin
+    değişmediğini uygulamanın dışından okuyarak denetler. Bilinen sınır: MySQL, içinde 6 basamaktan uzun bir `FLOAT`
+    varsayılanı olan tabloyu her `ALTER TABLE`'da kendisi 6 basamağa indirir (uygulamadan bağımsız).
 
 ## Daha sonra
 

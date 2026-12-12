@@ -252,6 +252,9 @@ closed or unknown gives the error "The connection is closed: open it again."
   text in quotes (a quote written twice), a text with a backslash or a control character as the hex of its UTF-8
   bytes (`_utf8mb4 X'...'`), bytes as their hex (`X'...'`), so it means the same in every `sql_mode`. A NULL value,
   and bytes the page has only the first of (more than 16), point at no row it can find: an error.
+- **SQLite reads a name in double quotes that is no column as a text**; a statement or a condition the person writes does not
+  (`core/src/sqlite_names.rs`, as the `sqlite3` program since 3.41): `WHERE "stauts" <> 'done'` is an error, not every
+  row, and a column a view or a trigger uses is not dropped. A view or a trigger of the file with such a text works.
 - `save_changes` writes **all the edits or none** (one transaction): the changed cells, then the deleted rows, then
   the new rows. A row is found by the values of its primary key; when one is not found (changed or deleted since it
   was read), or a new row is refused (a value it needs), nothing is saved and the error says so. Each changed cell is

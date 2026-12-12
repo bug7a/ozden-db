@@ -119,6 +119,8 @@ core/src/mysql_links.rs  the foreign keys of a table (both sides) and the condit
 core/src/mysql_sessions.rs  the session of an SQL tab: its own connection, kept from one run to the next
 core/src/sqlite.rs       the SQLite driver (rusqlite, SQLite bundled in the app): the file, the tree, the pages, the
                          runs, the sessions, Stop (interrupt), export
+core/src/sqlite_names.rs a name in double quotes that is no column is an error, not a text (a statement or a condition of the
+                         person, a dropped column a view uses); the texts of an old view or trigger still work
 core/src/sqlite_plan.rs  the every-row ask of a run: does its plan find the table it changes by a key
 core/src/sqlite_save.rs  a Save (BEGIN IMMEDIATE, each statement exactly one row, the old-value check) and an import
 core/src/sqlite_schema.rs  the structure, the indexes, the foreign keys, row_filter and the changes of the structure
@@ -174,6 +176,9 @@ core/tests/postgres.rs   the PostgreSQL driver on its test server: the tree of s
 core/tests/round_trip/   every type, through every way a value is written, on the three kinds: it arrives as it is or is
                          refused with an error (types.rs: the types and their values, judge.rs: what is the same, bench.rs:
                          the tables read past the app); OZDEN_DB_MATRIX=<words>: only the types with one of them
+core/tests/random_database/  A RANDOM DATABASE of each kind (a seed): into a file and back, a cell saved, a column, an index or a
+                         table changed: nothing else may change. mysql.rs, postgres.rs, sqlite.rs: what it is made of (a new
+                         type or a new thing of a table gets its line there), seen.rs: the database read past the app
 core/tests/read_only.rs  nothing writes through a read-only connection (MySQL; the same in sqlite.rs and postgres.rs,
                          what every kind must do in common/locked.rs: a new way of writing gets its line there)
 core/tests/conflicts.rs  two sessions, one cell: a cell changed by another is not written over, and a cell saved with
@@ -221,6 +226,9 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   `node checks/random-user/run.js --seeds 1-20 --steps 150` (about 5 min). A failure names its seed, which plays the same
   acts again (`--kind mysql --seeds 37 --steps 240 --verbose`). First ask which of the two is wrong, the page or the model;
   a new way of changing a cell gets its act in `acts.js`.
+- **The random databases** run with `cargo test` (6 seeds a kind, a few seconds); after a change of an export, an import, a
+  Save or the structure run more: `OZDEN_DB_SEEDS=1-200 OZDEN_DB_KINDS=sqlite,mysql cargo test -p ozden-db-core --test
+  random_database -- --nocapture` (PostgreSQL: 2 s a seed); `OZDEN_DB_SHOW=1` prints every statement.
 - The look: the page in a browser with the sample answers. From the root of js-components (Live Server, port 5505):
   `node test/screenshot.js __projects/ozden-db/ui/index.html` (`?dark` / `?light` force the theme, `?empty` no
   connection; `--run` code is the body of an async function: `await` at the top level, no IIFE).
