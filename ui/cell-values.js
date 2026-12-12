@@ -43,6 +43,9 @@ const POSTGRES_ENDLESS = ["infinity", "-infinity"]; // a date or a time stamp of
 const POSTGRES_NOT_NUMBERS = ["nan", "infinity", "-infinity"]; // a float (and a numeric since PostgreSQL 14)
 const DATE_TEXT_LENGTH = 10; // "YYYY-MM-DD"
 const DAY_START_TIME = "00:00:00";
+const MYSQL_SECOND_DIGITS = 0; // the digits of a second a time keeps when its type names none
+const MOST_SECOND_DIGITS = 6;
+const MONEY_DIGITS = 2; // after the dot
 
 const CELL_VALUE_TEXTS = {
     integer: "A whole number, Ex: 42",
@@ -72,7 +75,7 @@ const CellValues = {};
 // *** THE TYPE OF A COLUMN
 
 // What a column takes, read from the type the server names. form: "integer", "decimal", "float", "year", "date",
-// "datetime", "time", "text" or "free" (a value the page does not check: money, an interval, a JSON...)
+// "datetime", "time", "money", "text" or "free" (a value the page does not check: an interval, a JSON...)
 CellValues.readType = function (column, connectionKind) {
     const type = String(column.typeName || "").toLowerCase().trim();
     if (column.kind == "number") return CellValues.readNumberType(type, connectionKind);
@@ -126,6 +129,7 @@ CellValues.readNumberType = function (type, connectionKind) {
     if (["float", "double", "real", "float4", "float8"].includes(baseName)) {
         return { form: "float", isUnsigned: isUnsigned, allowsNotNumber: connectionKind == "postgres" };
     }
+    if (baseName == "money") return { form: "money" };
     return { form: "free" };
 };
 
@@ -135,12 +139,20 @@ CellValues.readDateType = function (type, connectionKind) {
         allowsNumber: connectionKind == "sqlite",
         allowsZeroDate: connectionKind == "mysql",
         allowsEndless: connectionKind == "postgres",
+        secondDigits: CellValues.readSecondDigits(type, connectionKind),
     };
     if (type.startsWith("interval")) return { form: "free" };
     if (type.includes("timestamp") || type.includes("datetime")) return Object.assign(rules, { form: "datetime" });
     if (type.startsWith("date")) return Object.assign(rules, { form: "date" });
     if (type.startsWith("time")) return Object.assign(rules, { form: "time", isMysqlTime: connectionKind == "mysql" });
     return { form: "free" };
+};
+
+// The digits of a second a time keeps: "timestamp(3) with time zone" 3, "datetime" of MySQL 0
+CellValues.readSecondDigits = function (type, connectionKind) {
+    const size = type.match(/\((\d+)\)/);
+    if (size) return Number(size[1]);
+    return (connectionKind == "mysql") ? MYSQL_SECOND_DIGITS : MOST_SECOND_DIGITS;
 };
 
 // The most letters of a text column (0: no limit). WHY not SQLite: it keeps a text of any length in any column
@@ -162,6 +174,7 @@ CellValues.check = function (column, text, connectionKind) {
     if (type.form == "integer") return CellValues.checkInteger(text, type);
     if (type.form == "decimal") return CellValues.checkDecimal(text, type, column.typeName);
     if (type.form == "float") return CellValues.checkFloat(text, type);
+    if (type.form == "money") return CellValues.checkMoney(text);
     if (type.form == "year") return YEAR_TEXT.test(text) ? "" : CELL_VALUE_TEXTS.year;
     if (type.form == "date" || type.form == "datetime" || type.form == "time") return CellValues.checkDate(text, type);
     if (type.form == "text") return CellValues.checkLength(text, type, column.typeName);
@@ -208,6 +221,14 @@ CellValues.checkFloat = function (text, type) {
     return "";
 };
 
+// A plain number; the money as the server writes it ("$1,234.56") is checked by Rust
+CellValues.checkMoney = function (text) {
+    if (COMMA_DECIMAL_TEXT.test(text)) return CELL_VALUE_TEXTS.comma;
+    if (!DECIMAL_TEXT.test(text)) return "";
+    const decimals = (text.split(".")[1] || "").replace(/0+$/, "");
+    return (decimals.length > MONEY_DIGITS) ? "At most " + MONEY_DIGITS + " digits after the dot (money)" : "";
+};
+
 CellValues.checkLength = function (text, type, typeName) {
     if (!type.maxLetters) return "";
     const count = Array.from(text).length;
@@ -227,7 +248,7 @@ CellValues.checkDate = function (text, type) {
     if (type.allowsZeroDate && text.startsWith(ZERO_DATE)) return CellValues.checkClock(parts[4], parts[5], parts[6], why);
     const dayError = CellValues.checkDay(Number(parts[1]), Number(parts[2]), Number(parts[3]));
     if (dayError) return dayError;
-    return CellValues.checkClock(parts[4], parts[5], parts[6], why);
+    return CellValues.checkClock(parts[4], parts[5], parts[6], why) || CellValues.checkSecondDigits(parts[7], type);
 };
 
 CellValues.checkTime = function (text, type, why) {
@@ -235,12 +256,20 @@ CellValues.checkTime = function (text, type, why) {
         const parts = text.match(MYSQL_TIME_TEXT);
         if (!parts) return why;
         if (Number(parts[1]) > MYSQL_TIME_HOURS) return "At most " + MYSQL_TIME_HOURS + " hours";
-        return CellValues.checkClock("00", parts[2], parts[3], why);
+        return CellValues.checkClock("00", parts[2], parts[3], why) || CellValues.checkSecondDigits(parts[4], type);
     }
     const zone = type.hasZone ? ZONE_PART : "";
     const parts = text.match(new RegExp("^" + TIME_PART + zone + "$"));
     if (!parts) return why;
-    return CellValues.checkClock(parts[1], parts[2], parts[3], why);
+    return CellValues.checkClock(parts[1], parts[2], parts[3], why) || CellValues.checkSecondDigits(parts[4], type);
+};
+
+// fraction: ".5" after the seconds (undefined: not written). WHY an error: the server would round it without a word
+CellValues.checkSecondDigits = function (fraction, type) {
+    const needed = (fraction || "").replace(/0+$/, "").replace(".", "").length;
+    if (needed <= type.secondDigits) return "";
+    if (type.secondDigits == 0) return "Whole seconds only: the column keeps no part of a second";
+    return "At most " + type.secondDigits + " digits of a second";
 };
 
 // hours, minutes, seconds: texts of the match (undefined: not written)

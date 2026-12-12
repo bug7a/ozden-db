@@ -447,7 +447,7 @@ WindowCheck.run = async function () {
         if (view.editor) TableTab.finishEdit(view, 0);
         return result;
     };
-    const refusedTexts = [typeIn("balance", "12a"), typeIn("balance", "1,5"), typeIn("balance", "12345678901.5"), typeIn("created_at", "2026-02-30 10:00:00"), typeIn("created_at", ""), typeIn("external_id", "-1")];
+    const refusedTexts = [typeIn("balance", "12a"), typeIn("balance", "1,5"), typeIn("balance", "12345678901.5"), typeIn("created_at", "2026-02-30 10:00:00"), typeIn("created_at", ""), typeIn("external_id", "-1"), typeIn("created_at", "2026-02-28 10:00:00.5")];
     // (an empty field of a NOT NULL date shows the mark of a required value: status 1)
     const isEachRefused = refusedTexts.every(function (result, index) { return result == ((index == 4) ? "open 1" : "open 2"); });
     WindowCheck.expect(isEachRefused && view.getChangeCount() == 0, "a typed cell keeps a text its column does not take in the field, with its warning: " + refusedTexts.join(", "));
