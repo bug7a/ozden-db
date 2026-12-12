@@ -66,7 +66,8 @@ The details are in [Your data](#your-data).
   break, its own line breaks are kept). **Add row** puts a new row at the end (the cells it still needs are marked
   *required*); **Delete** (or the menu) marks the selected rows. The changed, new and deleted rows are colored until **Save**
   writes them all in one transaction, each row found by its primary key; **Show SQL** beside it shows the statements
-  Save will run, their values written in, to read or copy first. A view or a table with no primary key is
+  Save will run, their values written in, to read or copy first. Until then **Undo** (⌘Z) takes the changes back step by
+  step, a **Discard** too, and ⇧⌘Z does them again. A view or a table with no primary key is
   read only, and the window says why.
 - **The whole value**: a JSON cell opens in a window, its levels on lines of their own and its numbers exactly as the
   server wrote them, or as a **table** (when the table can keep every letter of it); **Apply** checks that it is still
@@ -89,7 +90,7 @@ The details are in [Your data](#your-data).
   a number, a date, JSON, the key and a database each in a color of its own) and the size of the text (100%, 110% or
   125%: the whole window grows, as the zoom of a browser). A new theme is taken when the app starts again: it offers
   to do it now, and your tabs come back.
-- **Keys**: ⌘R or F5 refresh, ⌘S save, ⌘T a new query, ⌘, Settings, ⌘+ / ⌘− / ⌘0 the size of the text (Ctrl on
+- **Keys**: ⌘R or F5 refresh, ⌘S save, ⌘Z / ⇧⌘Z undo and redo a change not saved, ⌘T a new query, ⌘, Settings, ⌘+ / ⌘− / ⌘0 the size of the text (Ctrl on
   Windows and Linux).
 
 ![The SQL tab](docs/images/query-light.png)

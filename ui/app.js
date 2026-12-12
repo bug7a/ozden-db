@@ -14,8 +14,9 @@ Night blue, Warm brown, Forest green and Deep teal. The draft of its look: _desi
 - The status bar: the connection at the left, the numbers of the shown tab at the right.
 The page never calls Rust itself: backend.js does (docs/api.md). The dialogs of a connection: connection-dialog.js.
 
-KEYS: ⌘↵ (Ctrl+Enter) runs the query, ⌘S (Ctrl+S) saves the changed cells, ⌘T (Ctrl+T) a new query, F5 (⌘R) refresh,
-⌘, (Ctrl+,) Settings, ⌘+ / ⌘− / ⌘0 the size of the text.
+KEYS: ⌘↵ (Ctrl+Enter) runs the query, ⌘S (Ctrl+S) saves the changed cells, ⌘Z / ⇧⌘Z (Ctrl+Z / Ctrl+Y) takes them back
+step by step / does them again, ⌘T (Ctrl+T) a new query, F5 (⌘R) refresh, ⌘, (Ctrl+,) Settings, ⌘+ / ⌘− / ⌘0 the size of
+the text.
 
 Started Date: December 2026
 Webpage: https://bug7a.github.io/
@@ -184,6 +185,7 @@ const MAIN_MIN_WIDTH = 420;
 const STATUS_HEIGHT = 24;
 const EMPTY = { width: 380, height: 210, gap: 10, iconSize: 28, textWidth: 320, errorWidth: 480 };
 const MOD_KEY_NAME = IS_MAC ? "⌘" : "Ctrl+";
+const UNDO_KEY_NAME = MOD_KEY_NAME + "Z";
 
 // *** THE ICONS (24 x 24 lines). A button takes them dark: the dark package of SmartButton turns them white.
 
@@ -203,6 +205,7 @@ const ICON_PATHS = {
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2M17 6l3 3M15 8l2 2"/>',
     lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
     chevronDown: '<path d="m6 9 6 6 6-6"/>',
     chevronLeft: '<path d="m15 6-6 6 6 6"/>',
     chevronRight: '<path d="m9 6 6 6-6 6"/>',
@@ -1674,10 +1677,28 @@ const onShortcutKey = function (event) {
         tab.view.save();
         return;
     }
+    if (tab && tab.kind == "table" && isUndoKey(event) && !isWritingText(event.target)) {
+        event.preventDefault();
+        // (with ⇧ the key is "Z")
+        if (event.key == "z") TableUndo.undo(tab.view);
+        else TableUndo.redo(tab.view);
+        return;
+    }
     if (event.key == "t") {
         event.preventDefault();
         openQueryTab();
     }
+};
+
+// ⌘Z, ⇧⌘Z; Ctrl+Y too where the system has it
+const isUndoKey = function (event) {
+    return event.key.toLowerCase() == "z" || (event.key == "y" && !IS_MAC);
+};
+
+// true: the key belongs to a field or to a dialog, not to the grid
+const isWritingText = function (elem) {
+    if (elem.closest && elem.closest("input, textarea, [contenteditable='true'], [role='dialog']")) return true;
+    return false;
 };
 
 const runActiveQuery = function () {

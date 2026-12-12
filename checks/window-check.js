@@ -689,6 +689,36 @@ WindowCheck.run = async function () {
     WindowCheck.expect(TableTab.getShownText(view, newIndex, columnOf("id")) == "auto" && TableTab.isMissing(view, newIndex, columnOf("created_at")), "a new row: id is auto, created_at is required");
     TableTab.discardChanges(view);
     WindowCheck.expect(!view.hasChanges() && view.rows.length == TABLE_PAGE_SIZE && view.dataTable.getRows().length == TABLE_PAGE_SIZE, "Discard takes the new row away");
+
+    // UNDO (⌘Z) AND REDO (⇧⌘Z) of the changes not saved: step by step, a Discard too; the key in a field is the field's own
+    const pressUndo = function (isRedo, target = document.body) {
+        target.dispatchEvent(new KeyboardEvent("keydown", { key: isRedo ? "Z" : "z", shiftKey: isRedo, metaKey: IS_MAC, ctrlKey: !IS_MAC, bubbles: true, cancelable: true }));
+    };
+    const describeChanges = function () {
+        return [view.getChangeCount(), TableTab.getCellValue(view, 1, columnOf("city")), view.deleted.size, view.added.size, view.dataTable.getRows().length - TABLE_PAGE_SIZE].join(" ");
+    };
+    const undoCity = TableTab.getCellValue(view, 1, columnOf("city"));
+    TableTab.setCell(view, 1, columnOf("city"), "Undo A");
+    TableTab.setCell(view, 1, columnOf("city"), "Undo B");
+    TableTab.toggleDeleteRows(view, [2, 3]);
+    TableTab.addRow(view);
+    await WindowCheck.until(function () { return view.editor != null; }, "the field over the new row of the undo");
+    TableTab.finishEdit(view, 0);
+    const allChanges = describeChanges();
+    TableTab.discardChanges(view);
+    const undoLog = [describeChanges()];
+    pressUndo(false, view.txtWhere.inputElement);
+    const isFieldLeft = (describeChanges() == undoLog[0]);
+    for (let step = 0; step < 5; step++) {
+        pressUndo(false);
+        undoLog.push(describeChanges());
+    }
+    const undoWanted = ["0 " + undoCity + " 0 0 0", allChanges, "3 Undo B 2 0 0", "1 Undo B 0 0 0", "1 Undo A 0 0 0", "0 " + undoCity + " 0 0 0"].join(" | ");
+    WindowCheck.expect(undoLog.join(" | ") == undoWanted && isFieldLeft, "Undo takes a Discard, a new row, two deleted rows and two texts of a cell back: " + undoLog.join(" | "));
+    for (let step = 0; step < 4; step++) pressUndo(true);
+    WindowCheck.expect(describeChanges() == allChanges, "Redo does them again: " + describeChanges());
+    TableTab.discardChanges(view);
+
     const addedIndex = TableTab.addRow(view);
     await WindowCheck.until(function () { return view.editor != null; }, "the field over the new row");
     TableTab.finishEdit(view, 0);
@@ -697,7 +727,7 @@ WindowCheck.run = async function () {
     TableTab.setCell(view, addedIndex, columnOf("created_at"), "2026-12-05 10:00:00");
     WindowCheck.expect(view.getChangeCount() == 1, "a new row counts one change");
     await WindowCheck.reload(view, function () { return view.save(); });
-    WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT + 1, "Save adds the row: " + view.total + " rows");
+    WindowCheck.expect(view.total == WindowCheck.CUSTOMER_COUNT + 1 && !view.undoSteps.length && !view.redoSteps.length, "Save adds the row, and nothing is left to undo: " + view.total + " rows");
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "name = 'Check Row'"); });
     WindowCheck.expect(view.total == 1 && WindowCheck.cellText(view, 0, "is_active") == "1" && WindowCheck.cellText(view, 0, "balance") == "0.00", "the new row took the defaults: is_active " + WindowCheck.cellText(view, 0, "is_active") + ", balance " + WindowCheck.cellText(view, 0, "balance"));
     TableTab.toggleDelete(view, 0);

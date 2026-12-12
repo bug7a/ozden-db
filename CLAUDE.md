@@ -50,6 +50,8 @@ ui/table-tab.js          the rows of a table: pages, WHERE (its buttons stand in
                          (asked first when ON DELETE CASCADE... changes other tables), Rows / Structure (its foreign
                          keys), a link to the rows of a foreign key (the menu of a cell), Import, Export, Open as
                          SQL (the SELECT of the page, written by Rust: page_sql), Show SQL (what Save runs: save_sql)
+ui/table-undo.js         the steps of the changes not saved (⌘Z, ⇧⌘Z, the button of the footer): a new act that changes rows
+                         runs in TableUndo.asStep() and calls rememberRow() before it changes one
 ui/query-tab.js          the SQL tab: CodeEditor (the names of the database, JOIN ... ON from its foreign keys), Run /
                          Stop, the results (a cell opens in the value window), Export, the history of a run
 ui/connection-dialog.js  the dialog of a connection (its SSH server too) and the question of its secrets

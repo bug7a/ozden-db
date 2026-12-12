@@ -604,7 +604,8 @@ Buğra'nın uygulamayı kullanırken yazdığı 20 fikirden kalanlar; numaralar 
 karar tablosunda). Buğra: "tüm önerilerini plan'a ekle, 12A beğendim, önerdiğin sıra ile devam et". Sıra: 10, 11, koşul
 penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni veritabanı içeri almadan önce gelir.
 
-10. **Geri al (⌘Z)**: kaydedilmemiş değişiklikleri adım adım geri alır: hücre, yeni satır, silme işareti, yapıştırma. Bir
+10. **Geri al (⌘Z)** (bitti, 2026-12-12: `ui/table-undo.js`; Discard da bir adım, ⇧⌘Z / Ctrl+Y yeniden yapar, alt çubukta bir
+    düğme): kaydedilmemiş değişiklikleri adım adım geri alır: hücre, yeni satır, silme işareti, yapıştırma. Bir
     yapıştırma ya da çok satırlık bir silme tek adımdır. Save'den sonrasını kapsamaz: trigger'lar ve bağlı silmeler
     güvenle geri alınamaz. Yazılan bir alanın içinde ⌘Z metnin kendisinindir.
 11. **Salt okunur bağlantı**: uygulama geneli değil, bağlantı başına (canlı sunucu kilitli, yerel olan açık). Adın yanında

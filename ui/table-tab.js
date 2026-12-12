@@ -8,7 +8,8 @@ A TAB OF A TABLE: the rows of a table, a page of TABLE_PAGE_SIZE at a time, aske
 - WHERE: a condition of the rows (Enter applies it, Escape clears it; the two buttons at the end of its field do the
   same, the first in the main color while the text is not applied). A click on a title orders by that column.
 - A double click on a cell writes it (Enter keeps it, Escape leaves it); the right click: write, NULL, copy, undo.
-  A changed cell is yellow until Save (⌘S) writes all the changes in one transaction, found by the primary key.
+  A changed cell is yellow until Save (⌘S) writes all the changes in one transaction, found by the primary key; until
+  then ⌘Z takes them back step by step (table-undo.js).
 - The cell of a foreign key opens the rows it may point at: the key in a round pill, the column that names the row
   beside it; what is typed there is searched on the server.
 - The grid: the arrows and Tab go from cell to cell (Enter / F2 write the selected cell); Shift and ⌘ / Ctrl select
@@ -112,6 +113,9 @@ const TableTab = function (database, table, filter = "") {
         textCells: new Set(), // SQLite: "row:column" of the texts that read as a number in a column without a type ('5')
         added: new Set(), // the indexes of the new rows (at the end of rows; a value not given yet: undefined)
         deleted: new Set(), // the indexes of the rows Save deletes
+        undoSteps: [], // the steps ⌘Z takes back (table-undo.js), the last one at the end
+        redoSteps: [], // the ones taken back, to do again
+        openStep: null, // the step that is being made: the index of a row -> what it was before
         isSaving: false, // a Save is on its way (its questions, then the server)
         serverRowCount: 0, // the rows of the page the server sent (the new ones come after them)
         numbersText: "", // the right side of the status bar while the tab is shown
@@ -222,9 +226,7 @@ const TableTab = function (database, table, filter = "") {
     view.reloadAfterSchemaChange = function () {
         TableTab.finishEdit(view, 0);
         view.knownTotal = null;
-        view.changes.clear();
-        view.added.clear();
-        view.deleted.clear();
+        TableTab.forgetChanges(view);
         if (view.mode == "structure") {
             view.isStale = 1;
             TableTab.loadStructure(view);
@@ -366,6 +368,8 @@ TableTab.createFooter = function (view) {
         view.changeGroup = HGroup({ hug: 1, align: "left center", gap: TABLE_FOOTER.gap, visible: 0, clipContent: 0 });
             Box({ width: SIZE.dot, height: SIZE.dot, round: SIZE.dot / 2, color: COLORS.changedDot });
             view.lblChanges = Label({ text: "", fontSize: SIZE.text, textColor: COLORS.text });
+            view.btnUndo = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("undo"), ariaLabel: "Undo", style: { box: { borderColor: "transparent" } }, onClick: function () { TableUndo.undo(view); } });
+            Tooltip({ target: view.btnUndo, hintText: "Undo (" + UNDO_KEY_NAME + ")", hintPosition: "top", styleName: STYLE_NAME });
             view.btnShowSql = createQuietButton("Show SQL", "query", function () { TableTab.showSaveSql(view); });
             // (their icons are seen only when their names do not fit: fitFooter)
             view.btnDiscard = createQuietButton("Discard", "cross", function () { TableTab.discardChanges(view); });
@@ -877,9 +881,7 @@ TableTab.showPage = function (view, page) {
     view.total = page.total;
     view.knownTotal = page.total;
     view.offset = page.offset;
-    view.changes.clear();
-    view.added.clear();
-    view.deleted.clear();
+    TableTab.forgetChanges(view);
     // WHY: a column the table has no more (renamed or dropped since the tab was opened) orders nothing: the server
     // ordered the rows by the key, ascending, and the arrow goes
     if (page.orderBy != view.orderBy) {
@@ -949,6 +951,7 @@ TableTab.fitButtons = function (view) {
     view.isNarrow = isNarrow;
     // WHY: in the narrowest window (820 px) the footer had 11 px too few and cut "1–500 of 1,284"
     view.footer.gap = isNarrow ? TABLE_FOOTER.narrowGap : TABLE_FOOTER.gap;
+    view.changeGroup.gap = view.footer.gap;
     view.namedButtons.forEach(function (button) {
         // WHY below: the WHERE bar is at the top of the tab, a bubble above it would cover the names of the tabs
         TableTab.showButtonName(button, !isNarrow, (button == view.btnOpenSql) ? "bottom" : "top");
@@ -965,10 +968,10 @@ TableTab.showButtonName = function (button, isNamed, hintPosition) {
     });
 };
 
-// The steps that give room to the footer, one after the other, until it fits: 1: Discard is an icon, 2: Save too, 3: only
-// the number of the changes, and no arrow to the first and to the last page. WHY measured, not a width of the tab: the
+// The steps that give room to the footer, one after the other, until it fits: 1: Show SQL is an icon, 2: Discard too, 3:
+// Save too, 4: only the number of the changes, and no arrow to the first and to the last page. WHY measured, not a width of the tab: the
 // count of the changes and the numbers of the page are as long as the table is big
-const FOOTER_STEP_COUNT = 3;
+const FOOTER_STEP_COUNT = 4;
 
 TableTab.fitFooter = function (view) {
     const footerElem = view.footer.elem;
@@ -986,13 +989,14 @@ TableTab.fitFooter = function (view) {
 TableTab.setFooterStep = function (view, step) {
     const count = view.getChangeCount();
     const countText = (count == 1) ? "1 change" : formatCount(count) + " changes";
-    TableTab.showButtonName(view.btnDiscard, step < 1, "top");
-    TableTab.showButtonName(view.btnSave, step < 2, "top");
-    view.btnDiscard.icon.visible = (step < 1) ? 0 : 1;
-    view.btnSave.icon.visible = (step < 2) ? 0 : 1;
-    view.lblChanges.text = (step < 3) ? countText : formatCount(count);
-    view.btnFirst.visible = (step < 3) ? 1 : 0;
-    view.btnLast.visible = (step < 3) ? 1 : 0;
+    TableTab.showButtonName(view.btnShowSql, step < 1 && !view.isNarrow, "top");
+    TableTab.showButtonName(view.btnDiscard, step < 2, "top");
+    TableTab.showButtonName(view.btnSave, step < 3, "top");
+    view.btnDiscard.icon.visible = (step < 2) ? 0 : 1;
+    view.btnSave.icon.visible = (step < 3) ? 0 : 1;
+    view.lblChanges.text = (step < 4) ? countText : formatCount(count);
+    view.btnFirst.visible = (step < 4) ? 1 : 0;
+    view.btnLast.visible = (step < 4) ? 1 : 0;
 };
 
 TableTab.paintFooter = function (view) {
@@ -1833,6 +1837,11 @@ TableTab.isTextCell = function (view, rowIndex, columnIndex) {
 // read as its column reads it)
 TableTab.setCell = function (view, rowIndex, columnIndex, value, isText) {
     if (TableTab.refuseWhileBusy(view)) return;
+    TableUndo.asStep(view, function () { TableTab.writeCell(view, rowIndex, columnIndex, value, isText); });
+};
+
+TableTab.writeCell = function (view, rowIndex, columnIndex, value, isText) {
+    TableUndo.rememberRow(view, rowIndex);
     const name = view.info.columns[columnIndex].name;
     const original = view.rows[rowIndex][columnIndex];
     const wasText = view.textCells.has(rowIndex + ":" + columnIndex);
@@ -1856,10 +1865,26 @@ TableTab.keepText = function (edits, name, isKept) {
     TableTab.keptTexts.set(edits, names);
 };
 
+// The changes and their steps (table-undo.js) go: the rows are read again, or were just read
+TableTab.forgetChanges = function (view) {
+    view.changes.clear();
+    view.added.clear();
+    view.deleted.clear();
+    TableUndo.clear(view);
+};
+
+// The button Discard: one step, so ⌘Z brings the changes back
 TableTab.discardChanges = function (view) {
     TableTab.finishEdit(view, 0);
-    view.added.forEach(function (rowIndex) { view.dataTable.removeRow(rowIndex); });
+    if (!view.hasChanges()) return;
+    TableUndo.asStep(view, function () { TableTab.dropChanges(view); });
+    setStatus("Discarded: " + UNDO_KEY_NAME + " brings the changes back", "", EDIT_WARNING_MS);
+};
+
+TableTab.dropChanges = function (view) {
     const rowIndexes = Array.from(view.changes.keys()).concat(Array.from(view.deleted));
+    rowIndexes.concat(Array.from(view.added)).forEach(function (rowIndex) { TableUndo.rememberRow(view, rowIndex); });
+    view.added.forEach(function (rowIndex) { view.dataTable.removeRow(rowIndex); });
     view.changes.clear();
     view.added.clear();
     view.deleted.clear();
@@ -1879,7 +1904,10 @@ TableTab.addRow = function (view) {
     TableTab.finishEdit(view, 1);
     const rowIndex = view.rows.length;
     view.rows.push(view.info.columns.map(function () { return undefined; }));
-    view.added.add(rowIndex);
+    TableUndo.asStep(view, function () {
+        TableUndo.rememberRow(view, rowIndex);
+        view.added.add(rowIndex);
+    });
     view.dataTable.addRow(TableTab.makeShownRow(view, rowIndex));
     const columnIndex = TableTab.findFirstCellToWrite(view);
     view.dataTable.selectCell(rowIndex, view.info.columns[columnIndex].name, 1);
@@ -1909,6 +1937,11 @@ TableTab.findFirstCellToWrite = function (view) {
 TableTab.toggleDelete = function (view, rowIndex) {
     if (!view.info || !view.info.canEdit || TableTab.refuseWhileBusy(view)) return;
     TableTab.finishEdit(view, 1);
+    TableUndo.asStep(view, function () { TableTab.markRow(view, rowIndex); });
+};
+
+TableTab.markRow = function (view, rowIndex) {
+    TableUndo.rememberRow(view, rowIndex);
     // WHY the changed cells of a row marked deleted stay: Keep brings them back (Save leaves them out meanwhile)
     if (view.added.has(rowIndex)) {
         view.changes.delete(rowIndex);
@@ -1963,10 +1996,13 @@ TableTab.findOwnColumn = function (view) {
 // The selected rows are deleted at Save, or kept again when all of them are marked already; a new row goes at once
 TableTab.toggleDeleteRows = function (view, rowIndexes) {
     if (!view.info || !view.info.canEdit || !rowIndexes.length || TableTab.refuseWhileBusy(view)) return;
+    TableTab.finishEdit(view, 1);
     const isAllDeleted = rowIndexes.every(function (rowIndex) { return view.added.has(rowIndex) || view.deleted.has(rowIndex); });
-    rowIndexes.forEach(function (rowIndex) {
-        const isMarked = view.deleted.has(rowIndex);
-        if (view.added.has(rowIndex) || isMarked == isAllDeleted) TableTab.toggleDelete(view, rowIndex);
+    TableUndo.asStep(view, function () {
+        rowIndexes.forEach(function (rowIndex) {
+            const isMarked = view.deleted.has(rowIndex);
+            if (view.added.has(rowIndex) || isMarked == isAllDeleted) TableTab.toggleDelete(view, rowIndex);
+        });
     });
 };
 
@@ -2094,9 +2130,7 @@ TableTab.writeChanges = async function (view) {
 // After a Save or an import: the rows are counted again
 TableTab.forgetChangesAndLoad = async function (view) {
     view.knownTotal = null;
-    view.changes.clear();
-    view.added.clear();
-    view.deleted.clear();
+    TableTab.forgetChanges(view);
     await TableTab.loadPage(view);
 };
 
