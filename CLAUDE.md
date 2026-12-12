@@ -74,6 +74,8 @@ ui/images/logo.png       the logo (its source: src-tauri/app-icon.png, 1024 px, 
 ui/schema-dialog.js      the changes of the structure: a column, an index, a new table, a new name, a drop; each
                          dialog shows the statement Rust wrote (schema_sql) before it runs; a type is a free field
                          with the list of the common types of the kind beside it
+ui/database-dialog.js    a new database and the drop of one (PostgreSQL: a schema): what goes with it, its name written by
+                         hand; it stands on the dialog of schema-dialog.js
 ui/basic/, ui/comp/      the library and the components (minified copies: never edit them)
 ui/comp/API.md           the params, functions and style packages of each component of the copy
 core/src/lib.rs          ozden-db-core: the shapes of the data and the Driver trait (no Tauri in it)
@@ -94,6 +96,8 @@ core/src/mysql_type.rs   a new type of a column tried on its values before the c
 core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one transaction, a strict sql_mode (fewer rows
                          when they are long: a statement stays under max_allowed_packet)
 core/src/mysql_sql.rs    the statements of a run, one by one as the mysql client sends them (DELIMITER, the body of a routine)
+core/src/databases.rs    a new database and the drop of one, what is in it counted; mysql_databases.rs and pg_databases.rs: what may
+                         not be dropped (a DROP ... CASCADE is taken back when it took something of another schema)
 core/src/json_text.rs    a JSON as it is written: a key twice in one object (JSON of MySQL and jsonb lose a value)
 core/src/mysql_links.rs  the foreign keys of a table (both sides) and the condition of a linked row (row_filter)
 core/src/mysql_sessions.rs  the session of an SQL tab: its own connection, kept from one run to the next
@@ -132,6 +136,7 @@ src-tauri/tests/project.rs   the page and the app together: every command the pa
 core/tests/mysql.rs      the driver on the test server (common/: what the test files share; common/conditions.rs: the
                          conditions of the window of the WHERE, on every kind)
 core/tests/schema.rs     the changes of the structure; a column written again changes nothing
+core/tests/databases.rs  a new database and the drop of one, in databases of their own (ozden_safety_...)
 core/tests/import.rs     a table exported and imported again is the same; a bad row writes nothing
 core/tests/links.rs      the foreign keys of the sample tables; a link finds exactly its row (a quote, a backslash...)
 core/tests/strict.rs     a server set otherwise (no strict sql_mode, NO_BACKSLASH_ESCAPES): the data is kept

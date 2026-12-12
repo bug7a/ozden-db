@@ -64,6 +64,9 @@ The details are in [Your data](#your-data).
   table is made from the tree (a right-click), its columns written in its dialog. A type is written as you like
   (`varchar(80)`, `enum('a','b')`), or taken from the list beside its field (the common types of the database; the
   length comes selected, to be written over). Each dialog shows the statement before you run it.
+- **A new database, and the drop of one** (PostgreSQL: a schema): the **+** over the tree, or a right-click in it. Before
+  a drop the window says how many tables and rows go, and you write its name. A database of the server itself, the one the
+  connection opens with, and one that other databases or schemas need are not dropped. A SQLite file is never deleted.
 - **Foreign keys**: right-click a cell to open the row it points at ("Open customers where id = 8") or the rows that
   point at it, each in a tab of its own with its condition.
 - **The grid**: the arrows and Tab go from cell to cell; Shift and ⌘ (Ctrl) with a click or an arrow select more

@@ -15,10 +15,10 @@
 use crate::cell_files::ChosenFiles;
 use crate::settings;
 use ozden_db_core::{
-    csv_preview, CellValue, ColumnValues, ConnectionSettings, CsvImport, CsvPreview, DbResult,
-    Driver, ExportFormat, Exported, FilterColumn, FilterRow, FilterText, ForeignKey, PageRequest,
-    QueryRun, SchemaChange, Secrets, SshSettings, SshTrust, TableColumn, TableEdits, TablePage,
-    TableStructure, TreeNode, ValuesRequest,
+    csv_preview, CellValue, ColumnValues, ConnectionSettings, CsvImport, CsvPreview,
+    DatabaseChange, DatabaseContent, DbResult, Driver, ExportFormat, Exported, FilterColumn,
+    FilterRow, FilterText, ForeignKey, PageRequest, QueryRun, SchemaChange, Secrets, SshSettings,
+    SshTrust, TableColumn, TableEdits, TablePage, TableStructure, TreeNode, ValuesRequest,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -374,6 +374,37 @@ pub async fn change_schema(
     open.get(handle)?
         .change_schema(&database, &table, &change)
         .await
+}
+
+/// What is in a database, and why it can not be dropped when it can not
+#[tauri::command]
+pub async fn database_content(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    database: String,
+) -> Result<DatabaseContent, String> {
+    open.get(handle)?.database_content(&database).await
+}
+
+/// The statement of a new database, or of the drop of one: the page shows it before the person says yes
+#[tauri::command]
+pub fn database_sql(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    database: String,
+    change: DatabaseChange,
+) -> Result<String, String> {
+    open.get(handle)?.database_sql(&database, change)
+}
+
+#[tauri::command]
+pub async fn change_database(
+    open: State<'_, OpenConnections>,
+    handle: u32,
+    database: String,
+    change: DatabaseChange,
+) -> Result<(), String> {
+    open.get(handle)?.change_database(&database, change).await
 }
 
 #[tauri::command]

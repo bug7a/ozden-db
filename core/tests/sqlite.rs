@@ -20,8 +20,8 @@ mod locked;
 
 use ozden_db_core::{
     connect, create_sqlite_file, BytesStart, CellEdit, CellRequest, CellValue, ConnectionSettings,
-    CsvImport, CsvOptions, Driver, ExportFormat, PageRequest, QueryRun, RowChange, SchemaChange,
-    Secrets, SshTrust, TableEdits, TablePage,
+    CsvImport, CsvOptions, DatabaseChange, Driver, ExportFormat, PageRequest, QueryRun, RowChange,
+    SchemaChange, Secrets, SshTrust, TableEdits, TablePage,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -2225,4 +2225,17 @@ async fn nothing_writes_through_a_read_only_connection() {
         .await
         .unwrap();
     assert!(!run.every_row && run.error.is_some());
+}
+
+#[tokio::test]
+async fn a_database_file_is_counted_and_never_dropped() {
+    let driver = shop().await;
+    let content = driver.database_content("main").await.unwrap();
+    assert!(content.tables > 0 && content.rows > 0);
+    assert!(content.locked_reason.contains("never deletes"));
+    for change in [DatabaseChange::Create, DatabaseChange::Drop] {
+        assert!(driver.database_sql("main", change).is_err());
+        assert!(driver.change_database("main", change).await.is_err());
+    }
+    assert_eq!(driver.database_content("main").await.unwrap(), content);
 }

@@ -14,13 +14,15 @@
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
 //
+// Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    CellRequest, CellValue, ColumnValues, CsvImport, DbResult, Driver, ExportFormat, Exported,
-    FilterColumn, FilterRow, FilterText, ForeignKey, PageRequest, QueryRun, SchemaChange,
-    TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode, ValuesRequest,
+    CellRequest, CellValue, ColumnValues, CsvImport, DatabaseChange, DatabaseContent, DbResult,
+    Driver, ExportFormat, Exported, FilterColumn, FilterRow, FilterText, ForeignKey, PageRequest,
+    QueryRun, SchemaChange, TableColumn, TableEdits, TableInfo, TablePage, TableStructure,
+    TreeNode, ValuesRequest,
 };
 use async_trait::async_trait;
 use std::io::{BufRead, Write};
@@ -226,6 +228,18 @@ impl Driver for ReadOnlyDriver {
 
     async fn change_schema(&self, _: &str, _: &str, _: &SchemaChange) -> DbResult<()> {
         refuse("its structure is not changed")
+    }
+
+    async fn database_content(&self, database: &str) -> DbResult<DatabaseContent> {
+        self.inner.database_content(database).await
+    }
+
+    fn database_sql(&self, _: &str, _: DatabaseChange) -> DbResult<String> {
+        refuse("its databases are not changed")
+    }
+
+    async fn change_database(&self, _: &str, _: DatabaseChange) -> DbResult<()> {
+        refuse("its databases are not changed")
     }
 
     async fn export_structure(

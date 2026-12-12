@@ -216,6 +216,21 @@ Backend.changeSchema = function (handle, database, table, change) {
     return Backend.call("change_schema", { handle: handle, database: database, table: table, change: change });
 };
 
+// What is in a database (PostgreSQL: a schema), counted: { tables, views, rows, hasMoreRows (rows: at least), others
+// (Ex: ["2 functions"]), lockedReason (why it can not be dropped; "": it can) }
+Backend.databaseContent = function (handle, database) {
+    return Backend.call("database_content", { handle: handle, database: database });
+};
+
+// change: "create" or "drop". databaseSql answers the statement it would run (shown before it runs)
+Backend.databaseSql = function (handle, database, change) {
+    return Backend.call("database_sql", { handle: handle, database: database, change: change });
+};
+
+Backend.changeDatabase = function (handle, database, change) {
+    return Backend.call("change_database", { handle: handle, database: database, change: change });
+};
+
 // The answer: { results: [{ hasRows, columns, rows, rowCount, affectedRows, lastInsertId }], error, millis }
 // allowEveryRow: the person said yes to an UPDATE or a DELETE that may change every row (the answer had everyRow)
 // session: the key of the session of an SQL tab (its own connection, kept from one run to the next: a transaction

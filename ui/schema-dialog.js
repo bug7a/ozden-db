@@ -57,6 +57,8 @@ const SchemaDialog = {};
 
 // params: { database, table, titleText, messageText, width, confirmText, danger, createFields(fields, onEdit),
 // readChange(fields) -> { change, table } (table: another one than params.table, the name of a new table) or { error } }
+// A change that is not one of a table (database-dialog.js) gives its own calls too: getStatement(handle, read),
+// runStatement(handle, read), onDone(read), onFailed()
 SchemaDialog.open = function (params) {
     const handle = App.open.handle;
     const fields = {};
@@ -77,7 +79,7 @@ SchemaDialog.open = function (params) {
         let text = "";
         let isError = 0;
         try {
-            text = await Backend.schemaSql(handle, params.database, read.table || params.table, read.change);
+            text = await SchemaDialog.getStatement(params, handle, read);
         } catch (error) {
             text = String(error);
             isError = 1;
@@ -101,7 +103,7 @@ SchemaDialog.open = function (params) {
         return false;
     };
 
-    Dialog({
+    fields.dialog = Dialog({
         styleName: STYLE_NAME,
         width: params.width || SCHEMA.width,
         titleText: params.titleText,
@@ -156,13 +158,22 @@ SchemaDialog.runChange = async function (dialog, params, fields, handle) {
     }
     const table = read.table || params.table;
     try {
-        await Backend.changeSchema(handle, params.database, table, read.change);
+        if (params.runStatement) await params.runStatement(handle, read);
+        else await Backend.changeSchema(handle, params.database, table, read.change);
     } catch (error) {
         dialog.setStatus(String(error), "error");
+        if (params.onFailed && isOpenHandle(handle)) params.onFailed();
         return false;
     }
-    if (isOpenHandle(handle)) onSchemaChanged(params.database, table, read.change);
+    if (!isOpenHandle(handle)) return true;
+    if (params.onDone) params.onDone(read);
+    else onSchemaChanged(params.database, table, read.change);
     return true;
+};
+
+SchemaDialog.getStatement = function (params, handle, read) {
+    if (params.getStatement) return params.getStatement(handle, read);
+    return Backend.schemaSql(handle, params.database, read.table || params.table, read.change);
 };
 
 // WHY: a change of the structure loads the rows again, so unsaved changes of the table would be lost without a word

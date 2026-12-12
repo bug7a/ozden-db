@@ -248,7 +248,6 @@ const App = {
     expanded: new Set(), // the databases that are open in the tree
     tabs: [], // { key, kind: "table" | "query", title, view, isLink (the rows of a link of a foreign key) }
     activeTab: null,
-    treeMenuNode: null, // the row of the tree of the right click
     queryCount: 0,
     tabCount: 0,
     tabsTimer: null, // the waiting write of the open tabs (rememberTabs)
@@ -625,7 +624,13 @@ const createSide = function () {
     // GROUP: Side
     VGroup({ width: "100%", height: "100%", align: "left top", gap: SIDE.gap, padding: SIDE.padding, color: COLORS.sideGround || "transparent" });
 
-        App.txtFilter = SearchInput({ width: "100%", styleName: STYLE_NAME, placeholder: "Filter tables", clearOnEscape: 1, onChange: function () { fillTree(); } });
+        // GROUP: The filter, and what can be made
+        App.sideTop = HGroup({ width: "100%", height: "auto", align: "left center", gap: SIDE.gap, shrink: 0, clipContent: 0 });
+
+            App.txtFilter = SearchInput({ width: 1, grow: 1, styleName: STYLE_NAME, placeholder: "Filter tables", clearOnEscape: 1, onChange: function () { fillTree(); } });
+            App.btnNewThing = createIconButton("plus", "New table or database", openNewMenu);
+
+        endGroup();
 
         App.tree = TreeView({
             width: "100%",
@@ -643,7 +648,7 @@ const createSide = function () {
         // WHY a basis of 0: the tree takes the room under the filter, not the height of the side
         App.tree.css = { flexBasis: "0px", minHeight: "0px" };
         App.tree.listenTo(App.tree.elem, "contextmenu", onTreeRightClick);
-        App.treeMenu = ContextMenu({ styleName: STYLE_NAME, items: [], onClick: function (self, item) { onTreeMenuClick(item.key); } });
+        App.treeMenu = ContextMenu({ styleName: STYLE_NAME, items: [], onClick: function (self, item) { onTreeMenuClick(item); } });
 
     endGroup();
 
@@ -746,27 +751,64 @@ const onTreeSelect = function (node) {
 // The title of a menu whose changes a read-only connection does not take
 const READ_ONLY_TITLE = "Read-only connection";
 
-// The menu of a database (a new table) or of a table (also its new name, or to drop it)
+// The menu of a database (a new table, to drop it), of a table (its new name, to drop it), or of the empty room under
+// them (a new database)
 const onTreeRightClick = function (self, event) {
+    if (!App.open) return;
     const node = App.tree.getNodeOfEvent(event);
-    if (!node || !App.open) return;
     event.preventDefault();
-    App.treeMenuNode = node;
-    const isTable = (node.data.kind == "table");
-    const enabled = !isReadOnlyConnection();
-    const items = [{ key: "newTable", text: "New table…", enabled: enabled }];
-    if (isTable) items.push("-", { key: "rename", text: "Rename the table…", enabled: enabled }, { key: "drop", text: "Drop the table…", enabled: enabled });
-    if (!enabled) items.unshift(READ_ONLY_TITLE);
+    const items = node ? makeTreeMenuItems(node.data) : makeNewItems("");
+    if (!items.length) return;
+    if (isReadOnlyConnection()) lockMenuItems(items);
     App.treeMenu.setItems(items);
     App.treeMenu.openAt(event.clientX, event.clientY);
 };
 
-const onTreeMenuClick = function (key) {
-    const data = App.treeMenuNode ? App.treeMenuNode.data : null;
-    if (!data || !App.open) return;
-    if (key == "newTable") SchemaDialog.createTable(data.database);
-    if (key == "rename") SchemaDialog.renameTable(data.database, data.table);
-    if (key == "drop") SchemaDialog.dropTable(data.database, data.table);
+const lockMenuItems = function (items) {
+    items.forEach(function (item) { if (item != "-") item.enabled = false; });
+    items.unshift(READ_ONLY_TITLE);
+};
+
+// What can be made: a table in database ("": none is chosen), a database
+const makeNewItems = function (database) {
+    const items = [];
+    if (database) items.push({ key: "newTable", text: "New table…", data: { database: database } });
+    if (DatabaseDialog.isOffered()) items.push({ key: "newDatabase", text: "New " + DatabaseDialog.word() + "…", data: {} });
+    return items;
+};
+
+const makeTreeMenuItems = function (data) {
+    if (data.kind == "table") {
+        return makeNewItems(data.database).slice(0, 1).concat([
+            "-",
+            { key: "rename", text: "Rename the table…", data: data },
+            { key: "drop", text: "Drop the table…", data: data },
+        ]);
+    }
+    const items = makeNewItems(data.database);
+    if (data.kind != "database" || !DatabaseDialog.isOffered()) return items;
+    return items.concat(["-", { key: "dropDatabase", text: "Drop the " + DatabaseDialog.word() + "…", data: data }]);
+};
+
+// The menu of the button over the tree: the same things, the table in the database chosen in the tree
+const openNewMenu = function () {
+    if (!App.open) return;
+    const database = getChosenDatabase();
+    const items = makeNewItems(database);
+    if (database) items[0].text = "New table in " + database + "…";
+    if (isReadOnlyConnection()) lockMenuItems(items);
+    App.treeMenu.setItems(items);
+    App.treeMenu.openBelow(App.btnNewThing);
+};
+
+const onTreeMenuClick = function (item) {
+    if (!App.open) return;
+    const data = item.data;
+    if (item.key == "newTable") SchemaDialog.createTable(data.database);
+    if (item.key == "rename") SchemaDialog.renameTable(data.database, data.table);
+    if (item.key == "drop") SchemaDialog.dropTable(data.database, data.table);
+    if (item.key == "newDatabase") DatabaseDialog.create();
+    if (item.key == "dropDatabase") DatabaseDialog.drop(data.database);
 };
 
 // The database of a new query: the one chosen in the tree, else the one of the connection
@@ -913,6 +955,11 @@ const findTableTabs = function (database, table) {
     });
 };
 
+// The tabs that show a table of a database, and the SQL tabs that run in it
+const findDatabaseTabs = function (database) {
+    return App.tabs.filter(function (tab) { return tab.view.database == database; });
+};
+
 const findTableTab = function (database, table) {
     return findTableTabs(database, table)[0] || null;
 };
@@ -1010,6 +1057,31 @@ const onSchemaChanged = function (database, table, change) {
         return;
     }
     tabs.forEach(function (tab) { tab.view.reloadAfterSchemaChange(); });
+};
+
+// A new database stands in the tree, open and chosen: a new table or a query goes into it
+const onDatabaseMade = async function (database) {
+    App.expanded.add(database);
+    await loadDatabases();
+    if (!App.databases.includes(database)) return;
+    const key = databaseKey(database);
+    App.tree.expand(key);
+    App.tree.setValue(key, 1);
+    App.tree.reveal(key);
+    setStatus("Made " + database, "success", SCHEMA_DONE_MS);
+};
+
+// The tabs of its tables close (their changes were asked about); an SQL tab stays with its text, in the default database
+const onDatabaseDropped = function (database) {
+    findDatabaseTabs(database).forEach(function (tab) {
+        if (tab.kind == "table") closeTab(tab);
+        else QueryTab.useDatabase(tab.view, getDefaultDatabase());
+    });
+    App.expanded.delete(database);
+    App.tablesOf.delete(database);
+    if (App.tree.getSelectedNode() && App.tree.getSelectedNode().data.database == database) App.tree.setValue(null, 1);
+    loadDatabases();
+    setStatus("Dropped " + database, "success", SCHEMA_DONE_MS);
 };
 
 // The other open tables linked to this one (a foreign key of theirs, or one that points at them) read their keys again:
@@ -1566,7 +1638,7 @@ const paintConnectionState = function () {
     App.btnRefresh.setEnabled(isOpen ? 1 : 0);
     App.btnNewQuery.setEnabled(isOpen ? 1 : 0);
     App.btnHistory.setEnabled(isOpen ? 1 : 0);
-    App.txtFilter.visible = isOpen ? 1 : 0;
+    App.sideTop.visible = isOpen ? 1 : 0;
     if (App.notOpened && App.notOpened.error) {
         setStatus(App.notOpened.error, "error");
     } else if (isOpen) {

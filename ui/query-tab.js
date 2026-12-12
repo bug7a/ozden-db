@@ -157,6 +157,12 @@ const QueryTab = function (database) {
 
 };
 
+// The database of its next runs (the old one is dropped)
+QueryTab.useDatabase = function (view, database) {
+    view.database = database;
+    QueryTab.loadCompletion(view);
+};
+
 // *** THE NAMES THE EDITOR OFFERS: the tables and the columns of the database of the tab, then the functions; right
 // after "JOIN table alias ON ", the conditions of its foreign keys first
 

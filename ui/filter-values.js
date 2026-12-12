@@ -12,6 +12,7 @@ chosen that are not among them stay at the top. NULL is the last one, for a colu
 Started Date: December 2026
 Webpage: https://bug7a.github.io/
 
+Copyright 2026 Bugra Ozden <bugra.ozden@gmail.com> (https://bug7a.github.io/)
 Licensed under the Apache License, Version 2.0
 SPDX-License-Identifier: Apache-2.0
 

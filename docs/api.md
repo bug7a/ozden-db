@@ -92,6 +92,8 @@ FilterText      { filter, errors: [text] }                   errors: "" or why, 
 ValuesRequest   { database, table, column, search, limit, cancelKey }   search: only the values that hold it; cancelKey:
                   as in PageRequest
 ColumnValues    { values: [text], hasMore }                  NULL is not among them
+DatabaseContent { tables, views, rows, hasMoreRows, others, lockedReason }   others: ["2 functions", "1 event"]; hasMoreRows:
+                  rows is a part of them (the count was cut); lockedReason: why it can not be dropped ("": it can)
 RowChange       { key: [the values of info.key, as the page got them], values: [CellEdit],
                   old: [CellEdit: the cells as the page read them (at least the changed ones); may be
                   empty] }  The changed cells are compared; SQLite compares every cell of a table it finds by its
@@ -208,6 +210,9 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `save_sql` | `handle`, `database`, `table`, `edits: TableEdits` | the statements `save_changes` would run, their values written in (a text): Show SQL |
 | `schema_sql` | `handle`, `database`, `table`, `change: SchemaChange` | the statement the change would run (a text) |
 | `change_schema` | `handle`, `database`, `table`, `change: SchemaChange` | `null` |
+| `database_content` | `handle`, `database` | `DatabaseContent`: what is in a database (PostgreSQL: a schema), counted, and why it can not be dropped |
+| `database_sql` | `handle`, `database`, `change` (`"create"`, `"drop"`) | the statement of a new database, or of the drop of one (a text) |
+| `change_database` | `handle`, `database`, `change` (`"create"`, `"drop"`) | `null` |
 | `run_query` | `handle`, `database`, `sql`, `allowEveryRow` (default false), `session` (default `""`: no session) | `QueryRun` |
 | `cancel_query` | `handle`, `session` (default `""`; or the `cancelKey` of a page) | `true`: the running query was asked to stop; `false`: none was running yet |
 | `close_query_session` | `handle`, `session` | nothing: the session ends, a transaction still open in it is taken back |
@@ -297,6 +302,15 @@ closed or unknown gives the error "The connection is closed: open it again."
   column of bytes is written as `0x41`. A comment with a letter of 4 bytes (an emoji) is refused: MySQL would keep `?`.
   A column whose default or `ENUM` values the server shows as another text than it keeps (`?` for an emoji, a `FLOAT`
   with 6 digits) is locked (`lockedReason`): written again, it would be changed.
+- **A new database, and the drop of one** (`core/src/databases.rs`; PostgreSQL: a schema of the database of the
+  connection; SQLite refuses both: its database is a file, which Ozden DB never deletes). A new database of MySQL is
+  `utf8mb4` whatever the default of the server is. `change_database` refuses to drop a database of the server itself,
+  the one the connection opens with, and one that foreign keys of other databases point at. `DROP SCHEMA ... CASCADE` of PostgreSQL
+  would take a view, a foreign key or a column of another schema with it: what stands outside is read before and after the
+  drop in one transaction, and the drop is taken back when something there is gone (`core/src/pg_databases.rs`). The
+  rows of `database_content` are counted for 5 s at most, and to 5 000 000 a table (`hasMoreRows`: there are more).
+- A change of the structure and the drop of a database wait 5 s for a table another session uses (an SQL tab with a transaction
+  left open is enough), then say so: the wait of MySQL itself is a year.
 - `run_query` runs the statements of `sql` one after the other in `database` (`""`: the default of the connection).
   An error of a statement does not reject the promise: it is `error` of the answer, after the results before it (an
   `INSERT` before a failed `SELECT` was done). Only an error before the first statement rejects it (a lost

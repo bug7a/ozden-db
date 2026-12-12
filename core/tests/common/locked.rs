@@ -11,8 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use ozden_db_core::{
-    CellEdit, CellValue, CsvImport, CsvOptions, Driver, ExportFormat, PageRequest, RowChange,
-    SchemaChange, TableEdits,
+    CellEdit, CellValue, CsvImport, CsvOptions, DatabaseChange, Driver, ExportFormat, PageRequest,
+    RowChange, SchemaChange, TableEdits,
 };
 
 const TABLE: &str = "kept";
@@ -109,6 +109,12 @@ async fn check_the_writers(locked: &dyn Driver, database: &str) {
     let drop = SchemaChange::DropTable;
     assert!(locked.schema_sql(database, TABLE, &drop).await.is_err());
     assert!(locked.change_schema(database, TABLE, &drop).await.is_err());
+
+    for change in [DatabaseChange::Create, DatabaseChange::Drop] {
+        assert!(locked.database_sql("kept_not", change).is_err());
+        assert!(locked.change_database("kept_not", change).await.is_err());
+        assert!(locked.change_database(database, change).await.is_err());
+    }
 
     let import = CsvImport {
         database: database.to_string(),

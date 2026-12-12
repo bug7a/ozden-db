@@ -12,6 +12,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::databases::{DatabaseChange, DatabaseContent};
 use crate::export::export_columns;
 use crate::filter::{read_filter, write_filter};
 use crate::grid::{
@@ -21,6 +22,7 @@ use crate::grid::{
     takes_file, value_filter, values_sql, Running, EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT,
     NOT_ADDED_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
 };
+use crate::mysql_databases::{self, read_content};
 use crate::mysql_exact::{as_sent_text, float_as_double, float_text, is_float_type, prepare_exact};
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{
@@ -80,6 +82,12 @@ const KEEP_ZERO_SESSION: &str =
     "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO')";
 // The error of sql_safe_updates: an UPDATE or a DELETE without a key in its WHERE and without a LIMIT
 const SAFE_UPDATE_ERROR: u16 = 1175;
+// How long a change of the structure waits for a table another session uses, and the error of a wait that ended
+const LOCK_WAIT_S: u32 = 5;
+const LOCK_WAIT_ERROR: u16 = 1205;
+const LOCKED_TEXT: &str =
+    "Another session uses it (a transaction it has not ended): Ozden DB waited 5 s, \
+     and nothing is changed. End that transaction, then try again.";
 // WHY its own text: the statement that ran when Stop came ended (a SLEEP with no error), the ones after it were not sent
 const STOPPED_BEFORE_TEXT: &str = "The query was stopped: the statements after it were not run.";
 // WHY our own text: the one of the server tells to change a setting of MySQL Workbench
@@ -177,6 +185,11 @@ impl MySqlDriver {
         Keeper::MySql {
             is_mariadb: self.is_mariadb(),
         }
+    }
+
+    /// The database the connection opens with ("": none)
+    fn own_database(&self) -> &str {
+        self.opts.db_name().unwrap_or_default()
     }
 
     fn is_mariadb(&self) -> bool {
@@ -441,6 +454,24 @@ async fn get_conn(pool: &Pool) -> DbResult<Conn> {
             CONNECT_TIMEOUT.as_secs()
         )),
     }
+}
+
+/// Runs a change of the structure, with a short wait for the tables it needs. WHY: the wait of the server is a year, and
+/// while it waits every reader of the table waits behind it (a transaction left open in an SQL tab is enough)
+pub(crate) async fn wait_shortly(conn: &mut Conn, sql: &str) -> DbResult<()> {
+    conn.query_drop(format!("SET SESSION lock_wait_timeout = {LOCK_WAIT_S}"))
+        .await
+        .map_err(describe)?;
+    let done = conn.query_drop(sql).await.map_err(|error| match error {
+        mysql_async::Error::Server(server) if server.code == LOCK_WAIT_ERROR => {
+            LOCKED_TEXT.to_string()
+        }
+        other => describe(other),
+    });
+    let _ = conn
+        .query_drop("SET SESSION lock_wait_timeout = DEFAULT")
+        .await;
+    done
 }
 
 /// The error of the server as the person reads it: "Error 1054 (42S22): Unknown column ..."
@@ -1933,7 +1964,7 @@ impl Driver for MySqlDriver {
             None => Ok(()),
         };
         let changed = match checked {
-            Ok(()) => conn.query_drop(sql).await.map_err(describe),
+            Ok(()) => wait_shortly(&mut conn, &sql).await,
             Err(reason) => Err(reason),
         };
         if let Some(check) = &check {
@@ -1943,6 +1974,20 @@ impl Driver for MySqlDriver {
             .exec_drop("SET SESSION sql_mode = ?", (session_mode,))
             .await;
         changed
+    }
+
+    async fn database_content(&self, database: &str) -> DbResult<DatabaseContent> {
+        let mut conn = get_conn(&self.pool).await?;
+        read_content(&mut conn, database, self.own_database()).await
+    }
+
+    fn database_sql(&self, database: &str, change: DatabaseChange) -> DbResult<String> {
+        mysql_databases::statement_of(database, change)
+    }
+
+    async fn change_database(&self, database: &str, change: DatabaseChange) -> DbResult<()> {
+        let mut conn = get_conn(&self.pool).await?;
+        mysql_databases::run_change(&mut conn, database, self.own_database(), change).await
     }
 
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage> {

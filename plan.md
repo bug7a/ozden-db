@@ -627,7 +627,9 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     tarihte son günün saatlerini de kapsar; ≠ seçilince NULL satırların gizlendiği söylenir ve tek basışla eklenir.
 16. **Elle yazılmış koşul**: pencere kendi yazdığını satır satır açar, tanımadığını tek bir SQL satırı olarak korur.
 17. **Sağ tıkta** "Filter between…" ve "Filter by a list…": pencere, satırı hazır açılır.
-18. **Yeni veritabanı ve silme**: MySQL'de veritabanı, PostgreSQL'de ağaçta görünen şema (SQLite'ta yeni dosya zaten var).
+18. **Yeni veritabanı ve silme** (bitti, 2026-12-12: `core/src/databases.rs`, `ui/database-dialog.js`; ağacın üstündeki + ya
+    da sağ tık. PostgreSQL'in `CASCADE`'i başka bir şemadan bir şey götürürse silme geri alınır; MySQL'de bir yapı
+    değişikliği başka bir oturumun kullandığı tabloyu artık 5 sn bekler, bir yıl değil): MySQL'de veritabanı, PostgreSQL'de ağaçta görünen şema (SQLite'ta yeni dosya zaten var).
     Silmek için adı elle yazılır; kaç tablo ve satır gideceği görünür, önce dışa aktarma önerilir. Sistem veritabanları
     silinemez; SQLite dosyası hiç silinmez, yalnız listeden çıkar.
 19. **Veritabanını dışa aktarma**: yapı + veri, yalnız yapı, yalnız veri; tablolar işaretlenerek seçilir. Hepsi aynı andaki

@@ -14,12 +14,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod conditions;
+mod databases;
 mod export;
 mod filter;
 mod grid;
 mod import;
 mod json_text;
 mod mysql;
+mod mysql_databases;
 mod mysql_exact;
 mod mysql_import;
 mod mysql_links;
@@ -27,6 +29,7 @@ mod mysql_schema;
 mod mysql_sessions;
 mod mysql_sql;
 mod mysql_type;
+mod pg_databases;
 mod pg_save;
 mod pg_schema;
 mod pg_sql;
@@ -46,6 +49,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
 
+pub use databases::{DatabaseChange, DatabaseContent};
 pub use export::{structure_text, ExportFormat, ExportWriter, SqlDialect, SqlNames};
 pub use import::{preview as csv_preview, CsvImport, CsvOptions, CsvPreview, PREVIEW_ROWS};
 pub use sql::{check_condition, is_one_statement, one_statement};
@@ -736,6 +740,12 @@ pub trait Driver: Send + Sync {
         table: &str,
         change: &SchemaChange,
     ) -> DbResult<()>;
+    /// What is in a database, and why it can not be dropped when it can not (PostgreSQL: a schema)
+    async fn database_content(&self, database: &str) -> DbResult<DatabaseContent>;
+    /// The statement a new database, or the drop of one, would run
+    fn database_sql(&self, database: &str, change: DatabaseChange) -> DbResult<String>;
+    /// Makes a database, or drops one with everything in it; nothing outside it goes with it
+    async fn change_database(&self, database: &str, change: DatabaseChange) -> DbResult<()>;
     /// The statements that make the table of request, when format asks for them (ExportFormat::SqlWithStructure);
     /// else "". An export_table writes them before its rows.
     async fn export_structure(

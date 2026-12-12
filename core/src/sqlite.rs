@@ -16,6 +16,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::databases::{counted, DatabaseChange, DatabaseContent, RowCount};
 use crate::export::{csv_cell, export_columns, StoredValue};
 use crate::filter::{read_filter, write_filter};
 use crate::grid::{
@@ -53,6 +54,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::runtime::{Handle, RuntimeFlavor};
 
+const FILE_TEXT: &str = "A SQLite database is a file: a new one is made with New file in the dialog of a new connection, \
+     and Ozden DB never deletes one.";
 /// The database of the file (another one is attached in the SQL tab)
 pub(crate) const MAIN: &str = "main";
 // WHY 5 s: a Save waits that long for the write of another connection to end (an SQL tab in a transaction, another
@@ -1121,6 +1124,43 @@ fn export_statement(
     export_rows(&mut statement, &columns, names, format, out)
 }
 
+fn read_content(conn: &Connection, database: &str) -> DbResult<DatabaseContent> {
+    let mut statement = conn
+        .prepare(&format!(
+            "SELECT type, name FROM {}.sqlite_master WHERE type IN ('table', 'view', 'trigger') \
+             AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+            quote(database)
+        ))
+        .map_err(describe)?;
+    let objects: Vec<(String, String)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .and_then(Iterator::collect)
+        .map_err(describe)?;
+    let count_of = |kind: &str| objects.iter().filter(|(of, _)| of == kind).count() as u64;
+    let mut content = DatabaseContent {
+        tables: count_of("table"),
+        views: count_of("view"),
+        others: counted(count_of("trigger"), "trigger")
+            .into_iter()
+            .collect(),
+        locked_reason: FILE_TEXT.to_string(),
+        ..Default::default()
+    };
+    let mut count = RowCount::new();
+    for (_, name) in objects.iter().filter(|(kind, _)| kind == "table") {
+        if !count.may_go_on() {
+            break;
+        }
+        let table = format!("{}.{}", quote(database), quote(name));
+        let rows: i64 = conn
+            .query_row(&RowCount::sql(&table), [], |row| row.get(0))
+            .map_err(describe)?;
+        count.add(rows as u64);
+    }
+    count.write_into(&mut content);
+    Ok(content)
+}
+
 #[async_trait]
 impl Driver for SqliteDriver {
     fn server_version(&self) -> String {
@@ -1388,6 +1428,20 @@ impl Driver for SqliteDriver {
             conn.execute(&sql, []).map(|_| ()).map_err(describe)
         })
         .await
+    }
+
+    async fn database_content(&self, database: &str) -> DbResult<DatabaseContent> {
+        let database = schema_of(database).to_string();
+        self.with_main(move |conn| read_content(conn, &database))
+            .await
+    }
+
+    fn database_sql(&self, _: &str, _: DatabaseChange) -> DbResult<String> {
+        Err(FILE_TEXT.to_string())
+    }
+
+    async fn change_database(&self, _: &str, _: DatabaseChange) -> DbResult<()> {
+        Err(FILE_TEXT.to_string())
     }
 
     async fn export_table(

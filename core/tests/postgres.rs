@@ -24,8 +24,8 @@ mod locked;
 use cable::Cable;
 use ozden_db_core::{
     connect, BytesStart, CellEdit, CellRequest, CellValue, ColumnDefault, ColumnDefinition,
-    ConnectionSettings, CsvImport, CsvOptions, Driver, ExportFormat, PageRequest, QueryRun,
-    RowChange, SchemaChange, Secrets, SshTrust, TableEdits,
+    ConnectionSettings, CsvImport, CsvOptions, DatabaseChange, DatabaseContent, Driver,
+    ExportFormat, PageRequest, QueryRun, RowChange, SchemaChange, Secrets, SshTrust, TableEdits,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -2897,4 +2897,164 @@ async fn nothing_writes_through_a_read_only_connection() {
     locked::check(free.as_ref(), driver.as_ref(), schema, &writes).await;
     driver.close().await;
     free.close().await;
+}
+
+#[tokio::test]
+async fn a_schema_is_made_counted_and_dropped() {
+    const NAME: &str = "new \"one\"";
+    let driver = test_schema(
+        "schema_of_names",
+        "DROP SCHEMA IF EXISTS \"new \"\"one\"\"\" CASCADE",
+    )
+    .await;
+    driver
+        .change_database(NAME, DatabaseChange::Create)
+        .await
+        .unwrap();
+    let names = driver.children(&[]).await.unwrap();
+    assert!(names.iter().any(|node| node.name == NAME));
+    let again = driver.change_database(NAME, DatabaseChange::Create).await;
+    assert!(again.unwrap_err().contains("already exists"));
+    assert_eq!(
+        driver.database_content(NAME).await.unwrap(),
+        DatabaseContent::default()
+    );
+
+    let made = driver
+        .run_query(
+            NAME,
+            "CREATE TYPE size AS ENUM ('small', 'big');
+             CREATE TABLE parents (id int PRIMARY KEY, size size, no serial);
+             CREATE TABLE children (id int PRIMARY KEY, parent int REFERENCES parents) PARTITION BY RANGE (id);
+             CREATE TABLE children_1 PARTITION OF children FOR VALUES FROM (0) TO (10);
+             CREATE TABLE heirs (more int) INHERITS (parents);
+             INSERT INTO parents VALUES (1, 'small'), (2, 'big');
+             INSERT INTO heirs VALUES (3, 'big', 1, 1);
+             INSERT INTO children VALUES (1, 1), (2, 1), (3, 2);
+             CREATE VIEW sizes AS SELECT size FROM parents;
+             CREATE SEQUENCE numbers;
+             CREATE FUNCTION one() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
+    let content = driver.database_content(NAME).await.unwrap();
+    assert_eq!((content.tables, content.views, content.rows), (3, 1, 6));
+    assert_eq!(content.others, ["1 function", "1 type", "1 sequence"]);
+    assert_eq!(content.locked_reason, "");
+    driver
+        .change_database(NAME, DatabaseChange::Drop)
+        .await
+        .unwrap();
+    let names = driver.children(&[]).await.unwrap();
+    assert!(!names.iter().any(|node| node.name == NAME));
+
+    for name in ["pg_catalog", "information_schema"] {
+        let error = driver.change_database(name, DatabaseChange::Drop).await;
+        assert!(error.unwrap_err().contains("server itself"), "{name}");
+    }
+    driver.close().await;
+}
+
+/// WHY: DROP SCHEMA ... CASCADE takes what stands in other schemas with it, and says nothing
+#[tokio::test]
+async fn a_schema_other_schemas_need_is_not_dropped() {
+    let driver = test_schema(
+        "used_schema",
+        "SET LOCAL search_path TO used_schema;
+         CREATE TYPE used_schema.size AS ENUM ('small', 'big');
+         CREATE TABLE used_schema.parents (id int PRIMARY KEY);
+         CREATE FUNCTION used_schema.one() RETURNS int LANGUAGE sql AS 'SELECT 1';
+         INSERT INTO used_schema.parents VALUES (1)",
+    )
+    .await;
+    let users = [
+        (
+            "CREATE TABLE children (id int, parent int CONSTRAINT to_parent REFERENCES used_schema.parents)",
+            "constraint to_parent on table",
+        ),
+        (
+            "CREATE VIEW seen AS SELECT * FROM used_schema.parents",
+            "view",
+        ),
+        (
+            "CREATE TABLE sized (id int, size used_schema.size)",
+            "column size of table",
+        ),
+        (
+            "CREATE TABLE numbered (id int DEFAULT used_schema.one())",
+            "default value for column id",
+        ),
+        (
+            "CREATE TABLE heirs () INHERITS (used_schema.parents)",
+            "table",
+        ),
+        (
+            "CREATE FUNCTION sized(used_schema.size) RETURNS int LANGUAGE sql AS 'SELECT 1'",
+            "function",
+        ),
+    ];
+    for (sql, part) in users {
+        let user = format!("DROP SCHEMA IF EXISTS user_schema CASCADE; CREATE SCHEMA user_schema; SET search_path TO user_schema; {sql}");
+        let made = driver.run_query("used_schema", &user, false).await.unwrap();
+        assert_eq!(made.error, None);
+        let error = driver
+            .change_database("used_schema", DatabaseChange::Drop)
+            .await
+            .expect_err(sql);
+        assert!(
+            error.contains(part) && error.contains("Nothing is dropped"),
+            "{sql}: {error}"
+        );
+        let content = driver.database_content("used_schema").await.unwrap();
+        assert_eq!((content.tables, content.rows), (1, 1), "{sql}");
+    }
+    // What points the other way goes with it: a foreign key of the schema at a table outside, its view of that table
+    let made = driver
+        .run_query(
+            "used_schema",
+            "DROP SCHEMA user_schema CASCADE; CREATE SCHEMA user_schema;
+             CREATE TABLE user_schema.target (id int PRIMARY KEY);
+             CREATE TABLE used_schema.pointer (id int REFERENCES user_schema.target);
+             CREATE VIEW used_schema.seen AS SELECT * FROM user_schema.target",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(made.error, None);
+    driver
+        .change_database("used_schema", DatabaseChange::Drop)
+        .await
+        .unwrap();
+    let outside = driver.database_content("user_schema").await.unwrap();
+    assert_eq!(outside.tables, 1);
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn an_open_transaction_does_not_hold_the_drop_of_a_schema_for_ever() {
+    let driver = test_schema(
+        "held_schema",
+        "CREATE TABLE held_schema.t (id int PRIMARY KEY)",
+    )
+    .await;
+    driver
+        .run_in_session("tab", "held_schema", "BEGIN; SELECT * FROM t", false)
+        .await
+        .unwrap();
+    let error = driver
+        .change_database("held_schema", DatabaseChange::Drop)
+        .await;
+    assert!(error.unwrap_err().contains("Another session uses it"));
+    assert_eq!(
+        driver.database_content("held_schema").await.unwrap().tables,
+        1
+    );
+    driver.close_session("tab").await;
+    driver
+        .change_database("held_schema", DatabaseChange::Drop)
+        .await
+        .unwrap();
+    driver.close().await;
 }

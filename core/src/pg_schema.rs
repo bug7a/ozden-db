@@ -44,7 +44,7 @@ const NOW_CALL: &str = "now()";
 // The letters of the name of a type after "::" in a default (Ex: 'new'::character varying, '{}'::text[])
 const TYPE_LETTERS: &str = " _(),[].\"";
 // How long a change of the structure waits for a table another session uses
-const LOCK_WAIT: &str = "5s";
+pub(crate) const LOCK_WAIT: &str = "5s";
 /// The types of an exact number with digits after its point, and the types of a text (type_base)
 const DECIMAL_TYPES: &[&str] = &["numeric", "decimal", "dec"];
 const TEXT_TYPES: &[&str] = &[
@@ -71,7 +71,7 @@ const AUTO_DEFAULT_TEXT: &str =
     "An auto increment column takes the next number: it has no other default.";
 const PRIMARY_TEXT: &str = "The primary key is changed in the SQL tab (the rows are found by it).";
 const LOCKED_TEXT: &str =
-    "Another session uses the table (a transaction it has not ended): Ozden DB waited 5 s, \
+    "Another session uses it (a transaction it has not ended): Ozden DB waited 5 s, \
      and nothing is changed. End that transaction, then try again.";
 
 pub(crate) async fn read_structure(
@@ -988,7 +988,7 @@ fn check_type_name(type_name: &str) -> DbResult<()> {
     Ok(())
 }
 
-fn check_name(name: &str, what: &str) -> DbResult<()> {
+pub(crate) fn check_name(name: &str, what: &str) -> DbResult<()> {
     if name.trim().is_empty() {
         return Err(format!("A {what} needs a name."));
     }
@@ -1560,7 +1560,7 @@ async fn run(transaction: &Transaction<'_>, statement: &str) -> DbResult<()> {
         .map_err(describe_change)
 }
 
-fn describe_change(error: tokio_postgres::Error) -> String {
+pub(crate) fn describe_change(error: tokio_postgres::Error) -> String {
     if error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE) {
         return LOCKED_TEXT.to_string();
     }

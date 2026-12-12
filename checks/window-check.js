@@ -239,6 +239,39 @@ WindowCheck.cellText = function (view, rowIndex, columnName) {
     return view.rows[rowIndex][columnIndex];
 };
 
+// A NEW DATABASE AND ITS END: made from the button over the tree, a table made in it, then dropped by its name with
+// what is in it said first; a database of the server itself can not be dropped
+WindowCheck.checkDatabases = async function () {
+    const name = "ozden_safety_window";
+    const isInTree = function () { return App.databases.includes(name); };
+    await Backend.runQuery(App.open.handle, "", "DROP DATABASE IF EXISTS " + name + ";", true);
+    App.btnNewThing.elem.click();
+    await WindowCheck.until(function () { return WindowCheck.menuItem("New database…") != null; }, "the menu of the new things");
+    WindowCheck.menuItem("New database…").click();
+    await WindowCheck.changeSchema(function () {}, [[0, name]], "CREATE DATABASE `" + name + "`", "Make");
+    await WindowCheck.until(function () { return isInTree() && getChosenDatabase() == name; }, "the new database in the tree");
+    await WindowCheck.changeSchema(function () { SchemaDialog.createTable(name); }, [[0, "first"]], "CREATE TABLE `" + name + "`.`first`", "Make");
+    await WindowCheck.until(function () { return findTableTab(name, "first") != null; }, "the table of the new database");
+    WindowCheck.expect(true, "New database: made from the button over the tree, chosen in it, and a table is made in it");
+
+    DatabaseDialog.drop("mysql");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("server itself"); }, "why mysql is not dropped");
+    WindowCheck.expect(Dialog.getTop().getButton("run").enabled == 0, "Drop the database: not one of the server itself");
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "its dialog closes");
+
+    DatabaseDialog.drop(name);
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("1 table and 0 rows go with it"); }, "what goes with the database");
+    WindowCheck.pressDialogButton("Drop the database");
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    WindowCheck.expect(Dialog.getTop() != null && isInTree(), "Drop the database: nothing happens before its name is written");
+    WindowCheck.typeInDialog(0, name);
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("DROP DATABASE `" + name + "`"); }, "the statement of the drop");
+    WindowCheck.pressDialogButton("Drop the database");
+    await WindowCheck.until(function () { return !isInTree() && findTableTab(name, "first") == null; }, "the database goes");
+    WindowCheck.expect(true, "Drop the database: the tabs of its tables close, the tree has it no more");
+};
+
 // THE WINDOW OF THE CONDITIONS (its button in the field, the menu of a cell): rows in place of SQL, the text Rust
 // writes found by MySQL, the same rows read back from it; the rows with NULL a "not equal" leaves out; a list of the
 // values of the column; a wrong value waits
@@ -1322,6 +1355,7 @@ WindowCheck.run = async function () {
     WindowCheck.pressDialogButton("Drop the table");
     await WindowCheck.until(function () { return findTableTab("shop", schemaTable) == null && !(App.tablesOf.get("shop") || []).some(function (item) { return item.name == schemaTable; }); }, "the table goes");
     WindowCheck.expect(true, "Drop the table: its tab closes, the tree has it no more");
+    await WindowCheck.checkDatabases();
 
     // IMPORT: the export of the rows of İzmir comes back into a table of the check, the same; a second import of the
     // same rows meets their keys and writes nothing. WHY ImportDialog.open and not the button: the open dialog of the

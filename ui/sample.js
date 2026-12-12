@@ -528,8 +528,53 @@ Sample.makeNewRow = function (table, values) {
 
 Sample.findTable = function (database, name) {
     const table = Sample.tables[name];
-    if (database != Sample.kindInfo().home || !table) return null;
+    if (!table || Sample.databaseOf(table) != database) return null;
     return table;
+};
+
+// The database of a table: the home of the kind, or the one the page made it in
+Sample.databaseOf = function (table) {
+    return table.database || Sample.kindInfo().home;
+};
+
+Sample.tableNamesOf = function (database) {
+    return Object.keys(Sample.tables).sort().filter(function (name) { return Sample.databaseOf(Sample.tables[name]) == database; });
+};
+
+// *** A NEW DATABASE, AND THE DROP OF ONE (the real ones: core/src/mysql_databases.rs, pg_databases.rs)
+
+Sample.contentOf = function (database) {
+    const tables = Sample.tableNamesOf(database).map(function (name) { return Sample.tables[name]; });
+    const countOf = function (kind) { return tables.filter(function (table) { return table.kind == kind; }).length; };
+    const isSystem = (Sample.kind == "mysql" && database != "shop" && Sample.DATABASES.includes(database));
+    return {
+        tables: countOf("table"),
+        views: countOf("view"),
+        rows: tables.reduce(function (sum, table) { return sum + ((table.kind == "table") ? table.rows.length : 0); }, 0),
+        hasMoreRows: false,
+        others: [],
+        lockedReason: isSystem ? database + " is a database of the server itself: the server does not work without it." : "",
+    };
+};
+
+Sample.databaseSqlOf = function (database, change) {
+    if (Sample.kind == "mysql") return (change == "create") ? "CREATE DATABASE " + Sample.quote(database) + " CHARACTER SET utf8mb4" : "DROP DATABASE " + Sample.quote(database);
+    return (change == "create") ? "CREATE SCHEMA " + Sample.quote(database) : "DROP SCHEMA " + Sample.quote(database) + " CASCADE";
+};
+
+// Returns an error text ("" when it is done)
+Sample.changeDatabase = function (database, change) {
+    const info = Sample.kindInfo();
+    if (change == "create") {
+        if (info.databases.includes(database)) return "Error 1007 (HY000): Can't create database '" + database + "'; database exists";
+        info.databases = info.databases.concat([database]).sort();
+        return "";
+    }
+    const reason = Sample.contentOf(database).lockedReason;
+    if (reason) return reason;
+    info.databases = info.databases.filter(function (name) { return name != database; });
+    Sample.tableNamesOf(database).forEach(function (name) { delete Sample.tables[name]; });
+    return "";
 };
 
 // SHOW CREATE TABLE of MySQL
@@ -752,8 +797,7 @@ Sample.commands = {
         if (args.path.length == 0) {
             return Sample.later(Sample.kindInfo().databases.map(function (name) { return { name: name, kind: "database", hasChildren: true }; }));
         }
-        if (args.path[0] != Sample.kindInfo().home) return Sample.later([]);
-        const names = Object.keys(Sample.tables).sort();
+        const names = Sample.tableNamesOf(args.path[0]);
         return Sample.later(names.map(function (name) { return { name: name, kind: Sample.tables[name].kind, hasChildren: false }; }));
     },
 
@@ -886,7 +930,7 @@ Sample.commands = {
     database_columns: function (args) {
         if (args.database != Sample.kindInfo().home) return Sample.later([]);
         const columns = [];
-        Object.keys(Sample.tables).sort().forEach(function (name) {
+        Sample.tableNamesOf(args.database).forEach(function (name) {
             Sample.columnsOfKind(Sample.tables[name]).forEach(function (column) {
                 columns.push({ table: name, name: column.name, typeName: column.typeName });
             });
@@ -916,6 +960,21 @@ Sample.commands = {
         const statement = Sample.statementOf(args.database, args.table, args.change);
         if (statement.error) return Sample.fail(statement.error, 300);
         const error = Sample.changeSchema(args.table, args.change);
+        if (error) return Sample.fail(error, 300);
+        if (args.change.action == "createTable") Sample.tables[args.table].database = args.database;
+        return Sample.later(null, 300);
+    },
+
+    database_content: function (args) {
+        return Sample.later(Sample.contentOf(args.database), 600);
+    },
+
+    database_sql: function (args) {
+        return Sample.later(Sample.databaseSqlOf(args.database, args.change));
+    },
+
+    change_database: function (args) {
+        const error = Sample.changeDatabase(args.database, args.change);
         if (error) return Sample.fail(error, 300);
         return Sample.later(null, 300);
     },

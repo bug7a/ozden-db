@@ -686,7 +686,7 @@ fn checked_word<'a>(word: &'a str, what: &str) -> DbResult<&'a str> {
     Ok(word)
 }
 
-fn check_name(name: &str, what: &str) -> DbResult<()> {
+pub(crate) fn check_name(name: &str, what: &str) -> DbResult<()> {
     if name.is_empty() {
         return Err(format!("A {what} needs a name."));
     }

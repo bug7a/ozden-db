@@ -20,6 +20,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::databases::{DatabaseChange, DatabaseContent};
 use crate::export::export_columns;
 use crate::filter::{read_filter, write_filter};
 use crate::grid::{
@@ -29,6 +30,7 @@ use crate::grid::{
     NOT_ALONE_TEXT, PREVIEW_BYTES,
 };
 use crate::mysql_sessions::{say_new_session, LOST_IN_RUN_TEXT, LOST_TEXT};
+use crate::pg_databases::{self, read_content};
 use crate::pg_save::{
     cell_select, import_rows, make_statements, params_of, save_sql, write_statements,
 };
@@ -1761,6 +1763,24 @@ impl Driver for PostgresDriver {
     ) -> DbResult<()> {
         let mut conn = self.pool.get().await?;
         let changed = run_change(&mut conn.client, database, table, change).await;
+        self.pool.put(conn);
+        changed
+    }
+
+    async fn database_content(&self, database: &str) -> DbResult<DatabaseContent> {
+        let conn = self.pool.get().await?;
+        let content = read_content(&conn.client, database).await;
+        self.pool.put(conn);
+        content
+    }
+
+    fn database_sql(&self, database: &str, change: DatabaseChange) -> DbResult<String> {
+        pg_databases::statement_of(database, change)
+    }
+
+    async fn change_database(&self, database: &str, change: DatabaseChange) -> DbResult<()> {
+        let mut conn = self.pool.get().await?;
+        let changed = pg_databases::run_change(&mut conn.client, database, change).await;
         self.pool.put(conn);
         changed
     }
