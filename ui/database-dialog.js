@@ -72,9 +72,14 @@ DatabaseDialog.drop = async function (database) {
             fields.content = DatabaseDialog.createContentNote(database, function (content) {
                 if (!content.lockedReason) return;
                 lockedReason = content.lockedReason;
+                lnkExport.visible = 0;
                 fields.name.visible = 0;
                 fields.sql.visible = 0;
                 fields.dialog.getButton("run").setEnabled(0);
+            });
+            const lnkExport = createTextLink("Export it first…", function () {
+                fields.dialog.close();
+                DatabaseExport.open(database);
             });
             fields.name = SchemaDialog.createField("Write its name to drop it", "", { placeholder: database, onChange: onEdit });
         },

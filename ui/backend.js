@@ -291,10 +291,34 @@ Backend.exportQuery = function (handle, database, sql, format, path, sessionId =
     return Backend.call("export_query", { handle: handle, session: sessionId, database: database, sql: sql, format: format, path: path });
 };
 
+// *** A WHOLE DATABASE INTO A FILE. work: a key the page makes for it: workProgress and stopWork find it by that
+
+// request: { database, content: "all", "structure" or "rows", tables: [names of tables and views] (null: all) }.
+// The answer: { tables: [{ name, rows }], notes: [a sentence: what is not in the file, what to know of it] }
+Backend.exportDatabase = function (handle, request, path, work) {
+    return Backend.call("export_database", { handle: handle, request: request, path: path, work: work });
+};
+
+// Copies the file of a SQLite database
+Backend.copyDatabase = function (handle, path, work) {
+    return Backend.call("copy_database", { handle: handle, path: path, work: work });
+};
+
+// How far a work is: { step (the table), rows (so far), percent (null: not known) }, null when it does not run
+Backend.workProgress = function (work) {
+    return Backend.call("work_progress", { work: work });
+};
+
+// Stops a work; its command then fails. The answer: false when it does not run
+Backend.stopWork = function (handle, work) {
+    return Backend.call("stop_work", { handle: handle, work: work });
+};
+
 const EXPORT_FILTERS = {
     csv: { name: "CSV", extensions: ["csv"] },
     sql: { name: "SQL", extensions: ["sql"] },
     sqlWithStructure: { name: "SQL", extensions: ["sql"] },
+    sqlite: { name: "SQLite", extensions: ["sqlite", "db"] },
 };
 
 // The open dialog of the system for a CSV file. The answer: its path, null when the person closed the dialog

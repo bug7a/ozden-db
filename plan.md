@@ -632,7 +632,10 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     değişikliği başka bir oturumun kullandığı tabloyu artık 5 sn bekler, bir yıl değil): MySQL'de veritabanı, PostgreSQL'de ağaçta görünen şema (SQLite'ta yeni dosya zaten var).
     Silmek için adı elle yazılır; kaç tablo ve satır gideceği görünür, önce dışa aktarma önerilir. Sistem veritabanları
     silinemez; SQLite dosyası hiç silinmez, yalnız listeden çıkar.
-19. **Veritabanını dışa aktarma**: yapı + veri, yalnız yapı, yalnız veri; tablolar işaretlenerek seçilir. Hepsi aynı andaki
+19. **Veritabanını dışa aktarma** (bitti, 2026-12-12: `core/src/dump.rs` ve üç türün `*_dump.rs` dosyası,
+    `ui/database-export.js`, `ui/work-dialog.js`; ağaçta sağ tık, silme penceresinde "Export it first…". Dosyayı `mysql`,
+    `psql` ve `sqlite3` de çalıştırır; sonunda SHA-256 toplamı var. MySQL'in event'leri kapalı yazılır; rol adı geçen
+    policy'ler, aggregate'ler ve SQLite'ın sanal tabloları dosyaya girmez ve söylenir): yapı + veri, yalnız yapı, yalnız veri; tablolar işaretlenerek seçilir. Hepsi aynı andaki
     hâliyle okunur. SQLite'ta doğrudan tam dosya kopyası da. Bitince tablo tablo satır sayısı ve dosyaya girmeyenler
     (kullanıcılar, yetkiler gibi). "Daha sonra" 9'un ayrıntıları geçerli: yabancı anahtar sırası, view'lar, trigger'lar.
 20. **İçeri alma**: varsayılan hedef yeni ve boş bir veritabanı, var olanın üstüne hiç yazılmaz; hata olursa yarım kalan yeni

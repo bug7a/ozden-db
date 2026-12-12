@@ -96,6 +96,10 @@ The details are in [Your data](#your-data).
   holds the names, its delimiter, and the column each value goes into.
 - **Export**: the rows of a table (every page of its condition) or the result of a query, into a CSV file or SQL
   `INSERT` statements; a table also with its `CREATE TABLE` first (and its indexes), to make it again elsewhere. A query is run again for it, read only, so all its rows are written and nothing can change.
+- **Export a database** (right-click it in the tree; PostgreSQL: a schema): its structure and its rows, only one of them, of
+  all its tables or the ones you check, into one SQL file that is all of one moment, also while others write; a SQLite
+  database also as a copy of its file. At the end the app says how many rows each table has and what is not in the file
+  (users and permissions, for one).
 - **Tabs**: the open tables (with their condition and the widths of their columns) and SQL tabs (with their text)
   come back when you open the connection again.
 - **Settings**: the theme (System, Light, Dark, or Night blue, Warm brown, Forest green and Deep teal: dark on a colored ground,
@@ -152,7 +156,7 @@ Ozden DB writes only what you ask it to write, and it is careful with it:
   mistake; for a server the sure lock is still a user that may only read.
 - Reading, the tree and an export never write.
 
-A database is precious all the same: **back it up before you change the data of a live server**, and try a change on
+A database is precious all the same: **back it up before you change the data of a live server** (a right-click on a database exports it), and try a change on
 a copy first. The app is given as it is, without a warranty (the Apache License 2.0).
 
 ## Getting it

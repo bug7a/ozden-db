@@ -20,8 +20,7 @@ SPDX-License-Identifier: Apache-2.0
 
 "use strict";
 
-const FILTER_VALUES = { width: 326, listHeight: 250, padding: 4, limit: 200, searchWait: 250, footHeight: 28, checkSize: 14, checkRound: 3 };
-const FILTER_CHECK_STROKE = 3;
+const FILTER_VALUES = { width: 326, listHeight: 250, padding: 4, limit: 200, searchWait: 250, footHeight: 28 };
 const READING_TEXT = "Reading the values…";
 const NULL_KEY = "null"; // the key of NULL in the list; a value has "v" before it ("vnull" is a text)
 
@@ -116,12 +115,7 @@ FilterValues.createContent = function (values) {
 
 // GROUP: The check box and the value (a key of another table: its pill and the name of its row)
 FilterValues.createRow = function (values, item, row) {
-    row.checkBox = HGroup({ width: FILTER_VALUES.checkSize, height: FILTER_VALUES.checkSize, align: "center center", round: FILTER_VALUES.checkRound, border: SIZE.line, shrink: 0 });
-        const tick = Icon({ width: FILTER_VALUES.checkSize - 4, height: FILTER_VALUES.checkSize - 4 });
-        tick.load(lineIcon("check", COLORS.ground, FILTER_CHECK_STROKE));
-    endGroup();
-    row.checkBox.tick = tick;
-    FilterValues.paintCheck(row, FilterValues.isChosen(values, item));
+    row.checkMark = createCheckMark(FilterValues.isChosen(values, item));
     if (item.isNull) {
         Label({ text: "NULL", fontSize: SIZE.text, textColor: COLORS.faintText, italic: 1 });
         return;
@@ -132,12 +126,6 @@ FilterValues.createRow = function (values, item, row) {
     }
     const isEmpty = (item.value === "");
     Label({ plainText: isEmpty ? "(empty)" : TableTab.shortenLabel(item.value), width: 1, grow: 1, fontSize: SIZE.text, textColor: isEmpty ? COLORS.faintText : COLORS.text, ellipsis: 1 });
-};
-
-FilterValues.paintCheck = function (row, isOn) {
-    row.checkBox.color = isOn ? COLORS.ink : "transparent";
-    row.checkBox.borderColor = isOn ? COLORS.ink : COLORS.edge;
-    row.checkBox.tick.visible = isOn ? 1 : 0;
 };
 
 // *** THE VALUES CHOSEN
@@ -186,7 +174,7 @@ FilterValues.choose = function (values, items) {
 
 FilterValues.onChosen = function (values) {
     values.list.getItems().forEach(function (item) {
-        FilterValues.paintCheck(values.list.getRow(item.key), FilterValues.isChosen(values, item));
+        values.list.getRow(item.key).checkMark.setOn(FilterValues.isChosen(values, item));
     });
     FilterValues.paintFoot(values);
     FilterDialog.paintValues(values.condition);

@@ -557,6 +557,40 @@ Sample.contentOf = function (database) {
     };
 };
 
+// An export or a copy that is on its way: key -> { step, rows, percent, isStopped }
+Sample.works = new Map();
+Sample.WORK_STEP = 250; // ms: long enough to see the window of a work
+
+// Plays a work: steps: the states it goes through. The answer: makeAnswer(), when it was not stopped
+Sample.playWork = async function (key, steps, makeAnswer) {
+    const work = { state: null, isStopped: false };
+    Sample.works.set(key, work);
+    for (const step of steps) {
+        work.state = step;
+        await Sample.later(null, Sample.WORK_STEP);
+        if (work.isStopped) break;
+    }
+    Sample.works.delete(key);
+    if (work.isStopped) throw "It was stopped.";
+    return makeAnswer();
+};
+
+Sample.exportDatabase = function (key, request) {
+    const names = Sample.tableNamesOf(request.database).filter(function (name) {
+        return Sample.tables[name].kind == "table" && (!request.tables || request.tables.includes(name));
+    });
+    const countOf = function (name) { return (request.content == "structure") ? 0 : Sample.tables[name].rows.length; };
+    let rows = 0;
+    const steps = names.map(function (name) {
+        rows += countOf(name);
+        return { step: name, rows: rows, percent: null };
+    });
+    return Sample.playWork(key, steps, function () {
+        const notes = (Sample.kind == "sqlite") ? [] : ["Users, passwords and permissions are not in the file: they belong to the server, not to the database."];
+        return { tables: names.map(function (name) { return { name: name, rows: countOf(name) }; }), notes: notes };
+    });
+};
+
 Sample.databaseSqlOf = function (database, change) {
     if (Sample.kind == "mysql") return (change == "create") ? "CREATE DATABASE " + Sample.quote(database) + " CHARACTER SET utf8mb4" : "DROP DATABASE " + Sample.quote(database);
     return (change == "create") ? "CREATE SCHEMA " + Sample.quote(database) : "DROP SCHEMA " + Sample.quote(database) + " CASCADE";
@@ -1170,6 +1204,26 @@ Sample.commands = {
         } catch (error) {
             return Sample.fail(String(error));
         }
+    },
+
+    export_database: function (args) {
+        return Sample.exportDatabase(args.work, args.request);
+    },
+
+    copy_database: function (args) {
+        const steps = [20, 45, 70, 95].map(function (percent) { return { step: "shop.sqlite", rows: 0, percent: percent }; });
+        return Sample.playWork(args.work, steps, function () { return null; });
+    },
+
+    work_progress: function (args) {
+        const work = Sample.works.get(args.work);
+        return Sample.later(work ? work.state : null);
+    },
+
+    stop_work: function (args) {
+        const work = Sample.works.get(args.work);
+        if (work) work.isStopped = true;
+        return Sample.later(Boolean(work));
     },
 
     export_query: function (args) {

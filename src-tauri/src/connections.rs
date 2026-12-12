@@ -464,7 +464,7 @@ pub async fn export_table(
 ) -> Result<Exported, String> {
     let format = ExportFormat::parse(&format)?;
     let driver = open.get(handle)?;
-    let mut file = ExportFile::create(&path)?;
+    let mut file = ExportFile::create(driver.as_ref(), &path)?;
     let exported = driver.export_table(&request, format, &mut file.out).await;
     file.finish(exported)
 }
@@ -519,7 +519,7 @@ pub async fn export_query(
         );
     }
     let driver = open.get(handle)?;
-    let mut file = ExportFile::create(&path)?;
+    let mut file = ExportFile::create(driver.as_ref(), &path)?;
     let exported = driver
         .export_query(
             &session.unwrap_or_default(),
@@ -534,14 +534,19 @@ pub async fn export_query(
 
 /// The file of an export. WHY a ".part" file first: an export cut in the middle (a lost connection, a full disk)
 /// must not leave half a file that looks whole, and must not delete the file it was to replace
-struct ExportFile {
-    out: BufWriter<File>,
+pub(crate) struct ExportFile {
+    pub(crate) out: BufWriter<File>,
     path: String,
-    part_path: PathBuf,
+    pub(crate) part_path: PathBuf,
 }
 
 impl ExportFile {
-    fn create(path: &str) -> DbResult<Self> {
+    pub(crate) fn create(driver: &dyn Driver, path: &str) -> DbResult<Self> {
+        if driver.is_own_file(Path::new(path)) {
+            return Err(
+                "This is the file of the database itself: choose another name.".to_string(),
+            );
+        }
         let (part_path, file) = settings::create_part_file(Path::new(path))
             .map_err(|error| format!("The file could not be made: {error}"))?;
         Ok(Self {
@@ -551,11 +556,11 @@ impl ExportFile {
         })
     }
 
-    fn finish(self, exported: DbResult<Exported>) -> DbResult<Exported> {
+    pub(crate) fn finish<T>(self, exported: DbResult<T>) -> DbResult<T> {
         drop(self.out);
-        let moved = exported.and_then(|count| {
+        let moved = exported.and_then(|answer| {
             fs::rename(&self.part_path, &self.path)
-                .map(|_| count)
+                .map(|_| answer)
                 .map_err(|error| format!("The file could not be saved: {error}"))
         });
         if moved.is_err() {

@@ -92,6 +92,9 @@ FilterText      { filter, errors: [text] }                   errors: "" or why, 
 ValuesRequest   { database, table, column, search, limit, cancelKey }   search: only the values that hold it; cancelKey:
                   as in PageRequest
 ColumnValues    { values: [text], hasMore }                  NULL is not among them
+DatabaseExport { database, content, tables }   content: "all" (the structure and the rows), "structure" or "rows"; tables: the
+                names of the tables and views (null: all of them, with what may be made meanwhile)
+DatabaseExported { tables: [{ name, rows }], notes }   notes: [a sentence for the person]
 DatabaseContent { tables, views, rows, hasMoreRows, others, lockedReason }   others: ["2 functions", "1 event"]; hasMoreRows:
                   rows is a part of them (the count was cut); lockedReason: why it can not be dropped ("": it can)
 RowChange       { key: [the values of info.key, as the page got them], values: [CellEdit],
@@ -218,6 +221,10 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `close_query_session` | `handle`, `session` | nothing: the session ends, a transaction still open in it is taken back |
 | `export_table` | `handle`, `request: PageRequest`, `format`, `path` | `{ rows, retyped }`: the count of the rows written; `retyped`: the columns of a CSV file of SQLite whose values an import of it would give another type (empty for the others) |
 | `export_query` | `handle`, `session` (default `""`: no session), `database`, `sql`, `format`, `path` | `{ rows, retyped }` (`retyped` is empty) |
+| `export_database` | `handle`, `request: DatabaseExport`, `path`, `work` | `DatabaseExported`: the rows of each table, and what is not in the file |
+| `copy_database` | `handle`, `path`, `work` | `null`: the file of a SQLite database is copied |
+| `work_progress` | `work` | `{ step, rows, percent }`: how far a work is (`percent` `null`: how much there is in all is not known); `null`: it does not run |
+| `stop_work` | `handle`, `work` | `true`: it was asked to stop, its command fails with `It was stopped.`; `false`: it does not run |
 | `preview_csv` | `path`, `delimiter` (`""`: found from the first row that has a value, quotes counted), `hasHeader` | `CsvPreview` (an error: the dialog opens all the same, to choose another delimiter) |
 | `import_csv` | `handle`, `import: CsvImport`, `path` | the count of the rows written |
 | `keep_cell_file` | `path` | `{ token, name, binary, hex }`: the app reads the file (at most 64 MB) and keeps it until a Save writes it into a cell (`CellEdit.file`); the page gets its name, its size and the hex of its first 16 bytes, never its bytes |
@@ -309,6 +316,30 @@ closed or unknown gives the error "The connection is closed: open it again."
   would take a view, a foreign key or a column of another schema with it: what stands outside is read before and after the
   drop in one transaction, and the drop is taken back when something there is gone (`core/src/pg_databases.rs`). The
   rows of `database_content` are counted for 5 s at most, and to 5 000 000 a table (`hasMoreRows`: there are more).
+- **A database as a file** (`export_database`, `core/src/dump.rs`; `mysql_dump.rs`, `pg_dump.rs`, `sqlite_dump.rs`). A
+  work may take minutes, so the page gives it a key of its own, `work`: `work_progress` and `stop_work` find it by that.
+  - **Everything in the file is of one moment**: a transaction with a consistent snapshot (MySQL), `REPEATABLE READ READ
+    ONLY` (PostgreSQL), one read transaction (SQLite). A MySQL table whose engine has no transactions is said in `notes`.
+  - **The file is SQL the client of the server runs too** (`mysql`, `psql`, `sqlite3`), and each statement stands under a
+    line of Ozden DB: `-- [part bytes rows?] name`. The first lines say the kind of the database, what the file holds and
+    where it comes from; the last one counts the tables and the rows and holds the SHA-256 of the file. An import runs
+    only what stands under such a line.
+  - **Nothing in it names the database**, so it goes into one of another name; a function, a view or a trigger whose text
+    names it is said in `notes`.
+  - **The order**: PostgreSQL: the types, functions, sequences, tables and views by what needs what (`pg_depend`), the
+    rows, then the keys, indexes, triggers and policies; SQLite: the tables, the rows, then the indexes, views and
+    triggers; MySQL: the tables with their keys (the file turns `foreign_key_checks` off), the rows, the functions, views,
+    triggers and events. A trigger is made after the rows, so it does not run for them.
+  - **What is not in it is in `notes`**, a sentence each: users and permissions always; a broken view; a thing that needs a
+    table that was not chosen; the virtual tables of SQLite (a copy of the file has them); an aggregate, an operator or a
+    policy that names a role in PostgreSQL. MySQL: the `DEFINER` is left out (the one who reads the file in is the
+    definer), and an event is written switched off.
+  - **Only the rows** (`"rows"`): the tables they need first, for tables that are there already.
+  - The databases of a MySQL server itself are refused. `core/tests/dump.rs` runs the file of each kind into a new database
+    and writes that one again: the two files are the same.
+- `copy_database` copies a SQLite file page by page with the backup of SQLite (a program that writes meanwhile is not
+  stopped). It refuses a target with a log beside it (`-wal`, `-journal`): SQLite would read that log into the copy. Both
+  commands write `<path>.part` and move it at the end, and refuse the file of the open database itself.
 - A change of the structure and the drop of a database wait 5 s for a table another session uses (an SQL tab with a transaction
   left open is enough), then say so: the wait of MySQL itself is a year.
 - `run_query` runs the statements of `sql` one after the other in `database` (`""`: the default of the connection).

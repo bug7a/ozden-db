@@ -378,6 +378,23 @@ const createTextLink = function (text, onClick) {
     return link;
 };
 
+// GROUP: The check mark of a row of a list (the row takes the click). box.setOn(isOn)
+const CHECK_MARK = { size: 14, round: 3, tickSize: 10, stroke: 3 };
+
+const createCheckMark = function (isOn) {
+    const box = HGroup({ width: CHECK_MARK.size, height: CHECK_MARK.size, align: "center center", round: CHECK_MARK.round, border: SIZE.line, shrink: 0 });
+        const tick = Icon({ width: CHECK_MARK.tickSize, height: CHECK_MARK.tickSize });
+        tick.load(lineIcon("check", COLORS.ground, CHECK_MARK.stroke));
+    endGroup();
+    box.setOn = function (isOn) {
+        box.color = isOn ? COLORS.ink : "transparent";
+        box.borderColor = isOn ? COLORS.ink : COLORS.edge;
+        tick.visible = isOn ? 1 : 0;
+    };
+    box.setOn(isOn);
+    return box;
+};
+
 // *** A TEXT CUT WITH "…" (the chosen connection, a long name in the tree): its whole text in a bubble while the mouse
 // is on it, only when it is cut. WHY not a text that slides (ScrollingText): a bubble is read at once and without
 // motion, and it has room for the address of the connection; a text that moves draws the eye in a tool used for hours
@@ -764,8 +781,9 @@ const onTreeRightClick = function (self, event) {
     App.treeMenu.openAt(event.clientX, event.clientY);
 };
 
+// isReading: an item that changes nothing stays (an export)
 const lockMenuItems = function (items) {
-    items.forEach(function (item) { if (item != "-") item.enabled = false; });
+    items.forEach(function (item) { if (item != "-" && !item.isReading) item.enabled = false; });
     items.unshift(READ_ONLY_TITLE);
 };
 
@@ -786,8 +804,10 @@ const makeTreeMenuItems = function (data) {
         ]);
     }
     const items = makeNewItems(data.database);
-    if (data.kind != "database" || !DatabaseDialog.isOffered()) return items;
-    return items.concat(["-", { key: "dropDatabase", text: "Drop the " + DatabaseDialog.word() + "…", data: data }]);
+    if (data.kind != "database") return items;
+    items.push("-", { key: "exportDatabase", text: "Export the " + DatabaseDialog.word() + "…", data: data, isReading: true });
+    if (DatabaseDialog.isOffered()) items.push("-", { key: "dropDatabase", text: "Drop the " + DatabaseDialog.word() + "…", data: data });
+    return items;
 };
 
 // The menu of the button over the tree: the same things, the table in the database chosen in the tree
@@ -808,6 +828,7 @@ const onTreeMenuClick = function (item) {
     if (item.key == "rename") SchemaDialog.renameTable(data.database, data.table);
     if (item.key == "drop") SchemaDialog.dropTable(data.database, data.table);
     if (item.key == "newDatabase") DatabaseDialog.create();
+    if (item.key == "exportDatabase") DatabaseExport.open(data.database);
     if (item.key == "dropDatabase") DatabaseDialog.drop(data.database);
 };
 
@@ -1690,6 +1711,7 @@ const onConnectionSaved = async function (connection) {
 // WHY asked: closing the window loses the changed cells and takes back the open transactions without a word. The last
 // change of the tabs (the text of a query) is written first: its wait would end after the window.
 const onWindowClose = async function () {
+    if (!(await WorkDialog.confirmClose())) return false;
     const changedTabs = getChangedTabs();
     if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
     // WHY only then: while a connection opens, its tabs are not here yet, and an empty list would be written over them

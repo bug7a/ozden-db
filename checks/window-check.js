@@ -272,6 +272,94 @@ WindowCheck.checkDatabases = async function () {
     WindowCheck.expect(true, "Drop the database: the tabs of its tables close, the tree has it no more");
 };
 
+// A WHOLE DATABASE INTO A FILE, through its window: content: the text of the choice ("": the first one); names: the only
+// tables chosen (null: all of them). The answer: { fileName: the name offered, path, text: what the window says at the end }
+// WHY chooseSaveFile is replaced: the save dialog of the system waits for a person
+WindowCheck.exportDatabase = async function (database, content = "", names = null) {
+    const chooseSaveFile = Backend.chooseSaveFile;
+    const exported = { fileName: "", path: "", text: "" };
+    Backend.chooseSaveFile = function (fileName) {
+        exported.fileName = fileName;
+        exported.path = WindowCheck.exportPath(fileName);
+        return Promise.resolve(exported.path);
+    };
+    DatabaseExport.open(database);
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("What goes into the file"); }, "the window of the export");
+    if (content) await WindowCheck.chooseOption("What goes into the file", content);
+    if (names) {
+        WindowCheck.pressDialogButton("Choose none");
+        names.forEach(WindowCheck.pressDialogButton);
+    }
+    const isCopy = (content == EXPORT_COPY_CONTENT.label);
+    WindowCheck.pressDialogButton("Export…");
+    await WindowCheck.until(function () {
+        if (WindowCheck.dialogText().includes("failed")) return true;
+        return isCopy ? Dialog.getTop() == null && App.statusBar.elem.textContent.includes("Copied to") : WindowCheck.dialogText().startsWith("Exported ");
+    }, "the end of the export of " + database);
+    exported.text = isCopy ? App.statusBar.elem.textContent : WindowCheck.dialogText();
+    if (Dialog.getTop()) WindowCheck.pressDialogButton("Close");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the window of the export closes");
+    Backend.chooseSaveFile = chooseSaveFile;
+    return exported;
+};
+
+// Chooses an option of a SelectBox of the dialog on top, by their texts
+WindowCheck.chooseOption = async function (name, text) {
+    Dialog.getTop().elem.querySelector("[aria-label='" + name + "']").click();
+    let option = null;
+    await WindowCheck.until(function () {
+        const options = Array.from(document.querySelectorAll("[role=option]"));
+        option = options.find(function (item) { return item.offsetWidth > 0 && item.textContent.trim().startsWith(text); });
+        return Boolean(option);
+    }, "the option " + text);
+    option.click();
+};
+
+// The first line of a text file (the page reads no file: the preview of an import shows its first rows)
+WindowCheck.firstLine = async function (path) {
+    const preview = await Backend.previewCsv(path, "|", false);
+    return preview.rows[0].join("|");
+};
+
+// The export of shop (MySQL): all of it, the rows of two tables, nothing chosen; a work that runs is asked about before the
+// window closes, and Stop ends it
+WindowCheck.checkDatabaseExport = async function () {
+    const all = await WindowCheck.exportDatabase("shop");
+    const count = WindowCheck.CUSTOMER_COUNT.toLocaleString("en-US");
+    const line = await WindowCheck.firstLine(all.path);
+    WindowCheck.expect(/^shop-\d{4}-\d\d-\d\d\.sql$/.test(all.fileName) && line == "-- Ozden DB export 1", "Export the database: " + all.fileName + ", " + line);
+    WindowCheck.expect(all.text.includes("customers" + count) && all.text.includes("permissions are not in the file"), "Export the database: its rows are counted, what is not in the file is said: " + all.text.slice(0, 160));
+    const rows = await WindowCheck.exportDatabase("shop", "Only the rows", ["customers", "orders"]);
+    WindowCheck.expect(rows.fileName.startsWith("shop-rows-") && rows.text.includes(": 2 tables, "), "Export the database: only the rows of the chosen tables: " + rows.text.slice(0, 90));
+
+    DatabaseExport.open("shop");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Choose none"); }, "the window of the export again");
+    WindowCheck.pressDialogButton("Choose none");
+    WindowCheck.pressDialogButton("Export…");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Choose at least one table."); }, "no table is chosen");
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the window of the export is cancelled");
+
+    let endWork = null;
+    const work = WorkDialog.run({
+        titleText: "A work of the check",
+        name: "The work",
+        handle: App.open.handle,
+        start: function () { return new Promise(function (resolve, reject) { endWork = reject; }); },
+        describe: function () { return "Working…"; },
+    });
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Working… · 1 s"); }, "the seconds of a work");
+    const closing = onWindowClose();
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("The work is not done"); }, "the question of a window that closes");
+    WindowCheck.pressDialogButton("Cancel");
+    const isClosed = await closing;
+    WindowCheck.pressDialogButton("Stop");
+    const isStopping = WindowCheck.dialogText().includes("Stopping…");
+    endWork("It was stopped.");
+    const ended = await work;
+    WindowCheck.expect(!isClosed && isStopping && ended.isStopped && Dialog.getTop() == null, "a work that runs: the window of the app asks before it closes, and Stop ends it");
+};
+
 // THE WINDOW OF THE CONDITIONS (its button in the field, the menu of a cell): rows in place of SQL, the text Rust
 // writes found by MySQL, the same rows read back from it; the rows with NULL a "not equal" leaves out; a list of the
 // values of the column; a wrong value waits
@@ -1356,6 +1444,7 @@ WindowCheck.run = async function () {
     await WindowCheck.until(function () { return findTableTab("shop", schemaTable) == null && !(App.tablesOf.get("shop") || []).some(function (item) { return item.name == schemaTable; }); }, "the table goes");
     WindowCheck.expect(true, "Drop the table: its tab closes, the tree has it no more");
     await WindowCheck.checkDatabases();
+    await WindowCheck.checkDatabaseExport();
 
     // IMPORT: the export of the rows of İzmir comes back into a table of the check, the same; a second import of the
     // same rows meets their keys and writes nothing. WHY ImportDialog.open and not the button: the open dialog of the
@@ -1863,6 +1952,13 @@ WindowCheck.run = async function () {
     WindowCheck.expect(savedItem == "1 Tea 3.5" && items.total == 1, "SQLite from nothing: a row added in the grid is saved: " + savedItem);
     closeAllTabs();
 
+    // the file of the connection as SQL, and copied as it is
+    const fileExport = await WindowCheck.exportDatabase("main");
+    WindowCheck.expect(fileExport.fileName.startsWith("check-") && fileExport.text.includes("items1"), "SQLite: the export is named after the file, and has the rows: " + fileExport.fileName);
+    const fileCopy = await WindowCheck.exportDatabase("main", EXPORT_COPY_CONTENT.label);
+    const copyVersion = await Backend.testConnection(Object.assign({}, fileSettings, { file: fileCopy.path }), "", null, "").catch(String);
+    WindowCheck.expect(fileCopy.fileName.endsWith(".sqlite") && copyVersion == sqliteVersion, "SQLite: a copy of the file, which opens: " + fileCopy.text.slice(0, 60) + ", " + copyVersion);
+
     // A FILE OPENED FROM THE SYSTEM (a double-click in Finder or Explorer: Rust keeps its path until the page takes it):
     // the saved connection of the same file is used; another file gets a connection of its own, named after it
     const takenAtStart = await Backend.takeOpenedFiles();
@@ -1917,6 +2013,10 @@ WindowCheck.run = async function () {
     const lockedSave = await WindowCheck.errorOf(Backend.saveChanges(App.open.handle, "main", "customers", { updates: [], inserts: [], deletes: [["1"]] }));
     const lockedCount = await WindowCheck.firstValueIn("main", "SELECT COUNT(*) FROM customers;");
     WindowCheck.expect(Boolean(lockedRun.error) && lockedSave.startsWith("This connection is read only") && Number(lockedCount) == WindowCheck.SAMPLE_CUSTOMER_COUNT, "a read-only connection: Rust refuses a query that deletes and a Save: " + lockedRun.error + " / " + lockedSave);
+    const lockedItems = makeTreeMenuItems({ kind: "database", database: "main" });
+    lockMenuItems(lockedItems);
+    const openItems = lockedItems.filter(function (item) { return item.key && item.enabled !== false; }).map(function (item) { return item.key; });
+    WindowCheck.expect(openItems.join() == "exportDatabase", "a read-only connection: of the menu of a database only the export is left: " + openItems.join());
     const unlockedView = await openSampleWith(false);
     WindowCheck.expect(unlockedView.info.canEdit && unlockedView.btnAddRow.visible == 1, "the lock taken off: the rows can be changed again");
     App.selConnection.setValue(fileSaved.id);
@@ -2125,6 +2225,8 @@ WindowCheck.run = async function () {
     const pgStructure = await Backend.tableStructure(App.open.handle, "public", "customers");
     WindowCheck.expect(pgStructure.createSql.startsWith("CREATE TABLE \"public\".\"customers\"") && pgStructure.indexes[0].name == "PRIMARY", "PostgreSQL: the structure shows its CREATE statement and its primary key");
     closeAllTabs();
+    const pgExport = await WindowCheck.exportDatabase("public");
+    WindowCheck.expect(pgExport.fileName.startsWith("public-") && pgExport.text.includes("Exported the schema public") && pgExport.text.includes("customers" + WindowCheck.CUSTOMER_COUNT.toLocaleString("en-US")), "PostgreSQL: the export of a schema: " + pgExport.text.slice(0, 120));
     const pgViaSsh = Object.assign({}, pgSettings, { host: "127.0.0.1", ssh: { host: "127.0.0.1", port: CHECK.ssh.port, user: CHECK.ssh.user, keyFile: "" } });
     const pgOverSsh = await Backend.testConnection(pgViaSsh, "", CHECK.ssh.password, "", null).catch(String);
     WindowCheck.expect(pgOverSsh == pgVersion, "PostgreSQL through the SSH tunnel: " + pgOverSsh);
