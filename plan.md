@@ -638,10 +638,13 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     policy'ler, aggregate'ler ve SQLite'ın sanal tabloları dosyaya girmez ve söylenir): yapı + veri, yalnız yapı, yalnız veri; tablolar işaretlenerek seçilir. Hepsi aynı andaki
     hâliyle okunur. SQLite'ta doğrudan tam dosya kopyası da. Bitince tablo tablo satır sayısı ve dosyaya girmeyenler
     (kullanıcılar, yetkiler gibi). "Daha sonra" 9'un ayrıntıları geçerli: yabancı anahtar sırası, view'lar, trigger'lar.
-20. **İçeri alma**: varsayılan hedef yeni ve boş bir veritabanı, var olanın üstüne hiç yazılmaz; hata olursa yarım kalan yeni
-    veritabanı kaldırılır. "Yalnız veri" var olan tablolara tek transaction'da ekler. İlk sürüm yalnız Ozden DB'nin
-    yazdığı dosyaları alır (başka bir `.sql` dosyasının içinde `DROP DATABASE` bile olabilir); bir türün dosyası başka bir
-    türe alınmaz.
+20. **İçeri alma** (bitti, 2026-12-12: `core/src/restore.rs` ve üç türün `*_restore.rs` dosyası, `ui/database-import.js`;
+    ağacın üstündeki + ya da sağ tık, "Import a database…"): varsayılan hedef yeni ve boş bir veritabanı (SQLite: yeni bir
+    dosya), var olanın üstüne hiç yazılmaz; hata ya da Stop yarım kalanı kaldırır. "Yalnız veri" var olan tablolara tek
+    transaction'da ekler, yalnız aynı ad ve türdeki sütunlara (dar bir sütun değeri sessizce yuvarlardı). Dosya önce baştan
+    sona okunur: kesik, değiştirilmiş, başka türden ya da dışa aktarmanın yazmadığı bir deyim içeren dosya hiç başlamaz.
+    İlk sürüm yalnız Ozden DB'nin yazdığı dosyaları alır (başka bir `.sql` dosyasının içinde `DROP DATABASE` bile
+    olabilir). PostgreSQL'de dosyanın istediği eklenti kurulmaz, kuracak satır söylenir (bütün veritabanını ilgilendirir).
 
 ## Daha sonra
 

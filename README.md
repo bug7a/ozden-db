@@ -100,6 +100,10 @@ The details are in [Your data](#your-data).
   all its tables or the ones you check, into one SQL file that is all of one moment, also while others write; a SQLite
   database also as a copy of its file. At the end the app says how many rows each table has and what is not in the file
   (users and permissions, for one).
+- **Import a database** (the **+** over the tree): that file back, into a new database (SQLite: a new file), or only its rows
+  into the tables of one that is there, all of them or none. Nothing that is there is written over, and an error or
+  **Stop** leaves nothing. It takes the files Ozden DB wrote, whole and unchanged, of the same kind of database; another
+  `.sql` file runs in the SQL tab.
 - **Tabs**: the open tables (with their condition and the widths of their columns) and SQL tabs (with their text)
   come back when you open the connection again.
 - **Settings**: the theme (System, Light, Dark, or Night blue, Warm brown, Forest green and Deep teal: dark on a colored ground,

@@ -50,9 +50,9 @@ Sample.connections = (location.search.includes("empty")) ? [] : [
 
 // The tables of shop in each kind: the databases of its tree, the one that holds them, its quote of a name
 Sample.KINDS = {
-    mysql: { databases: Sample.DATABASES, home: "shop", quoteMark: "`" },
-    postgres: { databases: ["public"], home: "public", quoteMark: "\"" },
-    sqlite: { databases: ["main"], home: "main", quoteMark: "\"" },
+    mysql: { label: "MySQL", databases: Sample.DATABASES, home: "shop", quoteMark: "`" },
+    postgres: { label: "PostgreSQL", databases: ["public"], home: "public", quoteMark: "\"" },
+    sqlite: { label: "SQLite", databases: ["main"], home: "main", quoteMark: "\"" },
 };
 Sample.kind = "mysql"; // the kind of the open connection
 Sample.isReadOnly = false; // the open connection is read only
@@ -557,7 +557,7 @@ Sample.contentOf = function (database) {
     };
 };
 
-// An export or a copy that is on its way: key -> { step, rows, percent, isStopped }
+// An export, a copy or an import that is on its way: key -> { step, rows, percent, isStopped }
 Sample.works = new Map();
 Sample.WORK_STEP = 250; // ms: long enough to see the window of a work
 
@@ -588,6 +588,26 @@ Sample.exportDatabase = function (key, request) {
     return Sample.playWork(key, steps, function () {
         const notes = (Sample.kind == "sqlite") ? [] : ["Users, passwords and permissions are not in the file: they belong to the server, not to the database."];
         return { tables: names.map(function (name) { return { name: name, rows: countOf(name) }; }), notes: notes };
+    });
+};
+
+Sample.homeTableNames = function () {
+    return Sample.tableNamesOf(Sample.kindInfo().home).filter(function (name) { return Sample.tables[name].kind == "table"; });
+};
+
+// database: the new one ("": a new SQLite file). It stays empty: the sample has each table once
+Sample.importDatabase = function (key, database) {
+    const names = Sample.homeTableNames();
+    let rows = 0;
+    const checking = [30, 80].map(function (percent) { return { step: "", rows: 0, percent: percent }; });
+    const writing = names.map(function (name, index) {
+        rows += Sample.tables[name].rows.length;
+        return { step: name, rows: rows, percent: Math.round((index + 1) * 100 / names.length) };
+    });
+    return Sample.playWork(key, checking.concat(writing), function () {
+        const error = database ? Sample.changeDatabase(database, "create") : "";
+        if (error) throw error;
+        return { tables: names.map(function (name) { return { name: name, rows: Sample.tables[name].rows.length }; }), notes: [] };
     });
 };
 
@@ -1213,6 +1233,22 @@ Sample.commands = {
     copy_database: function (args) {
         const steps = [20, 45, 70, 95].map(function (percent) { return { step: "shop.sqlite", rows: 0, percent: percent }; });
         return Sample.playWork(args.work, steps, function () { return null; });
+    },
+
+    read_database_file: function () {
+        const info = Sample.kindInfo();
+        const tables = Sample.homeTableNames().map(function (name) { return Sample.tables[name]; });
+        const rows = tables.reduce(function (sum, table) { return sum + table.rows.length; }, 0);
+        const name = (Sample.kind == "postgres") ? info.home : "shop";
+        return Sample.later({ kind: Sample.kind, content: "all", source: name + " (" + Sample.KINDS[Sample.kind].label + " " + Sample.versionOf(Sample.kind) + ")", name: name, tables: tables.length, rows: rows });
+    },
+
+    import_database: function (args) {
+        return Sample.importDatabase(args.work, args.database);
+    },
+
+    import_to_sqlite_file: function (args) {
+        return Sample.importDatabase(args.work, "");
     },
 
     work_progress: function (args) {

@@ -291,7 +291,8 @@ Backend.exportQuery = function (handle, database, sql, format, path, sessionId =
     return Backend.call("export_query", { handle: handle, session: sessionId, database: database, sql: sql, format: format, path: path });
 };
 
-// *** A WHOLE DATABASE INTO A FILE. work: a key the page makes for it: workProgress and stopWork find it by that
+// *** A WHOLE DATABASE INTO A FILE. work: a key the page makes for a work that may take minutes: workProgress and stopWork
+// find it by that
 
 // request: { database, content: "all", "structure" or "rows", tables: [names of tables and views] (null: all) }.
 // The answer: { tables: [{ name, rows }], notes: [a sentence: what is not in the file, what to know of it] }
@@ -304,12 +305,40 @@ Backend.copyDatabase = function (handle, path, work) {
     return Backend.call("copy_database", { handle: handle, path: path, work: work });
 };
 
+// *** A FILE OF A WHOLE DATABASE READ BACK (path: a file the person chose with Backend.chooseDatabaseFile)
+
+// The open dialog of the system for a file of Backend.exportDatabase. The answer: its path, null when they closed the dialog
+Backend.chooseDatabaseFile = function () {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/shop-2026-12-12.sql");
+    return window.__TAURI__.dialog.open({ multiple: false, directory: false, filters: [EXPORT_FILTERS.sql] });
+};
+
+// What the file says of itself: { kind, content ("all", "structure" or "rows"), source (Ex: "shop (MySQL 8.4.11)"), name
+// (Ex: "shop"), tables, rows }
+Backend.readDatabaseFile = function (path) {
+    return Backend.call("read_database_file", { path: path });
+};
+
+// The file into the new database, or (a file of only the rows) into the tables of the one that is there: all of it or
+// nothing. The answer: { tables: [{ name, rows }], notes: [a sentence] }
+Backend.importDatabase = function (handle, database, path, work) {
+    return Backend.call("import_database", { handle: handle, database: database, path: path, work: work });
+};
+
+// The file into a new SQLite file (newPath: from Backend.chooseNewSqliteFile). The same answer
+Backend.importToSqliteFile = function (path, newPath, work) {
+    return Backend.call("import_to_sqlite_file", { path: path, newPath: newPath, work: work });
+};
+
+// *** THE WORKS ABOVE
+
 // How far a work is: { step (the table), rows (so far), percent (null: not known) }, null when it does not run
 Backend.workProgress = function (work) {
     return Backend.call("work_progress", { work: work });
 };
 
-// Stops a work; its command then fails. The answer: false when it does not run
+// Stops a work; its command then fails. The answer: false when it does not run. handle: its connection, null for a work
+// without one (importToSqliteFile)
 Backend.stopWork = function (handle, work) {
     return Backend.call("stop_work", { handle: handle, work: work });
 };
@@ -359,9 +388,9 @@ Backend.chooseSqliteFile = function () {
 };
 
 // The save dialog of the system for a new database file. The answer: its path, null when the person closed the dialog
-Backend.chooseNewSqliteFile = function () {
-    if (!Backend.isInApp()) return Promise.resolve("/sample/new.sqlite");
-    return window.__TAURI__.dialog.save({ defaultPath: "database.sqlite", filters: [{ name: "SQLite", extensions: ["sqlite", "db"] }] });
+Backend.chooseNewSqliteFile = function (fileName = "database.sqlite") {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/" + fileName);
+    return window.__TAURI__.dialog.save({ defaultPath: fileName, filters: [{ name: "SQLite", extensions: ["sqlite", "db"] }] });
 };
 
 // Makes a new empty database file (a file that is there is never written over)

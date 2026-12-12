@@ -1,9 +1,9 @@
 // Bismillah
 //
 // whole_database.rs - Ozden DB v0.4
-// A WHOLE DATABASE AND A FILE: the export as SQL and the copy of a SQLite file. Such a work may take minutes, so the page
-// gives it a name (a key of its own for each): it reads how far the work is by it, and stops it. The work itself is in
-// ozden-db-core (dump.rs).
+// A WHOLE DATABASE AND A FILE: the export as SQL, the copy of a SQLite file, and the import of a file an export wrote. Such
+// a work may take minutes, so the page gives it a name (a key of its own for each): it reads how far the work is by it, and
+// stops it. The work itself is in ozden-db-core (dump.rs, restore.rs).
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -13,7 +13,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::connections::{ExportFile, OpenConnections};
-use ozden_db_core::{DatabaseExport, DatabaseExported, Progress, ProgressState};
+use ozden_db_core::{
+    DatabaseExport, DatabaseExported, DatabaseImport, DatabaseImported, DumpFile, Progress,
+    ProgressState,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -107,25 +110,77 @@ fn check_no_log(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// What the file at path (chosen by the person in the open dialog) says of itself: the page asks then where it goes
+#[tauri::command(async)]
+pub fn read_database_file(path: String) -> Result<DumpFile, String> {
+    ozden_db_core::read_dump_file(Path::new(&path))
+}
+
+/// Reads the file into a new database, or its rows into the tables of one that is there. The answer: the rows of each table,
+/// and what to know of them
+#[tauri::command]
+pub async fn import_database(
+    open: State<'_, OpenConnections>,
+    works: State<'_, RunningWorks>,
+    handle: u32,
+    database: String,
+    path: String,
+    work: String,
+) -> Result<DatabaseImported, String> {
+    let driver = open.get(handle)?;
+    let request = DatabaseImport {
+        database,
+        cancel_key: work.clone(),
+    };
+    let progress = works.start(&work);
+    let imported = driver
+        .import_database(&request, Path::new(&path), &progress)
+        .await;
+    works.end(&work);
+    imported
+}
+
+/// Reads the file into a new SQLite database file (new_path: from the save dialog; a file that is there is never written
+/// over). No connection is needed
+#[tauri::command]
+pub async fn import_to_sqlite_file(
+    works: State<'_, RunningWorks>,
+    path: String,
+    new_path: String,
+    work: String,
+) -> Result<DatabaseImported, String> {
+    let progress = works.start(&work);
+    // WHY a thread of its own: the rows may take minutes to write
+    let imported = tauri::async_runtime::spawn_blocking(move || {
+        ozden_db_core::import_to_new_sqlite_file(Path::new(&path), Path::new(&new_path), &progress)
+    })
+    .await;
+    works.end(&work);
+    imported.map_err(|error| format!("The file is not imported: {error}"))?
+}
+
 /// How far a work is; None: it does not run (it has not started, or it is done)
 #[tauri::command]
 pub fn work_progress(works: State<'_, RunningWorks>, work: String) -> Option<ProgressState> {
     works.get(&work).map(|progress| progress.read())
 }
 
-/// Stops a work: between two statements, and in the middle of a long read. false: it does not run
+/// Stops a work: between two statements, and in the middle of a long one. false: it does not run. handle: its connection,
+/// None for a work without one
 #[tauri::command]
 pub async fn stop_work(
     open: State<'_, OpenConnections>,
     works: State<'_, RunningWorks>,
-    handle: u32,
+    handle: Option<u32>,
     work: String,
 ) -> Result<bool, String> {
     let Some(progress) = works.get(&work) else {
         return Ok(false);
     };
     progress.stop();
-    open.get(handle)?.cancel_query(&work).await?;
+    if let Some(handle) = handle {
+        open.get(handle)?.cancel_query(&work).await?;
+    }
     Ok(true)
 }
 

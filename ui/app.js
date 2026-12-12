@@ -787,11 +787,12 @@ const lockMenuItems = function (items) {
     items.unshift(READ_ONLY_TITLE);
 };
 
-// What can be made: a table in database ("": none is chosen), a database
+// What can be made: a table in database ("": none is chosen), a database, one from a file
 const makeNewItems = function (database) {
     const items = [];
     if (database) items.push({ key: "newTable", text: "New table…", data: { database: database } });
     if (DatabaseDialog.isOffered()) items.push({ key: "newDatabase", text: "New " + DatabaseDialog.word() + "…", data: {} });
+    items.push({ key: "importDatabase", text: "Import a " + DatabaseDialog.word() + "…", data: {} });
     return items;
 };
 
@@ -829,6 +830,7 @@ const onTreeMenuClick = function (item) {
     if (item.key == "drop") SchemaDialog.dropTable(data.database, data.table);
     if (item.key == "newDatabase") DatabaseDialog.create();
     if (item.key == "exportDatabase") DatabaseExport.open(data.database);
+    if (item.key == "importDatabase") DatabaseImport.start();
     if (item.key == "dropDatabase") DatabaseDialog.drop(data.database);
 };
 

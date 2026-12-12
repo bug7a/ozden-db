@@ -78,6 +78,8 @@ ui/database-dialog.js    a new database and the drop of one (PostgreSQL: a schem
                          hand; it stands on the dialog of schema-dialog.js
 ui/database-export.js    a whole database into a file (structure, rows, both; SQLite: a copy of the file), of chosen tables;
                          what was written, and what is not in the file, at the end
+ui/database-import.js    a file of it read back: into a new database (SQLite: a new file), or only its rows into tables that are
+                         there; nothing that is there is written over
 ui/work-dialog.js        the window of a work that may take minutes: what is done now, for how long, Stop; the window of the
                          app asks before it closes under one (WorkDialog.confirmClose)
 ui/basic/, ui/comp/      the library and the components (minified copies: never edit them)
@@ -94,6 +96,9 @@ core/src/export.rs       the rows into a CSV file or SQL INSERT statements, one 
 core/src/dump.rs         A DATABASE AS A FILE: its form (each statement under a line of its own, the sum at the end), written and
                          read; the progress and the Stop of a long work; mysql_dump.rs, pg_dump.rs, sqlite_dump.rs: what of
                          each kind goes into it and in which order. A thing left out is always said (notes)
+core/src/restore.rs      THE FILE READ BACK: read whole and checked before a statement runs (a new part of a file gets its line in
+                         the RULES of its kind), the columns of only the rows compared; mysql_restore.rs, pg_restore.rs,
+                         sqlite_restore.rs: an error or a Stop leaves nothing, each kind its own way
 core/src/import.rs       a CSV file read row by row (RFC 4180, UTF-8), its preview
 core/src/written.rs      THE ONE GATE OF A WRITTEN VALUE: what each type of the three kinds keeps of a text as it is, else an
                          error (a Save, a row of a CSV file, a default); a new type gets its Rule and its row in CASES
@@ -138,15 +143,17 @@ src-tauri/src/           main.rs (the commands in generate_handler!), connection
                          (preferences.json: the choices of Settings; it makes the window, so its page gets them
                          before its scripts, and it has the ground of a dark theme before the page is drawn),
                          notices.rs (THIRD-PARTY-NOTICES.txt of the resources, for About),
-                         whole_database.rs (a database into a file, a SQLite file copied: works with a progress and a
-                         Stop), check.rs (the window check)
+                         whole_database.rs (a database into a file and back, a SQLite file copied: works with a progress
+                         and a Stop), check.rs (the window check)
 src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
 core/tests/mysql.rs      the driver on the test server (common/: what the test files share; common/conditions.rs: the
                          conditions of the window of the WHERE, on every kind)
 core/tests/schema.rs     the changes of the structure; a column written again changes nothing
 core/tests/databases.rs  a new database and the drop of one, in databases of their own (ozden_safety_...)
-core/tests/dump.rs       a database written into a file, run into a new one and written again: the same file (three kinds);
-                         the chosen tables, the notes, one moment, Stop (OZDEN_DB_KEEP_DUMPS=<folder> keeps the files)
+core/tests/dump/         a database written into a file, run into a new one and written again: the same file (three kinds);
+                         the chosen tables, the notes, one moment, Stop (OZDEN_DB_KEEP_DUMPS=<folder> keeps the files);
+                         restore.rs: the file read back by the app, the files and the rows it refuses; samples.rs: the
+                         databases (a new sort of thing in a file gets its line there)
 core/tests/import.rs     a table exported and imported again is the same; a bad row writes nothing
 core/tests/links.rs      the foreign keys of the sample tables; a link finds exactly its row (a quote, a backslash...)
 core/tests/strict.rs     a server set otherwise (no strict sql_mode, NO_BACKSLASH_ESCAPES): the data is kept

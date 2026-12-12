@@ -303,6 +303,62 @@ WindowCheck.exportDatabase = async function (database, content = "", names = nul
     return exported;
 };
 
+// A file of an export read back through its window. fill: writes the choices. The answer: the text of its last window (an
+// error is one too). WHY chooseDatabaseFile is replaced: the open dialog of the system waits for a person
+WindowCheck.importDatabase = async function (path, fill = function () {}, buttonText = "Import") {
+    const chooseDatabaseFile = Backend.chooseDatabaseFile;
+    Backend.chooseDatabaseFile = function () { return Promise.resolve(path); };
+    const startsWith = function (text) { return WindowCheck.dialogText().startsWith(text); };
+    DatabaseImport.start();
+    await WindowCheck.until(function () { return startsWith("Import ") || startsWith("The file can not"); }, "the window of the import");
+    if (startsWith("Import ")) {
+        await fill();
+        WindowCheck.pressDialogButton(buttonText);
+        await WindowCheck.until(function () { return startsWith("Imported ") || startsWith("The import failed"); }, "the end of the import of " + path);
+    }
+    const text = WindowCheck.dialogText();
+    WindowCheck.pressDialogButton(startsWith("Imported ") ? "Close" : "OK");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the window of the import closes");
+    Backend.chooseDatabaseFile = chooseDatabaseFile;
+    return text;
+};
+
+// The file of shop in a new database (a name that is there is refused in the window), then its rows alone into the emptied
+// tables of it
+WindowCheck.checkDatabaseImport = async function (allPath, rowsPath) {
+    const name = "ozden_safety_import";
+    const count = WindowCheck.CUSTOMER_COUNT.toLocaleString("en-US");
+    await Backend.runQuery(App.open.handle, "", "DROP DATABASE IF EXISTS " + name + ";", true);
+    await loadDatabases();
+    let offered = "";
+    let refused = "";
+    const made = await WindowCheck.importDatabase(allPath, async function () {
+        offered = Dialog.getTop().elem.querySelector("input").value;
+        WindowCheck.typeInDialog(0, "shop");
+        WindowCheck.pressDialogButton("Import");
+        await WindowCheck.until(function () { return WindowCheck.dialogText().includes("already"); }, "a name that is there is refused");
+        refused = WindowCheck.dialogText();
+        WindowCheck.typeInDialog(0, name);
+    });
+    WindowCheck.expect(offered == "shop_2" && refused.includes("There is a database shop already"), "Import a database: a free name is offered (" + offered + "), one that is there is refused");
+    const there = await WindowCheck.firstValueIn(name, "SELECT COUNT(*) FROM customers;");
+    WindowCheck.expect(made.includes("Into " + name) && made.includes("customers" + count) && Number(there) == WindowCheck.CUSTOMER_COUNT && getChosenDatabase() == name, "Import a database: made, chosen in the tree, its rows counted: " + made.slice(0, 80));
+
+    await Backend.runQuery(App.open.handle, name, "SET foreign_key_checks = 0; DELETE FROM orders; DELETE FROM customers;", true);
+    const customers = openTableTab(name, "customers").view;
+    await WindowCheck.until(function () { return Boolean(customers.info) && customers.total == 0; }, "the empty customers of the import");
+    const chooseIt = function () { return WindowCheck.chooseOption("The database they go into", name); };
+    const filled = await WindowCheck.importDatabase(rowsPath, chooseIt);
+    await WindowCheck.until(function () { return customers.total == WindowCheck.CUSTOMER_COUNT; }, "the open table shows its new rows");
+    WindowCheck.expect(filled.includes("only the rows of 2 tables"), "Import a database: only the rows, into the tables that are there; the open one reads them: " + filled.slice(0, 90));
+    const again = await WindowCheck.importDatabase(rowsPath, chooseIt);
+    const after = await WindowCheck.firstValueIn(name, "SELECT COUNT(*) FROM customers;");
+    WindowCheck.expect(again.includes("Duplicate entry") && again.includes("Nothing is imported") && Number(after) == WindowCheck.CUSTOMER_COUNT, "Import a database: rows that are there already write nothing: " + again.slice(0, 120));
+    closeTab(findTableTab(name, "customers"));
+    await Backend.changeDatabase(App.open.handle, name, "drop");
+    await loadDatabases();
+};
+
 // Chooses an option of a SelectBox of the dialog on top, by their texts
 WindowCheck.chooseOption = async function (name, text) {
     Dialog.getTop().elem.querySelector("[aria-label='" + name + "']").click();
@@ -321,7 +377,7 @@ WindowCheck.firstLine = async function (path) {
     return preview.rows[0].join("|");
 };
 
-// The export of shop (MySQL): all of it, the rows of two tables, nothing chosen; a work that runs is asked about before the
+// The export of shop (MySQL): all of it, the rows of two tables, both read back, nothing chosen; a work that runs is asked about before the
 // window closes, and Stop ends it
 WindowCheck.checkDatabaseExport = async function () {
     const all = await WindowCheck.exportDatabase("shop");
@@ -331,6 +387,9 @@ WindowCheck.checkDatabaseExport = async function () {
     WindowCheck.expect(all.text.includes("customers" + count) && all.text.includes("permissions are not in the file"), "Export the database: its rows are counted, what is not in the file is said: " + all.text.slice(0, 160));
     const rows = await WindowCheck.exportDatabase("shop", "Only the rows", ["customers", "orders"]);
     WindowCheck.expect(rows.fileName.startsWith("shop-rows-") && rows.text.includes(": 2 tables, "), "Export the database: only the rows of the chosen tables: " + rows.text.slice(0, 90));
+
+    await WindowCheck.checkDatabaseImport(all.path, rows.path);
+    WindowCheck.mysqlExport = all.path;
 
     DatabaseExport.open("shop");
     await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Choose none"); }, "the window of the export again");
@@ -1959,6 +2018,25 @@ WindowCheck.run = async function () {
     const copyVersion = await Backend.testConnection(Object.assign({}, fileSettings, { file: fileCopy.path }), "", null, "").catch(String);
     WindowCheck.expect(fileCopy.fileName.endsWith(".sqlite") && copyVersion == sqliteVersion, "SQLite: a copy of the file, which opens: " + fileCopy.text.slice(0, 60) + ", " + copyVersion);
 
+    // the file of the export in a new SQLite file, which opens as a connection of its own; a file of another kind is refused
+    const importedFile = WindowCheck.exportPath("imported.sqlite");
+    const chooseNewSqliteFile = Backend.chooseNewSqliteFile;
+    let offeredFile = "";
+    Backend.chooseNewSqliteFile = function (fileName) {
+        offeredFile = fileName;
+        return Promise.resolve(importedFile);
+    };
+    const fileImport = await WindowCheck.importDatabase(fileExport.path, function () {}, "Import…");
+    const importedItem = await WindowCheck.firstValueIn("main", "SELECT id || ' ' || name || ' ' || price FROM items;");
+    WindowCheck.expect(fileImport.includes("items1") && offeredFile == "check.sqlite" && App.open.connection.file == importedFile && importedItem == savedItem, "SQLite: a file of an export becomes a new SQLite file, which opens: " + fileImport.slice(0, 60) + ", " + importedItem);
+    const overIt = await WindowCheck.importDatabase(fileExport.path, function () {}, "Import…");
+    WindowCheck.expect(overIt.includes("already"), "SQLite: an import never writes over a file: " + overIt.slice(0, 120));
+    Backend.chooseNewSqliteFile = chooseNewSqliteFile;
+    const ofMySql = await WindowCheck.importDatabase(WindowCheck.mysqlExport);
+    WindowCheck.expect(ofMySql.includes("It is of a MySQL database, and the open connection is SQLite"), "the file of another kind is refused: " + ofMySql.slice(0, 120));
+    App.selConnection.setValue(fileSaved.id);
+    await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == fileSaved.id); }, "the file of the check open again after the import");
+
     // A FILE OPENED FROM THE SYSTEM (a double-click in Finder or Explorer: Rust keeps its path until the page takes it):
     // the saved connection of the same file is used; another file gets a connection of its own, named after it
     const takenAtStart = await Backend.takeOpenedFiles();
@@ -2227,6 +2305,23 @@ WindowCheck.run = async function () {
     closeAllTabs();
     const pgExport = await WindowCheck.exportDatabase("public");
     WindowCheck.expect(pgExport.fileName.startsWith("public-") && pgExport.text.includes("Exported the schema public") && pgExport.text.includes("customers" + WindowCheck.CUSTOMER_COUNT.toLocaleString("en-US")), "PostgreSQL: the export of a schema: " + pgExport.text.slice(0, 120));
+
+    // its file in a new schema of the database of the tests (shop is only read)
+    await Backend.runQuery(App.open.handle, "", "CREATE DATABASE ozden_test;", false);
+    const pgTestSaved = await Backend.saveConnection(Object.assign({ id: "", name: "check postgres import", keepPassword: false }, pgSettings, { database: "ozden_test" }), null, null);
+    App.passwords.set(pgTestSaved.id, "");
+    await onConnectionSaved(pgTestSaved);
+    const openPostgres = async function (connection) {
+        App.selConnection.setValue(connection.id);
+        await WindowCheck.until(function () { return Boolean(App.open && App.open.connection.id == connection.id) && App.databases.includes("public"); }, connection.name + " opens");
+    };
+    await openPostgres(pgTestSaved);
+    await Backend.runQuery(App.open.handle, "public", "DROP SCHEMA IF EXISTS ozden_window_import CASCADE;", true);
+    const pgImport = await WindowCheck.importDatabase(pgExport.path, function () { WindowCheck.typeInDialog(0, "ozden_window_import"); });
+    const pgThere = await WindowCheck.firstValueIn("ozden_window_import", "SELECT count(*) FROM customers;");
+    WindowCheck.expect(pgImport.includes("Into ozden_window_import") && Number(pgThere) == WindowCheck.CUSTOMER_COUNT && getChosenDatabase() == "ozden_window_import", "PostgreSQL: the file in a new schema: " + pgImport.slice(0, 90) + ", " + pgThere);
+    await Backend.changeDatabase(App.open.handle, "ozden_window_import", "drop");
+    await openPostgres(pgSaved);
     const pgViaSsh = Object.assign({}, pgSettings, { host: "127.0.0.1", ssh: { host: "127.0.0.1", port: CHECK.ssh.port, user: CHECK.ssh.user, keyFile: "" } });
     const pgOverSsh = await Backend.testConnection(pgViaSsh, "", CHECK.ssh.password, "", null).catch(String);
     WindowCheck.expect(pgOverSsh == pgVersion, "PostgreSQL through the SSH tunnel: " + pgOverSsh);

@@ -25,7 +25,7 @@ const WORK = { width: 440, askMs: 1000 };
 const WorkDialog = { running: null, count: 0 };
 
 // Runs a work and shows how far it is.
-// params: { titleText, name (Ex: "The export"), handle, start(key) -> a promise, describe(state) -> a text }
+// params: { titleText, name (Ex: "The export"), handle (null: a work without a connection), start(key) -> a promise, describe(state) -> a text }
 // The answer: { answer } of start(), or { error, isStopped } when it failed or was stopped
 WorkDialog.run = async function (params) {
     const work = { key: "work-" + (++WorkDialog.count), handle: params.handle, name: params.name, isStopped: false, dialog: null, ended: null };

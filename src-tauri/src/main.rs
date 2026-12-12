@@ -56,7 +56,7 @@ fn main() {
         .manage(cell_files::ChosenFiles::default())
         // The SQLite files opened from the system that the page has not taken yet (the ones of the start first)
         .manage(opened_files::OpenedFiles::from_args())
-        // The exports of whole databases that run now: State<whole_database::RunningWorks>
+        // The exports and imports of whole databases that run now: State<whole_database::RunningWorks>
         .manage(whole_database::RunningWorks::default())
         // The commands the page can call. A new one: write it with #[tauri::command], then add it here.
         .invoke_handler(tauri::generate_handler![
@@ -94,6 +94,9 @@ fn main() {
             connections::export_query,
             whole_database::export_database,
             whole_database::copy_database,
+            whole_database::read_database_file,
+            whole_database::import_database,
+            whole_database::import_to_sqlite_file,
             whole_database::work_progress,
             whole_database::stop_work,
             connections::preview_csv,

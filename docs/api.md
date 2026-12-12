@@ -95,6 +95,9 @@ ColumnValues    { values: [text], hasMore }                  NULL is not among t
 DatabaseExport { database, content, tables }   content: "all" (the structure and the rows), "structure" or "rows"; tables: the
                 names of the tables and views (null: all of them, with what may be made meanwhile)
 DatabaseExported { tables: [{ name, rows }], notes }   notes: [a sentence for the person]
+DumpFile        { kind, content, source, name, tables, rows }   what a file of export_database says of itself: kind "mysql"...,
+                content as in DatabaseExport, source "shop (MySQL 8.4.11)", name "shop"
+DatabaseImported { tables: [{ name, rows }], notes }   as DatabaseExported: what was made or filled
 DatabaseContent { tables, views, rows, hasMoreRows, others, lockedReason }   others: ["2 functions", "1 event"]; hasMoreRows:
                   rows is a part of them (the count was cut); lockedReason: why it can not be dropped ("": it can)
 RowChange       { key: [the values of info.key, as the page got them], values: [CellEdit],
@@ -223,8 +226,11 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `export_query` | `handle`, `session` (default `""`: no session), `database`, `sql`, `format`, `path` | `{ rows, retyped }` (`retyped` is empty) |
 | `export_database` | `handle`, `request: DatabaseExport`, `path`, `work` | `DatabaseExported`: the rows of each table, and what is not in the file |
 | `copy_database` | `handle`, `path`, `work` | `null`: the file of a SQLite database is copied |
+| `read_database_file` | `path` | `DumpFile`: what a file of `export_database` says of itself (its first and last lines) |
+| `import_database` | `handle`, `database`, `path`, `work` | `DatabaseImported`: the file in the new database `database`, or (a file of only the rows) its rows in the tables of the one that is there |
+| `import_to_sqlite_file` | `path`, `newPath`, `work` | `DatabaseImported`: the file of a SQLite database in a new file (no connection) |
 | `work_progress` | `work` | `{ step, rows, percent }`: how far a work is (`percent` `null`: how much there is in all is not known); `null`: it does not run |
-| `stop_work` | `handle`, `work` | `true`: it was asked to stop, its command fails with `It was stopped.`; `false`: it does not run |
+| `stop_work` | `handle` (`null`: a work without a connection), `work` | `true`: it was asked to stop, its command fails with `It was stopped.`; `false`: it does not run |
 | `preview_csv` | `path`, `delimiter` (`""`: found from the first row that has a value, quotes counted), `hasHeader` | `CsvPreview` (an error: the dialog opens all the same, to choose another delimiter) |
 | `import_csv` | `handle`, `import: CsvImport`, `path` | the count of the rows written |
 | `keep_cell_file` | `path` | `{ token, name, binary, hex }`: the app reads the file (at most 64 MB) and keeps it until a Save writes it into a cell (`CellEdit.file`); the page gets its name, its size and the hex of its first 16 bytes, never its bytes |
@@ -335,8 +341,26 @@ closed or unknown gives the error "The connection is closed: open it again."
     policy that names a role in PostgreSQL. MySQL: the `DEFINER` is left out (the one who reads the file in is the
     definer), and an event is written switched off.
   - **Only the rows** (`"rows"`): the tables they need first, for tables that are there already.
-  - The databases of a MySQL server itself are refused. `core/tests/dump.rs` runs the file of each kind into a new database
+  - The databases of a MySQL server itself are refused. `core/tests/dump/` runs the file of each kind into a new database
     and writes that one again: the two files are the same.
+- **The file read back** (`import_database`, `import_to_sqlite_file`; `core/src/restore.rs`, `mysql_restore.rs`,
+  `pg_restore.rs`, `sqlite_restore.rs`).
+  - **Nothing that is there is written over.** A file with the structure makes a new database (its name must be free: the
+    server says it, not a question before), with the character set of the file; a SQLite one makes a new file, which gets
+    its name only when it is whole. An error, or a Stop, leaves nothing: MySQL drops the new database again (it ends a
+    transaction at each `CREATE`), PostgreSQL has all of it in one transaction.
+  - **The file is read whole before the first statement runs**: a file that is cut, changed (its SHA-256), of another kind
+    or of another program is refused, and so is a statement an export does not write (`PartRule`: how a statement of each
+    part begins; one statement under each line). This keeps from a mistake, not from a file made to harm: its functions and
+    triggers run with the rights of the connection.
+  - **Only the rows** go into tables that are there, in one transaction, only into columns of the same names and the same
+    types (the file has them, in the parts `columns`): a server would round or cut a value for a narrower column without an
+    error. The rows a part says are counted against the ones the server wrote (a trigger or a rule may leave one out).
+    The triggers of the tables run, and `notes` names them. The keys are checked: MySQL checks a key of a circle, or of a
+    table that points at itself, with a query after the rows; PostgreSQL takes the rows of a table that points at itself in
+    one statement (from a temporary table), and the next numbers of its sequences come after the new rows.
+  - The extensions a PostgreSQL file needs are asked for, not made (they are of the whole database).
+  - `core/tests/dump/restore.rs`, and the path `database_file` of `core/tests/round_trip/`: every type.
 - `copy_database` copies a SQLite file page by page with the backup of SQLite (a program that writes meanwhile is not
   stopped). It refuses a target with a log beside it (`-wal`, `-journal`): SQLite would read that log into the copy. Both
   commands write `<path>.part` and move it at the end, and refuse the file of the open database itself.
@@ -593,8 +617,9 @@ Preferences     { theme: "system" | "light" | "dark" | "nightBlue" | "warmBrown"
 
 `Backend.chooseSaveFile(name, format)` (the save dialog of an export), `Backend.chooseCellFile()` and
 `Backend.chooseCellSavePath(name)` (a file for a cell of bytes, the file of its value), `Backend.chooseKeyFile()` (the open dialog,
-in `~/.ssh`), `Backend.chooseSqliteFile()` (the open dialog of a SQLite file) and `Backend.chooseNewSqliteFile()` (the
-save dialog of a new one, then `new_sqlite_file`). They are not commands of the app: `capabilities/default.json` gives the page only `dialog:allow-save` and
+in `~/.ssh`), `Backend.chooseSqliteFile()` (the open dialog of a SQLite file), `Backend.chooseNewSqliteFile(name)` (the
+save dialog of a new one, then `new_sqlite_file` or `import_to_sqlite_file`) and `Backend.chooseDatabaseFile()` (the open
+dialog of a file of `export_database`). They are not commands of the app: `capabilities/default.json` gives the page only `dialog:allow-save` and
 `dialog:allow-open`, not the message or ask dialogs of the plugin.
 
 ## Another kind of database
