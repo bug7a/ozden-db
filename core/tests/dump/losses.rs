@@ -859,22 +859,27 @@ async fn check_lost_answer(driver: &dyn Driver, settings: ConnectionSettings, pl
     }
 }
 
-#[tokio::test]
-async fn an_import_without_an_answer_is_in_doubt() {
-    const NAME: &str = "ozden_safety_loss_answer";
-    let mysql = common::open().await;
-    new_mysql(mysql.as_ref(), NAME).await;
-    check_lost_answer(mysql.as_ref(), common::settings(), NAME).await;
-    drop_mysql(mysql.as_ref(), &[NAME]).await;
-    mysql.close().await;
+/// The database and the schema of the two tests below
+const LOST_ANSWER: &str = "ozden_safety_loss_answer";
 
+#[tokio::test]
+async fn an_import_of_mysql_without_an_answer_is_in_doubt() {
+    let mysql = common::open().await;
+    new_mysql(mysql.as_ref(), LOST_ANSWER).await;
+    check_lost_answer(mysql.as_ref(), common::settings(), LOST_ANSWER).await;
+    drop_mysql(mysql.as_ref(), &[LOST_ANSWER]).await;
+    mysql.close().await;
+}
+
+#[tokio::test]
+async fn an_import_of_postgresql_without_an_answer_is_in_doubt() {
     let postgres = open_postgres().await;
-    new_postgres(postgres.as_ref(), NAME, &[]).await;
+    new_postgres(postgres.as_ref(), LOST_ANSWER, &[]).await;
     let settings = ConnectionSettings {
         database: "ozden_test".to_string(),
         ..postgres_settings()
     };
-    check_lost_answer(postgres.as_ref(), settings, NAME).await;
-    drop_postgres(postgres.as_ref(), &[NAME]).await;
+    check_lost_answer(postgres.as_ref(), settings, LOST_ANSWER).await;
+    drop_postgres(postgres.as_ref(), &[LOST_ANSWER]).await;
     postgres.close().await;
 }

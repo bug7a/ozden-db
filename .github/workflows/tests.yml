@@ -166,4 +166,4 @@ jobs:
         run: |
           cargo test --workspace --lib --test project --test sqlite --test postgres
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test -p ozden-db-core --test dump -- --skip mysql
+          cargo test -p ozden-db-core --test dump --test random_database -- --skip mysql
