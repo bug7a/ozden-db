@@ -21,7 +21,7 @@ SPDX-License-Identifier: Apache-2.0
 "use strict";
 
 const DATABASE_IMPORT = { searchFrom: 12, doneMs: 6000 };
-const STOPPED_TEXT = "It was stopped."; // the error of a work that was stopped and left nothing (dump.rs)
+const STOPPED_TEXT = "It was stopped."; // a work that was stopped (dump.rs); the sentences after it: what it left
 const IMPORT_NOTES = {
     database: "Everything in the file is made in it. An error, or Stop, removes it again.",
     trust: "The functions and triggers of a file run with the rights of this connection: import only a file you trust.",
@@ -200,7 +200,8 @@ DatabaseImport.sayFailed = function (result) {
         setStatus("Stopped: nothing is imported", "info", DATABASE_IMPORT.doneMs);
         return;
     }
-    Dialog.alert({ styleName: STYLE_NAME, titleText: "The import failed", messageText: result.error });
+    const titleText = result.error.startsWith(STOPPED_TEXT) ? "The import was stopped" : "The import failed";
+    Dialog.alert({ styleName: STYLE_NAME, titleText: titleText, messageText: result.error });
 };
 
 DatabaseImport.showInTree = async function (choice, imported) {

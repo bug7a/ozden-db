@@ -69,6 +69,10 @@ const NEEDS_VALUE_TEXT = "The column needs a value (it takes no NULL)."; // ms: 
 const CELL_AREA = { minWidth: 360, height: 120 }; // px: the field of a value of more lines (about 6 lines)
 const LINK_VALUE_LENGTH = 24; // the letters of a value in the menu item of a link
 const BUSY_NOTE_MS = 3000; // ms: the note that the cells wait for a Save or for the rows
+// The starts of two errors of a Save (core/src/grid.rs): the server was lost at its end, so it may be written or not; a
+// table that can not take changes back holds the ones before the failed one
+const SAVE_IN_DOUBT = "SAVE_IN_DOUBT ";
+const SAVE_PART_WRITTEN = "SAVE_PART_WRITTEN ";
 // What a Save does to the rows of other tables that point at a deleted row or at a changed key (ON DELETE / ON
 // UPDATE): the end of "The rows of orders that point at the deleted rows ..."; " in": the columns come after it
 const LINKED_CHANGE_TEXTS = {
@@ -118,6 +122,9 @@ const TableTab = function (database, table, filter = "") {
         redoSteps: [], // the ones taken back, to do again
         openStep: null, // the step that is being made: the index of a row -> what it was before
         isSaving: false, // a Save is on its way (its questions, then the server)
+        isWritten: false, // the changes are in the table, and its rows were not read again yet (they hold the old values)
+        isInDoubt: false, // the server was lost at the end of the last Save: its changes may be written or not
+        isClosed: false, // the tab is gone (an answer that comes late changes nothing)
         serverRowCount: 0, // the rows of the page the server sent (the new ones come after them)
         numbersText: "", // the right side of the status bar while the tab is shown
         dataTable: null,
@@ -126,6 +133,7 @@ const TableTab = function (database, table, filter = "") {
         menuCell: null, // the cell of the right click: { rowIndex, columnIndex }
         menuLinks: [], // the links of the row of the right click: [{ database, table, columns, values }]
         loadNumber: 0,
+        rowsNumber: 0, // which rows are shown: one more each time rows came (WHY not loadNumber: it counts the pages asked)
         waitedLoad: 0, // the number of the page that is asked and not come yet (0: none)
         loadKey: "", // the key Stop names the query of that page by (cancel_query)
         shown: null, // what the rows shown were read with: { filter, orderBy, descending, offset } (null: none yet)
@@ -190,6 +198,12 @@ const TableTab = function (database, table, filter = "") {
     view.menu = TableTab.createCellMenu(view);
     TableTab.setWhereText(view, filter);
 
+    // WHY: a press on them would take the focus from an open field, and a text its column does not take would go before
+    // the Save could refuse it
+    [view.btnSave, view.btnShowSql].forEach(function (button) {
+        view.box.listenTo(button.elem, "mousedown", function (self, event) { if (view.editor) event.preventDefault(); });
+    });
+
     // *** WHAT app.js CALLS
 
     view.onShow = function () {
@@ -201,10 +215,19 @@ const TableTab = function (database, table, filter = "") {
         else TableTab.leavePage(view, view.offset);
     };
     view.hasChanges = function () {
-        return view.getChangeCount() > 0;
+        return view.getUnsavedCount() > 0;
+    };
+    // The changes, and the text written in a field over a cell that is still open (a close of the window leaves it so)
+    view.getUnsavedCount = function () {
+        const count = view.getChangeCount();
+        const editor = view.editor;
+        if (!editor || TableTab.readEditor(view, editor).isSame) return count;
+        const isCounted = view.added.has(editor.rowIndex) || TableTab.isChanged(view, editor.rowIndex, editor.columnIndex);
+        return isCounted ? count : count + 1;
     };
     // A changed cell, a new row and a deleted row count one each (the changed cells of a deleted row are not saved)
     view.getChangeCount = function () {
+        if (view.isWritten) return 0;
         let count = view.added.size + view.deleted.size;
         view.changes.forEach(function (edits, rowIndex) {
             if (!view.added.has(rowIndex) && !view.deleted.has(rowIndex)) count += edits.size;
@@ -215,13 +238,14 @@ const TableTab = function (database, table, filter = "") {
         return TableTab.saveChanges(view);
     };
     view.confirmClose = function () {
-        return confirmDiscard(view.getChangeCount());
+        return view.isSaving ? confirmLeaveSave() : TableTab.confirmLetGo(view);
     };
     view.close = function () {
         TableTab.finishEdit(view, 0);
         // WHY: the query of a page still read must not run on for a tab that is gone
         if (view.waitedLoad && App.open) TableTab.stopQuery(App.open.handle, view.loadKey);
         view.loadNumber++;
+        view.isClosed = true;
     };
     // After a change of the structure: the changes were let go before it (SchemaDialog.askAboutChanges)
     view.reloadAfterSchemaChange = function () {
@@ -442,13 +466,13 @@ TableTab.createDataTable = function (view) {
             style: { box: { border: 0, round: 0 } },
             paintCell: function (cell, value, row, self) { TableTab.paintCell(view, cell, row, self); },
             onSort: function (self) { TableTab.onSort(view, self); },
-            onCopy: function (self, text) {
-                TableTab.rememberCopy(
-                    text,
-                    self,
-                    function (rowIndex, columnIndex) { return TableTab.getCellValue(view, rowIndex, columnIndex); },
-                    function (rowIndex, columnIndex) { return TableTab.isTextCell(view, rowIndex, columnIndex); }
-                );
+            onCopy: function (self, text, copied) {
+                TableTab.rememberCopy(text, copied, {
+                    columns: self.columns,
+                    textAt: function (rowIndex, columnIndex) { return view.rows[rowIndex] ? TableTab.getShownText(view, rowIndex, columnIndex) : null; },
+                    valueAt: function (rowIndex, columnIndex) { return TableTab.getCellValue(view, rowIndex, columnIndex); },
+                    isTextAt: function (rowIndex, columnIndex) { return TableTab.isTextCell(view, rowIndex, columnIndex); },
+                });
             },
             onColumnResize: function (self, column) {
                 view.columnWidths[column.key] = Math.round(column.width);
@@ -810,6 +834,7 @@ TableTab.loadPage = async function (view) {
         return TableTab.loadPage(view);
     }
     TableTab.showError(view, error);
+    if (!page && view.isWritten) TableTab.dropWrittenRows(view, error);
     if (!page) return;
     TableTab.showPage(view, page);
     const isOrderKept = (page.orderBy == request.orderBy);
@@ -858,6 +883,7 @@ TableTab.stopLoad = function (view) {
     view.loadNumber++;
     view.waitedLoad = 0;
     TableTab.hideLoading(view);
+    if (view.isWritten) return TableTab.dropWrittenRows(view, "");
     const shown = view.shown;
     if (!shown) {
         TableTab.showError(view, "Stopped: the rows were not read. Refresh (F5) reads them again.");
@@ -879,6 +905,9 @@ TableTab.showPage = function (view, page) {
     const signature = JSON.stringify(page.info.columns.map(function (column) { return [column.name, column.kind, column.isKey]; }));
     view.info = page.info;
     view.rows = page.rows;
+    view.rowsNumber++;
+    // WHY: an open menu is about a row that is gone (its Delete would mark the row that came to its place)
+    view.menu.close();
     view.textCells = new Set((page.numberTexts || []).map(function (cell) { return cell[0] + ":" + cell[1]; }));
     view.serverRowCount = page.rows.length;
     view.total = page.total;
@@ -905,16 +934,35 @@ TableTab.showPage = function (view, page) {
     rememberTabs();
 };
 
-// The page goes, after the person lets its changes go
+// The page goes, after the person lets its changes go. WHY not in a Save: they are on their way to the server, so the
+// question "Discard?" would not be true
 TableTab.leavePage = async function (view, offset) {
+    if (view.isSaving) {
+        TableTab.sayBusy(view);
+        return false;
+    }
     TableTab.finishEdit(view, 1);
-    if (view.hasChanges() && !(await confirmDiscard(view.getChangeCount()))) return false;
+    if (view.hasChanges() && !(await TableTab.confirmLetGo(view))) return false;
     view.offset = Math.max(0, offset);
     TableTab.loadPage(view);
     return true;
 };
 
+// The question before the changes of the tab go
+TableTab.confirmLetGo = function (view) {
+    if (!view.isInDoubt) return confirmDiscard(view.getUnsavedCount());
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Let the changes go?",
+        messageText: "The answer of the last Save was lost: its changes may be in the table or not, and the rows will show it. Save asks the server again.",
+        confirmText: "Let them go",
+        danger: 1,
+    });
+};
+
 TableTab.applyFilter = async function (view, filter) {
+    // WHY here too: the condition that was written stays in its field
+    if (view.isSaving) return TableTab.sayBusy(view);
     const oldFilter = view.filter;
     view.filter = filter.trim();
     view.knownTotal = null;
@@ -1112,8 +1160,11 @@ TableTab.whyNotEditable = function (view, rowIndex, columnIndex) {
     const rowReason = TableTab.whyRowNotEditable(view, rowIndex);
     if (rowReason) return rowReason;
     if (view.info.columns[columnIndex].kind == "binary") return "A binary value is written from a file: Load from a file in the menu of the cell.";
+    // WHY the value too: SQLite keeps bytes in a column of any type, and a field would write them as a text
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    if (value !== null && typeof value == "object") return "The cell holds bytes: a text can not show them, so they are changed in an SQL tab.";
     // WHY: the field gives every line break as "\n"; mixed ones would change without a word, even when nothing is written
-    if (TableTab.findLineBreak(TableTab.getCellValue(view, rowIndex, columnIndex)) === null) return "A value with mixed line breaks is changed in an SQL tab.";
+    if (TableTab.findLineBreak(value) === null) return "A value with mixed line breaks is changed in an SQL tab.";
     return "";
 };
 
@@ -1145,14 +1196,14 @@ TableTab.findCellRequest = function (view, rowIndex, columnIndex) {
 
 // The rows of the page are the ones a file was chosen for (a file chosen while they were read again is not put
 // into another row)
-TableTab.isSameLoad = function (view, handle, loadNumber) {
-    return isOpenHandle(handle) && view.loadNumber == loadNumber && !TableTab.isBusy(view);
+TableTab.isSameRows = function (view, handle, rowsNumber) {
+    return isOpenHandle(handle) && view.rowsNumber == rowsNumber && !TableTab.isBusy(view);
 };
 
 // The open dialog of the system, then the file into the cell (as a change: Save writes it)
 TableTab.loadFile = async function (view, rowIndex, columnIndex) {
     const handle = App.open.handle;
-    const loadNumber = view.loadNumber;
+    const rowsNumber = view.rowsNumber;
     let chosen = null;
     try {
         const path = await Backend.chooseCellFile();
@@ -1162,7 +1213,7 @@ TableTab.loadFile = async function (view, rowIndex, columnIndex) {
         showError(error);
         return;
     }
-    if (!TableTab.isSameLoad(view, handle, loadNumber) || !view.rows[rowIndex]) {
+    if (!TableTab.isSameRows(view, handle, rowsNumber) || !view.rows[rowIndex]) {
         setStatus("Not loaded: the rows were read again or saved while the file was chosen", "warn", EDIT_WARNING_MS);
         return;
     }
@@ -1198,14 +1249,21 @@ TableTab.findFileEnding = function (value) {
 // WHY: when a Save ends or a page comes, the changes of the page are let go (the rows are read again), so a cell
 // written, a row added or deleted while one waits would be lost without a word
 TableTab.isBusy = function (view) {
-    return view.isSaving || view.waitedLoad != 0;
+    return view.isSaving || view.waitedLoad != 0 || view.isInDoubt;
+};
+
+// Why the rows can not be changed now, in the status bar
+TableTab.sayBusy = function (view) {
+    let text = "Reading the rows: they can be changed when they come";
+    if (view.isInDoubt) text = "The answer of the last Save was lost: press Save to ask the server again";
+    if (view.isSaving) text = "Saving: the rows can be changed when it ends";
+    setStatus(text, "warn", BUSY_NOTE_MS);
 };
 
 // true (and the status says why) when the page can not be changed now
 TableTab.refuseWhileBusy = function (view) {
     if (!TableTab.isBusy(view)) return false;
-    const text = view.isSaving ? "Saving: the rows can be changed when it ends" : "Reading the rows: they can be changed when they come";
-    setStatus(text, "warn", BUSY_NOTE_MS);
+    TableTab.sayBusy(view);
     return true;
 };
 
@@ -1338,13 +1396,13 @@ TableTab.openValue = function (view, rowIndex, columnIndex) {
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
     const reason = TableTab.whyNotEditable(view, rowIndex, columnIndex);
     const lineBreak = TableTab.findLineBreak(value);
-    const loadNumber = view.loadNumber;
+    const rowsNumber = view.rowsNumber;
     // "": written; else why not (the window stays open with its text)
     const write = function (text) {
         if (!isOpenHandle(handle) || !view.rows[rowIndex]) return "The connection or the tab is closed.";
-        if (TableTab.isBusy(view)) return "The rows are saved or read now: Apply again when they come.";
         // WHY: the row of rowIndex may be another one now
-        if (view.loadNumber != loadNumber) return "The rows were read again: copy the text, close the window and open the cell again.";
+        if (view.rowsNumber != rowsNumber) return "The rows were read again: copy the text, close the window and open the cell again.";
+        if (TableTab.isBusy(view)) return "The rows are saved or read now: Apply again when it ends.";
         // WHY: the editor gives its lines with "\n" only; a value of "\r\n" keeps its own
         const written = lineBreak ? text.split("\n").join(lineBreak) : text;
         // WHY the check of the cell: the window must not take what the cell refuses (12.345 in a DECIMAL(12,2): MySQL
@@ -1874,12 +1932,21 @@ TableTab.forgetChanges = function (view) {
     view.changes.clear();
     view.added.clear();
     view.deleted.clear();
+    view.isInDoubt = false;
+    view.isWritten = false;
     TableUndo.clear(view);
 };
 
 // The button Discard: one step, so ⌘Z brings the changes back
-TableTab.discardChanges = function (view) {
-    TableTab.finishEdit(view, 0);
+TableTab.discardChanges = async function (view) {
+    if (view.isInDoubt) {
+        // (only the table knows what is written: its rows are read again)
+        if (await TableTab.confirmLetGo(view)) await TableTab.forgetChangesAndLoad(view);
+        return;
+    }
+    if (TableTab.refuseWhileBusy(view)) return;
+    // WHY kept: the text of an open field is a change too, and the undo of Discard must bring it back
+    TableTab.finishEdit(view, 1);
     if (!view.hasChanges()) return;
     TableUndo.asStep(view, function () { TableTab.dropChanges(view); });
     setStatus("Discarded: " + UNDO_KEY_NAME + " brings the changes back", "", EDIT_WARNING_MS);
@@ -2062,7 +2129,8 @@ TableTab.makeEdits = function (view) {
             return { column: column.name, value: value };
         });
     };
-    const edits = { updates: [], inserts: [], deletes: [], deletedOld: [] };
+    // WHY the names: the values of a key of two columns would be read in another order when the key changed meanwhile
+    const edits = { keyColumns: view.info.key, updates: [], inserts: [], deletes: [], deletedOld: [] };
     view.changes.forEach(function (cells, rowIndex) {
         if (view.added.has(rowIndex) || view.deleted.has(rowIndex)) return;
         edits.updates.push({ key: keyOf(rowIndex), values: valuesOf(rowIndex), old: readValuesOf(rowIndex) });
@@ -2079,6 +2147,9 @@ TableTab.saveChanges = async function (view) {
     // WHY: a second ⌘S while a Save waits (for its questions or for the server) would send the same changes again, a
     // new row twice; the Save button is off then, the key is not
     if (view.isSaving) return;
+    // WHY: while the rows are read again the changes were let go, or the Save before wrote them
+    if (view.waitedLoad) return TableTab.sayBusy(view);
+    if (!TableTab.canCloseField(view)) return;
     TableTab.finishEdit(view, 1);
     if (!view.hasChanges()) return;
     view.isSaving = true;
@@ -2089,20 +2160,32 @@ TableTab.saveChanges = async function (view) {
     }
 };
 
+// false: the open field holds a text its column does not take. WHY Save stops: the text would go, and "Saved" would
+// stand over the word that says it
+TableTab.canCloseField = function (view) {
+    if (!view.editor || TableTab.canKeepEdit(view, view.editor)) return true;
+    view.editor.textElem.focus({ preventScroll: true });
+    return false;
+};
+
 // Show SQL: the statements a Save would run, with their values written in (written by Rust: save_sql), to be read or
 // copied before they run; its Save button saves
 TableTab.showSaveSql = async function (view) {
+    if (!TableTab.canCloseField(view)) return;
     TableTab.finishEdit(view, 1);
     if (!view.hasChanges()) return;
     const handle = App.open.handle;
+    const edits = TableTab.makeEdits(view);
     let sql = "";
     try {
-        sql = await Backend.saveSql(handle, view.database, view.table, TableTab.makeEdits(view));
+        sql = await Backend.saveSql(handle, view.database, view.table, edits);
     } catch (error) {
         showError(error);
         return;
     }
-    if (!isOpenHandle(handle)) return;
+    if (!isOpenHandle(handle) || view.isClosed || TableTab.isBusy(view)) return;
+    // WHY: its Save button writes the changes there are now, so the text must be theirs
+    if (JSON.stringify(TableTab.makeEdits(view)) != JSON.stringify(edits)) return TableTab.showSaveSql(view);
     ValueDialog.open({
         titleText: "What Save runs on " + view.table,
         value: sql,
@@ -2113,29 +2196,55 @@ TableTab.showSaveSql = async function (view) {
 };
 
 TableTab.writeChanges = async function (view) {
+    const handle = App.open.handle;
     const edits = TableTab.makeEdits(view);
     const isOneByOne = !view.info.isTransactional;
+    // (nothing is changed on the page since the Save whose answer was lost: refuseWhileBusy)
+    edits.isAgain = view.isInDoubt;
     if (!(await TableTab.confirmLinkedChanges(view, edits))) return;
     if (isOneByOne && !(await TableTab.confirmOneByOne(view, edits))) return;
     view.btnSave.setWaiting(1);
     try {
-        const count = await Backend.saveChanges(App.open.handle, view.database, view.table, edits);
+        const count = await Backend.saveChanges(handle, view.database, view.table, edits);
         setStatus("Saved: " + count + (count == 1 ? " row" : " rows") + " of " + view.table, "success", 4000);
         await TableTab.forgetChangesAndLoad(view);
     } catch (error) {
-        showError(error);
-        // WHY: on such a table the changes before the failed one are written: the rows must show what is there now
-        if (isOneByOne) await TableTab.forgetChangesAndLoad(view);
+        const text = String(error);
+        const isPartWritten = text.startsWith(SAVE_PART_WRITTEN);
+        view.isInDoubt = text.startsWith(SAVE_IN_DOUBT);
+        showError(text.replace(SAVE_IN_DOUBT, "").replace(SAVE_PART_WRITTEN, ""));
+        // WHY: the changes before the failed one are written: the rows must show what is there now. (When none is, the
+        // changes stay, to be put right and saved again.)
+        if (isPartWritten) await TableTab.forgetChangesAndLoad(view);
     } finally {
         view.btnSave.setWaiting(0);
     }
 };
 
-// After a Save or an import: the rows are counted again
+// After a Save or an import: the rows are counted again. WHY the changes stay until the rows come: the grid shows them,
+// and without them a copied cell would give its old value
 TableTab.forgetChangesAndLoad = async function (view) {
+    if (view.isClosed) return;
     view.knownTotal = null;
-    TableTab.forgetChanges(view);
+    view.isInDoubt = false;
+    view.isWritten = true;
+    TableTab.paintFooter(view);
     await TableTab.loadPage(view);
+};
+
+// The rows are in the table as they were saved, and the page could not read them (an error, Stop). WHY they go from the
+// grid: the page knows them with the values and the keys from before the Save, so the next change would look for a row
+// that is another one now
+TableTab.dropWrittenRows = function (view, why) {
+    TableTab.forgetChanges(view);
+    view.rows = [];
+    view.rowsNumber++;
+    view.serverRowCount = 0;
+    view.textCells = new Set();
+    view.dataTable.setRows([]);
+    view.menu.close();
+    TableTab.paintFooter(view);
+    TableTab.showError(view, "The rows were not read again after the Save: Refresh (F5) shows what is in the table." + (why ? "\n" + why : ""));
 };
 
 // WHY: the server deletes or changes the rows of other tables that point at a deleted row or at a changed key (ON
@@ -2396,15 +2505,20 @@ TableTab.copyValue = function (view, cell) {
     });
 };
 
-// The text of one cell went to the clipboard (Cmd / Ctrl + C on a grid): its value is kept for Paste; rows are not
-// (valueAt(rowIndex, columnIndex): the value of a cell of that grid; isTextAt: setCell's isText, undefined: not known)
-TableTab.rememberCopy = function (text, dataTable, valueAt, isTextAt) {
-    const selected = dataTable.getSelectedIds();
-    const columnIndex = dataTable.columns.indexOf(dataTable.selectedColumn);
-    const isOneCell = (selected.length == 1 && columnIndex != -1);
-    const value = isOneCell ? valueAt(selected[0], columnIndex) : undefined;
-    const isText = (isOneCell && isTextAt) ? isTextAt(selected[0], columnIndex) : undefined;
-    TableTab.copied = isOneCell ? { text: text, value: (value === undefined) ? null : value, isText: isText } : null;
+// The text of one cell went to the clipboard (Cmd / Ctrl + C on a grid): its value is kept for Paste; rows are not.
+// copied: { ids, column }, the cell of the press (WHY not the selected one: an arrow pressed at once selected another
+// one before the clipboard answered). grid: { columns, textAt, valueAt, isTextAt }, its cells by (rowIndex,
+// columnIndex); isTextAt: setCell's isText
+TableTab.rememberCopy = function (text, copied, grid) {
+    const rowIndex = copied.ids[0];
+    const columnIndex = grid.columns.indexOf(copied.column);
+    // WHY the text too: the rows may have been read again before the clipboard answered, and the cell is another one
+    const isKept = (columnIndex != -1 && grid.textAt(rowIndex, columnIndex) === text);
+    TableTab.copied = null;
+    if (isKept) {
+        const value = grid.valueAt(rowIndex, columnIndex);
+        TableTab.copied = { text: text, value: (value === undefined) ? null : value, isText: grid.isTextAt(rowIndex, columnIndex) };
+    }
     TableTab.sayCopied();
 };
 
@@ -2447,10 +2561,10 @@ TableTab.mayBeTheWordNull = function (view, rowIndex, columnIndex) {
 };
 
 TableTab.askWhichNull = function (view, rowIndex, columnIndex) {
-    const loadNumber = view.loadNumber;
+    const rowsNumber = view.rowsNumber;
     const paste = function (pasted) {
         // WHY: the rows may have been read again while the question was open
-        if (view.loadNumber == loadNumber) TableTab.pasteInto(view, rowIndex, columnIndex, pasted);
+        if (view.rowsNumber == rowsNumber) TableTab.pasteInto(view, rowIndex, columnIndex, pasted);
     };
     Dialog({
         styleName: STYLE_NAME,

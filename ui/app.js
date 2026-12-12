@@ -1316,6 +1316,7 @@ const getChangedTabs = function () {
 // The question before tabs with something not saved are let go: their changed cells are discarded, their open
 // transactions taken back
 const confirmLeave = function (tabs) {
+    if (tabs.some(function (tab) { return tab.view.isSaving; })) return confirmLeaveSave();
     const transactionCount = tabs.filter(function (tab) { return tab.kind == "query"; }).length;
     const cellCount = countChanges(tabs);
     if (!transactionCount) return confirmDiscard(cellCount);
@@ -1328,6 +1329,17 @@ const confirmLeave = function (tabs) {
         titleText: cellCount ? "Discard " + cells + " and roll back " + transactions + "?" : "Roll back " + transactions + "?",
         messageText: message,
         confirmText: cellCount ? "Discard and roll back" : "Roll back",
+        danger: 1,
+    });
+};
+
+// WHY its own words: the changes are with the server, and nobody here knows yet if they are written
+const confirmLeaveSave = function () {
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Leave while a Save is on its way?",
+        messageText: "The server has not answered yet: the changes may be written to the database or not.",
+        confirmText: "Leave",
         danger: 1,
     });
 };
@@ -1674,7 +1686,7 @@ const keepNewSecrets = function (connection, secrets) {
 };
 
 const countChanges = function (tabs) {
-    return tabs.reduce(function (sum, tab) { return sum + tab.view.getChangeCount(); }, 0);
+    return tabs.reduce(function (sum, tab) { return sum + tab.view.getUnsavedCount(); }, 0);
 };
 
 // The secrets to send: { password, sshSecret }, null in them when Rust takes the kept one; the ones of this run, or new
@@ -1794,12 +1806,24 @@ const onConnectionSaved = async function (connection) {
 // change of the tabs (the text of a query) is written first: its wait would end after the window.
 const onWindowClose = async function () {
     if (!(await WorkDialog.confirmClose())) return false;
+    if (ValueDialog.hasUnsavedText() && !(await confirmTextLost())) return false;
     const changedTabs = getChangedTabs();
     if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
     // WHY only then: while a connection opens, its tabs are not here yet, and an empty list would be written over them
     if (!App.open || !App.hasTabsToWrite) return true;
     const error = await writeTabs(App.open.connection.id);
     return !error || confirmTabsLost(error, "window");
+};
+
+// A value written in its own window, not applied to its cell yet
+const confirmTextLost = function () {
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Close without the text of the value?",
+        messageText: "The text written in the open window is not applied to its cell, and not saved to the database.",
+        confirmText: "Close the window",
+        danger: 1,
+    });
 };
 
 // what: "window" or "connection", the one that closes
@@ -1857,7 +1881,9 @@ const isModKey = function (event) {
 
 const onShortcutKey = function (event) {
     const tab = App.activeTab;
-    if (event.key == "F5" || (isModKey(event) && event.key == "r")) {
+    // WHY: with Caps Lock the key is "S"
+    const letter = event.key.toLowerCase();
+    if (event.key == "F5" || (isModKey(event) && letter == "r")) {
         event.preventDefault();
         refreshAll();
         return;
@@ -1879,19 +1905,18 @@ const onShortcutKey = function (event) {
         runActiveQuery();
         return;
     }
-    if (event.key == "s" && tab && tab.kind == "table") {
+    if (letter == "s" && tab && tab.kind == "table") {
         event.preventDefault();
         tab.view.save();
         return;
     }
     if (tab && tab.kind == "table" && isUndoKey(event) && !isWritingText(event.target)) {
         event.preventDefault();
-        // (with ⇧ the key is "Z")
-        if (event.key == "z") TableUndo.undo(tab.view);
+        if (letter == "z" && !event.shiftKey) TableUndo.undo(tab.view);
         else TableUndo.redo(tab.view);
         return;
     }
-    if (event.key == "t") {
+    if (letter == "t") {
         event.preventDefault();
         openQueryTab();
     }

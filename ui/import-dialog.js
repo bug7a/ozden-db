@@ -39,7 +39,7 @@ const ImportDialog = {};
 // The file of the person, then the dialog (a table tab: its unsaved changes are asked about first, its rows are
 // loaded again after)
 ImportDialog.start = async function (view) {
-    if (view.hasChanges() && !await confirmDiscard(view.getChangeCount())) return;
+    if (view.hasChanges() && !await view.confirmClose()) return;
     const path = await Backend.chooseCsvFile();
     if (!path) return;
     let preview = null;

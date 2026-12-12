@@ -1053,6 +1053,23 @@ WindowCheck.run = async function () {
     const f2Column = fieldColumn();
     if (view.editor) pressInField("Escape");
     WindowCheck.expect(f2Column == "name" && !view.editor && view.getChangeCount() == 0, "Keys: F2 opens it too, Escape leaves it as it was");
+
+    // AN OPEN FIELD IS A CHANGE: a Save does not let a text go that its column does not take, and what Discard takes from
+    // a field comes back with ⌘Z
+    TableTab.startEdit(view, 2, columnOf("created_at"));
+    view.editor.textElem.value = "soon";
+    pressSave();
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    const keptText = view.editor ? view.editor.textElem.value : "no field";
+    if (view.editor) pressInField("Escape");
+    TableTab.startEdit(view, 2, columnOf("name"));
+    view.editor.textElem.value = "Not Lost";
+    TableTab.discardChanges(view);
+    const discardedCount = view.getChangeCount();
+    TableUndo.undo(view);
+    const backText = TableTab.getCellValue(view, 2, columnOf("name"));
+    WindowCheck.expect(keptText == "soon" && !view.isSaving && discardedCount == 0 && backText == "Not Lost", "An open field: ⌘S keeps the text the column does not take (" + keptText + "), ⌘Z brings back the one of a Discard (" + backText + ")");
+    TableTab.discardChanges(view);
     pressOnRows("F10", true);
     const menuCell = view.menuCell || {};
     WindowCheck.expect(view.menu.isOpen() == 1 && menuCell.rowIndex == 2 && menuCell.columnIndex == 1, "Keys: Shift+F10 opens the menu of that cell");

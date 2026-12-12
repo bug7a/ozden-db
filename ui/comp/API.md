@@ -546,7 +546,7 @@ Params:
 - `onRowClick: function (self, row)`: A click on a row, or Enter on the selected row
 - `onSelect: function (self, row)`: The selected row changed (row: null when nothing is selected), the selected rows (multiple: getSelectedIds()) or the selected cell (canSelectCell: self.selectedColumn). Not with silent: 1
 - `onSort: function (self)`: self.sortKey, self.sortDirection
-- `onCopy: function (self, text)`: The selection went to the clipboard (Cmd / Ctrl + C, copySelection())
+- `onCopy: function (self, text, copied)`: The selection went to the clipboard (Cmd / Ctrl + C, copySelection()). copied: what was selected at the press, { ids, column } (column: the one of the copied cell, null when rows were copied); the selection may be another one now
 - `onColumnResize: function (self, column)`: A drag changed the width of a column (column.width: a number now)
 - `onRowDoubleClick: function (self, row, column, event)`: column: the column of the cell under the mouse, or null
 - `onContextMenu: null`: function (self, row, column, x, y, event): a right click on a row, or the menu key on the selected one; open your menu at x, y (px of the window). null: the menu of the browser

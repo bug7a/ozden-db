@@ -132,7 +132,7 @@ const QueryTab = function (database) {
     view.hasChanges = function () {
         return view.inTransaction;
     };
-    view.getChangeCount = function () {
+    view.getUnsavedCount = function () {
         return 0;
     };
     view.confirmClose = function () {
@@ -679,8 +679,15 @@ QueryTab.showResultTable = function (view, result) {
             styleName: STYLE_NAME,
             style: { box: { border: 0, round: 0 } },
             paintCell: function (cell, value, row, self) { QueryTab.paintCell(result, cell, row, self); },
-            onCopy: function (self, text) {
-                TableTab.rememberCopy(text, self, function (rowIndex, columnIndex) { return result.rows[rowIndex][columnIndex]; });
+            onCopy: function (self, text, copied) {
+                const valueAt = function (rowIndex, columnIndex) { return result.rows[rowIndex][columnIndex]; };
+                TableTab.rememberCopy(text, copied, {
+                    columns: self.columns,
+                    textAt: function (rowIndex, columnIndex) { return TableTab.toShownText(valueAt(rowIndex, columnIndex)); },
+                    valueAt: valueAt,
+                    // (a result does not say it)
+                    isTextAt: function () { return undefined; },
+                });
             },
             onRowDoubleClick: function (self, row, column) {
                 if (column) QueryTab.openValue(view, row.id, self.columns.indexOf(column));

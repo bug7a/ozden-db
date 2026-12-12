@@ -52,7 +52,7 @@ ValueDialog.open = function (params) {
     const isWritable = (typeof params.onApply == "function");
     const shownText = ValueDialog.makeShownText(params.value, params.isJson);
     // view: "text" or "table"; table: the JsonEditor (made at the first look), tableText: the text it was made from
-    const state = { dialog: null, field: null, shownText: shownText, view: "text", table: null, tableText: "", pictureUrl: "", isClosed: false };
+    const state = { dialog: null, field: null, shownText: shownText, view: "text", table: null, tableText: "", pictureUrl: "", isClosed: false, isWritable: isWritable };
     const hasTableView = Boolean(params.isJson) && isWritable && typeof JsonEditor == "function";
     const buttons = [{ key: "copy", text: "Copy", type: "secondary", align: "left", onClick: function (dialog) { return ValueDialog.copy(dialog, state, params); } }];
     if (isWritable) {
@@ -330,6 +330,15 @@ ValueDialog.copy = function (dialog, state, params) {
 ValueDialog.copiedTextOf = function (value, shownText, isJson) {
     if (value === null) return "NULL";
     return isJson ? shownText : value;
+};
+
+// true: the open window holds a text that was changed and not applied
+ValueDialog.hasUnsavedText = function () {
+    const state = ValueDialog.current;
+    if (!state || !state.isWritable) return false;
+    // (null: the table holds a text it can not give now, so it was changed)
+    const text = ValueDialog.getText(state);
+    return text === null || text !== state.shownText;
 };
 
 ValueDialog.apply = function (dialog, state, params) {
