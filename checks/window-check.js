@@ -1187,6 +1187,37 @@ WindowCheck.run = async function () {
     WindowCheck.expect(afterTwice == String(WindowCheck.IZMIR_COUNT) && WindowCheck.dialogText().includes("Error 1062"), "Import: rows whose keys are there already write nothing, and the dialog says why: " + afterTwice);
     WindowCheck.pressDialogButton("Cancel");
     await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the dialog closes");
+    // A FILE THE DELIMITER FOUND IN IT CAN NOT READ: the dialog opens all the same, says why and imports nothing; with
+    // the delimiter chosen in it the rows are shown and the error goes
+    const chooseCsvFile = Backend.chooseCsvFile;
+    const previewCsv = Backend.previewCsv;
+    Backend.chooseCsvFile = function () { return Promise.resolve(csvPath); };
+    Backend.previewCsv = function (path, delimiter, hasHeader) {
+        if (delimiter == "") return Promise.reject("Line 2: a value in quotes goes on after its closing quote.");
+        return previewCsv(path, delimiter, hasHeader);
+    };
+    const createContent = ImportDialog.createContent;
+    let unreadState = null;
+    ImportDialog.createContent = function (state) {
+        unreadState = state;
+        createContent(state);
+    };
+    ImportDialog.start(importView);
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Import rows into check_import"); }, "the dialog of a file that could not be read");
+    const unreadText = WindowCheck.dialogText();
+    WindowCheck.pressDialogButton("Import");
+    await WindowCheck.until(function () { return Dialog.getTop() != null && !Dialog.getTop().isBusy(); }, "the refused import");
+    const isRefused = WindowCheck.dialogText().includes("Line 2:");
+    unreadState.delimiter = ",";
+    ImportDialog.readAgain(unreadState);
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("preferences"); }, "the rows read with the delimiter chosen");
+    const isReadText = WindowCheck.dialogText();
+    WindowCheck.expect(unreadText.includes("Line 2:") && isRefused && !isReadText.includes("Line 2:"), "Import: a file the found delimiter can not read opens its dialog, and the delimiter is chosen there: " + [unreadText.includes("Line 2:"), isRefused, !isReadText.includes("Line 2:")].join());
+    Backend.chooseCsvFile = chooseCsvFile;
+    Backend.previewCsv = previewCsv;
+    ImportDialog.createContent = createContent;
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the dialog of the import closes");
     closeTab(findTableTab("shop", "check_import"));
     await Backend.runQuery(App.open.handle, "shop", "DROP TABLE check_import;");
 

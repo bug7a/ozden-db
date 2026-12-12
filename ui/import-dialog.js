@@ -30,6 +30,10 @@ const DELIMITER_OPTIONS = [
 // WHY a NUL: no column of MySQL can have it in its name, and an empty value is "nothing chosen" for a SelectBox
 const SKIP_COLUMN = "\u0000";
 
+// What is shown of a file that could not be read
+const NO_PREVIEW = { delimiter: ",", header: [], rows: [] };
+const UNREAD_TEXT = "The file can not be read this way. Choose its delimiter above.";
+
 const ImportDialog = {};
 
 // The file of the person, then the dialog (a table tab: its unsaved changes are asked about first, its rows are
@@ -39,24 +43,38 @@ ImportDialog.start = async function (view) {
     const path = await Backend.chooseCsvFile();
     if (!path) return;
     let preview = null;
+    let error = "";
     try {
         preview = await Backend.previewCsv(path, "", true);
-    } catch (error) {
-        showError(error);
-        return;
+    } catch (answer) {
+        error = String(answer);
     }
-    ImportDialog.open(view, path, preview);
+    ImportDialog.open(view, path, preview, error);
 };
 
-ImportDialog.open = function (view, path, preview) {
-    const state = { view: view, path: path, preview: preview, hasHeader: true, delimiter: preview.delimiter, holder: null, shown: null, mapBoxes: [] };
+// error: why the file could not be read with the delimiter found in it (preview is null then). WHY the dialog opens all
+// the same: the delimiter and the first row are chosen in it, and the file may be read with other ones
+ImportDialog.open = function (view, path, preview, error = "") {
+    const state = {
+        view: view,
+        path: path,
+        preview: preview || NO_PREVIEW,
+        error: error,
+        hasHeader: true,
+        delimiter: (preview || NO_PREVIEW).delimiter,
+        readNumber: 0,
+        dialog: null,
+        holder: null,
+        shown: null,
+        mapBoxes: [],
+    };
     const fileName = path.split(/[\\/]/).pop();
     let message = "From " + fileName + ". All the rows are written, or none: a value the column can not take stops it.";
     if (!view.info.isTransactional) message = "From " + fileName + ". The table is " + view.info.engine + ": it can not take changes back, so the rows before a bad one stay written.";
     // WHY: a ROLLBACK takes back the rows of the table, not what its trigger wrote into a MyISAM table
     const keptByTriggers = view.info.keptByTriggers || [];
     if (keptByTriggers.length) message += " Its triggers write into " + keptByTriggers.join(", ") + ": what they write stays even when the import stops.";
-    return Dialog({
+    state.dialog = Dialog({
         styleName: STYLE_NAME,
         width: IMPORT.width,
         titleText: "Import rows into " + view.table,
@@ -67,6 +85,12 @@ ImportDialog.open = function (view, path, preview) {
             { key: "import", text: "Import", type: "primary", onClick: function (dialog) { return ImportDialog.run(dialog, state); } },
         ],
     });
+    ImportDialog.showError(state);
+    return state.dialog;
+};
+
+ImportDialog.showError = function (state) {
+    state.dialog.setStatus(state.error, state.error ? "error" : "info");
 };
 
 ImportDialog.createContent = function (state) {
@@ -92,13 +116,21 @@ ImportDialog.createContent = function (state) {
 };
 
 ImportDialog.readAgain = async function (state) {
+    const number = ++state.readNumber;
+    let preview = NO_PREVIEW;
+    let error = "";
     try {
-        state.preview = await Backend.previewCsv(state.path, state.delimiter, state.hasHeader);
-    } catch (error) {
-        showError(error);
-        return;
+        preview = await Backend.previewCsv(state.path, state.delimiter, state.hasHeader);
+    } catch (answer) {
+        error = String(answer);
     }
+    // WHY the number: the answer of an older choice that comes late must not cover the newer one; the dialog may be
+    // closed by then
+    if (number != state.readNumber || !state.dialog.isOpen()) return;
+    state.preview = preview;
+    state.error = error;
     ImportDialog.fill(state);
+    ImportDialog.showError(state);
 };
 
 // The count of the values of a row of the file (the most any shown row has)
@@ -121,7 +153,7 @@ ImportDialog.fill = function (state) {
         // GROUP: What is shown of the file
         const group = VGroup({ width: "100%", height: "auto", align: "left top", gap: IMPORT.gap, clipContent: 0 });
             ImportDialog.createPreviewTable(state, count);
-            Label({ text: "The column each value goes into", fontSize: SIZE.small, textColor: COLORS.softText });
+            if (count) Label({ text: "The column each value goes into", fontSize: SIZE.small, textColor: COLORS.softText });
             for (let index = 0; index < count; index++) state.mapBoxes.push(ImportDialog.createMapRow(state, index));
         endGroup();
         return group;
@@ -146,7 +178,7 @@ ImportDialog.createPreviewTable = function (state, count) {
         height: IMPORT.previewHeight,
         columns: columns,
         rowHeight: TABLE_ROW_HEIGHT,
-        emptyText: "The file has no rows.",
+        emptyText: state.error ? UNREAD_TEXT : "The file has no rows.",
         styleName: STYLE_NAME,
         ariaLabel: "The first rows of the file",
     });
@@ -183,6 +215,10 @@ ImportDialog.createMapRow = function (state, index) {
 };
 
 ImportDialog.run = async function (dialog, state) {
+    if (state.error) {
+        ImportDialog.showError(state);
+        return false;
+    }
     const view = state.view;
     const handle = App.open.handle;
     const columns = state.mapBoxes.map(function (select) { return (select.value == SKIP_COLUMN) ? null : select.value; });

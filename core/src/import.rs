@@ -17,14 +17,16 @@ use crate::grid::{kept_digits, rounded_reason, KeptDigits};
 use crate::{ColumnInfo, DbResult};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::io::BufRead;
+use std::io::{BufRead, Read};
 
 /// The rows a preview shows under the names of the columns
 pub const PREVIEW_ROWS: usize = 10;
 const QUOTE: u8 = b'"';
 const UTF8_MARK: &[u8] = b"\xEF\xBB\xBF";
-/// The delimiters a file may have: the first line chooses among them
+/// The delimiters a file may have: the first row that has a value chooses among them
 const DELIMITERS: &[u8] = b",;\t|";
+/// The most bytes read to find the delimiter (a first row longer than it is counted up to here)
+const HEAD_MAX: usize = 1 << 20;
 const NOT_UTF8_TEXT: &str =
     "the file is not UTF-8 text. Save it as \"CSV UTF-8\" (Excel: Save As, CSV UTF-8) and import it again.";
 
@@ -54,7 +56,7 @@ impl CsvOptions {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CsvPreview {
-    /// The delimiter it was read with (the one the first line has most, when none was given)
+    /// The delimiter it was read with (the one its first row has most, when none was given)
     pub delimiter: String,
     /// The values of the first row when it holds the names ([] when it does not)
     pub header: Vec<String>,
@@ -242,35 +244,70 @@ fn field_value(bytes: Vec<u8>, is_quoted: bool, line: u64) -> DbResult<Option<St
         .map_err(|_| format!("Line {line}: {NOT_UTF8_TEXT}"))
 }
 
-/// The delimiter the first line has most (outside quotes); a comma when it has none
-fn find_delimiter(input: &mut (dyn BufRead + Send)) -> DbResult<u8> {
-    let buffer = input.fill_buf().map_err(read_error)?;
-    let first_line = buffer.split(|byte| *byte == b'\n').next().unwrap_or(&[]);
-    let mut counts = [0usize; DELIMITERS.len()];
-    let mut is_in_quotes = false;
-    for byte in first_line {
-        if *byte == QUOTE {
-            is_in_quotes = !is_in_quotes;
-            continue;
+/// The start of a file, read to find its delimiter: its bytes up to the end of the first row that has a value (a new
+/// line in quotes does not end it), and the count of each of DELIMITERS in that row, outside quotes
+struct FileHead {
+    bytes: Vec<u8>,
+    counts: [usize; DELIMITERS.len()],
+}
+
+impl FileHead {
+    fn read(input: &mut (dyn BufRead + Send)) -> DbResult<Self> {
+        let mut bytes = Vec::new();
+        let mut counts = [0usize; DELIMITERS.len()];
+        let mut is_in_quotes = false;
+        let mut is_after_quote = false;
+        let mut is_value_start = true;
+        let mut has_value = false;
+        while bytes.len() < HEAD_MAX {
+            let Some(byte) = input.fill_buf().map_err(read_error)?.first().copied() else {
+                break;
+            };
+            input.consume(1);
+            bytes.push(byte);
+            if is_in_quotes {
+                is_in_quotes = byte != QUOTE;
+                is_after_quote = !is_in_quotes;
+                continue;
+            }
+            if UTF8_MARK.starts_with(&bytes) || byte == b'\r' {
+                continue;
+            }
+            // WHY after a quote too: "" in a value in quotes is a quote of it, not its end
+            if byte == QUOTE && (is_value_start || is_after_quote) {
+                is_in_quotes = true;
+                is_value_start = false;
+                has_value = true;
+                continue;
+            }
+            is_after_quote = false;
+            if byte == b'\n' {
+                if has_value {
+                    break;
+                }
+                continue;
+            }
+            has_value = true;
+            let place = DELIMITERS.iter().position(|delimiter| *delimiter == byte);
+            is_value_start = place.is_some();
+            if let Some(place) = place {
+                counts[place] += 1;
+            }
         }
-        if is_in_quotes {
-            continue;
-        }
-        if let Some(at) = DELIMITERS.iter().position(|delimiter| delimiter == byte) {
-            counts[at] += 1;
-        }
+        Ok(Self { bytes, counts })
     }
-    let most = counts
-        .iter()
-        .enumerate()
-        .max_by_key(|(at, count)| (**count, std::cmp::Reverse(*at)))
-        .map(|(at, _)| at)
-        .unwrap_or(0);
-    Ok(if counts[most] == 0 {
-        DELIMITERS[0]
-    } else {
+
+    /// The delimiter the row has most; a comma when it has none
+    fn delimiter(&self) -> u8 {
+        let most = self
+            .counts
+            .iter()
+            .enumerate()
+            .max_by_key(|(at, count)| (**count, std::cmp::Reverse(*at)))
+            .map(|(at, _)| at)
+            .unwrap_or(0);
         DELIMITERS[most]
-    })
+    }
 }
 
 /// The first rows of a file. delimiter: "" finds it.
@@ -279,15 +316,25 @@ pub fn preview(
     delimiter: &str,
     has_header: bool,
 ) -> DbResult<CsvPreview> {
-    let delimiter = if delimiter.is_empty() {
-        find_delimiter(input)?
-    } else {
-        CsvOptions {
-            delimiter: delimiter.to_string(),
-            has_header,
-        }
-        .delimiter_byte()?
+    if delimiter.is_empty() {
+        let head = FileHead::read(input)?;
+        let found = head.delimiter();
+        // WHY together: what the head read is not in input any more
+        let mut whole = std::io::Cursor::new(head.bytes).chain(input);
+        return preview_rows(&mut whole, found, has_header);
+    }
+    let options = CsvOptions {
+        delimiter: delimiter.to_string(),
+        has_header,
     };
+    preview_rows(input, options.delimiter_byte()?, has_header)
+}
+
+fn preview_rows(
+    input: &mut (dyn BufRead + Send),
+    delimiter: u8,
+    has_header: bool,
+) -> DbResult<CsvPreview> {
     let mut reader = CsvReader::new(input, delimiter, has_header);
     let mut header = Vec::new();
     if has_header {
@@ -456,6 +503,25 @@ mod tests {
             .next_record()
             .unwrap_err()
             .starts_with("Line 2: the file is not UTF-8 text"));
+    }
+
+    /// The file is read through a small buffer, as one whose first row is longer than the buffer of the app
+    #[test]
+    fn the_delimiter_is_found_in_the_first_row_that_has_a_value() {
+        let long = format!("\"{}\";\"b\"\n1;2\n", "a, \"\"x\"\"\n".repeat(2000));
+        for (file, has_header, first) in [
+            ("\n\r\n\"id\";\"c1\"\n1;2\n", true, "1"),
+            ("\u{FEFF}\n\"id\";\"c1\"\n1;2\n", true, "1"),
+            ("\u{FEFF}\"a,b,c\"\"|\";x\n", false, "a,b,c\"|"),
+            ("5\" pipe, long;1;2\n", false, "5\" pipe, long"),
+            (long.as_str(), true, "1"),
+        ] {
+            let mut input = std::io::BufReader::with_capacity(16, file.as_bytes());
+            let found = preview(&mut input, "", has_header).unwrap();
+            let shown: String = file.chars().take(20).collect();
+            assert_eq!(found.delimiter, ";", "{shown}");
+            assert_eq!(found.rows[0][0], text(first), "{shown}");
+        }
     }
 
     #[test]
