@@ -671,7 +671,7 @@ fn row_to_cells(row: mysql_async::Row, is_binary: &[bool]) -> Vec<CellValue> {
 
 /// "SELECT `a`, LEFT(`b`, 16), LENGTH(`b`) FROM `db`.`table` WHERE (...) ORDER BY ... LIMIT ... OFFSET ...": the
 /// values of the columns, then the size of each one that is cut (is_cut)
-fn make_page_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
+fn make_page_sql(request: &PageRequest, info: &TableInfo, ties: &[String]) -> String {
     let mut terms: Vec<String> = info
         .columns
         .iter()
@@ -682,10 +682,57 @@ fn make_page_sql(request: &PageRequest, info: &TableInfo) -> DbResult<String> {
         .collect();
     let sizes = info.columns.iter().filter(|column| is_cut(column));
     terms.extend(sizes.map(|column| format!("LENGTH({})", quote(&column.name))));
-    let mut sql = select_sql(request, info, &terms);
+    let mut sql = select_sql(request, info, &terms, ties);
     let limit = request.limit.clamp(1, PAGE_LIMIT_MAX);
     sql.push_str(&format!(" LIMIT {limit} OFFSET {}", request.offset));
-    Ok(sql)
+    sql
+}
+
+/// The terms that give the rows of a table with no key one order on all its pages (make_order). WHY: the server keeps
+/// no order between equal values of the chosen column, so a row came on two pages and another on none. Without a chosen
+/// column the rows are read as they are stored, always the same; only a condition on a table with an index may be read
+/// by the index for one page and as stored for another
+async fn read_ties(
+    conn: &mut Conn,
+    request: &PageRequest,
+    info: &TableInfo,
+) -> DbResult<Vec<String>> {
+    if !info.key.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !order_column(request, info).is_empty() {
+        return Ok(row_terms(info));
+    }
+    // WHY not a view: an order would take the place of the one the view has
+    if info.kind != "table" || request.filter.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let index: Option<String> = conn
+        .exec_first(
+            "SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? LIMIT 1",
+            (&info.database, &info.table),
+        )
+        .await
+        .map_err(describe)?;
+    Ok(index.map(|_| row_terms(info)).unwrap_or_default())
+}
+
+/// Every value of a row in the order: the numbers and the dates, then the other ones as one hash. WHY a hash: the
+/// server compares only the first 1024 bytes of a text and takes "a" for "A", and a row of long texts does not fit its
+/// sort buffer (Error 1038). Rows equal in every value are the same row for a page
+fn row_terms(info: &TableInfo) -> Vec<String> {
+    let is_short = |column: &&ColumnInfo| column.kind == "number" || column.kind == "date";
+    let (short, long): (Vec<&ColumnInfo>, Vec<&ColumnInfo>) =
+        info.columns.iter().partition(is_short);
+    let mut terms: Vec<String> = short.iter().map(|column| quote(&column.name)).collect();
+    if !long.is_empty() {
+        let hashes: Vec<String> = long
+            .iter()
+            .map(|column| format!("IFNULL(MD5({}), '')", quote(&column.name)))
+            .collect();
+        terms.push(format!("MD5(CONCAT_WS(',', {}))", hashes.join(", ")));
+    }
+    terms
 }
 
 /// true: a page reads only the first bytes of the column and its size, all that it shows of it
@@ -795,11 +842,16 @@ async fn read_page_rows(
 /// columns: the ones of info that are read
 fn make_select_sql(request: &PageRequest, info: &TableInfo, columns: &[ColumnInfo]) -> String {
     let terms: Vec<String> = columns.iter().map(read_term).collect();
-    select_sql(request, info, &terms)
+    select_sql(request, info, &terms, &[])
 }
 
-/// The SELECT of terms from the rows of the condition, in the order of the request
-fn select_sql(request: &PageRequest, info: &TableInfo, terms: &[String]) -> String {
+/// The SELECT of terms from the rows of the condition, in the order of the request (ties: read_ties)
+fn select_sql(
+    request: &PageRequest,
+    info: &TableInfo,
+    terms: &[String],
+    ties: &[String],
+) -> String {
     let mut sql = format!(
         "SELECT {} FROM {}.{}{}",
         terms.join(", "),
@@ -807,7 +859,12 @@ fn select_sql(request: &PageRequest, info: &TableInfo, terms: &[String]) -> Stri
         quote(&info.table),
         make_where(&request.filter)
     );
-    sql.push_str(&make_order(request, info, |column| quote(&column.name)));
+    sql.push_str(&make_order(
+        request,
+        info,
+        |column| quote(&column.name),
+        ties,
+    ));
     sql
 }
 
@@ -1535,9 +1592,15 @@ impl Driver for MySqlDriver {
         check_condition(&request.filter)?;
         let info = self.table_info(&request.database, &request.table).await?;
         let target = format!("{}.{}", quote(&info.database), quote(&info.table));
-        Ok(page_sql_text(request, &info, &target, |column| {
-            quote(&column.name)
-        }))
+        let mut conn = get_conn(&self.pool).await?;
+        let ties = read_ties(&mut conn, request, &info).await?;
+        Ok(page_sql_text(
+            request,
+            &info,
+            &target,
+            |column| quote(&column.name),
+            &ties,
+        ))
     }
 
     async fn database_columns(&self, database: &str) -> DbResult<Vec<TableColumn>> {
@@ -1719,9 +1782,10 @@ impl Driver for MySqlDriver {
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage> {
         check_condition(&request.filter)?;
         let info = self.table_info(&request.database, &request.table).await?;
-        let sql = make_page_sql(request, &info)?;
         let started = Instant::now();
         let mut conn = get_conn(&self.pool).await?;
+        let ties = read_ties(&mut conn, request, &info).await?;
+        let sql = make_page_sql(request, &info, &ties);
         let key = &request.cancel_key;
         let has_key = !key.is_empty();
         if has_key {
@@ -2085,7 +2149,7 @@ mod tests {
 
     #[test]
     fn a_page_quotes_the_names_and_limits_the_rows() {
-        let sql = make_page_sql(&request("", ""), &customers()).unwrap();
+        let sql = make_page_sql(&request("", ""), &customers(), &[]);
         assert_eq!(
             sql,
             "SELECT `id`, `city`, `email`, LEFT(`avatar`, 16), LENGTH(`avatar`) FROM `shop`.`odd ``name` ORDER BY `id` DESC LIMIT 1000 OFFSET 200"
@@ -2094,18 +2158,21 @@ mod tests {
 
     #[test]
     fn a_page_puts_the_condition_on_its_own_lines() {
-        let sql =
-            make_page_sql(&request("city = 'Bursa' -- a note", "city"), &customers()).unwrap();
+        let sql = make_page_sql(
+            &request("city = 'Bursa' -- a note", "city"),
+            &customers(),
+            &[],
+        );
         assert!(sql.contains(
             " WHERE (\ncity = 'Bursa' -- a note\n) ORDER BY `city` DESC, `id` DESC LIMIT"
         ));
-        let by_key = make_page_sql(&request("", "id"), &customers()).unwrap();
+        let by_key = make_page_sql(&request("", "id"), &customers(), &[]);
         assert!(
             by_key.ends_with(" ORDER BY `id` DESC LIMIT 1000 OFFSET 200"),
             "{by_key}"
         );
         // a column the table has no more (a tab kept its name): the order of the key
-        let gone = make_page_sql(&request("", "nothing"), &customers()).unwrap();
+        let gone = make_page_sql(&request("", "nothing"), &customers(), &[]);
         assert!(
             gone.ends_with(" ORDER BY `id` ASC LIMIT 1000 OFFSET 200"),
             "ascending, as a new tab: {gone}"

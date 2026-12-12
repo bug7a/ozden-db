@@ -168,13 +168,15 @@ pub(crate) fn order_column<'a>(request: &'a PageRequest, info: &TableInfo) -> &'
 }
 
 /// " ORDER BY ...": the column of the request (order_column), then the key. term: how the driver writes a column in
-/// the order (its name; PostgreSQL the text of a type it can not order).
+/// the order (its name; PostgreSQL the text of a type it can not order). ties: the terms that take the place of the key
+/// in a page of a table with no key (read_ties of the driver; none for an export: its rows are read in one go).
 // WHY the key after a chosen column too: rows with the same value of it have no order of their own (MySQL and
 // PostgreSQL do not keep one from page to page), so a row could be shown on two pages or on none
 pub(crate) fn make_order(
     request: &PageRequest,
     info: &TableInfo,
     term: impl Fn(&ColumnInfo) -> String,
+    ties: &[String],
 ) -> String {
     let ordered = order_column(request, info);
     // WHY ascending when the column is gone: the order of a new tab, as the page shows it then (no arrow)
@@ -193,6 +195,7 @@ pub(crate) fn make_order(
         .iter()
         .filter_map(|name| info.columns.iter().find(|column| column.name == *name))
         .map(|column| format!("{} {direction}", term(column)))
+        .chain(ties.iter().cloned())
         .collect();
     if parts.is_empty() {
         return String::new();
@@ -202,19 +205,20 @@ pub(crate) fn make_order(
 
 /// The SELECT of a page as a person reads it in the SQL tab (Open as SQL): every column, the condition as it was
 /// written, the order of make_order (the key after the chosen column), the place of the page. target: the table as
-/// the driver names it; term: as make_order. WHY a line each: a condition that ends with a -- comment ends its line
+/// the driver names it; term, ties: as make_order. WHY a line each: a condition that ends with a -- comment ends its line
 pub(crate) fn page_sql_text(
     request: &PageRequest,
     info: &TableInfo,
     target: &str,
     term: impl Fn(&ColumnInfo) -> String,
+    ties: &[String],
 ) -> String {
     let mut lines = vec!["SELECT *".to_string(), format!("FROM {target}")];
     let filter = request.filter.trim();
     if !filter.is_empty() {
         lines.push(format!("WHERE {filter}"));
     }
-    let order = make_order(request, info, term);
+    let order = make_order(request, info, term, ties);
     if !order.is_empty() {
         lines.push(order.trim_start().to_string());
     }

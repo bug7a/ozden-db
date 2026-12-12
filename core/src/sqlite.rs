@@ -623,7 +623,13 @@ fn make_select_sql(
         table_name(info),
         make_where(&request.filter)
     );
-    sql.push_str(&make_order(request, info, |column| quote(&column.name)));
+    // WHY no ties: a table without a key has its rowid, and SQLite reads a view in the same order each time
+    sql.push_str(&make_order(
+        request,
+        info,
+        |column| quote(&column.name),
+        &[],
+    ));
     Ok(sql)
 }
 
@@ -1103,6 +1109,7 @@ impl Driver for SqliteDriver {
             &info,
             &table_name(&info),
             |column| quote(&column.name),
+            &[],
         ))
     }
 

@@ -84,6 +84,13 @@ const SUB_PLANS: &[&str] = &["InitPlan", "SubPlan"];
 const EXPORT_CURSOR: &str = "ozden_db_export";
 // The start of the names of the values of a page (value_0, value_1...)
 const VALUE_NAME: &str = "value_";
+// The relations whose rows have a place of their own (ctid): tables, partitioned tables, materialized views
+const STORED_KINDS: &[&str] = &["r", "p", "m"];
+// A page read without an order gives the rows as they are stored. WHY: a scan of a big table begins where the one before
+// it stopped (synchronize_seqscans), and the workers of a parallel scan give their rows as they come, so a row came
+// on two pages and another on none
+const STORED_ORDER_SETTINGS: &str = "SET LOCAL synchronize_seqscans = off; \
+     SET LOCAL max_parallel_workers_per_gather = 0; SET LOCAL enable_indexonlyscan = off";
 const EVERY_ROW_TEXT: &str =
     "This UPDATE or DELETE reads its whole table (no WHERE on a column with an index): \
      it may change every row of its table.";
@@ -714,13 +721,13 @@ fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
 // "id" would then sort the texts of the result (1, 10, 100, 1000, 2...), not the column of the table
 fn make_select_sql(request: &PageRequest, info: &TableInfo, read: &[ColumnInfo]) -> String {
     let terms: Vec<String> = read.iter().map(|column| quote(&column.name)).collect();
-    select_sql(request, info, &terms)
+    select_sql(request, info, &terms, &[])
 }
 
 /// The select of a page: the values of the columns, then the size of each one that is cut (takes_file): a page reads
 /// only its first bytes, all that it shows of it
 // WHY: a table of files (photos, PDFs) would send every file of the page, hundreds of megabytes
-fn make_page_sql(request: &PageRequest, info: &TableInfo) -> String {
+fn make_page_sql(request: &PageRequest, info: &TableInfo, ties: &[String]) -> String {
     let mut terms: Vec<String> = info
         .columns
         .iter()
@@ -735,11 +742,17 @@ fn make_page_sql(request: &PageRequest, info: &TableInfo) -> String {
         .collect();
     let sizes = info.columns.iter().filter(|column| takes_file(column));
     terms.extend(sizes.map(|column| format!("octet_length({})", quote(&column.name))));
-    select_sql(request, info, &terms)
+    select_sql(request, info, &terms, ties)
 }
 
-/// The SELECT of terms, each one as its text, from the rows of the condition, in the order of the request
-fn select_sql(request: &PageRequest, info: &TableInfo, terms: &[String]) -> String {
+/// The SELECT of terms, each one as its text, from the rows of the condition, in the order of the request (ties:
+/// read_ties)
+fn select_sql(
+    request: &PageRequest,
+    info: &TableInfo,
+    terms: &[String],
+    ties: &[String],
+) -> String {
     let names: HashSet<&str> = info
         .columns
         .iter()
@@ -761,8 +774,34 @@ fn select_sql(request: &PageRequest, info: &TableInfo, terms: &[String]) -> Stri
         columns.join(", "),
         table_name(info),
         make_where(&request.filter),
-        make_order(request, info, order_term)
+        make_order(request, info, order_term, ties)
     )
+}
+
+/// The terms that give the rows of a table with no key one order on all its pages (make_order): their place in the
+/// table; for a view or a foreign table, which have no such place, a hash of the row. WHY: the server keeps no order
+/// between equal values of the chosen column, so a row came on two pages and another on none. [] without a chosen
+/// column and a condition (STORED_ORDER_SETTINGS), and for a view without a chosen column (it may have its own order)
+async fn read_ties(
+    client: &Client,
+    request: &PageRequest,
+    info: &TableInfo,
+) -> DbResult<Vec<String>> {
+    let is_ordered = !order_column(request, info).is_empty();
+    let has_filter = !request.filter.trim().is_empty();
+    if !info.key.is_empty() || !(is_ordered || has_filter) {
+        return Ok(Vec::new());
+    }
+    let relation = find_relation(client, &info.database, &info.table).await?;
+    // WHY tableoid too: the partitions of a table count their places apart
+    if STORED_KINDS.contains(&relation.relkind.as_str()) {
+        return Ok(vec!["tableoid".to_string(), "ctid".to_string()]);
+    }
+    if !is_ordered {
+        return Ok(Vec::new());
+    }
+    let row = quoted_names(&info.columns).join(", ");
+    Ok(vec![format!("hashtextextended(ROW({row})::text, 0)")])
 }
 
 // The types PostgreSQL can not order (no btree operator class), an array of them too: a page orders them by their text
@@ -867,12 +906,36 @@ async fn read_page(
     request: &PageRequest,
     check_stop: &(dyn Fn() -> DbResult<()> + Sync),
 ) -> DbResult<TablePage> {
-    let started = Instant::now();
     let info = read_table_info(client, &request.database, &request.table).await?;
+    let ties = read_ties(client, request, &info).await?;
+    if !info.key.is_empty() || !ties.is_empty() {
+        return read_page_rows(client, request, info, &ties, check_stop).await;
+    }
+    client
+        .batch_execute(&format!("BEGIN READ ONLY; {STORED_ORDER_SETTINGS}"))
+        .await
+        .map_err(describe)?;
+    let page = read_page_rows(client, request, info, &ties, check_stop).await;
+    // WHY again: a Stop that reaches the server after its statement ended stops the ROLLBACK, and the connection goes
+    // back to the pool
+    if client.batch_execute("ROLLBACK").await.is_err() {
+        let _ = client.batch_execute("ROLLBACK").await;
+    }
+    page
+}
+
+async fn read_page_rows(
+    client: &Client,
+    request: &PageRequest,
+    info: TableInfo,
+    ties: &[String],
+    check_stop: &(dyn Fn() -> DbResult<()> + Sync),
+) -> DbResult<TablePage> {
+    let started = Instant::now();
     let limit = request.limit.min(PAGE_LIMIT_MAX);
     let sql = format!(
         "{} LIMIT {limit} OFFSET {}",
-        make_page_sql(request, &info),
+        make_page_sql(request, &info, ties),
         request.offset
     );
     // WHY query, not simple_query: the extended protocol runs one statement, whatever the condition holds
@@ -1419,11 +1482,15 @@ impl Driver for PostgresDriver {
     async fn page_sql(&self, request: &PageRequest) -> DbResult<String> {
         check_condition(&request.filter)?;
         let info = self.table_info(&request.database, &request.table).await?;
+        let conn = self.pool.get().await?;
+        let ties = read_ties(&conn.client, request, &info).await;
+        self.pool.put(conn);
         Ok(page_sql_text(
             request,
             &info,
             &table_name(&info),
             order_term,
+            &ties?,
         ))
     }
 

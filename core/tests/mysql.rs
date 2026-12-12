@@ -1518,3 +1518,46 @@ async fn the_pages_of_a_sorted_column_show_each_row_once() {
     assert_eq!(seen.len(), 1284);
     driver.close().await;
 }
+
+/// A table with no key: the rows with the same value of the chosen column have one order on all the pages, so each row
+/// is shown exactly once (also the ones that differ only in a long text or in the case of a letter)
+#[tokio::test]
+async fn the_pages_of_a_table_without_a_key_show_each_row_once() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, "no_key", "InnoDB").await;
+    let made = run_safely(
+        driver,
+        "DROP TABLE no_key; \
+         CREATE TABLE no_key (code VARCHAR(20), state VARCHAR(9), note TEXT, doc JSON, photo BLOB, n INT, INDEX (n)); \
+         INSERT INTO no_key WITH digits AS (SELECT 0 AS d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 \
+             UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 \
+             UNION ALL SELECT 9), \
+         numbers AS (SELECT a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 1 AS i \
+             FROM digits a, digits b, digits c, digits e) \
+         SELECT CONCAT('row ', i), IF(i % 5, 'new', 'old'), CONCAT(REPEAT('x', 1200), i), '{}', X'00FF', \
+             IF(i > 2, 7, i) FROM numbers WHERE i <= 5001",
+    )
+    .await;
+    assert_eq!(made.error, None);
+    for (filter, order_by) in [("", "state"), ("", ""), ("n > 0", ""), ("n > 0", "n")] {
+        let mut seen = std::collections::HashSet::new();
+        for offset in (0..5001).step_by(500) {
+            let mut request = page("no_key", filter, offset, 500);
+            request.database = SAFETY_DATABASE.to_string();
+            request.order_by = order_by.to_string();
+            let found = driver.table_page(&request).await.unwrap();
+            assert_eq!(found.total, 5001);
+            for row in &found.rows {
+                let code = text(&row[0]);
+                assert!(
+                    seen.insert(code.clone()),
+                    "{code} on two pages ({filter}, {order_by})"
+                );
+            }
+        }
+        assert_eq!(seen.len(), 5001);
+    }
+    run_safely(driver, "DROP TABLE no_key").await;
+    opened.close().await;
+}

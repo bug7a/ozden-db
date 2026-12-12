@@ -2184,6 +2184,109 @@ async fn the_pages_of_a_sorted_column_show_each_row_once() {
     driver.close().await;
 }
 
+/// The numbers n of every page of a table, in the order they came
+async fn numbers_of_pages(driver: &dyn Driver, first: &PageRequest, count: u64) -> Vec<u64> {
+    let mut seen = Vec::new();
+    for offset in (0..count).step_by(first.limit as usize) {
+        let page = driver
+            .table_page(&PageRequest {
+                offset,
+                ..first.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, count);
+        for row in &page.rows {
+            match &row[0] {
+                CellValue::Text(number) => seen.push(number.parse().unwrap()),
+                other => panic!("n is {other:?}"),
+            }
+        }
+    }
+    seen
+}
+
+/// A table with no key and a view: the rows with the same value of the chosen column (or of a condition) have one
+/// order on all the pages, so each row is shown exactly once
+#[tokio::test]
+async fn the_pages_of_a_table_without_a_key_show_each_row_once() {
+    let schema = "t_no_key";
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE staged (n integer, state text, doc json, pad text); \
+         INSERT INTO staged SELECT i, CASE WHEN i % 5 = 0 THEN 'old' ELSE 'new' END, '{}', repeat('x', i % 300) \
+             FROM generate_series(1, 5001) i; \
+         CREATE INDEX ON staged (n); ANALYZE staged; \
+         CREATE VIEW staged_view AS SELECT * FROM staged; \
+         CREATE TABLE parts (n integer, state text) PARTITION BY HASH (n); \
+         CREATE TABLE parts_0 PARTITION OF parts FOR VALUES WITH (MODULUS 2, REMAINDER 0); \
+         CREATE TABLE parts_1 PARTITION OF parts FOR VALUES WITH (MODULUS 2, REMAINDER 1); \
+         INSERT INTO parts SELECT n, 'new' FROM staged",
+    )
+    .await;
+    for (table, filter) in [
+        ("staged", ""),
+        ("staged", "n > 0"),
+        ("staged_view", ""),
+        ("parts", ""),
+    ] {
+        for order_by in ["state", ""] {
+            let first = PageRequest {
+                order_by: order_by.to_string(),
+                limit: 500,
+                ..request(schema, table, filter)
+            };
+            let mut seen = numbers_of_pages(driver.as_ref(), &first, 5001).await;
+            seen.sort();
+            let every: Vec<u64> = (1..=5001).collect();
+            assert_eq!(seen, every, "{table} {filter} {order_by}");
+        }
+    }
+    let shown = driver
+        .page_sql(&PageRequest {
+            order_by: "state".to_string(),
+            ..request(schema, "staged", "")
+        })
+        .await
+        .unwrap();
+    assert!(
+        shown.contains("ORDER BY \"state\" ASC, tableoid, ctid\n"),
+        "{shown}"
+    );
+    driver.close().await;
+}
+
+/// A table with no key that is larger than a quarter of shared_buffers: the server begins a scan where the one before
+/// it stopped, and a page read after a later one came with other rows
+#[tokio::test]
+async fn the_first_page_of_a_big_table_stays_the_first() {
+    let schema = "t_big_no_key";
+    // fillfactor 10: a row a page of 8 KB, so 5000 rows are 40 MB
+    let driver = test_schema(
+        schema,
+        "CREATE TABLE big (n integer, pad text) WITH (fillfactor = 10); \
+         INSERT INTO big SELECT i, repeat('x', 700) FROM generate_series(1, 5000) i",
+    )
+    .await;
+    let mut page = request(schema, "big", "");
+    let mut firsts = Vec::new();
+    for offset in [0, 3000, 0, 4000, 0] {
+        page.offset = offset;
+        let found = driver.table_page(&page).await.unwrap();
+        firsts.push(found.rows[0][0].clone());
+        // WHY known: the COUNT reads the table to its end, and the next scan would begin at its start
+        page.known_total = Some(5000);
+    }
+    assert_eq!(
+        firsts,
+        ["1", "3001", "1", "4001", "1"].map(text),
+        "each page has its own rows"
+    );
+    let dropped = driver.run_query(schema, "DROP TABLE big", true).await;
+    assert_eq!(dropped.unwrap().error, None);
+    driver.close().await;
+}
+
 #[tokio::test]
 async fn a_file_is_written_into_a_cell_of_bytes_and_read_back_whole() {
     let driver = test_schema(
