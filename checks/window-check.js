@@ -824,6 +824,26 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "city = 'İzmir'"); });
     WindowCheck.expect(view.total == WindowCheck.IZMIR_COUNT, "WHERE city = 'İzmir': " + view.total + " rows");
 
+    // THE BUTTONS IN THE FIELD OF THE CONDITION: Apply takes the main color while the text waits, Clear is seen with a text
+    const typeWhere = function (text) {
+        view.txtWhere.value = text;
+        view.txtWhere.inputElement.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    typeWhere("city = 'İzmir'");
+    const isApplyQuiet = (view.btnApplyWhere.tone == "" && view.btnClearWhere.visible == 1);
+    typeWhere("city = 'Ankara'");
+    const isApplyLit = (view.btnApplyWhere.tone == INK_TONE);
+    await WindowCheck.reload(view, function () { view.btnApplyWhere.elem.click(); });
+    await WindowCheck.until(function () { return view.filter == "city = 'Ankara'" && !view.isLoading(); }, "the rows after a press of Apply");
+    const isApplied = (view.btnApplyWhere.tone == "");
+    view.btnClearWhere.elem.click();
+    await WindowCheck.until(function () { return view.filter == "" && !view.isLoading(); }, "the rows after a press of Clear");
+    WindowCheck.expect(isApplyQuiet && isApplyLit && isApplied && view.total == WindowCheck.CUSTOMER_COUNT && view.txtWhere.value == "" && view.btnClearWhere.visible == 0, "WHERE: Apply and Clear in the field: " + view.total + " rows after Clear");
+    await WindowCheck.reload(view, function () {
+        typeWhere("city = 'İzmir'");
+        return TableTab.applyFilter(view, "city = 'İzmir'");
+    });
+
     // A CONDITION LET GO: with a change not saved, Enter (and Escape) in the field asks first; after Cancel the field
     // shows the condition of the rows (and of Export) again, not the one let go
     const cancelWhere = async function (key) {
@@ -858,6 +878,12 @@ WindowCheck.run = async function () {
     const pageElem = view.lblPage.elem;
     const isFooterWhole = footerElem.scrollWidth <= footerElem.clientWidth && pageElem.scrollWidth <= pageElem.clientWidth && view.btnLast.elem.offsetWidth == view.btnLast.elem.offsetHeight;
     WindowCheck.expect(isFooterWhole, "a narrow tab with a change keeps the footer whole: " + pageElem.textContent + ", the last arrow " + view.btnLast.elem.offsetWidth + " px");
+    const isSaveNamed = (view.btnDiscard.labelText == "Discard" && view.btnSave.labelText == "Save" && !view.btnDiscard.tooltip);
+    // the narrowest tab (the side drawn wide): first Discard, then Save are icons, their names in a bubble
+    view.box.width = MAIN_MIN_WIDTH;
+    await WindowCheck.until(function () { return view.btnSave.labelText == ""; }, "Save as an icon");
+    const isSaveIcon = [view.btnDiscard, view.btnSave].every(function (button) { return button.labelText == "" && button.tooltip && button.icon.visible == 1; });
+    WindowCheck.expect(isSaveNamed && isSaveIcon && footerElem.scrollWidth <= footerElem.clientWidth, "the narrowest tab: Discard and Save are icons only there, the footer is whole: " + footerElem.scrollWidth + " of " + footerElem.clientWidth + " px");
     TableTab.discardChanges(view);
     view.box.width = wideTabWidth;
     await WindowCheck.until(function () { return view.isNarrow == 0; }, "the tab wide again");
@@ -1286,6 +1312,8 @@ WindowCheck.run = async function () {
     const linkField = ordersView.editor ? ordersView.editor.field : null;
     await WindowCheck.until(function () { return Boolean(linkField) && linkField.options.length > 1; }, "the first rows of the list of a foreign key");
     const firstCount = linkField.options.length;
+    const nameOfCustomer = await WindowCheck.firstValue("SELECT name FROM customers WHERE id = " + customerId);
+    await WindowCheck.until(function () { return linkField.fieldView && linkField.fieldView.elem.textContent == customerId + nameOfCustomer; }, "the key and the name of the customer in the field");
     const labelColumn = ordersView.editor.search.labelColumn;
     linkField.searchInput.text = nameToFind;
     linkField.searchInput.inputElement.dispatchEvent(new Event("input", { bubbles: true }));
@@ -1442,7 +1470,7 @@ WindowCheck.run = async function () {
         });
     };
     App.selConnection.setValue(slowId);
-    await WindowCheck.until(function () { return isSlowAsked; }, "the slow connection is asked to Rust (the one over SSH closed)");
+    await WindowCheck.until(function () { return isSlowAsked; }, "the slow connection is asked to Rust (the one over SSH stays open)");
     App.selConnection.setValue(sshSaved.id);
     await WindowCheck.until(function () { return lateHandle != null; }, "the late answer of the slow connection");
     Backend.openConnection = realOpen;
@@ -1605,7 +1633,10 @@ WindowCheck.run = async function () {
     many.menuCell = { rowIndex: 0, columnIndex: manyId };
     TableTab.onMenuClick(many, "filterByValue");
     await WindowCheck.until(function () { return many.filter.includes("AND") && !many.isLoading(); }, "the value after the condition");
-    WindowCheck.expect(many.filter == "(id > 300) AND \"id\" = 301" && pageOfMany() == "1–1 of 1", "Filter by this value after a condition: " + many.filter);
+    WindowCheck.expect(many.filter == "id > 300 AND \"id\" = 301" && pageOfMany() == "1–1 of 1", "Filter by this value after a condition: " + many.filter);
+    const loadsBefore = many.loadNumber;
+    await TableTab.filterByValue(many, { rowIndex: 0, columnIndex: manyId });
+    WindowCheck.expect(many.filter == "id > 300 AND \"id\" = 301" && many.loadNumber == loadsBefore, "Filter by this value a second time: nothing is added, nothing is read again: " + many.filter);
     many.txtWhere.value = "";
     await WindowCheck.reload(many, function () { return TableTab.applyFilter(many, ""); });
 
@@ -1772,7 +1803,42 @@ WindowCheck.run = async function () {
     await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
     Backend.openConnection = realOpenOfFile;
     const deletedError = await WindowCheck.errorOf(Backend.treeChildren(heldOpen.answer.handle, []));
-    WindowCheck.expect(!App.open && !findConnection(openedConnection.id) && deletedError.startsWith("The connection is closed"), "a connection deleted while it opens does not open: " + (App.open ? App.open.connection.name : "none open"));
+    const openAfterDelete = App.open ? App.open.connection : null;
+    WindowCheck.expect(Boolean(openAfterDelete) && openAfterDelete.id == fileSaved.id && App.selConnection.value == fileSaved.id && !findConnection(openedConnection.id) && deletedError.startsWith("The connection is closed"), "a connection deleted while it opens does not open, the open one stays: " + (openAfterDelete ? openAfterDelete.name : "none open"));
+
+    // A CONNECTION THAT DOES NOT OPEN (its file is gone): it stays chosen and its settings come with the error, so it can
+    // be corrected or deleted; the open one stays open behind it with its tabs, and Cancel chooses it again
+    const goneFile = CHECK.sqliteFile.replace(/check\.sqlite$/, "a-folder-that-is-gone/gone.sqlite");
+    const goneSaved = await Backend.saveConnection(Object.assign({ id: "", name: "gone", keepPassword: false }, fileSettings, { file: goneFile }), null, null);
+    await loadConnections();
+    const openHandle = App.open.handle;
+    const isGoneAsked = function () { return WindowCheck.dialogText().includes("It did not open:"); };
+    App.selConnection.setValue(goneSaved.id);
+    await WindowCheck.until(isGoneAsked, "the settings of the connection that did not open");
+    const isGoneChosen = App.selConnection.value == goneSaved.id && App.open.handle == openHandle && App.btnEditConnection.enabled == 1;
+    WindowCheck.expect(isGoneChosen, "a connection that does not open stays chosen, the open one stays open: " + App.statusBar.elem.textContent.slice(0, 80));
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the settings close");
+    WindowCheck.expect(App.selConnection.value == fileSaved.id && App.open.handle == openHandle && !App.notOpened, "Cancel chooses the open connection again");
+    App.selConnection.setValue(goneSaved.id);
+    await WindowCheck.until(isGoneAsked, "its settings again");
+    const firstSettings = Dialog.getTop();
+    WindowCheck.pressDialogButton("Save and try again");
+    await WindowCheck.until(function () { return Dialog.getTop() != firstSettings && isGoneAsked(); }, "the settings after the second try");
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the settings close again");
+    await closeConnection();
+    await onConnectionChosen(goneSaved.id, true);
+    WindowCheck.expect(Dialog.getTop() == null && App.notOpenedView.visible == 1 && App.selConnection.value == goneSaved.id && getConnectionToEdit().id == goneSaved.id, "with none open (the start of the app) the error is in the window, not in a dialog: " + App.notOpenedView.lblTitle.elem.textContent);
+    // the list: a long path is cut at its start, its end names the file
+    App.selConnection.open();
+    const goneRow = Array.from(App.selConnection.panel.elem.querySelectorAll("[role=option]")).find(function (row) { return row.textContent.startsWith("gone"); });
+    const goneRowText = goneRow ? goneRow.textContent : "";
+    App.selConnection.close();
+    WindowCheck.expect(goneRowText.includes("SQLite") && goneRowText.endsWith("gone.sqlite") && (measureText(goneFile, SIZE.small) <= CONNECTION_LIST.addressWidth || goneRowText.includes("…/")), "the list of the connections: the name, the kind and the end of the path: " + goneRowText);
+    await Backend.deleteConnection(goneSaved.id);
+    await onConnectionDeleted(goneSaved.id);
+    WindowCheck.expect(!App.notOpened && App.notOpenedView.visible == 0 && !findConnection(goneSaved.id), "the connection that did not open is deleted");
 
     // A CONNECTION CHOSEN WHILE A CHANGED ONE CLOSES (an SSH tunnel takes its time): the chosen one stays open
     App.selConnection.setValue(fileSaved.id);
@@ -1980,10 +2046,29 @@ WindowCheck.run = async function () {
     }
     const isEveryThemeListed = coloredNames.every(function (name) { return themeNames.includes(name) && THEME_NAMES.includes(name); });
     WindowCheck.expect(coloredNames.length == 4 && isEveryThemeListed && coloredThemeError == "", "Settings: Night blue, Warm brown, Forest green and Deep teal are in the list and kept by Rust " + coloredThemeError);
+    // WHY a stand-in: the app would start again in the middle of the check
+    const realRestart = Backend.restartApp;
+    let restartCount = 0;
+    Backend.restartApp = function () {
+        restartCount++;
+        return Promise.resolve();
+    };
+    const isRestartAsked = function () { return WindowCheck.dialogText().includes("Restart Ozden DB now?"); };
     SettingsDialog.selTheme.setValue("warmBrown");
     const isNoteShown = SettingsDialog.lblThemeNote.elem.offsetWidth > 0;
+    await WindowCheck.until(isRestartAsked, "the question to start again after a new theme");
+    WindowCheck.pressDialogButton("Later");
+    await WindowCheck.until(function () { return !isRestartAsked(); }, "the question closes");
+    const restartsAfterLater = restartCount;
+    SettingsDialog.selTheme.setValue("deepTeal");
+    await WindowCheck.until(isRestartAsked, "the question after another theme");
+    WindowCheck.pressDialogButton("Restart now");
+    await WindowCheck.until(function () { return restartCount > 0; }, "the app asked to start again");
+    Backend.restartApp = realRestart;
+    WindowCheck.expect(restartsAfterLater == 0 && restartCount == 1 && !App.hasTabsToWrite, "Settings: a new theme asks to start the app again: Later does not, Restart now does, its tabs written first");
     SettingsDialog.selTheme.setValue("system");
-    WindowCheck.expect(isNoteShown && SettingsDialog.lblThemeNote.elem.offsetWidth == 0, "Settings: a new theme says it comes at the next start (and the note goes when it is chosen back)");
+    await new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+    WindowCheck.expect(isNoteShown && !isRestartAsked() && SettingsDialog.lblThemeNote.elem.offsetWidth == 0, "Settings: a new theme says it comes at the next start (the note goes when it is chosen back, with no question)");
     WindowCheck.pressDialogButton("Close");
     zoomKey("-");
     await WindowCheck.until(function () { return isZoomedTo(1.1); }, "the window at 110% after " + MOD_KEY_NAME + "−");

@@ -40,10 +40,13 @@ What is done and what comes next: `plan.md` (Turkish). The commands between the 
 ui/index.html            the page: the scripts in order (basic.js, components.min.js, backend.js, sample.js, app.js, ...)
 ui/backend.js            the ONLY file that calls Rust (Backend.call); in a browser it gets the answers of sample.js
 ui/sample.js             the sample answers (a copy of tools/sample-shop.sql in small): the page without Rust
-ui/app.js                the window: the tool bar, the tree, the tabs, the status bar, the shortcut keys (start())
+ui/app.js                the window: the tool bar, the tree, the tabs, the status bar, the shortcut keys (start()); the list
+                         of the connections, and a connection that did not open (App.notOpened: it stays selected with
+                         its error, the open one stays open)
 ui/cell-values.js        what a column takes: a text written into a cell checked by the type of its column
                          (whole numbers and their range, decimals, dates, times, the length of a varchar)
-ui/table-tab.js          the rows of a table: pages, WHERE, sorting, editing a cell, new and deleted rows, Save
+ui/table-tab.js          the rows of a table: pages, WHERE (its buttons stand in the field), sorting, editing a cell (a key
+                         is chosen from the rows it may point at), new and deleted rows, Save
                          (asked first when ON DELETE CASCADE... changes other tables), Rows / Structure (its foreign
                          keys), a link to the rows of a foreign key (the menu of a cell), Import, Export, Open as
                          SQL (the SELECT of the page, written by Rust: page_sql), Show SQL (what Save runs: save_sql)
@@ -53,8 +56,9 @@ ui/connection-dialog.js  the dialog of a connection (its SSH server too) and the
 ui/import-dialog.js      a CSV file into a table: the first rows, the delimiter, the column of each value
 ui/value-dialog.js       the whole value of a cell in a window: read (a view, a result) or written (a JSON value,
                          indented letter by letter: no JSON.parse, so no number is rounded); Show SQL uses it too
-ui/settings-dialog.js    Settings (the button of the tool bar, ⌘,): the theme (taken at the next start) and the size of
-                         the text (the zoom of the webview, at once; ⌘+ / ⌘− / ⌘0 too); Rust keeps them (preferences.rs)
+ui/settings-dialog.js    Settings (the button of the tool bar, ⌘,): the theme (taken at the next start: a question offers to
+                         start again now, restart_app) and the size of the text (the zoom of the webview, at once;
+                         ⌘+ / ⌘− / ⌘0 too); Rust keeps them (preferences.rs)
 ui/about-dialog.js       About (the ⓘ of the tool bar): the version, what the app is made with, the author and
                          Claude Code; a row opens its address in the browser (Backend.openLink, opener: only the
                          allowed addresses), a long text slides under the mouse (ScrollingText); Licenses shows
@@ -99,6 +103,8 @@ core/src/pg_schema.rs    the structure from the catalog, the foreign keys, row_f
                          (one transaction; a new type checked against the values first)
 core/src/pg_sql.rs       the SQL text as PostgreSQL reads it: statements split, the condition kept to one
 core/src/grid.rs         what the drivers share for the grid: the WHERE and ORDER BY of a page, the texts of a Save
+core/src/conditions.rs   the conditions of a WHERE joined with AND: one is not added twice; a text that is not plainly such a
+                         list stays one condition
 core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the login (a password, a key file or the
                          SSH agent), a port of 127.0.0.1
 core/src/ssh_test_server.rs  an SSH server and an SSH agent (Unix) for the tests and the window check only (feature
@@ -108,7 +114,8 @@ src-tauri/src/           main.rs (the commands in generate_handler!), connection
                          history.rs (history.json), tabs.rs (tabs.json: the open tabs of each connection),
                          menu.rs (macOS: the menu of the app, its Quit asks the page first), preferences.rs
                          (preferences.json: the choices of Settings; it makes the window, so its page gets them
-                         before its scripts), notices.rs (THIRD-PARTY-NOTICES.txt of the resources, for About),
+                         before its scripts, and it has the ground of a dark theme before the page is drawn),
+                         notices.rs (THIRD-PARTY-NOTICES.txt of the resources, for About),
                          check.rs (the window check)
 src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
 core/tests/mysql.rs      the driver on the test server (common/: what the test files share)
@@ -260,7 +267,8 @@ of meaning (`MEANING_COLORS`, `getMeaningColor`) are the app's own. **A color sa
 near its accent (`meaning`, `code`, `colors` of its entry). Their draft: `_designs/ozden-db.htm` of js-components. A new
 component needs nothing for them (it is in `MinimalAccent.COMPONENTS` of the kit); a new color of the page reads on
 their grounds (4.5:1), and the red of an error on the fill of a new row too ("required" stands there). A new theme: its
-entry, `THEME_NAMES`, `THEMES` (settings-dialog.js), `Theme` (preferences.rs: its title bar too).
+entry, `THEME_NAMES`, `THEMES` (settings-dialog.js), `Theme` (preferences.rs: its title bar and its ground, which a test
+compares with the page's).
 
 **No animation without end** in the page (a spinner, a busy ring, dots): it keeps the display link of WebKit running,
 and on a slow Mac (a VM, a macOS runner of CI) the main thread then never rests, so the events of Tauri stop coming

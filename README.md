@@ -28,7 +28,8 @@ The details are in [Your data](#your-data).
   (in the app: no server). On MariaDB a JSON column (a `LONGTEXT` with its `CHECK`) is edited as JSON.
 - **Connections**: a list of servers (host, port, user, a database or all of them, TLS). A password is kept in the
   store of the system (the Keychain of macOS, the Credential Manager of Windows, the Secret Service of Linux), or asked
-  each time: it is never written to a file.
+  each time: it is never written to a file. A connection that does not open stays selected with its error and
+  **Edit the connection**; the one that was open stays open.
 - **SQLite** (since v0.4): a connection can be a SQLite file of your computer (**Choose...**, or
   **New file...** to make an empty one): no password, no server. The same tree, grid, SQL tab, import and export; a
   table with no primary key is changed by its `rowid`. A `.sqlite`, `.sqlite3` or `.db3` file opens in Ozden DB with a
@@ -43,7 +44,8 @@ The details are in [Your data](#your-data).
   accepted in the app; a server met for the first time shows its fingerprint and waits for your yes, a changed key is
   refused.
 - **The rows of a table**: 500 rows a page (the first and the last page a click away; the rows are counted again only
-  when they may have changed), a `WHERE` condition (or **Filter by this value** from the menu of a cell), sorting by
+  when they may have changed), a `WHERE` condition (or **Filter by this value** from the menu of a cell: each one is
+  added once), sorting by
   a column; **Stop** ends a page that takes long, and a newer page stops the query of the older one. Big numbers, decimals and dates
   are shown exactly as the server wrote them; `NULL` and binary values are marked. A binary cell takes a file
   (**Load from a file**), its whole value goes to a file (**Save to a file**), and a picture is shown in its window. **Structure** shows the columns
@@ -85,7 +87,8 @@ The details are in [Your data](#your-data).
   come back when you open the connection again.
 - **Settings**: the theme (System, Light, Dark, or Night blue, Warm brown, Forest green and Deep teal: dark on a colored ground,
   a number, a date, JSON, the key and a database each in a color of its own) and the size of the text (100%, 110% or
-  125%: the whole window grows, as the zoom of a browser).
+  125%: the whole window grows, as the zoom of a browser). A new theme is taken when the app starts again: it offers
+  to do it now, and your tabs come back.
 - **Keys**: ⌘R or F5 refresh, ⌘S save, ⌘T a new query, ⌘, Settings, ⌘+ / ⌘− / ⌘0 the size of the text (Ctrl on
   Windows and Linux).
 
