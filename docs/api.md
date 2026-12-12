@@ -343,7 +343,8 @@ closed or unknown gives the error "The connection is closed: open it again."
 - `cancel_query` sends `KILL QUERY` on a second connection, for the query of that session (the open transaction of
   the session stays open); SQLite interrupts the statement of that session (`sqlite3_interrupt`) and the ones after it
   (a progress handler: an interrupt between two statements would stop nothing); PostgreSQL sends the
-  cancel key of the connection of that session. A page of a table is stopped the same way by its `cancelKey`: a
+  cancel key of the connection of that session. Both stop only a statement that runs, so a cancel goes out again every
+  100 ms while the query is still there (3 s at most), and the answer comes after it ended. A page of a table is stopped the same way by its `cancelKey`: a
   newer page of the tab, its Stop and a closed tab stop the one still read (`TableTab.stopQuery`); the Stop of a page
   is also a mark its next statement looks at (MySQL and PostgreSQL: a cancel between its rows and their count would
   find nothing running). A run has the same mark from its start: while its lost connection is opened again (the
