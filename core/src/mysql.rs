@@ -13,6 +13,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::databases::{DatabaseChange, DatabaseContent};
+use crate::dump::{DatabaseExport, DatabaseExported, Progress};
 use crate::export::export_columns;
 use crate::filter::{read_filter, write_filter};
 use crate::grid::{
@@ -23,6 +24,7 @@ use crate::grid::{
     NOT_ADDED_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
 };
 use crate::mysql_databases::{self, read_content};
+use crate::mysql_dump;
 use crate::mysql_exact::{as_sent_text, float_as_double, float_text, is_float_type, prepare_exact};
 use crate::mysql_import::import_rows;
 use crate::mysql_links::{
@@ -55,6 +57,7 @@ use mysql_async::{
     Column, Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, Statement, TxOpts,
     Value,
 };
+use std::future::Future;
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
@@ -69,7 +72,8 @@ const BINARY_CHARSET: u16 = 63;
 // Where the driver finds an SSH tunnel (tunnel.rs listens there)
 const TUNNEL_HOST: &str = "127.0.0.1";
 // The engines that take a whole transaction back (MyISAM, MEMORY, ARCHIVE, CSV... write each statement at once)
-const TRANSACTIONAL_ENGINES: &[&str] = &["innodb", "ndbcluster", "ndb", "rocksdb", "tokudb"];
+pub(crate) const TRANSACTIONAL_ENGINES: &[&str] =
+    &["innodb", "ndbcluster", "ndb", "rocksdb", "tokudb"];
 // WHY strict for a Save: a server without a strict mode (sql_mode = '', common on shared hosting) writes 0 for "abc"
 // in a number or cuts a long text, with only a warning; the grid must refuse such a value, not change it
 const STRICT_SESSION: &str =
@@ -447,7 +451,16 @@ fn make_options(
 }
 
 async fn get_conn(pool: &Pool) -> DbResult<Conn> {
-    match tokio::time::timeout(CONNECT_TIMEOUT, pool.get_conn()).await {
+    in_time(pool.get_conn()).await
+}
+
+/// A connection outside the pool
+async fn open_alone(opts: &Opts) -> DbResult<Conn> {
+    in_time(Conn::new(opts.clone())).await
+}
+
+async fn in_time(opened: impl Future<Output = mysql_async::Result<Conn>>) -> DbResult<Conn> {
+    match tokio::time::timeout(CONNECT_TIMEOUT, opened).await {
         Ok(result) => result.map_err(describe),
         Err(_) => Err(format!(
             "The server did not answer in {} s.",
@@ -858,7 +871,7 @@ fn is_cut(column: &ColumnInfo) -> bool {
 /// true: a FLOAT of 4 bytes with no digits of its own (FLOAT(M,D) writes its D digits, a FLOAT(25..53) is a DOUBLE).
 /// WHY: the text protocol writes it with 6 digits: 16777217 came as 16777200, 1.2345679 as 1.23457, and the grid, a
 /// copy, a Save of the row and an export gave that other number
-fn is_short_float(column: &ColumnInfo) -> bool {
+pub(crate) fn is_short_float(column: &ColumnInfo) -> bool {
     let type_name = column.type_name.to_lowercase();
     type_name == "float" || type_name.starts_with("float ")
 }
@@ -969,7 +982,11 @@ async fn read_page_rows(
 
 /// "SELECT `a`, `b` FROM `db`.`table` WHERE (...) ORDER BY ...": all the rows of the condition (an export).
 /// columns: the ones of info that are read
-fn make_select_sql(request: &PageRequest, info: &TableInfo, columns: &[ColumnInfo]) -> String {
+pub(crate) fn make_select_sql(
+    request: &PageRequest,
+    info: &TableInfo,
+    columns: &[ColumnInfo],
+) -> String {
     let terms: Vec<String> = columns.iter().map(read_term).collect();
     select_sql(request, info, &terms, &[])
 }
@@ -1004,13 +1021,13 @@ fn is_generated(extra: &str) -> bool {
     words.contains("VIRTUAL GENERATED") || words.contains("STORED GENERATED")
 }
 
-fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
+pub(crate) fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
     columns.iter().map(|column| quote(&column.name)).collect()
 }
 
 /// Writes the rows of a result one by one, as their bytes came (the cells of the page keep only 16 bytes of a binary);
 /// floats: the places of the columns read by read_term as a FLOAT ([] for a result of a query)
-async fn write_rows<P: Protocol>(
+pub(crate) async fn write_rows<P: Protocol>(
     result: &mut mysql_async::QueryResult<'_, '_, P>,
     writer: &mut ExportWriter<'_>,
     floats: &[bool],
@@ -1988,6 +2005,24 @@ impl Driver for MySqlDriver {
     async fn change_database(&self, database: &str, change: DatabaseChange) -> DbResult<()> {
         let mut conn = get_conn(&self.pool).await?;
         mysql_databases::run_change(&mut conn, database, self.own_database(), change).await
+    }
+
+    async fn export_database(
+        &self,
+        request: &DatabaseExport,
+        progress: &Progress,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<DatabaseExported> {
+        // WHY a connection of its own: a Stop leaves rows on their way, and the pool would read them to their end
+        let mut conn = open_alone(&self.opts).await?;
+        let key = &request.cancel_key;
+        self.running_queries.start(key, conn.id());
+        let exported =
+            mysql_dump::export_database(self, &mut conn, &self.version, request, progress, out)
+                .await;
+        self.running_queries.end(key);
+        let _ = conn.disconnect().await;
+        progress.end(exported)
     }
 
     async fn table_page(&self, request: &PageRequest) -> DbResult<TablePage> {

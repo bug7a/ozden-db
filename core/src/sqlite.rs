@@ -17,13 +17,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::databases::{counted, DatabaseChange, DatabaseContent, RowCount};
-use crate::export::{csv_cell, export_columns, StoredValue};
+use crate::dump::{DatabaseExport, DatabaseExported, Progress};
+use crate::export::{csv_cell, StoredValue};
 use crate::filter::{read_filter, write_filter};
 use crate::grid::{
     binary_cell, column_values_of, export_key, known_total, listed_column, make_order, make_where,
     order_column, page_sql_text, read_only_reason, value_filter, values_sql, EXPORT_LOST_TEXT,
     NOT_ALONE_TEXT, STOPPED_TEXT,
 };
+use crate::sqlite_dump::{self, export_columns_of};
 use crate::sqlite_plan::may_change_every_row;
 use crate::sqlite_save::{
     import_rows, imported_value, make_statements, read_cell, save_sql, write_statements,
@@ -60,7 +62,7 @@ const FILE_TEXT: &str = "A SQLite database is a file: a new one is made with New
 pub(crate) const MAIN: &str = "main";
 // WHY 5 s: a Save waits that long for the write of another connection to end (an SQL tab in a transaction, another
 // program), then says so
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 // The names of the rowid: a table may have a column of one of them, then the next one is used
 const ROWID_NAMES: &[&str] = &["rowid", "_rowid_", "oid"];
 // The type the column of the rowid shows
@@ -98,6 +100,14 @@ const STOP_LOOK_STEPS: i32 = 1000;
 struct Place {
     file: PathBuf,
     is_read_only: bool,
+}
+
+impl Place {
+    /// Ex: "shop.sqlite"
+    fn name(&self) -> String {
+        let name = self.file.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    }
 }
 
 pub struct SqliteDriver {
@@ -365,7 +375,7 @@ fn to_cell(value: ValueRef) -> CellValue {
 }
 
 /// A value as an export writes it
-fn stored_value(value: ValueRef<'_>) -> StoredValue<'_> {
+pub(crate) fn stored_value(value: ValueRef<'_>) -> StoredValue<'_> {
     match value {
         ValueRef::Null => StoredValue::Null,
         ValueRef::Integer(number) => StoredValue::Number(number.to_string()),
@@ -676,13 +686,13 @@ fn rowid_column(name: &str) -> ColumnInfo {
     }
 }
 
-fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
+pub(crate) fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
     columns.iter().map(|column| quote(&column.name)).collect()
 }
 
 /// "SELECT "a", "b" FROM "main"."table" WHERE (...) ORDER BY ...": all the rows of the condition (an export).
 /// columns: the ones of info that are read
-fn make_select_sql(
+pub(crate) fn make_select_sql(
     request: &PageRequest,
     info: &TableInfo,
     columns: &[ColumnInfo],
@@ -1444,6 +1454,37 @@ impl Driver for SqliteDriver {
         Err(FILE_TEXT.to_string())
     }
 
+    async fn export_database(
+        &self,
+        request: &DatabaseExport,
+        progress: &Progress,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<DatabaseExported> {
+        let exported = in_place(|| {
+            let conn = open(&self.place)?;
+            watched(&self.running, &request.cancel_key, &conn, || {
+                sqlite_dump::export_database(&conn, &self.place.name(), request, progress, out)
+            })
+        });
+        progress.end(exported)
+    }
+
+    async fn copy_database(&self, file: &Path, progress: &Progress) -> DbResult<()> {
+        let copied = in_place(|| {
+            let conn = open(&self.place)?;
+            sqlite_dump::copy_database(&conn, file, &self.place.name(), progress)
+        });
+        progress.end(copied)
+    }
+
+    fn is_own_file(&self, file: &Path) -> bool {
+        // WHY canonical: one file has many paths (a link, a folder in other letters on a Mac)
+        match (fs::canonicalize(file), fs::canonicalize(&self.place.file)) {
+            (Ok(file), Ok(own)) => file == own,
+            _ => false,
+        }
+    }
+
     async fn export_table(
         &self,
         request: &PageRequest,
@@ -1464,12 +1505,7 @@ impl Driver for SqliteDriver {
         in_place(|| {
             let conn = open(&self.place)?;
             let info = read_table_info(&conn, schema_of(&request.database), &request.table)?;
-            let mut columns = export_columns(&info, format);
-            // WHY: in a table with a key of its own the rowid is only how the page finds a row
-            let is_own_key = |column: &ColumnInfo| column.is_key && column.type_name != ROWID_TYPE;
-            if columns.iter().any(is_own_key) {
-                columns.retain(|column| column.type_name != ROWID_TYPE);
-            }
+            let columns = export_columns_of(&info, format);
             let sql = make_select_sql(request, &info, &columns)?;
             let names = SqlNames {
                 table: quote(&info.table),

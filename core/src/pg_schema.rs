@@ -342,11 +342,14 @@ fn relation_word(relation: &Relation) -> &'static str {
 
 /// A sequence that lives with a column of a table: the numbers of an identity or of a serial
 pub(crate) struct OwnSequence {
-    /// The column, and its identity ("a" always, "d" by default, "": a serial)
-    column: String,
+    pub(crate) oid: u32,
+    /// The table it belongs to, and the column (None, "": it belongs to none)
+    pub(crate) table_oid: Option<u32>,
+    pub(crate) column: String,
+    /// "a" always, "d" by default, "": a serial
     identity: String,
-    schema: String,
-    name: String,
+    pub(crate) schema: String,
+    pub(crate) name: String,
     /// "smallint", "integer" or "bigint"
     type_name: String,
     start: i64,
@@ -362,6 +365,43 @@ pub(crate) struct OwnSequence {
 impl OwnSequence {
     pub(crate) fn is_always(&self) -> bool {
         self.identity == "a"
+    }
+
+    /// true: the numbers of a serial column (the ones of an identity are made with their column)
+    pub(crate) fn is_serial(&self) -> bool {
+        self.identity.is_empty() && !self.column.is_empty()
+    }
+
+    /// name: as the statement writes it. Ex: "CREATE SEQUENCE "orders_id_seq" AS integer START WITH 100"
+    pub(crate) fn create_sql(&self, name: &str) -> String {
+        let made = format!("CREATE SEQUENCE {name} AS {}", self.type_name);
+        match self.options() {
+            options if options.is_empty() => made,
+            options => format!("{made} {options}"),
+        }
+    }
+
+    /// The statement that sets its next number (None: the user of the connection may not read it)
+    pub(crate) async fn read_number(&self, client: &Client) -> DbResult<Option<String>> {
+        if !self.can_read {
+            return Ok(None);
+        }
+        let (last_value, is_called) = self.read_last(client).await?;
+        let name = literal_of(&quote(&self.name));
+        Ok(Some(format!(
+            "SELECT setval({name}, {last_value}, {is_called})"
+        )))
+    }
+
+    async fn read_last(&self, client: &Client) -> DbResult<(i64, bool)> {
+        let row = client
+            .query_one(
+                &format!("SELECT last_value, is_called FROM {}", self.target()),
+                &[],
+            )
+            .await
+            .map_err(describe)?;
+        Ok((row.get(0), row.get(1)))
     }
 
     fn target(&self) -> String {
@@ -403,19 +443,36 @@ impl OwnSequence {
 
 /// The sequences that live with the columns of a table (dropped with it), in the order of the columns
 pub(crate) async fn read_own_sequences(client: &Client, oid: u32) -> DbResult<Vec<OwnSequence>> {
+    read_sequences_where(client, "d.refobjid = $1", oid).await
+}
+
+/// The sequences of a schema (its oid) but the ones of an identity, which are made with their column
+pub(crate) async fn read_sequences(client: &Client, schema: u32) -> DbResult<Vec<OwnSequence>> {
+    let condition = "s.relnamespace = $1 AND d.deptype IS DISTINCT FROM 'i' AND NOT EXISTS (SELECT 1 FROM pg_depend e \
+        WHERE e.classid = 'pg_class'::regclass AND e.objid = s.oid AND e.deptype = 'e')";
+    read_sequences_where(client, condition, schema).await
+}
+
+async fn read_sequences_where(
+    client: &Client,
+    condition: &str,
+    oid: u32,
+) -> DbResult<Vec<OwnSequence>> {
     let rows = client
         .query(
-            "SELECT a.attname::text, a.attidentity::text, n.nspname::text, s.relname::text, \
-                    format_type(q.seqtypid, NULL), q.seqstart, q.seqincrement, q.seqmin, q.seqmax, q.seqcache, \
-                    q.seqcycle, has_sequence_privilege(s.oid, 'SELECT') \
-             FROM pg_depend d \
-             JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S' \
-             JOIN pg_namespace n ON n.oid = s.relnamespace \
-             JOIN pg_sequence q ON q.seqrelid = s.oid \
-             JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid \
-             WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass AND d.refobjid = $1 \
-                   AND d.deptype IN ('a', 'i') \
-             ORDER BY a.attnum, s.relname",
+            &format!(
+                "SELECT COALESCE(a.attname::text, ''), COALESCE(a.attidentity::text, ''), n.nspname::text, \
+                        s.relname::text, format_type(q.seqtypid, NULL), q.seqstart, q.seqincrement, q.seqmin, q.seqmax, \
+                        q.seqcache, q.seqcycle, has_sequence_privilege(s.oid, 'SELECT'), s.oid, d.refobjid \
+                 FROM pg_class s \
+                 JOIN pg_namespace n ON n.oid = s.relnamespace \
+                 JOIN pg_sequence q ON q.seqrelid = s.oid \
+                 LEFT JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid \
+                      AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i') \
+                 LEFT JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid \
+                 WHERE s.relkind = 'S' AND {condition} \
+                 ORDER BY a.attnum, s.relname"
+            ),
             &[&oid],
         )
         .await
@@ -435,6 +492,8 @@ pub(crate) async fn read_own_sequences(client: &Client, oid: u32) -> DbResult<Ve
             cache: row.get(9),
             is_cycle: row.get(10),
             can_read: row.get(11),
+            oid: row.get(12),
+            table_oid: row.get(13),
         })
         .collect())
 }
@@ -446,27 +505,33 @@ pub(crate) async fn read_numbers_sql(
     target: &str,
     sequences: &[OwnSequence],
 ) -> DbResult<String> {
-    let mut text = String::new();
+    let statements = read_numbers(client, target, sequences).await?;
+    Ok(statements
+        .iter()
+        .map(|statement| format!("{statement};\n"))
+        .collect())
+}
+
+/// The statements of read_numbers_sql, one for each sequence
+pub(crate) async fn read_numbers(
+    client: &Client,
+    target: &str,
+    sequences: &[OwnSequence],
+) -> DbResult<Vec<String>> {
+    let mut statements = Vec::new();
     for sequence in sequences {
         if !sequence.can_read {
-            text.push_str(&format!("{};\n", next_number_sql(target, &sequence.column)));
+            statements.push(next_number_sql(target, &sequence.column));
             continue;
         }
-        let row = client
-            .query_one(
-                &format!("SELECT last_value, is_called FROM {}", sequence.target()),
-                &[],
-            )
-            .await
-            .map_err(describe)?;
-        let (last_value, is_called): (i64, bool) = (row.get(0), row.get(1));
-        text.push_str(&format!(
-            "SELECT setval(pg_get_serial_sequence({}, {}), {last_value}, {is_called});\n",
+        let (last_value, is_called) = sequence.read_last(client).await?;
+        statements.push(format!(
+            "SELECT setval(pg_get_serial_sequence({}, {}), {last_value}, {is_called})",
             literal_of(target),
             literal_of(&sequence.column)
         ));
     }
-    Ok(text)
+    Ok(statements)
 }
 
 /// "(INCREMENT BY 10 START WITH 100)" after the words of an identity ("": the options PostgreSQL gives by itself)
@@ -483,7 +548,7 @@ fn identity_options(column: &PgColumn, sequences: &[OwnSequence]) -> String {
 }
 
 /// A column as CREATE TABLE writes it
-fn column_line(column: &PgColumn, sequences: &[OwnSequence]) -> String {
+pub(crate) fn column_line(column: &PgColumn, sequences: &[OwnSequence]) -> String {
     let mut line = format!("{} {}", quote(&column.name), column.type_name);
     if !column.collation.is_empty() {
         line.push_str(&format!(" COLLATE {}", column.collation));
@@ -510,6 +575,16 @@ fn column_line(column: &PgColumn, sequences: &[OwnSequence]) -> String {
         line.push_str(&format!(" DEFAULT {expression}"));
     }
     line
+}
+
+/// The expression of the statement of an index, without its ONLY: definition is the one of the server, c the table (pg_class).
+/// WHY: the server writes the index of a partitioned table with ONLY (pg_dump attaches the ones of the partitions after it),
+/// and after the partitions that makes an index none of them has
+pub(crate) fn index_sql(definition: &str) -> String {
+    format!(
+        "CASE WHEN c.relkind = 'p' THEN regexp_replace({definition}, \
+              '^(CREATE (?:UNIQUE )?INDEX (?:\"(?:[^\"]|\"\")*\"|[^ \"]+) ON) ONLY ', '\\1 ') ELSE {definition} END"
+    )
 }
 
 /// The statements that make the table (its columns and constraints, its other indexes, its comments) or the view
@@ -567,12 +642,7 @@ async fn read_create_sql(
     let mut owners = Vec::new();
     for sequence in serials {
         let name = sequence.target();
-        let mut made = format!("CREATE SEQUENCE {name} AS {}", sequence.type_name);
-        let options = sequence.options();
-        if !options.is_empty() {
-            made.push_str(&format!(" {options}"));
-        }
-        parts.push(made + ";");
+        parts.push(sequence.create_sql(&name) + ";");
         owners.push(format!(
             "ALTER SEQUENCE {name} OWNED BY {target}.{};",
             quote(&sequence.column)
@@ -688,20 +758,20 @@ async fn read_partitions_sql(client: &Client, oid: u32) -> DbResult<Vec<String>>
     let oids: Vec<u32> = partitions.iter().map(|(oid, _)| *oid).collect();
     let own = client
         .query(
-            "SELECT 'ALTER TABLE ' || format('%I.%I', n.nspname, t.relname) || ' ADD CONSTRAINT ' \
+            &format!("SELECT 'ALTER TABLE ' || format('%I.%I', n.nspname, t.relname) || ' ADD CONSTRAINT ' \
                     || quote_ident(c.conname) || ' ' || pg_get_constraintdef(c.oid, true), \
                     1 AS part, n.nspname, t.relname, c.conname \
              FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace \
              WHERE c.conrelid = ANY($1) AND c.contype IN ('p', 'u', 'f', 'c', 'x') AND c.conparentid = 0 \
                    AND c.coninhcount = 0 \
              UNION ALL \
-             SELECT pg_get_indexdef(i.indexrelid), 2, n.nspname, t.relname, ic.relname \
-             FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid \
-             JOIN pg_namespace n ON n.oid = t.relnamespace \
+             SELECT {}, 2, n.nspname, c.relname, ic.relname \
+             FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_class c ON c.oid = i.indrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE i.indrelid = ANY($1) AND NOT ic.relispartition \
                    AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid \
                        AND c.conrelid = i.indrelid AND c.contype IN ('p', 'u', 'x')) \
-             ORDER BY 2, 3, 4, 5",
+             ORDER BY 2, 3, 4, 5", index_sql("pg_get_indexdef(i.indexrelid)")),
             &[&oids],
         )
         .await

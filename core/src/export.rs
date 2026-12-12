@@ -19,8 +19,10 @@ use std::io::Write;
 const UTF8_MARK: &[u8] = b"\xEF\xBB\xBF";
 // WHY \r\n: the line end of RFC 4180, which every program that reads CSV accepts
 const CSV_LINE_END: &str = "\r\n";
-// The rows of one INSERT statement (a long statement is slow to import and may pass max_allowed_packet)
+// The rows of one INSERT statement, and its bytes: a long statement is slow to import and may pass max_allowed_packet
+// (one long row stands alone in its statement)
 const ROWS_PER_INSERT: usize = 100;
+const INSERT_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ExportFormat {
@@ -75,7 +77,7 @@ pub fn structure_text(structure: &TableStructure) -> DbResult<String> {
 
 /// A text of one line, for a "-- " comment. WHY: a name can have a new line in it, and what comes after that line
 /// would be a statement the file runs
-fn comment_text(text: &str) -> String {
+pub(crate) fn comment_text(text: &str) -> String {
     text.replace(char::is_control, " ")
 }
 
@@ -153,15 +155,52 @@ pub struct SqlNames {
     pub after_rows: String,
 }
 
+/// The file of a whole database (dump.rs): it takes the statements one by one
+pub(crate) trait StatementFile: Send {
+    /// rows: the count of the rows the statement writes
+    fn insert(&mut self, table: &str, statement: &str, rows: u64) -> DbResult<()>;
+}
+
+/// Where the rows go
+enum Target<'a> {
+    File(&'a mut (dyn Write + Send)),
+    /// A part of the file of a whole database: only the INSERT statements
+    Part(&'a mut (dyn StatementFile + 'a)),
+}
+
 pub struct ExportWriter<'a> {
-    out: &'a mut (dyn Write + Send),
+    out: Target<'a>,
     format: ExportFormat,
     names: SqlNames,
     kinds: Vec<String>,
     rows: u64,
+    /// The INSERT statement that grows, and its rows
+    insert: String,
+    insert_rows: usize,
 }
 
 impl<'a> ExportWriter<'a> {
+    fn new(out: Target<'a>, format: ExportFormat, columns: &[ColumnInfo], names: SqlNames) -> Self {
+        Self {
+            out,
+            format,
+            names,
+            kinds: columns.iter().map(|column| column.kind.clone()).collect(),
+            rows: 0,
+            insert: String::new(),
+            insert_rows: 0,
+        }
+    }
+
+    /// The rows of a table as a part of the file of a whole database
+    pub(crate) fn part(
+        out: &'a mut (dyn StatementFile + 'a),
+        columns: &[ColumnInfo],
+        names: SqlNames,
+    ) -> Self {
+        Self::new(Target::Part(out), ExportFormat::Sql, columns, names)
+    }
+
     /// Writes the start of the file: the names of the columns (CSV) or the comment and the character set (SQL)
     pub fn start(
         out: &'a mut (dyn Write + Send),
@@ -169,13 +208,7 @@ impl<'a> ExportWriter<'a> {
         columns: &[ColumnInfo],
         names: SqlNames,
     ) -> DbResult<Self> {
-        let mut writer = Self {
-            out,
-            format,
-            names,
-            kinds: columns.iter().map(|column| column.kind.clone()).collect(),
-            rows: 0,
-        };
+        let mut writer = Self::new(Target::File(out), format, columns, names);
         match format {
             ExportFormat::Csv => {
                 writer.write_bytes(UTF8_MARK)?;
@@ -205,45 +238,32 @@ impl<'a> ExportWriter<'a> {
 
     /// values: the bytes of each column, as the server sent them (None: NULL)
     pub fn write_row(&mut self, values: &[Option<&[u8]>]) -> DbResult<()> {
-        let line = match self.format {
-            ExportFormat::Csv => self.csv_line(values),
-            ExportFormat::Sql | ExportFormat::SqlWithStructure => {
-                let cells = values
-                    .iter()
-                    .zip(self.kinds.iter())
-                    .map(|(value, kind)| sql_value(*value, kind, self.names.dialect))
-                    .collect();
-                self.sql_line(cells)
-            }
-        };
-        self.write_line(&line)
+        if self.format == ExportFormat::Csv {
+            return self.write_csv_line(values);
+        }
+        let cells = values
+            .iter()
+            .zip(self.kinds.iter())
+            .map(|(value, kind)| sql_value(*value, kind, self.names.dialect))
+            .collect();
+        self.add_to_insert(cells)
     }
 
     /// write_row of SQLite: an SQL file gives each value back with the type it has
     pub fn write_stored_row(&mut self, values: &[StoredValue]) -> DbResult<()> {
-        let line = match self.format {
-            ExportFormat::Csv => {
-                let bytes: Vec<Option<&[u8]>> = values.iter().map(StoredValue::bytes).collect();
-                self.csv_line(&bytes)
-            }
-            ExportFormat::Sql | ExportFormat::SqlWithStructure => {
-                self.sql_line(values.iter().map(sqlite_value).collect())
-            }
-        };
-        self.write_line(&line)
-    }
-
-    fn write_line(&mut self, line: &str) -> DbResult<()> {
-        self.write_text(line)?;
-        self.rows += 1;
-        Ok(())
+        if self.format == ExportFormat::Csv {
+            let bytes: Vec<Option<&[u8]>> = values.iter().map(StoredValue::bytes).collect();
+            return self.write_csv_line(&bytes);
+        }
+        self.add_to_insert(values.iter().map(sqlite_value).collect())
     }
 
     /// Ends the last statement and writes what waits in the buffer; returns the count of the rows
     pub fn finish(mut self) -> DbResult<Exported> {
-        if self.format != ExportFormat::Csv && self.rows > 0 {
-            self.write_text(";\n")?;
-        }
+        self.end_insert()?;
+        let Target::File(_) = self.out else {
+            return Ok(self.exported());
+        };
         if !self.names.after_rows.is_empty() {
             let after_rows = format!("\n{}", self.names.after_rows);
             self.write_text(&after_rows)?;
@@ -251,40 +271,72 @@ impl<'a> ExportWriter<'a> {
         if self.format != ExportFormat::Csv && self.names.dialect == SqlDialect::MySql {
             self.write_text(MYSQL_END)?;
         }
-        self.out.flush().map_err(|error| error.to_string())?;
-        Ok(Exported {
-            rows: self.rows,
-            retyped: Vec::new(),
-        })
+        if let Target::File(out) = &mut self.out {
+            out.flush().map_err(|error| error.to_string())?;
+        }
+        Ok(self.exported())
     }
 
-    fn csv_line(&self, values: &[Option<&[u8]>]) -> String {
+    fn exported(&self) -> Exported {
+        Exported {
+            rows: self.rows,
+            retyped: Vec::new(),
+        }
+    }
+
+    fn write_csv_line(&mut self, values: &[Option<&[u8]>]) -> DbResult<()> {
         let cells: Vec<String> = values
             .iter()
             .zip(self.kinds.iter())
             .map(|(value, kind)| csv_value(*value, kind))
             .collect();
-        cells.join(",") + CSV_LINE_END
+        self.rows += 1;
+        self.write_text(&(cells.join(",") + CSV_LINE_END))
     }
 
     /// cells: the values of the row as the file writes them
-    fn sql_line(&self, cells: Vec<String>) -> String {
+    fn add_to_insert(&mut self, cells: Vec<String>) -> DbResult<()> {
         let row = format!("({})", cells.join(", "));
-        let is_first_of_statement = (self.rows as usize).is_multiple_of(ROWS_PER_INSERT);
-        if !is_first_of_statement {
-            return format!(",\n{row}");
+        let is_full =
+            self.insert_rows == ROWS_PER_INSERT || self.insert.len() + row.len() > INSERT_BYTES;
+        if is_full {
+            self.end_insert()?;
         }
-        let end_of_last = if self.rows == 0 { "\n" } else { ";\n\n" };
+        if self.insert_rows == 0 {
+            self.insert = self.insert_start();
+        } else {
+            self.insert.push_str(",\n");
+        }
+        self.insert.push_str(&row);
+        self.insert_rows += 1;
+        self.rows += 1;
+        Ok(())
+    }
+
+    fn insert_start(&self) -> String {
         let overriding = if self.names.overrides_identity {
             " OVERRIDING SYSTEM VALUE"
         } else {
             ""
         };
         format!(
-            "{end_of_last}INSERT INTO {} ({}){overriding} VALUES\n{row}",
+            "INSERT INTO {} ({}){overriding} VALUES\n",
             self.names.table,
             self.names.columns.join(", ")
         )
+    }
+
+    /// Writes the INSERT statement that grew, when it has a row
+    fn end_insert(&mut self) -> DbResult<()> {
+        let rows = std::mem::take(&mut self.insert_rows) as u64;
+        if rows == 0 {
+            return Ok(());
+        }
+        let statement = std::mem::take(&mut self.insert);
+        match &mut self.out {
+            Target::Part(file) => file.insert(&self.names.source, &statement, rows),
+            Target::File(_) => self.write_text(&format!("\n{statement};\n")),
+        }
     }
 
     fn write_text(&mut self, text: &str) -> DbResult<()> {
@@ -292,10 +344,15 @@ impl<'a> ExportWriter<'a> {
     }
 
     fn write_bytes(&mut self, bytes: &[u8]) -> DbResult<()> {
-        self.out
-            .write_all(bytes)
-            .map_err(|error| format!("The file could not be written: {error}"))
+        match &mut self.out {
+            Target::File(out) => out.write_all(bytes).map_err(not_written),
+            Target::Part(_) => Ok(()),
+        }
     }
+}
+
+pub(crate) fn not_written(error: std::io::Error) -> String {
+    format!("The file could not be written: {error}")
 }
 
 /// A NULL is an empty cell and an empty text is "" (so the two stay apart); bytes are written as 0x and their hex
@@ -410,7 +467,7 @@ fn text_of<'b>(bytes: &'b [u8], kind: &str) -> Option<&'b str> {
     std::str::from_utf8(bytes).ok()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02X}")).collect()
 }
 

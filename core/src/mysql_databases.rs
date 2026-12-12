@@ -53,14 +53,18 @@ pub(crate) async fn run_change(
 }
 
 /// Why a database may not be dropped ("": it may)
+/// WHY without the case of the letters: on macOS and Windows `MySQL` is the database `mysql`
+pub(crate) fn is_of_server(database: &str) -> bool {
+    SYSTEM_DATABASES.contains(&database.to_lowercase().as_str())
+}
+
 async fn read_locked_reason(
     conn: &mut Conn,
     database: &str,
     own_database: &str,
 ) -> DbResult<String> {
-    // WHY without the case of the letters: on macOS and Windows `MySQL` is the database `mysql`
     let name = database.to_lowercase();
-    if SYSTEM_DATABASES.contains(&name.as_str()) {
+    if is_of_server(database) {
         return Ok(format!(
             "{database} is a database of the server itself: the server does not work without it."
         ));

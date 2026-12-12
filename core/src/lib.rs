@@ -15,6 +15,7 @@
 
 mod conditions;
 mod databases;
+mod dump;
 mod export;
 mod filter;
 mod grid;
@@ -22,6 +23,7 @@ mod import;
 mod json_text;
 mod mysql;
 mod mysql_databases;
+mod mysql_dump;
 mod mysql_exact;
 mod mysql_import;
 mod mysql_links;
@@ -30,6 +32,7 @@ mod mysql_sessions;
 mod mysql_sql;
 mod mysql_type;
 mod pg_databases;
+mod pg_dump;
 mod pg_save;
 mod pg_schema;
 mod pg_sql;
@@ -37,6 +40,7 @@ mod postgres;
 mod read_only;
 mod sql;
 mod sqlite;
+mod sqlite_dump;
 mod sqlite_plan;
 mod sqlite_save;
 mod sqlite_schema;
@@ -48,8 +52,13 @@ mod written;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
+use std::path::Path;
 
 pub use databases::{DatabaseChange, DatabaseContent};
+pub use dump::{
+    check_dump, read_dump_head, DatabaseExport, DatabaseExported, DumpContent, DumpCounts,
+    DumpHead, DumpedTable, Progress, ProgressState,
+};
 pub use export::{structure_text, ExportFormat, ExportWriter, SqlDialect, SqlNames};
 pub use import::{preview as csv_preview, CsvImport, CsvOptions, CsvPreview, PREVIEW_ROWS};
 pub use sql::{check_condition, is_one_statement, one_statement};
@@ -412,6 +421,24 @@ pub struct PageRequest {
     pub skip_count: bool,
 }
 
+impl PageRequest {
+    /// Every row of a table, in the order of its key (an export of a whole database)
+    pub(crate) fn whole(database: &str, table: &str) -> Self {
+        Self {
+            database: database.to_string(),
+            table: table.to_string(),
+            filter: String::new(),
+            order_by: String::new(),
+            descending: false,
+            offset: 0,
+            limit: 0,
+            known_total: None,
+            cancel_key: String::new(),
+            skip_count: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TablePage {
@@ -746,6 +773,25 @@ pub trait Driver: Send + Sync {
     fn database_sql(&self, database: &str, change: DatabaseChange) -> DbResult<String>;
     /// Makes a database, or drops one with everything in it; nothing outside it goes with it
     async fn change_database(&self, database: &str, change: DatabaseChange) -> DbResult<()>;
+    /// Writes a whole database, or the chosen tables of it, into out as SQL (dump.rs): everything as it was at one
+    /// moment. The page reads progress, and stops the work with it
+    async fn export_database(
+        &self,
+        request: &DatabaseExport,
+        progress: &Progress,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<DatabaseExported>;
+    /// Copies the file of the database into file, an empty one (SQLite only: the others are kept by a server)
+    async fn copy_database(&self, _file: &Path, _progress: &Progress) -> DbResult<()> {
+        Err(
+            "Only a SQLite database is a file that can be copied: export this one as SQL."
+                .to_string(),
+        )
+    }
+    /// true: file is the one the database itself is in. An export is never written over it
+    fn is_own_file(&self, _file: &Path) -> bool {
+        false
+    }
     /// The statements that make the table of request, when format asks for them (ExportFormat::SqlWithStructure);
     /// else "". An export_table writes them before its rows.
     async fn export_structure(

@@ -171,4 +171,7 @@ jobs:
 
       # WHY not tests/mysql.rs of core: it needs the MySQL test server (SQLite is a file: its tests run here too)
       - name: The tests
-        run: cargo test --workspace --lib --test project --test sqlite --test postgres
+        run: |
+          cargo test --workspace --lib --test project --test sqlite --test postgres
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test -p ozden-db-core --test dump -- --skip mysql

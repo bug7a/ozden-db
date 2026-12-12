@@ -11,8 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use ozden_db_core::{
-    CellEdit, CellValue, CsvImport, CsvOptions, DatabaseChange, Driver, ExportFormat, PageRequest,
-    RowChange, SchemaChange, TableEdits,
+    CellEdit, CellValue, CsvImport, CsvOptions, DatabaseChange, DatabaseExport, Driver,
+    DumpContent, ExportFormat, PageRequest, Progress, RowChange, SchemaChange, TableEdits,
 };
 
 const TABLE: &str = "kept";
@@ -50,6 +50,7 @@ pub async fn check(free: &dyn Driver, locked: &dyn Driver, database: &str, write
         locked.close_session(SESSION).await;
     }
     check_what_reads(locked, database).await;
+    check_whole_database(locked, database).await;
     check_the_writers(locked, database).await;
     assert_eq!(rows_of(free, database).await, ["1 10", "2 20"]);
 }
@@ -87,6 +88,22 @@ async fn check_what_reads(locked: &dyn Driver, database: &str) {
         .await
         .unwrap();
     assert_eq!(exported.rows, 2);
+}
+
+/// WHY: a file of the whole database only reads
+async fn check_whole_database(locked: &dyn Driver, database: &str) {
+    let request = DatabaseExport {
+        database: database.to_string(),
+        content: DumpContent::All,
+        tables: Some(vec![TABLE.to_string()]),
+        cancel_key: String::new(),
+    };
+    let mut file: Vec<u8> = Vec::new();
+    let exported = locked
+        .export_database(&request, &Progress::default(), &mut file)
+        .await
+        .unwrap();
+    assert_eq!((exported.tables.len(), exported.tables[0].rows), (1, 2));
 }
 
 async fn check_the_writers(locked: &dyn Driver, database: &str) {

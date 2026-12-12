@@ -21,6 +21,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::databases::{DatabaseChange, DatabaseContent};
+use crate::dump::{DatabaseExport, DatabaseExported, DumpWriter, Progress};
 use crate::export::export_columns;
 use crate::filter::{read_filter, write_filter};
 use crate::grid::{
@@ -31,6 +32,7 @@ use crate::grid::{
 };
 use crate::mysql_sessions::{say_new_session, LOST_IN_RUN_TEXT, LOST_TEXT};
 use crate::pg_databases::{self, read_content};
+use crate::pg_dump;
 use crate::pg_save::{
     cell_select, import_rows, make_statements, params_of, save_sql, write_statements,
 };
@@ -772,7 +774,7 @@ pub(crate) async fn read_table_info(
     })
 }
 
-fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
+pub(crate) fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
     columns.iter().map(|column| quote(&column.name)).collect()
 }
 
@@ -782,7 +784,16 @@ fn quoted_names(columns: &[ColumnInfo]) -> Vec<String> {
 // "id" would then sort the texts of the result (1, 10, 100, 1000, 2...), not the column of the table
 fn make_select_sql(request: &PageRequest, info: &TableInfo, read: &[ColumnInfo]) -> String {
     let terms: Vec<String> = read.iter().map(|column| quote(&column.name)).collect();
-    select_sql(request, info, &terms, &[])
+    select_sql(request, info, &table_name(info), &terms, &[])
+}
+
+/// Every row of a table, for the file of a whole database. is_parent: without the rows of the tables that inherit from it
+pub(crate) fn make_dump_sql(info: &TableInfo, read: &[ColumnInfo], is_parent: bool) -> String {
+    let terms: Vec<String> = read.iter().map(|column| quote(&column.name)).collect();
+    let only = if is_parent { "ONLY " } else { "" };
+    let source = format!("{only}{}", table_name(info));
+    let request = PageRequest::whole(&info.database, &info.table);
+    select_sql(&request, info, &source, &terms, &[])
 }
 
 /// The select of a page: the values of the columns, then the size of each one that is cut (takes_file): a page reads
@@ -803,14 +814,15 @@ fn make_page_sql(request: &PageRequest, info: &TableInfo, ties: &[String]) -> St
         .collect();
     let sizes = info.columns.iter().filter(|column| takes_file(column));
     terms.extend(sizes.map(|column| format!("octet_length({})", quote(&column.name))));
-    select_sql(request, info, &terms, ties)
+    select_sql(request, info, &table_name(info), &terms, ties)
 }
 
-/// The SELECT of terms, each one as its text, from the rows of the condition, in the order of the request (ties:
+/// The SELECT of terms, each one as its text, from the rows of source (the table) the condition takes, in the order of the request (ties:
 /// read_ties)
 fn select_sql(
     request: &PageRequest,
     info: &TableInfo,
+    source: &str,
     terms: &[String],
     ties: &[String],
 ) -> String {
@@ -833,7 +845,7 @@ fn select_sql(
     format!(
         "SELECT {} FROM {}{}{}",
         columns.join(", "),
-        table_name(info),
+        source,
         make_where(&request.filter),
         make_order(request, info, order_term, ties)
     )
@@ -1347,6 +1359,45 @@ async fn write_cursor(
     out: &mut (dyn Write + Send),
 ) -> DbResult<Exported> {
     let mut writer = ExportWriter::start(out, format, columns, names)?;
+    write_fetched(conn, columns, &mut writer).await?;
+    writer.finish()
+}
+
+/// The rows of select into the file of a whole database (the caller has a transaction open); returns their count
+pub(crate) async fn write_dump_rows(
+    conn: &Conn,
+    select: &str,
+    columns: &[ColumnInfo],
+    names: SqlNames,
+    file: &mut DumpWriter<'_>,
+) -> DbResult<u64> {
+    declare_cursor(conn, select).await?;
+    let mut writer = ExportWriter::part(file, columns, names);
+    write_fetched(conn, columns, &mut writer).await?;
+    let exported = writer.finish()?;
+    conn.client
+        .batch_execute(&format!("CLOSE {EXPORT_CURSOR}"))
+        .await
+        .map_err(describe)?;
+    Ok(exported.rows)
+}
+
+async fn declare_cursor(conn: &Conn, select: &str) -> DbResult<()> {
+    conn.client
+        .execute(
+            &format!("DECLARE {EXPORT_CURSOR} NO SCROLL CURSOR FOR {select}"),
+            &[],
+        )
+        .await
+        .map(drop)
+        .map_err(describe)
+}
+
+async fn write_fetched(
+    conn: &Conn,
+    columns: &[ColumnInfo],
+    writer: &mut ExportWriter<'_>,
+) -> DbResult<()> {
     let stream = conn
         .client
         .simple_query_raw(&format!("FETCH ALL FROM {EXPORT_CURSOR}"))
@@ -1370,14 +1421,14 @@ async fn write_cursor(
         let refs: Vec<Option<&[u8]>> = values.iter().map(|value| value.as_deref()).collect();
         writer.write_row(&refs)?;
     }
-    writer.finish()
+    Ok(())
 }
 
 /// The settings of an export, for the transaction only (SET LOCAL). WHY: a SET of the SQL tab (its session exports
 /// a query) or of the database or the role changes the text of a value: DateStyle 'SQL, DMY' writes 3 April as
 /// 03/04/2026 (read as 4 March where the order is MDY), bytea_output escape writes other letters, extra_float_digits
 /// 0 cuts a float. ISO dates, hex bytes, every digit of a float and the default intervals read the same everywhere
-const SAME_TEXT_IN_ANY_SESSION: &str =
+pub(crate) const SAME_TEXT_IN_ANY_SESSION: &str =
     "SET LOCAL DateStyle = 'ISO'; SET LOCAL IntervalStyle = 'postgres'; \
      SET LOCAL bytea_output = 'hex'; SET LOCAL extra_float_digits = 3";
 
@@ -1401,13 +1452,7 @@ async fn export_select(
             .batch_execute(SAME_TEXT_IN_ANY_SESSION)
             .await
             .map_err(describe)?;
-        conn.client
-            .execute(
-                &format!("DECLARE {EXPORT_CURSOR} NO SCROLL CURSOR FOR {select}"),
-                &[],
-            )
-            .await
-            .map_err(describe)?;
+        declare_cursor(conn, select).await?;
         // WHY after the cursor: a number given while the file is written is then never below the rows it has
         names.after_rows = read_numbers_sql(&conn.client, &names.table, sequences).await?;
         write_cursor(conn, columns, names, format, out).await
@@ -1783,6 +1828,20 @@ impl Driver for PostgresDriver {
         let changed = pg_databases::run_change(&mut conn.client, database, change).await;
         self.pool.put(conn);
         changed
+    }
+
+    async fn export_database(
+        &self,
+        request: &DatabaseExport,
+        progress: &Progress,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<DatabaseExported> {
+        let conn = open_conn(&self.pool.target).await?;
+        let key = &request.cancel_key;
+        self.running.start(key, conn.client.cancel_token());
+        let exported = pg_dump::export_database(&conn, &self.version, request, progress, out).await;
+        self.running.end(key);
+        progress.end(exported)
     }
 
     async fn export_table(

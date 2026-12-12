@@ -19,13 +19,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    CellRequest, CellValue, ColumnValues, CsvImport, DatabaseChange, DatabaseContent, DbResult,
-    Driver, ExportFormat, Exported, FilterColumn, FilterRow, FilterText, ForeignKey, PageRequest,
-    QueryRun, SchemaChange, TableColumn, TableEdits, TableInfo, TablePage, TableStructure,
-    TreeNode, ValuesRequest,
+    CellRequest, CellValue, ColumnValues, CsvImport, DatabaseChange, DatabaseContent,
+    DatabaseExport, DatabaseExported, DbResult, Driver, ExportFormat, Exported, FilterColumn,
+    FilterRow, FilterText, ForeignKey, PageRequest, Progress, QueryRun, SchemaChange, TableColumn,
+    TableEdits, TableInfo, TablePage, TableStructure, TreeNode, ValuesRequest,
 };
 use async_trait::async_trait;
 use std::io::{BufRead, Write};
+use std::path::Path;
 
 pub(crate) const READ_ONLY_TEXT: &str = "This connection is read only";
 
@@ -240,6 +241,23 @@ impl Driver for ReadOnlyDriver {
 
     async fn change_database(&self, _: &str, _: DatabaseChange) -> DbResult<()> {
         refuse("its databases are not changed")
+    }
+
+    async fn export_database(
+        &self,
+        request: &DatabaseExport,
+        progress: &Progress,
+        out: &mut (dyn Write + Send),
+    ) -> DbResult<DatabaseExported> {
+        self.inner.export_database(request, progress, out).await
+    }
+
+    async fn copy_database(&self, file: &Path, progress: &Progress) -> DbResult<()> {
+        self.inner.copy_database(file, progress).await
+    }
+
+    fn is_own_file(&self, file: &Path) -> bool {
+        self.inner.is_own_file(file)
     }
 
     async fn export_structure(
