@@ -719,7 +719,11 @@ Sample.commands = {
 
     value_filter: function (args) {
         const condition = (args.value === null) ? Sample.quote(args.column) + " IS NULL" : Sample.quote(args.column) + " = '" + String(args.value).replace(/'/g, "''") + "'";
-        return Sample.later(args.filter.trim() ? "(" + args.filter.trim() + ") AND " + condition : condition);
+        const filter = args.filter.trim();
+        if (!filter) return Sample.later(condition);
+        // (Rust reads the list word by word: core/src/conditions.rs)
+        if (filter.split(" AND ").includes(condition)) return Sample.later(filter);
+        return Sample.later((filter.includes(" OR ") ? "(" + filter + ")" : filter) + " AND " + condition);
     },
 
     preview_csv: function (args) {

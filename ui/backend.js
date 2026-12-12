@@ -161,7 +161,7 @@ Backend.rowFilter = function (handle, columns, values) {
 };
 
 // "Filter by this value": the condition of the rows whose column has the value of a cell (null: IS NULL), after
-// filter (the condition of the rows shown); Rust writes it
+// filter (the condition of the rows shown); filter itself when it has the condition already; Rust writes it
 Backend.valueFilter = function (handle, filter, column, typeName, value) {
     return Backend.call("value_filter", { handle: handle, filter: filter, column: column, typeName: typeName, value: value });
 };

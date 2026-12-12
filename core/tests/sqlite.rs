@@ -438,7 +438,7 @@ async fn filter_by_a_value_adds_it_to_the_condition() {
     let quoted = driver
         .value_filter("rowid > 1", "body", "TEXT", &text("it's"))
         .unwrap();
-    assert_eq!(quoted, "(rowid > 1) AND \"body\" = 'it''s'");
+    assert_eq!(quoted, "rowid > 1 AND \"body\" = 'it''s'");
     assert_eq!(
         rows(driver.as_ref(), "notes", &quoted).await,
         vec![vec![text("4"), text("it's")]]
@@ -447,11 +447,21 @@ async fn filter_by_a_value_adds_it_to_the_condition() {
     let after_comment = driver
         .value_filter("rowid > 1 -- the later ones", "body", "TEXT", &text("it's"))
         .unwrap();
-    assert_eq!(after_comment, "(rowid > 1) AND \"body\" = 'it''s'");
+    assert_eq!(after_comment, "rowid > 1 AND \"body\" = 'it''s'");
     assert_eq!(
         rows(driver.as_ref(), "notes", &after_comment).await.len(),
         1
     );
+    // the same value again adds nothing; a condition with an OR keeps its parentheses
+    let again = driver
+        .value_filter(&quoted, "body", "TEXT", &text("it's"))
+        .unwrap();
+    assert_eq!(again, quoted);
+    let after_or = driver
+        .value_filter("rowid = 3 OR rowid = 4", "body", "TEXT", &text("it's"))
+        .unwrap();
+    assert_eq!(after_or, "(rowid = 3 OR rowid = 4) AND \"body\" = 'it''s'");
+    assert_eq!(rows(driver.as_ref(), "notes", &after_or).await.len(), 1);
 }
 
 #[tokio::test]

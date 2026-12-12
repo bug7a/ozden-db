@@ -13,6 +13,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+mod conditions;
 mod export;
 mod grid;
 mod import;
@@ -570,7 +571,7 @@ pub trait Driver: Send + Sync {
     /// links. It means the same in every sql_mode of the server.
     fn row_filter(&self, columns: &[String], values: &[CellValue]) -> DbResult<String>;
     /// The condition of the rows whose column has this value (NULL: IS NULL), after filter (the condition of the rows
-    /// shown) when it has one: "Filter by this value" of the menu of a cell. type_name: of the column, as its
+    /// shown) when it has one, and not a second time: "Filter by this value" of the menu of a cell. type_name: of the column, as its
     /// ColumnInfo has it
     fn value_filter(
         &self,

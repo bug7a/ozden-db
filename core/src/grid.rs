@@ -11,6 +11,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::conditions::add_condition;
 use crate::written::{ColumnRule, Keeper};
 use crate::{
     CellEdit, CellRequest, CellValue, ColumnDefinition, ColumnInfo, DbResult, PageRequest,
@@ -296,8 +297,9 @@ pub(crate) fn search_filter(
     Ok(parts.join(" OR "))
 }
 
-/// "(filter) AND condition" of the rows whose column has the value (NULL: IS NULL). has_value (the condition of a
-/// value that is not NULL) and without_comments (the condition without its line comments): the ones of the driver.
+/// "filter AND condition" of the rows whose column has the value (NULL: IS NULL); filter as it is when it has the
+/// condition already. has_value (the condition of a value that is not NULL) and without_comments (the condition without
+/// its line comments): the ones of the driver.
 // WHY the condition of the person first: it is read as it was written, the new one after it
 pub(crate) fn value_filter(
     filter: &str,
@@ -310,14 +312,9 @@ pub(crate) fn value_filter(
         CellValue::Null => format!("{quoted_column} IS NULL"),
         _ => has_value()?,
     };
-    // WHY: a comment at the end of the condition would swallow ") AND ...", and a new line can not end it (the
-    // field of the condition is one line)
-    let filter = without_comments(filter);
-    let filter = filter.trim();
-    if filter.is_empty() {
-        return Ok(condition);
-    }
-    Ok(format!("({filter}) AND {condition}"))
+    // WHY: a comment at the end of the condition would swallow " AND ...", and a new line can not end it (the field of
+    // the condition is one line)
+    Ok(add_condition(&without_comments(filter), &condition))
 }
 
 /// The columns of a new table: none takes the name of its key, id, and no two have one name. WHY in any case:
