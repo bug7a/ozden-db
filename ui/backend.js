@@ -101,6 +101,11 @@ Backend.savePreferences = function (preferences) {
     return Backend.call("save_preferences", { preferences: preferences });
 };
 
+// The app ends and starts again (a new theme is taken). WHY the page asks first: the changes that are not saved go
+Backend.restartApp = function () {
+    return Backend.call("restart_app");
+};
+
 // The connection open now ("": none): it opens again at the next start (window.OZDEN_DB_PREFERENCES.openConnection)
 Backend.rememberOpenConnection = function (connectionId) {
     return Backend.call("remember_open_connection", { connectionId: connectionId });

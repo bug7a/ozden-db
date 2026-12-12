@@ -96,6 +96,7 @@ fn main() {
             tabs::save_tabs,
             preferences::save_preferences,
             preferences::remember_open_connection,
+            preferences::restart_app,
             notices::third_party_notices
         ])
         // The window is made here, not by tauri.conf.json: its page gets the choices of Settings before its scripts

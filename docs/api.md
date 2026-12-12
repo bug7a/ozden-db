@@ -501,6 +501,7 @@ SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql
 | Command | Arguments | Answer |
 |---|---|---|
 | `save_preferences` | `preferences: Preferences` | `null`; the zoom of the window changes at once (`openConnection` is not taken from the page) |
+| `restart_app` | | nothing: the app ends and starts again, with the theme of Settings (the page asks about its changes and writes its tabs first) |
 | `remember_open_connection` | `connectionId` | `null`; the connection open now (`""`: none), opened again at the next start |
 | `take_opened_files` | none | `[path]`: the SQLite files opened from the system since the page asked last, the oldest first (a file the app started with too: then the connection of the last start does not open) |
 

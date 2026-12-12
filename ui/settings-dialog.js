@@ -8,7 +8,8 @@ SETTINGS (the button of the tool bar, ⌘, / Ctrl+,): the theme of the window an
 (preferences.rs, preferences.json next to connections.json).
 - The theme: System (the look of the system when the app starts), Light, Dark, or a dark one with meaningful colors on
   a colored ground: Night blue, Warm brown, Forest green or Deep teal. It is taken when the app starts again: the window
-  is drawn once in its theme (app.js: STYLE_NAME, COLORS).
+  is drawn once in its theme (app.js: STYLE_NAME, COLORS). A question offers to start it again now: the changes that are
+  not saved are asked about as when the window closes, and the connection comes back with its tabs.
 - The size of the text: 100 %, 110 % or 125 %, at once. It is the zoom of the webview (as the ⌘+ of a browser): every
   part grows together. ⌘+ / ⌘− / ⌘0 change it without the dialog (app.js: onShortcutKey). In a browser the page has
   no zoom of its own: the browser's ⌘+ does it.
@@ -107,9 +108,31 @@ SettingsDialog.paintThemeNote = function () {
     SettingsDialog.lblThemeNote.visible = (App.preferences.theme != PREFERENCES_AT_START.theme) ? 1 : 0;
 };
 
-SettingsDialog.setTheme = function (theme) {
-    SettingsDialog.save({ theme: theme });
+SettingsDialog.setTheme = async function (theme) {
+    const saving = SettingsDialog.save({ theme: theme });
     SettingsDialog.paintThemeNote();
+    const isSaved = await saving;
+    if (isSaved && theme != PREFERENCES_AT_START.theme && Backend.isInApp()) SettingsDialog.askToRestart();
+};
+
+SettingsDialog.askToRestart = async function () {
+    let message = "The new theme comes when Ozden DB starts again.";
+    if (App.open) message += " The connection and its tabs come back" + (SettingsDialog.isPasswordAskedAgain() ? "; its password is asked again." : ".");
+    const isNow = await Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Restart Ozden DB now?",
+        messageText: message,
+        confirmText: "Restart now",
+        cancelText: "Later",
+    });
+    // WHY the questions of the window: a restart loses what a closed window loses
+    if (!isNow || !(await onWindowClose())) return;
+    Backend.restartApp().catch(showError);
+};
+
+SettingsDialog.isPasswordAskedAgain = function () {
+    const connection = App.open.connection;
+    return !connection.keepPassword && !ConnectionDialog.usesFile(connection);
 };
 
 SettingsDialog.setTextSize = function (zoom) {
@@ -133,7 +156,11 @@ SettingsDialog.changeTextSizeByKey = function (key) {
     return true;
 };
 
+// A promise of true when they are kept
 SettingsDialog.save = function (changes) {
     Object.assign(App.preferences, changes);
-    return Backend.savePreferences(App.preferences).catch(showError);
+    return Backend.savePreferences(App.preferences).then(function () { return true; }, function (error) {
+        showError(error);
+        return false;
+    });
 };

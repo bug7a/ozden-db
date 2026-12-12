@@ -6,7 +6,8 @@
 // - The page gets them before its own scripts (an initialization script of the window): the theme is chosen before
 //   anything is drawn, so a change of the theme is taken when the app starts again. The window takes its look too:
 //   the title bar dark in a dark theme, and on macOS in the color of a colored theme (Night blue, Warm brown,
-//   Forest green, Deep teal).
+//   Forest green, Deep teal); in a dark theme the window has its color before the page is drawn (no white flash).
+// - The page asks to start the app again after a new theme was chosen (restart_app).
 // - The size of the text is the zoom of the webview, as the ⌘+ of a browser: every part of the window grows together
 //   and the places of the mouse stay right (page.zoom of basic.js is a CSS transform: the places would need a fix in
 //   every component). It changes at once.
@@ -67,6 +68,20 @@ impl Theme {
             | Theme::WarmBrown
             | Theme::ForestGreen
             | Theme::DeepTeal => Some(tauri::Theme::Dark),
+        }
+    }
+
+    /// The color of the window before the page is drawn: the ground of the page (COLORS.ground of app.js). None: white,
+    /// the color a window has by itself
+    fn ground_color(self, is_system_dark: bool) -> Option<Color> {
+        match self {
+            Theme::System if is_system_dark => Theme::Dark.ground_color(true),
+            Theme::System | Theme::Light => None,
+            Theme::Dark => Some(Color(0x1A, 0x1A, 0x19, 0xFF)),
+            Theme::NightBlue => Some(Color(0x16, 0x1B, 0x27, 0xFF)),
+            Theme::WarmBrown => Some(Color(0x20, 0x1B, 0x15, 0xFF)),
+            Theme::ForestGreen => Some(Color(0x14, 0x21, 0x1A, 0xFF)),
+            Theme::DeepTeal => Some(Color(0x0D, 0x2A, 0x35, 0xFF)),
         }
     }
 
@@ -171,13 +186,28 @@ pub fn open_main_window(app: &AppHandle) -> tauri::Result<()> {
     let Some(config) = app.config().app.windows.first().cloned() else {
         return Ok(());
     };
+    let follows_system = preferences.theme == Theme::System;
     let mut builder = WebviewWindowBuilder::from_config(app, &config)?
         .initialization_script(page_script(&preferences))
-        .theme(preferences.theme.window_theme());
+        .theme(preferences.theme.window_theme())
+        // WHY hidden: only a window that is made knows the look of the system, and it would be seen white before that
+        .visible(!follows_system);
     if let Some(size) = min_size(&config, preferences.zoom) {
         builder = builder.min_inner_size(size.width, size.height);
     }
+    // WHY: a dark page came after a white window (the web view is white until its page is drawn)
+    if let Some(color) = preferences.theme.ground_color(false) {
+        builder = builder.background_color(color);
+    }
     let window = with_title_bar_color(builder, preferences.theme).build()?;
+    if follows_system {
+        let is_dark = matches!(window.theme(), Ok(tauri::Theme::Dark));
+        if let Some(color) = preferences.theme.ground_color(is_dark) {
+            window.set_background_color(Some(color))?;
+        }
+        window.show()?;
+        window.set_focus()?;
+    }
     // WHY only another size: the zoom of WebKit needs macOS 11, and a window of 100 % needs none
     if preferences.zoom != NO_ZOOM {
         window.set_zoom(preferences.zoom)?;
@@ -244,6 +274,13 @@ pub fn save_preferences(
         .window()
         .set_min_size(Some(size))
         .map_err(|error| format!("The smallest size of the window is not changed: {error}"))
+}
+
+/// The app ends and starts again: the new theme of Settings is taken at once. The page asked about its changes first, and
+/// wrote its tabs (settings-dialog.js).
+#[tauri::command]
+pub fn restart_app(app: AppHandle) {
+    app.request_restart();
 }
 
 /// The connection open now ("": none), so it opens again at the next start (app.js: rememberOpenConnection)
@@ -323,6 +360,32 @@ mod tests {
         }
         assert_eq!(Theme::System.window_theme(), None);
         assert!(Theme::Dark.title_bar_color().is_none());
+    }
+
+    // The ground of each theme is written twice: here for the window, in app.js for the page
+    #[test]
+    fn a_dark_window_has_the_ground_of_its_page() {
+        let page = include_str!("../../ui/app.js");
+        for (theme, start) in [
+            (Theme::Dark, "const DARK_COLORS = {"),
+            (Theme::NightBlue, "    nightBlue: {"),
+            (Theme::WarmBrown, "    warmBrown: {"),
+            (Theme::ForestGreen, "    forestGreen: {"),
+            (Theme::DeepTeal, "    deepTeal: {"),
+        ] {
+            let Some(Color(red, green, blue, _)) = theme.ground_color(false) else {
+                panic!("{theme:?} has no color of the window");
+            };
+            let (_, colors) = page.split_once(start).expect("the theme in app.js");
+            let (_, ground) = colors.split_once("ground: \"").expect("its ground");
+            assert_eq!(&ground[..7], format!("#{red:02X}{green:02X}{blue:02X}"));
+        }
+        assert_eq!(Theme::Light.ground_color(true), None);
+        assert_eq!(Theme::System.ground_color(false), None);
+        assert_eq!(
+            Theme::System.ground_color(true),
+            Theme::Dark.ground_color(false)
+        );
     }
 
     #[test]
