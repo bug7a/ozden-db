@@ -297,6 +297,34 @@ WindowCheck.run = async function () {
     await WindowCheck.reload(view, function () { view.btnFirst.press(); });
     WindowCheck.expect(view.lblPage.elem.textContent == "1–" + TABLE_PAGE_SIZE + " of 1,284" && WindowCheck.cellText(view, 0, "id") == "1", "First: the first page again: " + view.lblPage.elem.textContent);
     WindowCheck.expect(view.info.canEdit && view.info.key.join() == "id", "customers can be changed, by its key id");
+
+    // THE SCROLL BAR: the thin one of the minimal theme everywhere. A drag that ends on the bar leaves it wide: in
+    // WebKit it went thin and wide again.
+    await WindowCheck.until(function () { return view.dataTable.scrollBar; }, "the scroll bar of the rows");
+    const rowsBar = view.dataTable.scrollBar;
+    const barLookOf = function (bar) {
+        return [bar.bar_color, bar.bar_width, bar.bar_mouseOverWidth, bar.bar_wideHitArea, bar.showGrip, bar.showDots, bar.neverHide].join(" ");
+    };
+    WindowCheck.expect(rowsBar.bar_width == 3 && rowsBar.bar_mouseOverWidth == 10 && barLookOf(rowsBar) == barLookOf(App.tree.scrollBar),
+        "the scroll bar of the rows is the thin one of the theme, as the one of the tree (" + barLookOf(rowsBar) + ")");
+    const barPlace = rowsBar.hitAreaTop.elem.getBoundingClientRect();
+    const barX = barPlace.left + barPlace.width / 2;
+    const barY = barPlace.top + barPlace.height / 2;
+    const sendMouse = function (elem, name, x, y) {
+        elem.dispatchEvent(new MouseEvent(name, { bubbles: true, clientX: x, clientY: y }));
+    };
+    sendMouse(rowsBar.hitAreaTop.elem, "mouseover", barX, barY);
+    sendMouse(rowsBar.hitAreaTop.elem, "mousedown", barX, barY);
+    const dragLayer = document.elementFromPoint(barX - 200, barY);
+    sendMouse(dragLayer, "mousemove", barX - 200, barY + 3);
+    sendMouse(dragLayer, "mousemove", barX, barY);
+    sendMouse(dragLayer, "mouseup", barX, barY);
+    const widthAfterDrag = rowsBar.boxScrollBarTop.width;
+    sendMouse(view.dataTable.elem, "mousemove", barX - 200, barY);
+    const widthAfterLeave = rowsBar.boxScrollBarTop.width;
+    view.dataTable.scrollBox.elem.scrollTop = 0;
+    WindowCheck.expect(widthAfterDrag == 10 && widthAfterLeave == 3,
+        "a drag that ends on the scroll bar leaves it wide until the mouse leaves it (" + widthAfterDrag + " px, then " + widthAfterLeave + " px)");
     WindowCheck.expect(WindowCheck.cellText(view, 4, "external_id") == "9007199254740998", "a BIGINT over 2^53 is not rounded: " + WindowCheck.cellText(view, 4, "external_id"));
     WindowCheck.expect(view.dataTable.elem.textContent.includes("9007199254740998"), "the table shows it as it is");
     const avatar = WindowCheck.cellText(view, 5, "avatar");
