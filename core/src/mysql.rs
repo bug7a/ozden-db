@@ -29,6 +29,7 @@ use crate::mysql_databases::{self, read_content};
 use crate::mysql_dump;
 use crate::mysql_exact::{as_sent_text, float_as_double, float_text, is_float_type, prepare_exact};
 use crate::mysql_import::import_rows;
+use crate::mysql_kept::made_text;
 use crate::mysql_links::{
     literal_of, read_database_foreign_keys, read_foreign_keys, row_filter, value_condition,
     MySqlDialect,
@@ -94,7 +95,7 @@ const SAFE_UPDATE_ERROR: u16 = 1175;
 // How long a change of the structure waits for a table another session uses, and the error of a wait that ended
 const LOCK_WAIT_S: u32 = 5;
 const LOCK_WAIT_ERROR: u16 = 1205;
-const LOCKED_TEXT: &str =
+pub(crate) const LOCKED_TEXT: &str =
     "Another session uses it (a transaction it has not ended): Ozden DB waited 5 s, \
      and nothing is changed. End that transaction, then try again.";
 // WHY its own text: the statement that ran when Stop came ended (a SLEEP with no error), the ones after it were not sent
@@ -2111,8 +2112,8 @@ impl Driver for MySqlDriver {
             .await
             .map_err(describe)?;
         let create_sql = made
-            .and_then(|row| row.get_opt::<String, usize>(1))
-            .and_then(Result::ok)
+            .and_then(|row| row.get_opt::<Vec<u8>, usize>(1))
+            .and_then(|bytes| made_text(bytes.ok()?))
             .unwrap_or_default();
         Ok(TableStructure {
             database: info.database,

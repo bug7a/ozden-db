@@ -21,7 +21,7 @@ use mysql_async::Conn;
 
 use crate::grid::changed_values_text;
 use crate::json_text::repeated_key_reason;
-use crate::mysql::{describe, quote};
+use crate::mysql::{describe, quote, wait_shortly, LOCKED_TEXT};
 use crate::mysql_schema::{column_sql, parse_type, ParsedType, TypeArgs, TEXT_TYPES};
 use crate::{ColumnDefault, ColumnDefinition, DbResult};
 
@@ -49,7 +49,7 @@ const BYTE_TYPES: &[&str] = &[
 const DAY_TYPES: &[&str] = &["date", "datetime", "timestamp"];
 /// DECIMAL is DECIMAL(10,0)
 const DECIMAL_SIZE: (u64, u64) = (10, 0);
-/// A new type of a column, to be tried on its values before the column gets it
+/// A new form of a column, to be tried on its values before the column gets it
 #[derive(Debug)]
 pub(crate) struct TypeCheck {
     database: String,
@@ -60,10 +60,16 @@ pub(crate) struct TypeCheck {
     new_type: ParsedType,
     /// A text that becomes a JSON of MySQL: its numbers and its keys are checked (MariaDB keeps a JSON as its text)
     becomes_json: bool,
+    /// Every value fits into the new type as it is
+    keeps_values: bool,
+    /// The column takes no NULL any more. WHY checked here: MariaDB (and MySQL without explicit_defaults_for_timestamp)
+    /// writes the time of now into each NULL of a TIMESTAMP, with no error in a strict sql_mode too. (A new
+    /// AUTO_INCREMENT numbers them: that is what it is for)
+    refuses_null: bool,
 }
 
 impl TypeCheck {
-    /// None: the new form of the column keeps its type, or every value fits into the new one as it is
+    /// None: every value of the column, NULL too, fits into its new form as it is
     pub(crate) fn of(
         database: &str,
         table: &str,
@@ -74,7 +80,9 @@ impl TypeCheck {
         let old_type = parse_type(&old.type_name)?;
         let new_type = parse_type(&new.type_name)?;
         let becomes_json = new_type.base == "json" && is_text(&old_type) && !is_mariadb;
-        if !becomes_json && keeps_every_value(&old_type, &new_type) {
+        let keeps_values = !becomes_json && keeps_every_value(&old_type, &new_type);
+        let refuses_null = old.is_nullable && !new.is_nullable && !new.is_auto;
+        if keeps_values && !refuses_null {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -85,6 +93,8 @@ impl TypeCheck {
             old_type,
             new_type,
             becomes_json,
+            keeps_values,
+            refuses_null,
         }))
     }
 
@@ -221,8 +231,13 @@ impl TypeCheck {
     /// Stops a new type that would change a value of the column (a number rounded, a time cut, spaces lost). The table
     /// is locked after it, so no value comes between the check and the change: call end() after the change.
     pub(crate) async fn run(&self, conn: &mut Conn, backslashes: bool) -> DbResult<()> {
-        if self.becomes_json {
-            return self.check_json_values(conn).await;
+        if self.becomes_json || self.keeps_values {
+            self.lock(conn).await?;
+            self.check_nulls(conn).await?;
+            return match self.becomes_json {
+                true => self.check_json_values(conn).await,
+                false => Ok(()),
+            };
         }
         let collation: Option<Option<String>> = conn
             .exec_first(
@@ -241,11 +256,8 @@ impl TypeCheck {
                     describe(error)
                 )
             })?;
-        // WHY an error of it is not one of the change: a user without the right to lock (or a cluster that has no
-        // LOCK TABLES) changes the table as before, only the short time between the check and the change is open
-        let _ = conn
-            .query_drop(format!("LOCK TABLES {} WRITE", self.name_of(&self.table)))
-            .await;
+        self.lock(conn).await?;
+        self.check_nulls(conn).await?;
         let name = quote(&self.old.name);
         if self.is_never_the_same() {
             let (table, read) = (self.name_of(&self.table), text_of(&name, &self.old_type));
@@ -282,6 +294,37 @@ impl TypeCheck {
             .await
     }
 
+    /// No value comes between the check and the change
+    // WHY another error of it is not one of the change: a user without the right to lock (or a cluster that has no LOCK
+    // TABLES) changes the table as before, only the short time between the check and the change is open
+    async fn lock(&self, conn: &mut Conn) -> DbResult<()> {
+        let sql = format!("LOCK TABLES {} WRITE", self.name_of(&self.table));
+        match wait_shortly(conn, &sql).await {
+            Err(error) if error == LOCKED_TEXT => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    async fn check_nulls(&self, conn: &mut Conn) -> DbResult<()> {
+        if !self.refuses_null {
+            return Ok(());
+        }
+        let table = self.name_of(&self.table);
+        let sql = format!(
+            "SELECT COUNT(*) FROM {table} WHERE {} IS NULL",
+            quote(&self.old.name)
+        );
+        let count: u64 = conn.query_first(sql).await.map_err(describe)?.unwrap_or(0);
+        if count == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "\"{}\" is NULL in {count} {}: write a value there before the column takes no NULL. Nothing is changed.",
+            self.old.name,
+            if count == 1 { "row" } else { "rows" }
+        ))
+    }
+
     /// An error of the server about the table of the check, with the name of the column of the person
     fn in_own_words(&self, error: String) -> String {
         error.replace(VALUE, &self.old.name)
@@ -295,7 +338,6 @@ impl TypeCheck {
     /// row is read: no expression of the server finds such a key, and ALTER TABLE reads every row as well
     async fn check_json_values(&self, conn: &mut Conn) -> DbResult<()> {
         let table = self.name_of(&self.table);
-        let _ = conn.query_drop(format!("LOCK TABLES {table} WRITE")).await;
         let name = quote(&self.old.name);
         let sql =
             format!("SELECT CONVERT({name} USING utf8mb4) FROM {table} WHERE {name} IS NOT NULL");

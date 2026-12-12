@@ -24,7 +24,7 @@ use crate::mysql::{
     TRANSACTIONAL_ENGINES,
 };
 use crate::mysql_databases::is_of_server;
-use crate::mysql_kept::{note_changed_values, with_exact_defaults};
+use crate::mysql_kept::{made_text, note_changed_values, with_exact_defaults};
 use crate::{DbResult, Driver, PageRequest, TableInfo};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Row};
@@ -385,7 +385,8 @@ async fn read_made(conn: &mut Conn, sql: &str, place: usize) -> DbResult<Option<
 }
 
 fn text_at(row: &Row, place: usize) -> Option<String> {
-    row.get_opt::<Option<String>, usize>(place)?.ok()?
+    let bytes: Option<Vec<u8>> = row.get_opt(place)?.ok()?;
+    made_text(bytes?)
 }
 
 async fn write_others(

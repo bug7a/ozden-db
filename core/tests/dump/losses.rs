@@ -265,6 +265,35 @@ async fn a_default_of_mysql_is_the_same_in_the_copy() {
     driver.close().await;
 }
 
+/// MariaDB writes a default of bytes into its CREATE TABLE as the bytes themselves, and they are no text
+#[tokio::test]
+async fn a_default_of_bytes_of_mysql_is_the_same_in_the_copy() {
+    const NAME: &str = "ozden_safety_loss_bytes";
+    const COPY: &str = "ozden_safety_loss_bytes_copy";
+    let driver = common::open().await;
+    let driver = driver.as_ref();
+    drop_mysql(driver, &[COPY]).await;
+    new_mysql(driver, NAME).await;
+    run(
+        driver,
+        NAME,
+        "CREATE TABLE marks (id INT PRIMARY KEY, mark BINARY(6) DEFAULT X'00FF275C0A41', word VARCHAR(20) DEFAULT 'it''s Zoë \\\\'); \
+         INSERT INTO marks (id) VALUES (1)",
+    )
+    .await;
+    let structure = driver.table_structure(NAME, "marks").await.unwrap();
+    assert!(structure.create_sql.contains("Zoë"), "{structure:?}");
+    let (file, _) = export(driver, NAME, DumpContent::All).await;
+    import(driver, COPY, &file).await.unwrap();
+    run(driver, COPY, "INSERT INTO marks (id) VALUES (2)").await;
+    assert_eq!(
+        rows_of(driver, COPY, "SELECT HEX(mark), word FROM marks").await,
+        ["00FF275C0A41 it's Zoë \\"; 2]
+    );
+    drop_mysql(driver, &[NAME, COPY]).await;
+    driver.close().await;
+}
+
 /// A name of an ENUM is found without its case, and the one of the table is written
 #[tokio::test]
 async fn the_rows_of_mysql_keep_the_case_of_a_choice() {
@@ -825,6 +854,9 @@ async fn the_rows_of_postgresql_go_only_into_the_same_types() {
 
 // *** A NETWORK THAT IS CUT
 
+const COMMIT_TRIES: usize = 50;
+const COMMIT_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// An import whose COMMIT has no answer may be written: it is not called a failure that left nothing
 async fn check_lost_answer(driver: &dyn Driver, settings: ConnectionSettings, place: &str) {
     run(
@@ -851,10 +883,16 @@ async fn check_lost_answer(driver: &dyn Driver, settings: ConnectionSettings, pl
             error.contains("may be in the table or not") && !error.contains("Nothing is imported"),
             "{error}"
         );
-        assert_eq!(
-            rows_of(driver, place, "SELECT count(*) FROM t").await,
-            [held]
-        );
+        // WHY not at once: the server may still be writing what the cut network brought it
+        let mut found = rows_of(driver, place, "SELECT count(*) FROM t").await;
+        for _ in 0..COMMIT_TRIES {
+            if found == [held] {
+                break;
+            }
+            tokio::time::sleep(COMMIT_WAIT).await;
+            found = rows_of(driver, place, "SELECT count(*) FROM t").await;
+        }
+        assert_eq!(found, [held]);
         far.close().await;
     }
 }

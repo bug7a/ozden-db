@@ -12,7 +12,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::dump::Progress;
-use crate::export::{export_columns, ExportFormat};
+use crate::export::{export_columns, hex, ExportFormat};
 use crate::mysql::{describe, is_short_float, quote, shortest_float};
 use crate::mysql_schema::{significant_digits, FLOAT_SHOWN_DIGITS};
 use crate::{ColumnInfo, DbResult, TableInfo};
@@ -23,6 +23,83 @@ const GENERATED: &str = " GENERATED ALWAYS AS (";
 const STORED: &str = ") STORED";
 /// The functions that read a time of the session, also without a TIMESTAMP column
 const ZONE_FUNCTIONS: &[&str] = &["from_unixtime(", "unix_timestamp("];
+
+// *** THE BYTES OF A STATEMENT
+
+/// A statement of SHOW CREATE as a text. WHY not read as one: MariaDB writes a default of bytes (BINARY, BLOB) as the bytes
+/// themselves between its quotes, and they are no text: such a default is written as X'00FF'. None: bytes elsewhere too
+pub(crate) fn made_text(bytes: Vec<u8>) -> Option<String> {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => return Some(text),
+        Err(error) => error.into_bytes(),
+    };
+    let mut written = Vec::with_capacity(bytes.len());
+    let mut place = 0;
+    while place < bytes.len() {
+        let quote = bytes[place];
+        if quote != b'\'' && quote != b'`' {
+            written.push(quote);
+            place += 1;
+            continue;
+        }
+        let end = end_of_quoted(&bytes, place);
+        let quoted = &bytes[place..end];
+        if quote == b'\'' && std::str::from_utf8(quoted).is_err() {
+            let value = bytes_of_quoted(quoted);
+            written.extend_from_slice(format!("X'{}'", hex(&value)).as_bytes());
+        } else {
+            written.extend_from_slice(quoted);
+        }
+        place = end;
+    }
+    String::from_utf8(written).ok()
+}
+
+/// The place after the text or the name in quotes that begins at start (a quote in it is written twice)
+fn end_of_quoted(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let mut place = start + 1;
+    while place < bytes.len() {
+        if bytes[place] == b'\\' && quote == b'\'' {
+            place += 2;
+        } else if bytes[place] != quote {
+            place += 1;
+        } else if bytes.get(place + 1) == Some(&quote) {
+            place += 2;
+        } else {
+            return place + 1;
+        }
+    }
+    bytes.len()
+}
+
+/// 'a''b\0' -> its bytes
+fn bytes_of_quoted(quoted: &[u8]) -> Vec<u8> {
+    let inner = &quoted[1..quoted.len() - 1];
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut place = 0;
+    while place < inner.len() {
+        let (byte, next) = (inner[place], inner.get(place + 1));
+        match (byte, next) {
+            (b'\\', Some(letter)) => bytes.push(match letter {
+                b'0' => 0,
+                b'n' => b'\n',
+                b'r' => b'\r',
+                b't' => b'\t',
+                b'Z' => 0x1A,
+                other => *other,
+            }),
+            (b'\'', Some(b'\'')) => bytes.push(b'\''),
+            _ => {
+                bytes.push(byte);
+                place += 1;
+                continue;
+            }
+        }
+        place += 2;
+    }
+    bytes
+}
 
 // *** THE DEFAULTS
 
@@ -228,6 +305,17 @@ mod tests {
     const MADE: &str = "CREATE TABLE `t` (\n  `rate` float DEFAULT '1.23457' COMMENT 'DEFAULT ''1.23457''',\n  \
          `day` date GENERATED ALWAYS AS (cast(`placed` as date)) STORED,\n  `v` int GENERATED ALWAYS AS (1) VIRTUAL,\n  \
          KEY `rate` (`rate`)\n) ENGINE=InnoDB";
+
+    #[test]
+    fn bytes_in_a_statement_are_written_as_hex() {
+        let made = b"CREATE TABLE `it's` (\n  `a` binary(4) DEFAULT '\\0\xFF''\\\\',\n  `b` varchar(9) DEFAULT 'it''s \\\\'\n)";
+        assert_eq!(
+            made_text(made.to_vec()).unwrap(),
+            "CREATE TABLE `it's` (\n  `a` binary(4) DEFAULT X'00FF275C',\n  `b` varchar(9) DEFAULT 'it''s \\\\'\n)"
+        );
+        assert_eq!(made_text("DEFAULT 'Zoë'".into()).unwrap(), "DEFAULT 'Zoë'");
+        assert_eq!(made_text(b"a \xFF".to_vec()), None);
+    }
 
     #[test]
     fn only_the_default_of_the_column_is_changed() {

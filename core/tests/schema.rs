@@ -17,6 +17,7 @@ mod common;
 
 use common::{n_of, open, run_safely, safety_table, SAFETY_DATABASE};
 use ozden_db_core::{CellValue, ColumnDefault, ColumnDefinition, Driver, SchemaChange};
+use std::time::Duration;
 
 const SAMPLE_TABLES: &[&str] = &[
     "customers",
@@ -380,6 +381,85 @@ async fn change_type(
         column: column("v", new),
     };
     driver.change_schema(SAFETY_DATABASE, table, &change).await
+}
+
+/// MariaDB writes the time of now into each NULL of a TIMESTAMP that becomes NOT NULL, with no error: a column with a
+/// NULL keeps it, with its type or with a new one
+#[tokio::test]
+async fn a_column_with_a_null_does_not_lose_it() {
+    const TABLE: &str = "nulls_kept";
+    let opened = open().await;
+    let driver = opened.as_ref();
+    safety_table(driver, TABLE, "InnoDB").await;
+    for (old, new, value) in [
+        ("TIMESTAMP", "timestamp", "'2026-01-02 03:04:05'"),
+        ("TIMESTAMP", "datetime", "'2026-01-02 03:04:05'"),
+        ("INT", "int", "7"),
+        ("INT", "smallint", "7"),
+        ("VARCHAR(20)", "varchar(20)", "'7'"),
+    ] {
+        let made = run_safely(
+            driver,
+            &format!(
+                "DROP TABLE {TABLE}; CREATE TABLE {TABLE} (id INT PRIMARY KEY, v {old} NULL); \
+                 INSERT INTO {TABLE} VALUES (1, {value}), (2, NULL)"
+            ),
+        )
+        .await;
+        assert_eq!(made.error, None, "{old}");
+        let mut required = column("v", new);
+        required.is_nullable = false;
+        required.default = ColumnDefault::None;
+        let change = SchemaChange::ChangeColumn {
+            name: "v".to_string(),
+            column: required,
+        };
+        let refused = driver.change_schema(SAFETY_DATABASE, TABLE, &change).await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("\"v\" is NULL in 1 row:")),
+            "{old} {refused:?}"
+        );
+        let count = format!("SELECT COUNT(*) FROM {TABLE} WHERE v IS NULL");
+        let left = run_safely(driver, &count).await;
+        assert_eq!(left.results[0].rows[0][0], CellValue::Text("1".to_string()));
+        run_safely(driver, &format!("DELETE FROM {TABLE} WHERE id = 2")).await;
+        let changed = driver.change_schema(SAFETY_DATABASE, TABLE, &change).await;
+        assert_eq!(changed, Ok(()), "{old}");
+    }
+    run_safely(driver, &format!("DROP TABLE {TABLE}")).await;
+    driver.close().await;
+}
+
+/// A table another session works with: a change of a type waits a little, then says it (never for ever)
+// WHY a database of its own: while the change waits, the server lets nobody make the one of the other tests
+#[tokio::test]
+async fn a_new_type_does_not_wait_for_ever() {
+    const DATABASE: &str = "ozden_safety_held";
+    let opened = open().await;
+    let driver = opened.as_ref();
+    let made = format!(
+        "DROP DATABASE IF EXISTS {DATABASE}; CREATE DATABASE {DATABASE}; \
+         CREATE TABLE {DATABASE}.held (id INT PRIMARY KEY, n INT); INSERT INTO {DATABASE}.held VALUES (1, 1)"
+    );
+    assert_eq!(run_safely(driver, &made).await.error, None);
+    let held = "START TRANSACTION; SELECT * FROM held";
+    let run = driver.run_in_session("a tab", DATABASE, held, false).await;
+    assert_eq!(run.unwrap().error, None);
+    for new in ["smallint", "bigint"] {
+        let change = SchemaChange::ChangeColumn {
+            name: "n".to_string(),
+            column: column("n", new),
+        };
+        let waited = driver.change_schema(DATABASE, "held", &change);
+        let changed = tokio::time::timeout(Duration::from_secs(30), waited).await;
+        let refused = changed.expect("the change still waits").unwrap_err();
+        assert!(refused.contains("Another session"), "{refused}");
+    }
+    driver.close_session("a tab").await;
+    run_safely(driver, &format!("DROP DATABASE {DATABASE}")).await;
+    driver.close().await;
 }
 
 /// A default its type would round is refused: the server keeps it rounded with no error (DECIMAL(8,3) DEFAULT 12.345
