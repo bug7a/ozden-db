@@ -157,6 +157,9 @@ pub(crate) fn value_condition(
     value: &CellValue,
 ) -> DbResult<String> {
     let name = quote(column);
+    if let Some(number) = bits_of(type_name, value) {
+        return Ok(format!("{name} = {number}"));
+    }
     if let CellValue::Text(text) = value {
         if let Some(number) = float_as_double(text).filter(|_| is_float_type(type_name)) {
             return Ok(format!("({name} * 1E0) = {number}"));
@@ -172,6 +175,15 @@ pub(crate) fn value_condition(
         }
     }
     row_filter(&[column.to_string()], std::slice::from_ref(value))
+}
+
+/// The number of a bit field. WHY: MariaDB compares it with X'01' as with the letter of that code
+fn bits_of(type_name: &str, value: &CellValue) -> Option<u64> {
+    let CellValue::Binary { hex, .. } = value else {
+        return None;
+    };
+    let is_bits = type_name.to_lowercase().starts_with("bit");
+    is_bits.then(|| u64::from_str_radix(hex, 16).ok()).flatten()
 }
 
 fn has_day(type_name: &str) -> bool {

@@ -153,6 +153,10 @@ impl TypeCheck {
                 text_of(&value, &self.new_type)
             ));
         }
+        // WHY: MariaDB reads the 64 bits of a BIT(64) as a number with a sign: its greatest one is the DOUBLE -1
+        if self.old_type.base == "bit" && is_double(&self.new_type) {
+            return Some(format!("{value} < 0"));
+        }
         // WHY: "12.5" in a DECIMAL(8,2) is 12.50, the same number; "0012" is not, its zeros would be lost
         self.is_text_to_number().then(|| {
             let text = format!("CONVERT({READ} USING utf8mb4)");

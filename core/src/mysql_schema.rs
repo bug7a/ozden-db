@@ -20,6 +20,7 @@ use crate::import::hex_bytes;
 use crate::mysql::quote;
 use crate::written::{check_default, Keeper};
 use crate::{ColumnDefault, ColumnDefinition, DbResult, SchemaChange};
+use serde::de::IgnoredAny;
 
 /// The longest name of a table, a column or an index
 const NAME_MAX_CHARS: usize = 64;
@@ -77,7 +78,15 @@ pub(crate) const TEXT_TYPES: &[&str] = &[
     "set",
 ];
 /// A default of these types is written by the server in a form of its own (b'1', 0x61): it is changed in the SQL tab
-const RAW_DEFAULT_TYPES: &[&str] = &["bit", "binary", "varbinary"];
+const RAW_DEFAULT_TYPES: &[&str] = &[
+    "bit",
+    "binary",
+    "varbinary",
+    "tinyblob",
+    "blob",
+    "mediumblob",
+    "longblob",
+];
 /// The digits the server writes of a default of a FLOAT
 const FLOAT_SHOWN_DIGITS: usize = 6;
 /// The collation MariaDB gives a JSON column (another one would change if it were written as JSON again)
@@ -290,6 +299,9 @@ pub(crate) fn column_sql(column: &ColumnDefinition, backslashes: bool) -> DbResu
         ColumnDefault::Null => sql.push_str(" DEFAULT NULL"),
         ColumnDefault::Text(value) => {
             check_default(column, DEFAULT_KEEPER)?;
+            if parsed.base == "json" {
+                check_json_default(column, value)?;
+            }
             let is_bytes = RAW_DEFAULT_TYPES.contains(&parsed.base.as_str());
             // WHY: 0x41 is how the page writes bytes; in quotes it would be the four letters
             let literal = match is_bytes && hex_bytes(value).is_some() {
@@ -321,6 +333,19 @@ pub(crate) fn column_sql(column: &ColumnDefinition, backslashes: bool) -> DbResu
     Ok(sql)
 }
 
+// WHY: a JSON of MariaDB is a text with a CHECK: it takes any default, and then every new row without a value of the
+// column fails (a JSON of MySQL takes no default)
+fn check_json_default(column: &ColumnDefinition, text: &str) -> DbResult<()> {
+    serde_json::from_str::<IgnoredAny>(text)
+        .map(|_| ())
+        .map_err(|error| {
+            format!(
+                "The default can not be used. \"{}\" takes a JSON: {error}.",
+                column.name
+            )
+        })
+}
+
 // WHY: the server keeps a comment in letters of 3 bytes at most and writes a "?" for the others with no error
 fn check_comment(comment: &str) -> DbResult<()> {
     match comment.chars().find(|letter| letter.len_utf8() > 3) {
@@ -335,7 +360,7 @@ fn check_comment(comment: &str) -> DbResult<()> {
 fn is_shown_as_another(parsed: &ParsedType, row: &ColumnRow) -> bool {
     let value = row.default_value.as_deref().unwrap_or_default();
     // WHY "?": it stands for every letter of 4 bytes (an emoji) in the names of an ENUM and in a default
-    let is_text = TEXT_TYPES.contains(&parsed.base.as_str());
+    let is_text = TEXT_TYPES.contains(&parsed.base.as_str()) || parsed.base == "json";
     if is_text && (value.contains('?') || row.column_type.contains('?')) {
         return true;
     }

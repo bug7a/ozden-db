@@ -66,10 +66,10 @@ enum Rule {
     Number {
         digits: i64,
     },
-    /// The nearest FLOAT or DOUBLE; FLOAT(7,3) of MySQL has a place for its last digit too
+    /// The nearest FLOAT or DOUBLE; FLOAT(7,3) of MySQL has 7 digits, 3 of them after the dot
     Float {
         is_single: bool,
-        digits: Option<i64>,
+        size: Option<(i64, i64)>,
     },
     Oid,
     Year,
@@ -171,7 +171,7 @@ impl ColumnRule {
         let is_mysql = matches!(self.keeper, Keeper::MySql { .. });
         match rule {
             Rule::Number { digits } => self.changed_number(plain, *digits),
-            Rule::Float { is_single, digits } => self.changed_float(plain, *is_single, *digits),
+            Rule::Float { is_single, size } => self.changed_float(plain, *is_single, *size),
             Rule::Oid => changed_oid(plain).or_else(|| self.changed_spelling(plain)),
             Rule::Year => {
                 let is_year = plain.len() == 4 && is_digits(plain);
@@ -269,12 +269,28 @@ impl ColumnRule {
         is_other.then(|| "write a number with its digits only, Ex: 1000".to_string())
     }
 
-    fn changed_float(&self, text: &str, is_single: bool, digits: Option<i64>) -> Option<String> {
+    fn changed_float(
+        &self,
+        text: &str,
+        is_single: bool,
+        size: Option<(i64, i64)>,
+    ) -> Option<String> {
         if digits_after_dot(text).is_none() {
             return self.changed_spelling(text);
         }
-        if let Some(reason) = digits.and_then(|digits| self.changed_number(text, digits)) {
-            return Some(reason);
+        if let Some((all, after_dot)) = size {
+            if let Some(reason) = self.changed_number(text, after_dot) {
+                return Some(reason);
+            }
+            // WHY: MariaDB writes 9999.999 for a default that is bigger, with no error
+            let whole = (all - after_dot).max(0);
+            let is_too_big = |number: f64| number.abs() >= 10f64.powf(whole as f64);
+            if text.parse().is_ok_and(is_too_big) {
+                return Some(format!(
+                    "{} keeps {whole} digits before the dot",
+                    self.type_name
+                ));
+            }
         }
         let (is_endless, is_zero) = if is_single {
             let kept: f32 = text.parse().ok()?;
@@ -432,7 +448,7 @@ fn mysql_rule(type_name: &str, is_mariadb: bool) -> Option<Rule> {
         "float" | "double" | "real" => Rule::Float {
             // FLOAT(25) to FLOAT(53) is a DOUBLE
             is_single: base == "float" && !(numbers.len() == 1 && seconds > 24),
-            digits: numbers.get(1).copied(),
+            size: numbers.first().copied().zip(numbers.get(1).copied()),
         },
         "year" => Rule::Year,
         "date" => Rule::Date,
@@ -483,11 +499,11 @@ fn postgres_rule(type_name: &str) -> Option<Rule> {
         },
         "real" | "float4" => Rule::Float {
             is_single: true,
-            digits: None,
+            size: None,
         },
         "double" | "float8" | "float" => Rule::Float {
             is_single: first.is_some_and(|bits| bits <= 24),
-            digits: None,
+            size: None,
         },
         "oid" => Rule::Oid,
         "date" => Rule::Date,
@@ -524,7 +540,7 @@ fn sqlite_rule(type_name: &str) -> Option<Rule> {
     if is_real && !upper.contains("INT") {
         return Some(Rule::Float {
             is_single: false,
-            digits: None,
+            size: None,
         });
     }
     Some(Rule::SqliteNumber)
@@ -939,7 +955,12 @@ mod tests {
             &["0.1", "16777217", "1e38", "0e-400"],
             &["1e39", "1e-400"],
         ),
-        (MYSQL, "float(7,3)", &["1234.567"], &["1.2345"]),
+        (
+            MYSQL,
+            "float(7,3)",
+            &["1234.567", "-9999.999", "0"],
+            &["1.2345", "10000", "-99999999.99"],
+        ),
         (
             MYSQL,
             "double",

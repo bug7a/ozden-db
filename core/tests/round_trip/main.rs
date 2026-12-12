@@ -44,7 +44,7 @@ const SHOWN_BYTES: usize = 1000;
 // The letters of a value a finding shows
 const SHOWN_LETTERS: usize = 70;
 
-/// The casts of PostgreSQL that write the same value in another form the judge does not read
+/// The casts that write the same value in another form the judge does not read
 const RIGHT_CASTS: &[(&str, &str)] = &[
     ("point", "box"),
     ("box", "point"),
@@ -54,6 +54,11 @@ const RIGHT_CASTS: &[(&str, &str)] = &[
     ("bit(4)", "integer"),
     ("bit(4)", "bigint"),
     ("inet", "name"),
+    // MariaDB: the 16 bytes of them
+    ("uuid", "varbinary(40)"),
+    ("uuid", "blob"),
+    ("inet6", "varbinary(40)"),
+    ("inet6", "blob"),
 ];
 
 /// The values a path may refuse though its type has them: (the kind, the path, the type, a part of the value, why)

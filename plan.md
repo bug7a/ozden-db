@@ -584,6 +584,11 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
       sütun yeniden eklenince "duplicate column name" diyordu.
     - *SQL sekmesi*: MySQL'in `FLOAT`'u sonuçta 6 basamakla geliyordu (`mysql_exact.rs`: ikili protokol).
     - *Süzme ve bulma*: FLOAT, JSON, sıfır tarih, türsüz sütunda `'5'`, UTF-8 olmayan metin kendi satırını bulmuyordu.
+    - *Stop*: MySQL'de iki ifadenin arasına gelen bir Stop (sekmenin kendi sorguları, sorgunun hazırlanması) sunucuda boşa
+      gidiyor, sorgu sonuna kadar çalışıyordu. Artık sorgu bitene kadar yinelenir (en çok 3 saniye); test onu 40 ayrı
+      anda basar.
+    - *Yalnız eski sunucularda* (CI'ın `servers.yml`'i buldu): MariaDB sığmayan bir `FLOAT(7,3)` varsayılanını 9999.999
+      yapıyor, JSON olmayan bir varsayılanı JSON sütununa alıyor, `BIT(64)`'ü eksi sayı okuyordu.
     - Yanında görülen: MySQL havuzu boş bağlantı tutmuyordu, her istek yeni bağlantı açıyordu (bilgisayarın portları
       bitti): boş bağlantı artık 30 saniye durur.
     - Hücre bunların sık görülenlerini Save'den önce söyler (`cell-values.js`: saniyenin basamakları, `money`).

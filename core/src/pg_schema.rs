@@ -54,6 +54,9 @@ const TEXT_TYPES: &[&str] = &[
     "char",
     "bpchar",
 ];
+/// The condition that a cell is not NULL. WHY not IS NOT NULL: a value of a composite type with a NULL in it is not "NOT
+/// NULL", so its row would not be read
+const HAS_VALUE: &str = "IS DISTINCT FROM NULL";
 /// The types of PostgreSQL that make another number of a value with no error (the integer -1 as an oid is 4294967295)
 const CODE_TYPES: &[&str] = &["oid", "\"char\""];
 const NEW_TABLE_KEY: &str = "id";
@@ -1034,7 +1037,7 @@ fn another_value_condition(name: &str, old_type: &str, new_type: &str) -> String
         return if keeps_zone {
             String::new()
         } else {
-            format!(" OR {name} IS NOT NULL")
+            format!(" OR {name} {HAS_VALUE}")
         };
     }
     let (old_base, new_base) = (type_base(old_type), type_base(new_type));
@@ -1043,7 +1046,7 @@ fn another_value_condition(name: &str, old_type: &str, new_type: &str) -> String
         return String::new();
     }
     format!(
-        " OR ({name} IS NOT NULL AND ({name}::{new_type})::text COLLATE \"C\" IS DISTINCT FROM {name}::text COLLATE \"C\")"
+        " OR ({name} {HAS_VALUE} AND ({name}::{new_type})::text COLLATE \"C\" IS DISTINCT FROM {name}::text COLLATE \"C\")"
     )
 }
 
@@ -1159,7 +1162,7 @@ fn change_column_plan(
             // leaves out the signs), and a text cut to varchar(2) would look kept
             guard = Some(TypeGuard {
                 sql: format!(
-                    "SELECT count(*), min({name}::text) FROM {target} WHERE {name} IS NOT NULL \
+                    "SELECT count(*), min({name}::text) FROM {target} WHERE {name} {HAS_VALUE} \
                      AND (({name}::{type_name})::{})::text COLLATE \"C\" IS DISTINCT FROM {name}::text COLLATE \"C\"{}{}",
                     was.type_name,
                     same_number_exception(&name, &was.type_name, type_name),
@@ -1692,7 +1695,7 @@ mod tests {
         );
         assert_eq!(
             plan.guard.unwrap().sql,
-            "SELECT count(*), min(\"note\"::text) FROM \"shop\".\"items\" WHERE \"note\" IS NOT NULL \
+            "SELECT count(*), min(\"note\"::text) FROM \"shop\".\"items\" WHERE \"note\" IS DISTINCT FROM NULL \
              AND ((\"note\"::varchar(10))::character varying(80))::text COLLATE \"C\" IS DISTINCT FROM \
              \"note\"::text COLLATE \"C\""
         );
