@@ -598,6 +598,41 @@ dördünü tek sürümde istedi: **v0.4.0** (kararlar tablosu).
       bitti): boş bağlantı artık 30 saniye durur.
     - Hücre bunların sık görülenlerini Save'den önce söyler (`cell-values.js`: saniyenin basamakları, `money`).
 
+## Sıradaki işler (2026-12-12, Buğra'nın listesi)
+
+Buğra'nın uygulamayı kullanırken yazdığı 20 fikirden kalanlar; numaralar o listenin numaralarıdır (1–9 bitti, yukarıdaki
+karar tablosunda). Buğra: "tüm önerilerini plan'a ekle, 12A beğendim, önerdiğin sıra ile devam et". Sıra: 10, 11, koşul
+penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni veritabanı içeri almadan önce gelir.
+
+10. **Geri al (⌘Z)**: kaydedilmemiş değişiklikleri adım adım geri alır: hücre, yeni satır, silme işareti, yapıştırma. Bir
+    yapıştırma ya da çok satırlık bir silme tek adımdır. Save'den sonrasını kapsamaz: trigger'lar ve bağlı silmeler
+    güvenle geri alınamaz. Yazılan bir alanın içinde ⌘Z metnin kendisinindir.
+11. **Salt okunur bağlantı**: uygulama geneli değil, bağlantı başına (canlı sunucu kilitli, yerel olan açık). Adın yanında
+    kilit. Engel düğmelerde değil, Rust'ta ve sunucu oturumunda. SQLite'ta tam koruma (dosya salt okunur açılır); MySQL ve
+    PostgreSQL'de oturum salt okunur transaction'dadır, kesin güvence yine yalnız okuma yetkili kullanıcıdır: pencere
+    bunu yazar.
+12. **Koşul penceresi** (12A, taslağı `_designs/ozden-db-where.htm`, js-components; Buğra beğendi): her koşul yerinde
+    düzenlenen bir satır `[AND] [sütun] [ne sorulduğu] [değer] [×]`, altta Rust'ın yazdığı SQL'in önizlemesi. WHERE
+    alanının üç düğmesinden ortadaki açar. SQL'i sayfa değil Rust yazar.
+13. **Sorular sütunun türüne göre**: hepsinde =, ≠, in a list, not in a list, is NULL, is not NULL; sayı ve tarihte <, ≤, >, ≥,
+    between; metinde contains, starts with, ends with; JSON ve baytta yalnız NULL soruları.
+14. **In listesi**: bağlantılı sütunda id ve ad, ötekilerde sütundaki farklı değerler; aramalı, işaret kutulu, ilk 200 değer,
+    okurken Stop.
+15. **Üç tuzak**: AND ile OR karışınca parantezler açıkça yazılır (AND'ler bir çerçevede, çerçeve = parantez); between
+    tarihte son günün saatlerini de kapsar; ≠ seçilince NULL satırların gizlendiği söylenir ve tek basışla eklenir.
+16. **Elle yazılmış koşul**: pencere kendi yazdığını satır satır açar, tanımadığını tek bir SQL satırı olarak korur.
+17. **Sağ tıkta** "Filter between…" ve "Filter by a list…": pencere, satırı hazır açılır.
+18. **Yeni veritabanı ve silme**: MySQL'de veritabanı, PostgreSQL'de ağaçta görünen şema (SQLite'ta yeni dosya zaten var).
+    Silmek için adı elle yazılır; kaç tablo ve satır gideceği görünür, önce dışa aktarma önerilir. Sistem veritabanları
+    silinemez; SQLite dosyası hiç silinmez, yalnız listeden çıkar.
+19. **Veritabanını dışa aktarma**: yapı + veri, yalnız yapı, yalnız veri; tablolar işaretlenerek seçilir. Hepsi aynı andaki
+    hâliyle okunur. SQLite'ta doğrudan tam dosya kopyası da. Bitince tablo tablo satır sayısı ve dosyaya girmeyenler
+    (kullanıcılar, yetkiler gibi). "Daha sonra" 9'un ayrıntıları geçerli: yabancı anahtar sırası, view'lar, trigger'lar.
+20. **İçeri alma**: varsayılan hedef yeni ve boş bir veritabanı, var olanın üstüne hiç yazılmaz; hata olursa yarım kalan yeni
+    veritabanı kaldırılır. "Yalnız veri" var olan tablolara tek transaction'da ekler. İlk sürüm yalnız Ozden DB'nin
+    yazdığı dosyaları alır (başka bir `.sql` dosyasının içinde `DROP DATABASE` bile olabilir); bir türün dosyası başka bir
+    türe alınmaz.
+
 ## Daha sonra
 
 1. **İmzalama**: uygulama imzasız; macOS'ta Developer ID + notarization (Apple Developer, yıllık ücret), Windows'ta
@@ -661,7 +696,7 @@ satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeği
    + sürüm derlemesiyle `target/` 3,2 GB'tan 1,8 GB'a, Apple M1), `.github/workflows/try-deb.yml` (bu deponunkinin
    aynısı), şifre deposunun Linux'taki dersi handbook 11'de ve AGENTS.md'de (şablonda `keyring` yok: kod değil, not).
    Handbook iki dilde, README, sitenin handbook kopyası. Yayımlanan kopya değişmedi.
-9. **Bütün veritabanını tek `.sql` dosyasına dışa aktarmak** (/kalitekontrol 3B, Buğra: "daha sonra"): ağaçta
+9. **Bütün veritabanını tek `.sql` dosyasına dışa aktarmak** (sıraya alındı: "Sıradaki işler (2026-12-12)" 19; /kalitekontrol 3B, Buğra: "daha sonra"): ağaçta
    veritabanının (PostgreSQL'de şemanın) menüsünde. Tablolar yabancı anahtarların sırasıyla (döngüde önce tablolar,
    sonra `ALTER TABLE ... ADD FOREIGN KEY`), sonra view'lar ve trigger'lar; satırlar tablo tablo, her biri bugünkü
    dışa aktarma gibi akarak. Üç sürücüde ayrı iş: MySQL `SHOW CREATE` (view, trigger, routine), PostgreSQL katalogdan
@@ -673,6 +708,3 @@ satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeği
     kurallarına uyulur (Microsoft'un verdiği görsel, değiştirilmeden). Sitede Windows kartının yanında üçüncü yol: Store
     (kendiliğinden güncellenir, imza uyarısı yok); README'de "Download" yanında. Site js-components
     `__projects/webpage-ozden-db/` (`js/texts.js` EN ve TR), README bu depoda. Yayınlandığını Buğra haber verir.
-11. **Koşul penceresi** (WHERE'in görsel hali, 2026-12-12): taslağı `_designs/ozden-db-where.htm` (js-components). Her koşul
-    yerinde düzenlenen bir satır, sağ tıkta "Filter between…" ve "Filter by a list…". Uygulamaya Buğra'nın onayıyla girer;
-    koşulu sayfa değil Rust yazar.
