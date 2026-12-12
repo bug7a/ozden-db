@@ -7,7 +7,8 @@ app.js - Ozden DB v0.4
 THE WINDOW OF THE APP: a small editor of MySQL, PostgreSQL and SQLite databases, in the minimal theme of OzdenUI: light or
 dark (as the system is when the app starts, or as Settings says), or one of the dark themes with meaningful colors,
 Night blue, Warm brown, Forest green and Deep teal. The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
-- The tool bar: the connection (a list of the saved ones), a new one, its settings, refresh, a new query; Run.
+- The tool bar: the connection (a list of the saved ones), a new one, its settings, refresh, a new query; Run. Another
+  connection closes the open one only when it has opened itself; one that does not open stays selected, with its error.
 - The side: a filter and the tree of the databases and their tables (the tables are asked when a database opens).
 - The main part: the tabs of the open tables (table-tab.js) and of the queries (query-tab.js).
 - The status bar: the connection at the left, the numbers of the shown tab at the right.
@@ -176,10 +177,12 @@ const SIZE = { control: 28, text: 13, small: 12, line: 1, dot: 7, iconSize: 14 }
 const LINE = SIZE.line + "px solid " + COLORS.line;
 const CODE_FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
 const TOOL_BAR = { height: 40, padding: [8, 0], gap: 4, connectionWidth: 230, separatorHeight: 16 };
+// The list of the connections: wider than its field, so an address is read. addressWidth: the room of the address in a row
+const CONNECTION_LIST = { width: 380, rowGap: 8, addressWidth: 328 };
 const SIDE = { width: 230, minWidth: 160, padding: 8, gap: 6 };
 const MAIN_MIN_WIDTH = 420;
 const STATUS_HEIGHT = 24;
-const EMPTY = { width: 380, height: 210, gap: 10, iconSize: 28, textWidth: 320 };
+const EMPTY = { width: 380, height: 210, gap: 10, iconSize: 28, textWidth: 320, errorWidth: 480 };
 const MOD_KEY_NAME = IS_MAC ? "⌘" : "Ctrl+";
 
 // *** THE ICONS (24 x 24 lines). A button takes them dark: the dark package of SmartButton turns them white.
@@ -193,6 +196,9 @@ const ICON_PATHS = {
     play: '<path d="M7 5v14l11-7z"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    enter: '<path d="M20 5v6a3 3 0 0 1-3 3H5"/><path d="m9 10-4 4 4 4"/>',
+    cross: '<path d="M6 6l12 12M18 6 6 18"/>',
+    save: '<path d="M5 4h11l4 4v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>',
     edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2M17 6l3 3M15 8l2 2"/>',
@@ -229,6 +235,7 @@ const App = {
     open: null, // the open connection: { connection, handle, serverVersion }
     openNumber: 0, // the newest openConnection: an older one that comes late is dropped
     opening: null, // the connection openConnection waits for: { id, number } (its openNumber)
+    notOpened: null, // the chosen connection that did not open: { id, error, isCanceled } (isCanceled: the person closed its question)
     passwords: new Map(), // id -> a password given in this run (never written anywhere)
     sshSecrets: new Map(), // id -> an SSH password or key passphrase given in this run (never written anywhere)
     databases: [], // the names under the connection
@@ -278,6 +285,7 @@ const start = function () {
     document.addEventListener("cut", TableTab.doubtCopied, true);
     Backend.onWindowClose(onWindowClose);
     paintConnectionState();
+    fillConnectionList();
     startConnections();
 
 };
@@ -297,6 +305,8 @@ const createToolBar = function () {
             searchable: 0,
             options: [],
             ariaLabel: "Connection",
+            panelMinWidth: CONNECTION_LIST.width,
+            createItemView: createConnectionRow,
             onChange: function (self) {
                 CutTextHint.hide();
                 onConnectionChosen(self.value);
@@ -366,6 +376,67 @@ CutTextHint.show = function (target, text, side) {
 CutTextHint.hide = function () {
     if (CutTextHint.bubble) CutTextHint.bubble.remove();
     CutTextHint.bubble = null;
+};
+
+// *** THE LIST OF THE CONNECTIONS: a row is the name and the kind, the address under them
+
+const createConnectionRow = function (option, row) {
+
+    const dot = Icon({ width: SIZE.iconSize, height: SIZE.iconSize, shrink: 0 });
+    dot.load(option.iconFile);
+
+    // GROUP: The name and the kind, the address under them
+    VGroup({ width: 1, grow: 1, height: "auto", align: "left top", gap: 0 });
+
+        // GROUP: The name and the kind in a row
+        HGroup({ width: "100%", height: "auto", align: "left center", gap: CONNECTION_LIST.rowGap });
+            Label({ plainText: option.label, width: 1, grow: 1, fontSize: SIZE.text, textColor: COLORS.text, ellipsis: 1 });
+            Label({ plainText: option.kindName, fontSize: SIZE.small, textColor: COLORS.faintText, shrink: 0 });
+        endGroup();
+
+        // GROUP: The address (a cut one slides while the mouse is on its row)
+        const addressBox = HGroup({ width: "100%", height: "auto", align: "left center", gap: 0 });
+            const shownAddress = shortenAddress(option);
+            const lblAddress = Label({ plainText: shownAddress, width: "100%", fontSize: SIZE.small, textColor: COLORS.softText, ellipsis: 1 });
+        endGroup();
+
+    endGroup();
+
+    const isCut = (shownAddress != option.description) || measureText(shownAddress, SIZE.small) > CONNECTION_LIST.addressWidth;
+    if (!isCut) return;
+    row.onHoverChange(function (self, isOver) { slideAddress(addressBox, lblAddress, option.description, isOver); });
+
+};
+
+// The whole address in the place of the cut one, from its start to its end and back
+const slideAddress = function (addressBox, lblAddress, address, isSliding) {
+    if (addressBox.slidingText) addressBox.slidingText.remove();
+    addressBox.slidingText = null;
+    lblAddress.visible = isSliding ? 0 : 1;
+    if (!isSliding) return;
+    createIn(addressBox, function () {
+        addressBox.slidingText = ScrollingText({ width: "100%", labelText: address, style: { label: { fontSize: SIZE.small, textColor: COLORS.softText } } });
+    });
+};
+
+// WHY the start of a path is cut, not its end: the end names the file (…/databases/shop.sqlite)
+const shortenAddress = function (option) {
+    if (!option.isFile || measureText(option.description, SIZE.small) <= CONNECTION_LIST.addressWidth) return option.description;
+    const parts = option.description.split(/(?=[\\/])/); // "/Users", "/me", "/shop.sqlite"
+    while (parts.length > 1) {
+        parts.shift();
+        const shortText = "…" + parts.join("");
+        if (measureText(shortText, SIZE.small) <= CONNECTION_LIST.addressWidth) return shortText;
+    }
+    return "…" + parts[0];
+};
+
+// px of a text on one line
+const measureText = function (text, fontSize) {
+    const context = measureText.context || document.createElement("canvas").getContext("2d");
+    measureText.context = context;
+    context.font = fontSize + "px opensans";
+    return context.measureText(text).width;
 };
 
 // The chosen connection: its name and its address, when its name is cut in the box (not while its list is open)
@@ -716,6 +787,7 @@ const createMain = function () {
     createIn(App.views, function () {
         App.firstStart = createFirstStart();
         App.noTab = createNoTab();
+        App.notOpenedView = createNotOpenedView();
     });
 
 };
@@ -753,6 +825,33 @@ const createNoTab = function () {
         Label({ text: "or open a new query (" + MOD_KEY_NAME + "T)", fontSize: SIZE.small, textColor: COLORS.faintText });
     endGroup();
     return view;
+};
+
+// GROUP: The chosen connection did not open, and no other one is open: why, its settings, another try
+const createNotOpenedView = function () {
+
+    const view = VGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "center center", gap: EMPTY.gap, visible: 0 });
+
+        view.lblTitle = Label({ fontSize: 14, fontFamily: "opensans-bold", textColor: COLORS.text, textAlign: "center", css: { maxWidth: "90%" } });
+        view.lblError = Label({ width: EMPTY.errorWidth, fontSize: SIZE.text, textColor: COLORS.softText, textAlign: "center", lineHeight: "1.45", css: { maxWidth: "90%", whiteSpace: "normal", overflowWrap: "anywhere" } });
+        HGroup({ hug: 1, align: "center center", gap: EMPTY.gap, clipContent: 0 });
+            createQuietButton("Edit the connection", "edit", editChosenConnection);
+            view.btnConnect = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Try again", iconFile: lineIcon("refresh"), onClick: function () { onConnectionChosen(App.notOpened.id); } });
+        endGroup();
+
+    endGroup();
+
+    return view;
+
+};
+
+const paintNotOpened = function () {
+    const connection = App.notOpened ? findConnection(App.notOpened.id) : null;
+    if (!connection) return;
+    const error = App.notOpened.error;
+    App.notOpenedView.lblTitle.plainText = connection.name + (error ? " did not open" : " is not open");
+    App.notOpenedView.lblError.plainText = error || describeConnection(connection);
+    App.notOpenedView.btnConnect.setLabelText(error ? "Try again" : "Connect");
 };
 
 const getPasswordStoreName = function () {
@@ -997,6 +1096,7 @@ const paintViews = function () {
     App.tabBar.visible = hasTabs ? 1 : 0;
     App.firstStart.visible = (!App.open && App.connections.length == 0) ? 1 : 0;
     App.noTab.visible = (App.open && !hasTabs) ? 1 : 0;
+    App.notOpenedView.visible = (App.notOpened && !App.open) ? 1 : 0;
     paintRunButton();
     setNumbers(App.activeTab ? App.activeTab.view.numbersText : "");
 };
@@ -1044,7 +1144,8 @@ const confirmDiscard = function (count) {
 
 // *** THE CONNECTIONS
 
-const loadConnections = async function (chosenId = "") {
+// isAtStart: the app opens the connection by itself, so one that does not open brings no dialog
+const loadConnections = async function (chosenId = "", isAtStart = false) {
     try {
         App.connections = await Backend.listConnections();
     } catch (error) {
@@ -1055,7 +1156,8 @@ const loadConnections = async function (chosenId = "") {
     paintViews();
     // chosenId: a connection just saved, or at the start the one that was open when the app was closed. WHY no other
     // (not even the only saved one): it may be a server of production that the person did not mean to open now
-    if (chosenId && findConnection(chosenId)) App.selConnection.setValue(chosenId);
+    // WHY not awaited: a server that does not answer would hold the files opened meanwhile (startConnections)
+    if (chosenId) onConnectionChosen(chosenId, isAtStart);
 };
 
 // *** SQLITE FILES OPENED FROM THE SYSTEM (a double-click in Finder or Explorer, Open With > Ozden DB): Rust keeps
@@ -1070,7 +1172,7 @@ const startConnections = function () {
         App.openedFiles = App.openedFiles.then(takeOpenedFiles).then(openOpenedFiles);
     });
     App.openedFiles = takeOpenedFiles().then(async function (paths) {
-        await loadConnections(paths.length ? "" : PREFERENCES_AT_START.openConnection);
+        await loadConnections(paths.length ? "" : PREFERENCES_AT_START.openConnection, true);
         await openOpenedFiles(paths);
     });
 };
@@ -1119,9 +1221,7 @@ const openFileConnection = async function (path, name) {
         }
         await loadConnections();
     }
-    if (App.open && App.open.connection.id == connection.id) return;
-    const isOpened = await openConnection(connection);
-    fillConnectionList();
+    const isOpened = await onConnectionChosen(connection.id);
     if (isOpened) setStatus("Opened " + connection.file, "success", OPENED_FILE_NOTE_MS);
 };
 
@@ -1149,6 +1249,7 @@ const describeConnection = function (connection) {
 // *** THE KEY OF AN SSH SERVER: asked the first time (the error SSH_UNKNOWN_HOST_KEY of Rust), then kept by Rust
 
 const UNKNOWN_HOST_KEY = "SSH_UNKNOWN_HOST_KEY";
+const SSH_NOT_TRUSTED = "The key of the SSH server is not trusted: nothing was sent to it.";
 
 // connect(acceptedHostKey) is a promise of a command; when the SSH server is not known yet, the person sees its key
 // and connect runs again with it
@@ -1159,7 +1260,7 @@ const connectTrusting = async function (ssh, connect) {
         const parts = String(error).split(" ");
         if (!ssh || parts[0] != UNKNOWN_HOST_KEY) throw error;
         const isTrusted = await askHostKey(ssh, parts[1], parts[2]);
-        if (!isTrusted) throw "The key of the SSH server is not trusted: nothing was sent to it.";
+        if (!isTrusted) throw SSH_NOT_TRUSTED;
         return connect(parts[1]);
     }
 };
@@ -1173,57 +1274,102 @@ const askHostKey = function (ssh, fingerprint, algorithm) {
     });
 };
 
+// The dot of a connection: open, chosen and not opened, or neither
+const getConnectionColor = function (id) {
+    if (App.notOpened && App.notOpened.id == id && App.notOpened.error) return COLORS.danger;
+    if (App.open && App.open.connection.id == id) return COLORS.ok;
+    return COLORS.icon;
+};
+
+// The connection the tool bar shows: the one that opens, the one that did not open, else the open one
+const getShownConnectionId = function () {
+    if (App.opening) return App.opening.id;
+    if (App.notOpened) return App.notOpened.id;
+    return App.open ? App.open.connection.id : "";
+};
+
 const fillConnectionList = function () {
-    const openId = App.open ? App.open.connection.id : "";
     const options = App.connections.map(function (connection) {
-        const isOpen = (connection.id == openId);
         return {
             value: connection.id,
             label: connection.name,
             description: describeConnection(connection),
-            iconFile: lineIcon("dot", isOpen ? COLORS.ok : COLORS.icon),
+            kindName: ConnectionDialog.kindName(connection.kind),
+            isFile: ConnectionDialog.usesFile(connection),
+            iconFile: lineIcon("dot", getConnectionColor(connection.id)),
         };
     });
-    App.selConnection.setOptions(options);
-    App.selConnection.setValue(openId || null, 1);
+    App.selConnection.setOptions(options, 1);
+    App.selConnection.setValue(getShownConnectionId() || null, 1);
+    App.btnEditConnection.setEnabled(getConnectionToEdit() ? 1 : 0);
 };
 
 const findConnection = function (id) {
     return App.connections.find(function (connection) { return connection.id == id; }) || null;
 };
 
-const onConnectionChosen = async function (id) {
+// Returns true when it is open. One that does not open stays chosen, and its settings come with the error, so it can
+// be corrected, tried again or deleted (isAtStart: no dialog, the person asked for nothing yet).
+const onConnectionChosen = async function (id, isAtStart = false) {
     const connection = findConnection(id);
-    if (!connection) return;
-    if (App.open && App.open.connection.id == id) return;
+    if (!connection) return false;
+    if (App.open && App.open.connection.id == id) {
+        stayOnOpenConnection();
+        return false;
+    }
     const isOpened = await openConnection(connection);
-    if (!isOpened) fillConnectionList();
+    const isFailed = Boolean(App.notOpened && App.notOpened.id == id && !App.notOpened.isCanceled);
+    if (isFailed && !isAtStart) editChosenConnection();
+    return isOpened;
+};
+
+// The open connection is the chosen one again: one that was opening, or did not open, is let go
+const stayOnOpenConnection = function () {
+    App.notOpened = null;
+    if (App.opening) dropOpening();
+    else paintConnectionState();
+    fillConnectionList();
 };
 
 // Returns true when it is open. givenSecrets: the ones to send ({ password, sshSecret }), else getSecrets()
 const openConnection = async function (connection, givenSecrets = null) {
 
-    const changedTabs = getChangedTabs();
-    if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
-
+    App.notOpened = null;
     const secrets = givenSecrets || await getSecrets(connection);
-    if (!secrets) return false;
+    if (!secrets) {
+        keepNotOpened(connection, "", true);
+        return false;
+    }
 
-    // WHY the number before the close: closing the open connection waits (an SSH tunnel), and a connection chosen in
-    // that time must win over this one
     const openNumber = ++App.openNumber;
     App.opening = { id: connection.id, number: openNumber };
+    fillConnectionList();
+    paintViews();
+    let isOpened = false;
     try {
-        return await openNumbered(connection, secrets, givenSecrets, openNumber);
+        isOpened = await openNumbered(connection, secrets, givenSecrets, openNumber);
     } finally {
-        if (App.opening && App.opening.number == openNumber) App.opening = null;
+        // WHY: a newer open (another connection, the same one with another password) paints its own end
+        if (openNumber == App.openNumber) {
+            App.opening = null;
+            fillConnectionList();
+            paintViews();
+        }
     }
+    return isOpened;
 
 };
 
+// The connection stays chosen though it is not open: the pencil and the view in the middle are about it. isCanceled:
+// the person closed its question (a password, the key of an SSH server), so an open connection is the chosen one again.
+const keepNotOpened = function (connection, error, isCanceled = false) {
+    App.notOpened = (isCanceled && App.open) ? null : { id: connection.id, error: error, isCanceled: isCanceled };
+    paintNotOpened();
+    paintConnectionState();
+    fillConnectionList();
+};
+
 const openNumbered = async function (connection, secrets, givenSecrets, openNumber) {
-    if (!(await closeConnection())) return false;
-    if (openNumber != App.openNumber) return false;
     setStatus("Connecting to " + describeConnection(connection) + "...", "info");
 
     let answer;
@@ -1235,16 +1381,17 @@ const openNumbered = async function (connection, secrets, givenSecrets, openNumb
         App.passwords.delete(connection.id);
         App.sshSecrets.delete(connection.id);
         if (openNumber != App.openNumber) return false;
-        paintConnectionState();
         const refused = findRefusedSecret(connection, error);
         if (refused) return openWithNewSecret(connection, refused, error);
-        showError(error);
+        keepNotOpened(connection, String(error), error == SSH_NOT_TRUSTED);
         return false;
     }
+    // WHY only now: a connection that does not open takes nothing from the open one (its tabs, its changed cells)
+    const isLeft = (openNumber == App.openNumber) && await leaveOpenConnection();
     // WHY: another connection was chosen while this one opened, or this one was changed or deleted: the late one must
     // not take its place (its tabs would send their statements to this server), and its connection is closed, not
-    // left open in Rust
-    if (openNumber != App.openNumber) {
+    // left open in Rust. The same when the person stays on the open one.
+    if (!isLeft || openNumber != App.openNumber) {
         Backend.closeConnection(answer.handle).catch(function (error) { console.error(error); });
         return false;
     }
@@ -1257,6 +1404,15 @@ const openNumbered = async function (connection, secrets, givenSecrets, openNumb
     App.tabsRead = restoreTabs(answer.handle, connection.id).catch(function (error) { console.error(error); });
     if (givenSecrets && connection.keepPassword) keepNewSecrets(connection, givenSecrets);
     return true;
+};
+
+// The open connection makes room for another one: false when the person keeps it (not saved, or its tabs not written)
+const leaveOpenConnection = async function () {
+    const changedTabs = getChangedTabs();
+    const isLeft = !changedTabs.length || await confirmLeave(changedTabs);
+    if (isLeft && await closeConnection()) return true;
+    paintConnectionState();
+    return false;
 };
 
 const isOpening = function (id) {
@@ -1295,9 +1451,10 @@ const openWithNewSecret = async function (connection, refused, error) {
         password: refused == "password",
         ssh: refused == "ssh",
         messageText: String(error),
+        onEdit: function () { ConnectionDialog.open(connection, String(error)); },
     });
     if (!asked) {
-        setStatus(String(error), "error");
+        keepNotOpened(connection, String(error), true);
         return false;
     }
     return openConnection(connection, asked);
@@ -1320,7 +1477,7 @@ const getSecrets = async function (connection) {
     const needsSshSecret = ConnectionDialog.needsSshSecret(connection.ssh);
     const isGiven = App.passwords.has(connection.id) && (!needsSshSecret || App.sshSecrets.has(connection.id));
     if (isGiven) return { password: App.passwords.get(connection.id), sshSecret: App.sshSecrets.get(connection.id) || null };
-    const secrets = await ConnectionDialog.askSecrets(connection);
+    const secrets = await ConnectionDialog.askSecrets(connection, { onEdit: function () { ConnectionDialog.open(connection); } });
     if (!secrets) return null;
     App.passwords.set(connection.id, secrets.password);
     if (needsSshSecret) App.sshSecrets.set(connection.id, secrets.sshSecret);
@@ -1373,12 +1530,13 @@ const isOpenHandle = function (handle) {
 
 const paintConnectionState = function () {
     const isOpen = Boolean(App.open);
-    App.btnEditConnection.setEnabled(App.connections.length > 0 ? 1 : 0);
     App.btnRefresh.setEnabled(isOpen ? 1 : 0);
     App.btnNewQuery.setEnabled(isOpen ? 1 : 0);
     App.btnHistory.setEnabled(isOpen ? 1 : 0);
     App.txtFilter.visible = isOpen ? 1 : 0;
-    if (isOpen) {
+    if (App.notOpened && App.notOpened.error) {
+        setStatus(App.notOpened.error, "error");
+    } else if (isOpen) {
         const kindName = ConnectionDialog.kindName(App.open.connection.kind);
         setStatus("Connected · " + kindName + " " + App.open.serverVersion + " · " + describeConnection(App.open.connection), "success");
     } else {
@@ -1387,10 +1545,24 @@ const paintConnectionState = function () {
     paintViews();
 };
 
+// The connection the pencil edits: the one the tool bar shows, else the only one there is. WHY never the first of
+// more: the person would change, or delete, a connection they did not choose
+const getConnectionToEdit = function () {
+    if (App.connections.length == 1) return App.connections[0];
+    return findConnection(App.selConnection.value);
+};
+
 const editChosenConnection = function () {
-    const id = App.open ? App.open.connection.id : App.selConnection.value;
-    const connection = findConnection(id) || App.connections[0];
-    if (connection) ConnectionDialog.open(connection);
+    const connection = getConnectionToEdit();
+    if (!connection) return;
+    const isNotOpened = Boolean(App.notOpened && App.notOpened.id == connection.id);
+    ConnectionDialog.open(connection, isNotOpened ? App.notOpened.error : "");
+};
+
+// The dialog of a connection that did not open was closed with no change: the open connection is the chosen one again
+// (with none open, the one that did not open stays chosen)
+const onEditCanceled = function () {
+    if (App.notOpened && App.open) stayOnOpenConnection();
 };
 
 // After the dialog saved a connection: the list again; a changed open connection opens again with its new settings
@@ -1436,7 +1608,9 @@ const onConnectionDeleted = async function (id) {
     App.sshSecrets.delete(id);
     // WHY: its open would come late and make a deleted connection the open one
     if (isOpening(id)) dropOpening();
+    if (App.notOpened && App.notOpened.id == id) App.notOpened = null;
     if (App.open && App.open.connection.id == id) await closeConnection(true);
+    else paintConnectionState();
     await loadConnections();
 };
 

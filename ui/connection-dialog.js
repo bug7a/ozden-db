@@ -7,6 +7,7 @@ connection-dialog.js - Ozden DB v0.4
 THE DIALOGS OF A CONNECTION:
 - ConnectionDialog.open(connection): a new connection (null) or the settings of a saved one. Test opens it and
   closes it (the version of the server, or the error); Save writes it into the list of the app; the trash deletes it.
+  open(connection, errorText): the one that did not open, its error on top; Save tries it again.
 - Its kind: a MySQL server, a PostgreSQL server (one database of it: the tree shows its schemas), or a SQLite
   database (a file of this computer: its file is chosen or made, and it has no host, password or SSH server). A new
   kind of server takes its own port and user when the fields hold the ones of the other kind.
@@ -66,8 +67,8 @@ ConnectionDialog.LOGINS = [
     { value: "agent", label: "SSH agent" },
 ];
 
-// connection: null for a new one
-ConnectionDialog.open = function (connection) {
+// connection: null for a new one. errorText: it did not open, and why (the dialog says it and Save tries again)
+ConnectionDialog.open = function (connection, errorText = "") {
 
     const isNew = !connection;
     const data = Object.assign({}, ConnectionDialog.NEW, connection || {});
@@ -79,7 +80,7 @@ ConnectionDialog.open = function (connection) {
     }
     buttons.push({ key: "test", text: "Test", type: "secondary", align: "left", onClick: function (dialog) { return ConnectionDialog.test(dialog, fields, data); } });
     buttons.push({ key: "cancel", text: "Cancel", type: "secondary" });
-    buttons.push({ key: "save", text: "Save", type: "primary", onClick: function (dialog) { return ConnectionDialog.save(dialog, fields, data); } });
+    buttons.push({ key: "save", text: errorText ? "Save and try again" : "Save", type: "primary", onClick: function (dialog) { return ConnectionDialog.save(dialog, fields, data); } });
 
     const dialog = Dialog({
         styleName: STYLE_NAME,
@@ -87,7 +88,12 @@ ConnectionDialog.open = function (connection) {
         titleText: isNew ? "New connection" : "Edit connection",
         content: function () { ConnectionDialog.createFields(fields, data); },
         buttons: buttons,
+        onClose: function (self, reason, buttonKey) {
+            const isChanged = (buttonKey == "save" || buttonKey == "delete");
+            if (!isChanged) onEditCanceled();
+        },
     });
+    if (errorText) dialog.setStatus("It did not open: " + errorText, "error");
     // WHY kept: the buttons of the file say there what they did
     fields.dialog = dialog;
     return dialog;
@@ -541,7 +547,8 @@ ConnectionDialog.createSecretField = function (titleText) {
 
 // A promise of { password, sshSecret } (null: the question was closed). The SSH secret only for an SSH server that
 // needs one (not with the SSH agent).
-// ask: { password, ssh } (0: not asked, null in the answer), messageText (why they are asked), confirmText
+// ask: { password, ssh } (false: not asked, null in the answer), messageText (why they are asked), confirmText,
+// onEdit (a button that closes the question and edits the connection)
 ConnectionDialog.askSecrets = function (connection, ask = {}) {
     const isPasswordAsked = (ask.password !== false);
     const isSshAsked = ConnectionDialog.needsSshSecret(connection.ssh) && ask.ssh !== false;
@@ -549,6 +556,11 @@ ConnectionDialog.askSecrets = function (connection, ask = {}) {
         let secrets = null;
         let passwordField = null;
         let sshField = null;
+        const buttons = [
+            { key: "cancel", text: "Cancel", type: "secondary" },
+            { key: "connect", text: ask.confirmText || "Connect", type: "primary", onClick: function () { secrets = { password: passwordField ? passwordField.getValue() : null, sshSecret: sshField ? sshField.getValue() : null }; } },
+        ];
+        if (ask.onEdit) buttons.unshift({ key: "edit", text: "Edit…", type: "secondary", align: "left" });
         Dialog({
             styleName: STYLE_NAME,
             width: ConnectionDialog.PASSWORD_WIDTH,
@@ -558,11 +570,11 @@ ConnectionDialog.askSecrets = function (connection, ask = {}) {
                 if (isPasswordAsked) passwordField = ConnectionDialog.createSecretField("Password");
                 if (isSshAsked) sshField = ConnectionDialog.createSecretField(connection.ssh.keyFile ? "The passphrase of the SSH key" : "SSH password");
             },
-            buttons: [
-                { key: "cancel", text: "Cancel", type: "secondary" },
-                { key: "connect", text: ask.confirmText || "Connect", type: "primary", onClick: function () { secrets = { password: passwordField ? passwordField.getValue() : null, sshSecret: sshField ? sshField.getValue() : null }; } },
-            ],
-            onClose: function () { resolve(secrets); },
+            buttons: buttons,
+            onClose: function (self, reason, buttonKey) {
+                resolve(secrets);
+                if (buttonKey == "edit") ask.onEdit();
+            },
         });
     });
 };
