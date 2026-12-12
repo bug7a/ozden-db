@@ -26,8 +26,8 @@ const QUERY_MIN_HEIGHT = 60;
 const RESULT_MIN_HEIGHT = 80;
 const RESULT_HEAD = { height: 32, padding: [10, 0], gap: 8 };
 const RESULT_COLUMN_WIDTHS = { number: 110, date: 160 };
-const QUERY_STOP_ATTEMPTS = 20;
 const QUERY_STOP_WAIT = 100; // ms between two asks to stop
+const EXPORT_BUSY_MS = 5000; // a run and an export that wait for each other: how long the status says so
 
 // The functions the editor offers for each kind of database (after the tables and the columns; the keywords come from
 // CodeEditor)
@@ -69,6 +69,7 @@ const RIGHT_AFTER_ON = /\bON\s$/i;
 const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const JOIN_ITEMS_MAX = 20;
 const TRANSACTION_DONE_MS = 5000;
+const NOT_SAVED_TEXT = "Not saved: the transaction was taken back";
 
 const QueryTab = function (database) {
 
@@ -78,6 +79,7 @@ const QueryTab = function (database) {
         sessionId: "query-" + (++QueryTab.sessionCount),
         inTransaction: false,
         isRunning: false,
+        isExporting: false, // its rows are being written to a file, in its session
         isClosed: false,
         runNumber: 0,
         lastRun: null,
@@ -348,6 +350,11 @@ QueryTab.createResultArea = function (view) {
 QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
 
     if (view.isRunning || !App.open) return;
+    // WHY: a run would wait for the session without a word, until the last row is written
+    if (view.isExporting) {
+        setStatus("This tab is writing its rows to a file: wait for it, or run the query in another SQL tab.", "warn", EXPORT_BUSY_MS);
+        return;
+    }
     const sql = sqlToRun || (view.editor.getSelectedText() || view.editor.getValue()).trim();
     if (!sql) {
         setStatus("Write a query first.", "warn", 3000);
@@ -365,7 +372,7 @@ QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
     try {
         run = await Backend.runQuery(handle, view.database, sql, allowEveryRow, view.sessionId);
     } catch (error) {
-        run = { results: [], error: String(error), millis: 0, everyRow: false, warnings: [], notice: null, inTransaction: view.inTransaction };
+        run = { results: [], error: String(error), millis: 0, everyRow: false, warnings: [], notice: null, sessionNote: null, inTransaction: view.inTransaction };
     }
 
     if (view.isClosed || runNumber != view.runNumber || !isOpenHandle(handle)) return;
@@ -395,10 +402,11 @@ QueryTab.askEveryRow = async function (view, sql) {
     QueryTab.run(view, true, sql);
 };
 
-// WHY again: a Stop that comes before the query reached the server finds nothing to stop (cancel_query: false)
+// WHY again, until the run ends: a Stop that comes before the run began in Rust finds nothing to stop (cancel_query:
+// false), and the run must not go on after it
 QueryTab.stop = async function (view) {
-    for (let attempt = 0; attempt < QUERY_STOP_ATTEMPTS; attempt++) {
-        if (!view.isRunning || !App.open) return;
+    const runNumber = view.runNumber;
+    while (view.isRunning && view.runNumber == runNumber && App.open) {
         let isStopped = false;
         try {
             isStopped = await Backend.cancelQuery(App.open.handle, view.sessionId);
@@ -420,8 +428,9 @@ QueryTab.setTransaction = function (view, isOpen) {
     view.transactionGroup.visible = view.inTransaction ? 1 : 0;
 };
 
-// sql: "COMMIT" or "ROLLBACK", run in the session of the tab. Returns true when it is done. dialog: the error is said
-// there (the question of a closing tab), else in the status bar.
+// sql: "COMMIT" or "ROLLBACK", run in the session of the tab. Returns true when it is done. An error that leaves the
+// transaction open is said in dialog (the question of a closing tab), else in the status bar; when the server took the
+// transaction back instead, the result of the tab says it.
 QueryTab.endTransaction = async function (view, sql, dialog = null) {
     const say = function (error) {
         if (dialog) dialog.setStatus(String(error), "error");
@@ -442,8 +451,16 @@ QueryTab.endTransaction = async function (view, sql, dialog = null) {
     }
     if (!isOpenHandle(handle)) return false;
     QueryTab.setTransaction(view, run.inTransaction);
-    if (run.error) {
+    if (run.error && view.inTransaction) {
         say(run.error);
+        return false;
+    }
+    // WHY the notice too: PostgreSQL answers the COMMIT of a failed transaction with no error, and saves nothing
+    if (run.error || run.notice) {
+        QueryTab.showRun(view, run);
+        setStatus(NOT_SAVED_TEXT, "error");
+        // WHY: the tab may be closed from behind another one
+        if (dialog) bringTab(App.tabs.find(function (tab) { return tab.view == view; }));
         return false;
     }
     const doneText = (sql == "COMMIT") ? "Committed: the changes of the transaction are saved" : "Rolled back: the changes of the transaction are taken back";
@@ -458,7 +475,9 @@ QueryTab.askToEndTransaction = function (view) {
         let isEnded = false;
         const end = async function (dialog, sql) {
             isEnded = await QueryTab.endTransaction(view, sql, dialog);
-            return isEnded;
+            // WHY closed too when no transaction is left: a second Commit would find nothing to save and say it did.
+            // The tab stays open, and its result says what happened.
+            return isEnded || !view.inTransaction;
         };
         Dialog({
             styleName: STYLE_NAME,
@@ -518,7 +537,7 @@ QueryTab.showRun = function (view, run) {
         view.lblError.plainText = [parts.message, notes].filter(Boolean).join("\n\n");
         view.numbersText = parts.title;
     } else if (run.notice) {
-        QueryTab.showSummary(view, "alert", "Not saved: the transaction was taken back", QueryTab.countText(run.results.length, "statement") + " ran", 1);
+        QueryTab.showSummary(view, "alert", NOT_SAVED_TEXT, QueryTab.countText(run.results.length, "statement") + " ran", 1);
         view.numbersText = "Not saved";
     } else if (rowResults.length) {
         QueryTab.showRowsSummary(view, run, view.shownResult);
@@ -533,10 +552,11 @@ QueryTab.showRun = function (view, run) {
 
 };
 
-// The notice of the run and the warnings, one under the other ("" when there is none)
+// The notice of the run, its new session and the warnings, one under the other ("" when there is none)
 QueryTab.makeNotes = function (run) {
     const lines = [];
     if (run.notice) lines.push(run.notice);
+    if (run.sessionNote) lines.push(run.sessionNote);
     const warningCount = run.results.reduce(function (sum, result) { return sum + (result.warnings || 0); }, 0);
     if (!warningCount) return lines.join("\n");
     const header = QueryTab.countText(warningCount, "warning");
@@ -570,18 +590,27 @@ QueryTab.canExport = function (run) {
     return !run.error && run.results.length == 1 && run.results[0].hasRows;
 };
 
-// All the rows of the query (not only the first QUERY_ROW_LIMIT shown): the server runs it again, in a transaction
-// that can not change data
+// All the rows of the query (not only the first QUERY_ROW_LIMIT shown): the server runs it again in the session of the
+// tab (the query may use its variables and its temporary tables), in a transaction that can not change data
 QueryTab.exportRows = function (view, format) {
-    // WHY: the export reads in a connection of its own, which does not see the changes of the open transaction
+    // WHY: a transaction can not begin in the open one
     if (view.inTransaction) {
-        showError("Commit or roll back first: an export reads the rows again in a connection of its own, which does not see the changes of the open transaction.");
+        showError("Commit or roll back first: an export reads the rows again in a transaction of its own that can not change data.");
+        return;
+    }
+    if (view.isRunning) {
+        setStatus("The tab is running a query: stop it or wait for it first.", "warn", EXPORT_BUSY_MS);
         return;
     }
     const handle = App.open.handle;
     const sql = view.lastSql;
-    exportToFile("result", format, function (path) {
-        return Backend.exportQuery(handle, view.database, sql, format, path);
+    exportToFile("result", format, async function (path) {
+        view.isExporting = true;
+        try {
+            return await Backend.exportQuery(handle, view.database, sql, format, path, view.sessionId);
+        } finally {
+            view.isExporting = false;
+        }
     });
 };
 

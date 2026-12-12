@@ -675,7 +675,7 @@ Sample.commands = {
         const columns = Sample.columnsOfKind(table);
         const reason = Sample.readOnlyReason(table);
         const engine = (table.kind == "view" || Sample.kind != "mysql") ? "" : "InnoDB";
-        const info = { database: request.database, table: request.table, kind: table.kind, columns: columns, key: table.key, canEdit: (reason == ""), readOnlyReason: reason, engine: engine, isTransactional: (table.kind != "view") };
+        const info = { database: request.database, table: request.table, kind: table.kind, columns: columns, key: table.key, canEdit: (reason == ""), readOnlyReason: reason, engine: engine, isTransactional: (table.kind != "view"), keptByTriggers: [] };
         Object.assign(info, Sample.linksOf(request.table));
         const orderBy = table.columns.some(function (column) { return column.name == request.orderBy; }) ? request.orderBy : "";
         return Sample.later({ info: info, rows: rows.slice(request.offset, request.offset + request.limit), total: rows.length, offset: request.offset, orderBy: orderBy, millis: 8 });
@@ -868,7 +868,7 @@ Sample.commands = {
         const session = args.session || "";
         const run = function (results, error, more = {}) {
             const inTransaction = Boolean(session) && Sample.openTransactions.has(session);
-            return Sample.later(Object.assign({ results: results, error: error, millis: 3, everyRow: false, warnings: [], notice: null, inTransaction: inTransaction }, more), Sample.QUERY_WAIT);
+            return Sample.later(Object.assign({ results: results, error: error, millis: 3, everyRow: false, warnings: [], notice: null, sessionNote: null, inTransaction: inTransaction }, more), Sample.QUERY_WAIT);
         };
         const changed = function (count) {
             return { hasRows: false, columns: [], rows: [], rowCount: 0, affectedRows: count, lastInsertId: null, warnings: 0 };
@@ -957,7 +957,7 @@ Sample.commands = {
         const table = Sample.findTable(request.database, request.table);
         if (!table) return Sample.fail("Error 1146 (42S02): Table '" + request.database + "." + request.table + "' doesn't exist");
         try {
-            return Sample.later(Sample.filterRows(table, request.filter || "").length);
+            return Sample.later({ rows: Sample.filterRows(table, request.filter || "").length, retyped: [] });
         } catch (error) {
             return Sample.fail(String(error));
         }
@@ -968,7 +968,7 @@ Sample.commands = {
         if (!/^\s*(select|with|show|desc|explain|table|values|\()/i.test(withoutComments)) {
             return Sample.fail("An export runs a statement that reads rows (SELECT, SHOW...).");
         }
-        return Sample.later(5);
+        return Sample.later({ rows: 5, retyped: [] });
     },
 
 };

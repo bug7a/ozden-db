@@ -9,7 +9,8 @@ why) or written (a JSON value, a long text; Apply makes it a change of the cell,
 a Save (Show SQL), in the colors of SQL. A JSON text is shown with its levels on lines of their own: only the spaces
 between its parts change, so its numbers (also the ones a number of JavaScript would round), its texts and the order of
 its keys stay as the server wrote them. A list or an object is also written as a table (JsonEditor), only when
-JavaScript reads it and writes it back letter for letter: the table never changes a value by itself.
+JavaScript reads it and writes it back letter for letter: the table never changes a value by itself, and a number typed
+in it that JavaScript would round is not taken (exactNumbers; it is written in Text).
 
 Started Date: December 2026
 Webpage: https://bug7a.github.io/
@@ -33,8 +34,8 @@ const PICTURE_STARTS = [
 // WHY apart: a WebP is "RIFF", the size of the file, then "WEBP"
 const WEBP_START = { riff: "52494646", webp: "57454250", type: "image/webp" };
 const JSON_INDENT = "  ";
-// WHY: a number of JavaScript is exact up to it; a longer one typed in the table would be saved rounded
-const SAFE_NUMBER_LIMIT = Number.MAX_SAFE_INTEGER;
+// WHY the window's own words: the kit says "JavaScript keeps...", the person needs where to write it
+const TABLE_TEXTS = { inexactNumber: "{number} is not taken: the table would keep it as {kept}. Write it in Text." };
 const TABLE_NEEDS_TEXT = "A table holds a list or an object of JSON: write one in Text.";
 
 const ValueDialog = {};
@@ -52,7 +53,7 @@ ValueDialog.open = function (params) {
     // view: "text" or "table"; table: the JsonEditor (made at the first look), tableText: the text it was made from
     const state = { dialog: null, field: null, shownText: shownText, view: "text", table: null, tableText: "", pictureUrl: "", isClosed: false };
     const hasTableView = Boolean(params.isJson) && isWritable && typeof JsonEditor == "function";
-    const buttons = [{ key: "copy", text: "Copy", type: "secondary", align: "left", onClick: function (dialog) { return ValueDialog.copy(dialog, state); } }];
+    const buttons = [{ key: "copy", text: "Copy", type: "secondary", align: "left", onClick: function (dialog) { return ValueDialog.copy(dialog, state, params); } }];
     if (isWritable) {
         buttons.push({ key: "cancel", text: "Cancel", type: "secondary" });
         buttons.push({ key: "apply", text: "Apply", type: "primary", onClick: function (dialog) { return ValueDialog.apply(dialog, state, params); } });
@@ -186,7 +187,7 @@ ValueDialog.fillTable = function (state) {
     }
     if (!state.table) {
         state.table = createIn(state.tableHolder, function () {
-            return JsonEditor({ left: 0, top: 0, width: "100%", height: "100%", styleName: STYLE_NAME, showHint: 0, showViewSwitch: 0, value: [] });
+            return JsonEditor({ left: 0, top: 0, width: "100%", height: "100%", styleName: STYLE_NAME, showHint: 0, showViewSwitch: 0, exactNumbers: 1, texts: TABLE_TEXTS, value: [] });
         });
     }
     state.table.setValue(JSON.parse(text));
@@ -194,8 +195,8 @@ ValueDialog.fillTable = function (state) {
     return true;
 };
 
-// The text of the table: the one it was made from when nothing was changed in it. null: it can not be written (the
-// status says why)
+// The text of the table: the one it was made from when nothing was changed in it. null: it can not be written, or a
+// number typed in it was not taken (said once; the status says why)
 ValueDialog.readTable = function (state) {
     const table = state.table;
     // WHY getValue first: it writes a cell still being written (and the JSON view) into the table
@@ -205,25 +206,7 @@ ValueDialog.readTable = function (state) {
         return null;
     }
     if (!table.isChanged) return state.tableText;
-    const unsafe = ValueDialog.findUnsafeNumber(value);
-    if (unsafe !== null) {
-        // WHY not the number: the table holds it rounded already, not as it was written
-        state.dialog.setStatus("The table keeps whole numbers up to " + String(SAFE_NUMBER_LIMIT) + " exactly: write a longer one in Text.", "error");
-        return null;
-    }
     return ValueDialog.indentJson(JSON.stringify(value));
-};
-
-// A number of the value that JavaScript does not keep exactly (null: none)
-ValueDialog.findUnsafeNumber = function (value) {
-    if (typeof value == "number") return (Math.abs(value) > SAFE_NUMBER_LIMIT) ? value : null;
-    if (value === null || typeof value != "object") return null;
-    const parts = Array.isArray(value) ? value : Object.values(value);
-    for (const part of parts) {
-        const unsafe = ValueDialog.findUnsafeNumber(part);
-        if (unsafe !== null) return unsafe;
-    }
-    return null;
 };
 
 // The text of the window in the view shown (null: the table can not be written now)
@@ -322,15 +305,30 @@ ValueDialog.describeBytes = function (value) {
     return "The first " + formatCount(value.hex.length / 2) + " of " + formatCount(value.binary) + " bytes in hex: Save to a file in the menu of the cell writes all of them.";
 };
 
-ValueDialog.copy = function (dialog, state) {
+ValueDialog.copy = function (dialog, state, params) {
     const text = ValueDialog.getText(state);
     if (text === null) return false;
-    navigator.clipboard.writeText(text).then(function () {
+    // WHY the value: the field shows a NULL as "" and a "\r\n" as "\n"; a value it shows unchanged goes to the clipboard
+    // as the grid copies it (NULL, its own line breaks), and a Paste into a cell writes that value (bytes and a text
+    // changed in the field go as they are shown)
+    const value = params.value;
+    const isUnchanged = (text === state.shownText) && (value === null || typeof value == "string");
+    const copiedText = isUnchanged ? ValueDialog.copiedTextOf(value, text, params.isJson) : text;
+    navigator.clipboard.writeText(copiedText).then(function () {
+        TableTab.doubtCopied();
+        if (isUnchanged) TableTab.copied = { text: copiedText, value: value };
         dialog.setStatus("Copied", "success");
     }, function (error) {
         dialog.setStatus(String(error), "error");
     });
     return false;
+};
+
+// The text of an unchanged value for the clipboard: "NULL" as the grid writes it, a JSON with its levels on lines as it
+// is shown (a Paste into a cell writes the value itself), a text with its own line breaks
+ValueDialog.copiedTextOf = function (value, shownText, isJson) {
+    if (value === null) return "NULL";
+    return isJson ? shownText : value;
 };
 
 ValueDialog.apply = function (dialog, state, params) {

@@ -62,12 +62,16 @@ SchemaDialog.open = function (params) {
     const fields = {};
     let previewTimer = null;
     let previewNumber = 0;
+    // The change of the statement shown (JSON), null while an edit waits for its own
+    let shownChange = null;
 
     const showStatement = async function () {
         const number = ++previewNumber;
+        shownChange = null;
         const read = params.readChange(fields);
         if (read.error) {
             SchemaDialog.showStatement(fields.sql, read.error, 1);
+            shownChange = JSON.stringify(read);
             return;
         }
         let text = "";
@@ -81,9 +85,20 @@ SchemaDialog.open = function (params) {
         // WHY the number: the statement of an older edit must not cover the newer one
         if (number != previewNumber || !isOpenHandle(handle)) return;
         SchemaDialog.showStatement(fields.sql, text, isError);
+        shownChange = JSON.stringify(read);
     };
     const onEdit = function () {
+        shownChange = null;
         previewTimer = waitAndRun(previewTimer, showStatement, SCHEMA.previewDelay);
+    };
+    // WHY: the change runs only under the statement it shows. An edit whose statement did not come yet (its wait,
+    // the answer of Rust) is shown first, and the button is pressed again after it is read
+    const runShownChange = async function (dialog) {
+        if (JSON.stringify(params.readChange(fields)) == shownChange) return SchemaDialog.runChange(dialog, params, fields, handle);
+        clearTimeout(previewTimer);
+        await showStatement();
+        dialog.setStatus("The statement is new: read it, then press " + params.confirmText + " again.", "info");
+        return false;
     };
 
     Dialog({
@@ -114,7 +129,7 @@ SchemaDialog.open = function (params) {
                 key: "run",
                 text: params.confirmText,
                 type: params.danger ? "danger" : "primary",
-                onClick: function (dialog) { return SchemaDialog.runChange(dialog, params, fields, handle); },
+                onClick: runShownChange,
             },
         ],
     });

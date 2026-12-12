@@ -162,8 +162,8 @@ Backend.rowFilter = function (handle, columns, values) {
 
 // "Filter by this value": the condition of the rows whose column has the value of a cell (null: IS NULL), after
 // filter (the condition of the rows shown); Rust writes it
-Backend.valueFilter = function (handle, filter, column, value) {
-    return Backend.call("value_filter", { handle: handle, filter: filter, column: column, value: value });
+Backend.valueFilter = function (handle, filter, column, typeName, value) {
+    return Backend.call("value_filter", { handle: handle, filter: filter, column: column, typeName: typeName, value: value });
 };
 
 // The condition of the rows whose columns hold text (a part of a value of one of them; "": every row): the list of the
@@ -197,7 +197,8 @@ Backend.changeSchema = function (handle, database, table, change) {
 // The answer: { results: [{ hasRows, columns, rows, rowCount, affectedRows, lastInsertId }], error, millis }
 // allowEveryRow: the person said yes to an UPDATE or a DELETE that may change every row (the answer had everyRow)
 // session: the key of the session of an SQL tab (its own connection, kept from one run to the next: a transaction
-// stays open, inTransaction says it); "": a connection of the pool, a transaction left open is taken back (notice)
+// stays open, inTransaction says it; a lost one is opened again, sessionNote says it); "": a connection of the pool, a
+// transaction left open is taken back (notice)
 Backend.runQuery = function (handle, database, sql, allowEveryRow = false, session = "") {
     return Backend.call("run_query", { handle: handle, database: database, sql: sql, allowEveryRow: allowEveryRow, session: session });
 };
@@ -241,14 +242,16 @@ Backend.saveTabs = function (connectionId, saved) {
 // *** EXPORT (format: "csv", "sql" or "sqlWithStructure" (a table: its CREATE first); path: a file the person chose
 // with Backend.chooseSaveFile)
 
-// Every row of the condition of request, in its order (its offset and limit are not used). The answer: the count of the rows
+// Every row of the condition of request, in its order (its offset and limit are not used). The answer: { rows: their count,
+// retyped: the columns of a CSV file of SQLite whose values an import of it would give another type }
 Backend.exportTable = function (handle, request, format, path) {
     return Backend.call("export_table", { handle: handle, request: request, format: format, path: path });
 };
 
-// sql: one statement that reads rows; it runs again and can not change data. The answer: the count of the rows
-Backend.exportQuery = function (handle, database, sql, format, path) {
-    return Backend.call("export_query", { handle: handle, database: database, sql: sql, format: format, path: path });
+// sql: one statement that reads rows; it runs again and can not change data, in the session of its SQL tab ("": in a
+// connection of its own). The answer: { rows, retyped } as exportTable's (retyped is empty)
+Backend.exportQuery = function (handle, database, sql, format, path, sessionId = "") {
+    return Backend.call("export_query", { handle: handle, session: sessionId, database: database, sql: sql, format: format, path: path });
 };
 
 const EXPORT_FILTERS = {

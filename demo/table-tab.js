@@ -101,6 +101,7 @@ const TableTab = function (database, table, filter = "") {
         orderBy: "",
         descending: false,
         changes: new Map(), // the index of a row -> Map(the name of a column -> its new value; null: NULL)
+        textCells: new Set(), // SQLite: "row:column" of the texts that read as a number in a column without a type ('5')
         added: new Set(), // the indexes of the new rows (at the end of rows; a value not given yet: undefined)
         deleted: new Set(), // the indexes of the rows Save deletes
         isSaving: false, // a Save is on its way (its questions, then the server)
@@ -185,11 +186,11 @@ const TableTab = function (database, table, filter = "") {
     view.hasChanges = function () {
         return view.getChangeCount() > 0;
     };
-    // A changed cell, a new row and a deleted row count one each
+    // A changed cell, a new row and a deleted row count one each (the changed cells of a deleted row are not saved)
     view.getChangeCount = function () {
         let count = view.added.size + view.deleted.size;
         view.changes.forEach(function (edits, rowIndex) {
-            if (!view.added.has(rowIndex)) count += edits.size;
+            if (!view.added.has(rowIndex) && !view.deleted.has(rowIndex)) count += edits.size;
         });
         return count;
     };
@@ -366,7 +367,12 @@ TableTab.createDataTable = function (view) {
             paintCell: function (cell, value, row, self) { TableTab.paintCell(view, cell, row, self); },
             onSort: function (self) { TableTab.onSort(view, self); },
             onCopy: function (self, text) {
-                TableTab.rememberCopy(text, self, function (rowIndex, columnIndex) { return TableTab.getCellValue(view, rowIndex, columnIndex); });
+                TableTab.rememberCopy(
+                    text,
+                    self,
+                    function (rowIndex, columnIndex) { return TableTab.getCellValue(view, rowIndex, columnIndex); },
+                    function (rowIndex, columnIndex) { return TableTab.isTextCell(view, rowIndex, columnIndex); }
+                );
             },
             onColumnResize: function (self, column) {
                 view.columnWidths[column.key] = Math.round(column.width);
@@ -558,6 +564,7 @@ TableTab.loadStructure = async function (view) {
     view.lblError.visible = (error && view.mode == "structure") ? 1 : 0;
     if (!structure) return;
     view.structure = structure;
+    TableTab.keepLinks(view, structure);
     view.btnChange.visible = (structure.kind == "table" && view.mode == "structure") ? 1 : 0;
     view.structureTable.setRows(structure.columns.map(TableTab.makeStructureRow));
     TableTab.showLinks(view, structure);
@@ -565,6 +572,34 @@ TableTab.loadStructure = async function (view) {
     const keyCount = view.links.length;
     const keysText = keyCount ? " · " + keyCount + (keyCount == 1 ? " foreign key" : " foreign keys") : "";
     view.lblStructure.plainText = structure.columns.length + (structure.columns.length == 1 ? " column" : " columns") + keysText + " · " + structure.kind;
+};
+
+// *** A CHANGE OF A LINKED TABLE (onSchemaChanged)
+
+// true: a foreign key joins the two tables (or the keys are not known: the rows or the structure are still read)
+TableTab.isLinkedTo = function (view, database, table) {
+    if (!view.info) return true;
+    const keys = (view.info.foreignKeys || []).concat(view.info.referencedBy || []);
+    return keys.some(function (key) {
+        const isOwner = (key.database == database && key.table == table);
+        return isOwner || (key.referencedDatabase == database && key.referencedTable == table);
+    });
+};
+
+// The foreign keys as they are now; the rows, the place and the unsaved changes of the tab stay
+TableTab.refreshLinks = async function (view) {
+    // WHY: the answer on its way may hold the old names (a tab that loads has no unsaved change)
+    if (view.waitedLoad) TableTab.loadPage(view);
+    if (view.mode == "structure") return TableTab.loadStructure(view);
+    const handle = App.open.handle;
+    const structure = await Backend.tableStructure(handle, view.database, view.table).catch(function () { return null; });
+    if (structure && isOpenHandle(handle)) TableTab.keepLinks(view, structure);
+};
+
+TableTab.keepLinks = function (view, structure) {
+    if (!view.info) return;
+    view.info.foreignKeys = structure.foreignKeys;
+    view.info.referencedBy = structure.referencedBy;
 };
 
 TableTab.makeStructureRow = function (column, index) {
@@ -767,6 +802,7 @@ TableTab.showPage = function (view, page) {
     const signature = JSON.stringify(page.info.columns.map(function (column) { return [column.name, column.kind, column.isKey]; }));
     view.info = page.info;
     view.rows = page.rows;
+    view.textCells = new Set((page.numberTexts || []).map(function (cell) { return cell[0] + ":" + cell[1]; }));
     view.serverRowCount = page.rows.length;
     view.total = page.total;
     view.knownTotal = page.total;
@@ -1201,7 +1237,12 @@ TableTab.openValue = function (view, rowIndex, columnIndex) {
         // WHY: the row of rowIndex may be another one now
         if (view.loadNumber != loadNumber) return "The rows were read again: copy the text, close the window and open the cell again.";
         // WHY: the editor gives its lines with "\n" only; a value of "\r\n" keeps its own
-        TableTab.setCell(view, rowIndex, columnIndex, lineBreak ? text.split("\n").join(lineBreak) : text);
+        const written = lineBreak ? text.split("\n").join(lineBreak) : text;
+        // WHY the check of the cell: the window must not take what the cell refuses (12.345 in a DECIMAL(12,2): MySQL
+        // and PostgreSQL would save 12.35 with no error, SQLite would keep a date that is not one)
+        const read = TableTab.readPastedText(view, columnIndex, written);
+        if (read.reason) return read.reason;
+        TableTab.setCell(view, rowIndex, columnIndex, read.value);
         return "";
     };
     const cell = TableTab.findCellRequest(view, rowIndex, columnIndex);
@@ -1438,7 +1479,8 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
     const count = ++search.count;
     const handle = App.open.handle;
     const keyColumn = search.link.referencedColumns[0];
-    const columns = search.labelColumn ? [keyColumn, search.labelColumn] : [keyColumn];
+    const isKeyAlone = !search.labelColumn;
+    const columns = isKeyAlone ? [keyColumn] : [keyColumn, search.labelColumn];
     let page = null;
     try {
         const filter = await Backend.searchFilter(handle, columns, text);
@@ -1458,10 +1500,16 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
         setStatus(String(error), "warn", EDIT_WARNING_MS);
         return;
     }
-    // (a newer search, or the list closed while the server answered)
-    if (view.editor !== editor || count != search.count) return;
-    const isFirstPage = !search.labelColumn;
-    if (isFirstPage) search.labelColumn = TableTab.findLabelColumn(page.info, keyColumn);
+    // (the list closed while the server answered)
+    if (view.editor !== editor) return;
+    // WHY of an older search too: it is known then before the answer of the newer one comes
+    if (!search.labelColumn) search.labelColumn = TableTab.findLabelColumn(page.info, keyColumn);
+    if (count != search.count) return;
+    // WHY again: a text written before the first list came was looked for in the keys alone, not in the names
+    if (isKeyAlone && search.labelColumn && text.trim()) {
+        TableTab.searchLinkedRows(view, editor, text);
+        return;
+    }
     editor.field.setOptions(TableTab.makeLinkOptions(view, editor, TableTab.readLinkedRows(page, keyColumn, search.labelColumn), text));
 };
 
@@ -1573,6 +1621,9 @@ TableTab.readEditor = function (view, editor) {
     const typed = editor.textElem.value;
     const text = editor.lineBreak ? typed.split("\n").join(editor.lineBreak) : typed;
     const old = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
+    // WHY before readTypedValue: opened and closed is no change, also when the spaces around a date or a number would
+    // go (an old SQLite file keeps " 2026-12-11 ", and a Save of its row would write it without them)
+    if (text === old) return { isSame: true, value: old, reason: "" };
     // WHY: an empty field over a NULL (or a value a new row takes) keeps it (NULL is set with the menu)
     if ((old === null || old === undefined) && text == "") return { isSame: true, value: old, reason: "" };
     return Object.assign({ isSame: false }, TableTab.readTypedValue(view, editor.columnIndex, text));
@@ -1598,19 +1649,44 @@ TableTab.readTypedValue = function (view, columnIndex, text) {
     return { value: clean, reason: CellValues.check(column, clean, TableTab.connectionKind()) };
 };
 
-// A new value of a cell (null: NULL). The value the server sent takes the change away.
-TableTab.setCell = function (view, rowIndex, columnIndex, value) {
+// The changes of a row -> the names of its cells whose new value is a copied text that reads as a number (setCell);
+// WHY a WeakMap: they go with the changes, wherever these are cleared
+TableTab.keptTexts = new WeakMap();
+
+// true: the value of the cell now is a text that reads as a number, in a column of SQLite without a type ('5' beside 5)
+TableTab.isTextCell = function (view, rowIndex, columnIndex) {
+    const edits = view.changes.get(rowIndex);
+    const name = view.info.columns[columnIndex].name;
+    if (edits && edits.has(name)) return Boolean(TableTab.keptTexts.get(edits)?.has(name));
+    return view.textCells.has(rowIndex + ":" + columnIndex);
+};
+
+// A new value of a cell (null: NULL). The value the server sent takes the change away. isText: a copy of a value of
+// one cell: true, a text that reads as a number stays a text ('5'); false, a number (undefined: a text written here,
+// read as its column reads it)
+TableTab.setCell = function (view, rowIndex, columnIndex, value, isText) {
     if (TableTab.refuseWhileBusy(view)) return;
     const name = view.info.columns[columnIndex].name;
     const original = view.rows[rowIndex][columnIndex];
+    const wasText = view.textCells.has(rowIndex + ":" + columnIndex);
+    const isTextNow = (isText === undefined) ? (wasText && value === original) : Boolean(isText);
     const edits = view.changes.get(rowIndex) || new Map();
-    if (value === original) edits.delete(name);
+    // WHY the kind too: the number 5 pasted over the text '5' shows the same, and is a change
+    if (value === original && isTextNow == wasText) edits.delete(name);
     else edits.set(name, value);
+    TableTab.keepText(edits, name, edits.has(name) && isTextNow);
     if (edits.size) view.changes.set(rowIndex, edits);
     else view.changes.delete(rowIndex);
     view.dataTable.updateRow(TableTab.makeShownRow(view, rowIndex));
     TableTab.paintCells(view);
     TableTab.paintFooter(view);
+};
+
+TableTab.keepText = function (edits, name, isKept) {
+    const names = TableTab.keptTexts.get(edits) || new Set();
+    if (isKept) names.add(name);
+    else names.delete(name);
+    TableTab.keptTexts.set(edits, names);
 };
 
 TableTab.discardChanges = function (view) {
@@ -1666,8 +1742,9 @@ TableTab.findFirstCellToWrite = function (view) {
 TableTab.toggleDelete = function (view, rowIndex) {
     if (!view.info || !view.info.canEdit || TableTab.refuseWhileBusy(view)) return;
     TableTab.finishEdit(view, 1);
-    view.changes.delete(rowIndex);
+    // WHY the changed cells of a row marked deleted stay: Keep brings them back (Save leaves them out meanwhile)
     if (view.added.has(rowIndex)) {
+        view.changes.delete(rowIndex);
         view.added.delete(rowIndex);
         view.dataTable.removeRow(rowIndex);
     } else if (view.deleted.has(rowIndex)) {
@@ -1732,8 +1809,14 @@ TableTab.findMenuRows = function (view, rowIndex) {
     return selected.includes(rowIndex) ? selected : [rowIndex];
 };
 
-// The last value of one cell copied: { text (what the clipboard got), value (a text, null or bytes) }, or null
+// The last value of one cell copied: { text (what the clipboard got), value (a text, null or bytes), mayBeOld (something
+// else may have gone to the clipboard since) }, or null
 TableTab.copied = null;
+
+// Another window had the focus, or a text of the page was copied: the clipboard may hold another thing now
+TableTab.doubtCopied = function () {
+    if (TableTab.copied) TableTab.copied.mayBeOld = true;
+};
 
 TableTab.sayCopied = function () {
     setStatus("Copied", "success", 2000);
@@ -1757,6 +1840,7 @@ TableTab.makeEdits = function (view) {
         return Array.from(edits, function (edit) {
             const value = edit[1];
             if (value !== null && typeof value == "object") return { column: edit[0], value: null, file: value.file };
+            if (TableTab.keptTexts.get(edits)?.has(edit[0])) return { column: edit[0], value: value, isText: true };
             return { column: edit[0], value: value };
         });
     };
@@ -2051,7 +2135,7 @@ TableTab.onMenuClick = function (view, key) {
     if (key == "saveFile") TableTab.saveFile(view, cell.rowIndex, cell.columnIndex);
     if (key == "revert") TableTab.setCell(view, cell.rowIndex, cell.columnIndex, view.rows[cell.rowIndex][cell.columnIndex]);
     if (key == "copy") TableTab.copyValue(view, cell);
-    if (key == "paste" && TableTab.copied) TableTab.pasteInto(view, cell.rowIndex, cell.columnIndex, { value: TableTab.copied.value });
+    if (key == "paste" && TableTab.copied) TableTab.pasteInto(view, cell.rowIndex, cell.columnIndex, { value: TableTab.copied.value, isText: TableTab.copied.isText });
     if (key == "copyRows" || key == "copyRowsWithNames") TableTab.copyRows(view, cell.rowIndex, (key == "copyRowsWithNames") ? 1 : 0);
     if (key == "addRow") TableTab.addRow(view);
     if (key == "deleteRow") TableTab.toggleDeleteRows(view, TableTab.findMenuRows(view, cell.rowIndex));
@@ -2070,10 +2154,11 @@ TableTab.canFilterByValue = function (view, rowIndex, columnIndex) {
 // The rows whose column has the value the server sent for this cell, in the condition of the rows shown
 TableTab.filterByValue = async function (view, cell) {
     const handle = App.open.handle;
-    const column = view.info.columns[cell.columnIndex].name;
+    const column = view.info.columns[cell.columnIndex];
+    const value = view.rows[cell.rowIndex][cell.columnIndex];
     let filter = "";
     try {
-        filter = await Backend.valueFilter(handle, view.filter, column, view.rows[cell.rowIndex][cell.columnIndex]);
+        filter = await Backend.valueFilter(handle, view.filter, column.name, column.typeName, value);
     } catch (error) {
         showError(error);
         return;
@@ -2086,8 +2171,9 @@ TableTab.filterByValue = async function (view, cell) {
 TableTab.copyValue = function (view, cell) {
     const value = TableTab.getCellValue(view, cell.rowIndex, cell.columnIndex);
     const text = (typeof value == "object" && value !== null) ? "0x" + value.hex : TableTab.getShownText(view, cell.rowIndex, cell.columnIndex);
+    const isText = TableTab.isTextCell(view, cell.rowIndex, cell.columnIndex);
     navigator.clipboard.writeText(text).then(function () {
-        TableTab.copied = { text: text, value: (value === undefined) ? null : value };
+        TableTab.copied = { text: text, value: (value === undefined) ? null : value, isText: isText };
         TableTab.sayCopied();
     }, function (error) {
         showError(error);
@@ -2095,18 +2181,20 @@ TableTab.copyValue = function (view, cell) {
 };
 
 // The text of one cell went to the clipboard (Cmd / Ctrl + C on a grid): its value is kept for Paste; rows are not
-// (valueAt(rowIndex, columnIndex): the value of a cell of that grid)
-TableTab.rememberCopy = function (text, dataTable, valueAt) {
+// (valueAt(rowIndex, columnIndex): the value of a cell of that grid; isTextAt: setCell's isText, undefined: not known)
+TableTab.rememberCopy = function (text, dataTable, valueAt, isTextAt) {
     const selected = dataTable.getSelectedIds();
     const columnIndex = dataTable.columns.indexOf(dataTable.selectedColumn);
     const isOneCell = (selected.length == 1 && columnIndex != -1);
     const value = isOneCell ? valueAt(selected[0], columnIndex) : undefined;
-    TableTab.copied = isOneCell ? { text: text, value: (value === undefined) ? null : value } : null;
+    const isText = (isOneCell && isTextAt) ? isTextAt(selected[0], columnIndex) : undefined;
+    TableTab.copied = isOneCell ? { text: text, value: (value === undefined) ? null : value, isText: isText } : null;
     TableTab.sayCopied();
 };
 
 // *** PASTE: the value of one cell Ozden DB copied (the menu, or Cmd / Ctrl + V while the clipboard still holds its
-// text: a NULL stays NULL), or a text of the clipboard; checked by the column it goes into, as a text written in it
+// text: a NULL stays NULL, asked when the text may be from somewhere else), or a text of the clipboard; checked by the
+// column it goes into, as a text written in it
 
 // "Paste "Ankara"", "Paste NULL"; "Paste" when no value of one cell was copied
 TableTab.describePaste = function () {
@@ -2126,12 +2214,42 @@ TableTab.onPasteEvent = function (view, event) {
     const rowIndex = view.dataTable.getSelectedId();
     if (rowIndex === null) return;
     const text = event.clipboardData.getData("text/plain");
+    const columnIndex = TableTab.findSelectedColumn(view);
     const copied = TableTab.copied;
-    const pasted = (copied && copied.text == text) ? { value: copied.value } : { text: text };
-    TableTab.pasteInto(view, rowIndex, TableTab.findSelectedColumn(view), pasted);
+    if (!copied || copied.text != text) return TableTab.pasteInto(view, rowIndex, columnIndex, { text: text });
+    if (TableTab.mayBeTheWordNull(view, rowIndex, columnIndex)) return TableTab.askWhichNull(view, rowIndex, columnIndex);
+    TableTab.pasteInto(view, rowIndex, columnIndex, { value: copied.value, isText: copied.isText });
 };
 
-// pasted: { value } (a value of a cell: a text, null or bytes) or { text } (the clipboard: read as a text written)
+// A NULL cell copies the text "NULL", and another app may have copied that word since: true where both could be written
+TableTab.mayBeTheWordNull = function (view, rowIndex, columnIndex) {
+    const copied = TableTab.copied;
+    if (copied.value !== null || !copied.mayBeOld) return false;
+    if (!view.info.columns[columnIndex].isNullable || TableTab.whyNotEditable(view, rowIndex, columnIndex)) return false;
+    const read = TableTab.readPasted(view, columnIndex, { text: copied.text });
+    return !read.reason && read.value !== null;
+};
+
+TableTab.askWhichNull = function (view, rowIndex, columnIndex) {
+    const loadNumber = view.loadNumber;
+    const paste = function (pasted) {
+        // WHY: the rows may have been read again while the question was open
+        if (view.loadNumber == loadNumber) TableTab.pasteInto(view, rowIndex, columnIndex, pasted);
+    };
+    Dialog({
+        styleName: STYLE_NAME,
+        titleText: "Paste NULL or the word?",
+        messageText: "The clipboard holds the text NULL. It may be the empty cell you copied here, or the word NULL copied somewhere else.",
+        buttons: [
+            { key: "cancel", text: "Cancel", type: "secondary" },
+            { key: "word", text: "The word \"NULL\"", type: "secondary", onClick: function () { paste({ text: TableTab.copied.text }); } },
+            { key: "null", text: "NULL (no value)", type: "primary", onClick: function () { paste({ value: null }); } },
+        ],
+    });
+};
+
+// pasted: { value, isText } (a value of a cell: a text, null or bytes; isText: setCell's) or { text } (the clipboard:
+// read as a text written)
 TableTab.pasteInto = function (view, rowIndex, columnIndex, pasted) {
     if (!view.rows[rowIndex] || TableTab.refuseWhileBusy(view)) return;
     const reason = TableTab.whyNotEditable(view, rowIndex, columnIndex);
@@ -2140,7 +2258,7 @@ TableTab.pasteInto = function (view, rowIndex, columnIndex, pasted) {
         setStatus("Not pasted: " + read.reason, "warn", EDIT_WARNING_MS);
         return;
     }
-    TableTab.setCell(view, rowIndex, columnIndex, read.value);
+    TableTab.setCell(view, rowIndex, columnIndex, read.value, pasted.isText);
 };
 
 // { value, reason }: what a paste writes into a column, or why it does not

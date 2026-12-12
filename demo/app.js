@@ -191,6 +191,7 @@ const App = {
     connections: [], // the saved connections (Backend.listConnections)
     open: null, // the open connection: { connection, handle, serverVersion }
     openNumber: 0, // the newest openConnection: an older one that comes late is dropped
+    opening: null, // the connection openConnection waits for: { id, number } (its openNumber)
     passwords: new Map(), // id -> a password given in this run (never written anywhere)
     sshSecrets: new Map(), // id -> an SSH password or key passphrase given in this run (never written anywhere)
     databases: [], // the names under the connection
@@ -202,8 +203,10 @@ const App = {
     queryCount: 0,
     tabCount: 0,
     tabsTimer: null, // the waiting write of the open tabs (rememberTabs)
+    hasTabsToWrite: false, // a change of the tabs is not written yet
     isRestoringTabs: false, // the tabs of the connection come back: they are not written while they are made
     isClosingTabs: false, // the connection closes: its tabs were written before they close
+    tabsRead: Promise.resolve(), // the read of the tabs of the open connection (restoreTabs): its close waits for it
     openedFiles: Promise.resolve(), // the files opened from the system, one after the other (startConnections)
 };
 
@@ -232,6 +235,10 @@ const start = function () {
 
     // WHY the capture phase: ⌘↵ must not reach CodeEditor first (it would write a new line)
     window.addEventListener("keydown", onShortcutKey, true);
+    // WHY the capture phase for a copy: a grid that answers it notes its new value after this
+    window.addEventListener("blur", TableTab.doubtCopied);
+    document.addEventListener("copy", TableTab.doubtCopied, true);
+    document.addEventListener("cut", TableTab.doubtCopied, true);
     Backend.onWindowClose(onWindowClose);
     paintConnectionState();
     startConnections();
@@ -379,11 +386,25 @@ const exportToFile = async function (fileName, format, writeFile) {
     const shownName = path.split(/[\\/]/).pop();
     setStatus("Exporting to " + shownName + "...", "info");
     try {
-        const count = await writeFile(path);
+        const exported = await writeFile(path);
+        const count = exported.rows;
         setStatus("Exported " + formatCount(count) + (count == 1 ? " row" : " rows") + " to " + shownName, "success", EXPORT_DONE_MS);
+        if (exported.retyped && exported.retyped.length) sayRetyped(exported.retyped);
     } catch (error) {
         showError(error);
     }
+};
+
+// WHY a dialog: the file was written and looks whole; the loss shows only when it is imported
+const sayRetyped = function (columns) {
+    const names = columns.map(function (name) { return "\"" + name + "\""; }).join(", ");
+    const isOne = (columns.length == 1);
+    Dialog.alert({
+        styleName: STYLE_NAME,
+        titleText: "The CSV file keeps no types",
+        messageText: "SQLite keeps the type of each value, a CSV file only its text. An import of this file would give values of "
+            + (isOne ? "the column " : "the columns ") + names + " another type (the text '5' becomes the number 5, bytes become a text). To keep them, export as SQL.",
+    });
 };
 
 // *** THE QUERY HISTORY: the queries of the open connection, the newest first (history.json, next to connections.json)
@@ -807,10 +828,14 @@ const SCHEMA_DONE_TEXTS = {
     createTable: "Made",
 };
 
+// The changes that give a foreign key of another table another name of a table or of a column
+const LINK_CHANGES = ["renameTable", "dropTable", "changeColumn", "dropColumn"];
+
 const onSchemaChanged = function (database, table, change) {
     const tabs = findTableTabs(database, table);
     const action = change.action;
     refreshCompletion(database);
+    if (LINK_CHANGES.includes(action)) refreshLinks(database, table);
     if (action == "createTable" || action == "renameTable" || action == "dropTable") loadTables(database);
     setStatus(SCHEMA_DONE_TEXTS[action] + " " + table, "success", SCHEMA_DONE_MS);
     if (action == "dropTable" || action == "renameTable") {
@@ -823,6 +848,16 @@ const onSchemaChanged = function (database, table, change) {
         return;
     }
     tabs.forEach(function (tab) { tab.view.reloadAfterSchemaChange(); });
+};
+
+// The other open tables linked to this one (a foreign key of theirs, or one that points at them) read their keys again:
+// the menu of a row opened the old name, which is gone
+const refreshLinks = function (database, table) {
+    App.tabs.forEach(function (tab) {
+        if (tab.kind != "table") return;
+        const isItself = (tab.view.database == database && tab.view.table == table);
+        if (!isItself && TableTab.isLinkedTo(tab.view, database, table)) TableTab.refreshLinks(tab.view);
+    });
 };
 
 // The SQL tabs of a database offer its names as they are now
@@ -856,14 +891,25 @@ const TABS_WRITE_MS = 800; // the tabs are written when the changes rest
 const rememberTabs = function () {
     if (!App.open || App.isRestoringTabs || App.isClosingTabs) return;
     const connectionId = App.open.connection.id;
+    App.hasTabsToWrite = true;
     App.tabsTimer = waitAndRun(App.tabsTimer, function () {
         if (App.open && App.open.connection.id == connectionId) writeTabs(connectionId);
     }, TABS_WRITE_MS);
 };
 
-const writeTabs = function (connectionId) {
+// The answer: "" when written, else the error. WHY a failed write keeps its mark and is said: the next change or the
+// close of the window tries again, and the close asks before the last text of an SQL tab is lost (a full disk)
+const writeTabs = async function (connectionId) {
     clearTimeout(App.tabsTimer);
-    return Backend.saveTabs(connectionId, describeTabs()).catch(function (error) { console.error(error); });
+    App.hasTabsToWrite = false;
+    try {
+        await Backend.saveTabs(connectionId, describeTabs());
+        return "";
+    } catch (error) {
+        if (App.open && App.open.connection.id == connectionId) App.hasTabsToWrite = true;
+        setStatus("The tabs could not be written: " + error, "error");
+        return String(error);
+    }
 };
 
 const describeTabs = function () {
@@ -1129,7 +1175,17 @@ const openConnection = async function (connection, givenSecrets = null) {
     // WHY the number before the close: closing the open connection waits (an SSH tunnel), and a connection chosen in
     // that time must win over this one
     const openNumber = ++App.openNumber;
-    await closeConnection();
+    App.opening = { id: connection.id, number: openNumber };
+    try {
+        return await openNumbered(connection, secrets, givenSecrets, openNumber);
+    } finally {
+        if (App.opening && App.opening.number == openNumber) App.opening = null;
+    }
+
+};
+
+const openNumbered = async function (connection, secrets, givenSecrets, openNumber) {
+    if (!(await closeConnection())) return false;
     if (openNumber != App.openNumber) return false;
     setStatus("Connecting to " + describeConnection(connection) + "...", "info");
 
@@ -1148,8 +1204,9 @@ const openConnection = async function (connection, givenSecrets = null) {
         showError(error);
         return false;
     }
-    // WHY: another connection was chosen while this one opened; the late one must not take its place (its tabs would
-    // send their statements to this server), and its connection is closed, not left open in Rust
+    // WHY: another connection was chosen while this one opened, or this one was changed or deleted: the late one must
+    // not take its place (its tabs would send their statements to this server), and its connection is closed, not
+    // left open in Rust
     if (openNumber != App.openNumber) {
         Backend.closeConnection(answer.handle).catch(function (error) { console.error(error); });
         return false;
@@ -1160,10 +1217,20 @@ const openConnection = async function (connection, givenSecrets = null) {
     paintConnectionState();
     fillConnectionList();
     loadDatabases();
-    restoreTabs(answer.handle, connection.id);
+    App.tabsRead = restoreTabs(answer.handle, connection.id).catch(function (error) { console.error(error); });
     if (givenSecrets && connection.keepPassword) keepNewSecrets(connection, givenSecrets);
     return true;
+};
 
+const isOpening = function (id) {
+    return Boolean(App.opening && App.opening.id == id && App.opening.number == App.openNumber);
+};
+
+// The open that waits is let go: its answer is closed when it comes (openNumbered)
+const dropOpening = function () {
+    App.openNumber++;
+    App.opening = null;
+    paintConnectionState();
 };
 
 const POSTGRES_SCHEMA = "public";
@@ -1223,13 +1290,27 @@ const getSecrets = async function (connection) {
     return secrets;
 };
 
-// isForgotten: the connection was deleted, so its tabs are not written
+// false: it stays open (its tabs could not be written, and the person kept them). isForgotten: the connection was
+// deleted, so its tabs are not written
 const closeConnection = async function (isForgotten = false) {
-    if (!App.open) return;
-    const handle = App.open.handle;
-    // WHY waited for below: the connection may be opened again at once, and it reads them
-    const written = isForgotten ? null : writeTabs(App.open.connection.id);
+    const open = App.open;
+    if (!open) return true;
+    // WHY: its saved tabs are read when it opens; a list written before they came would take their place
+    await App.tabsRead;
+    // WHY written before the tabs close: the connection may be opened again at once, and it reads them; a write that
+    // fails would lose the text of an SQL tab with no word
+    if (!isForgotten && App.open == open && App.hasTabsToWrite) {
+        const error = await writeTabs(open.connection.id);
+        if (error && App.open == open && !(await confirmTabsLost(error, "connection"))) {
+            App.hasTabsToWrite = true;
+            return false;
+        }
+    }
+    // WHY: another close (a connection chosen meanwhile) closed it already
+    if (App.open != open) return true;
+    const handle = open.handle;
     clearTimeout(App.tabsTimer);
+    App.hasTabsToWrite = false;
     App.isClosingTabs = true;
     closeAllTabs();
     App.isClosingTabs = false;
@@ -1245,7 +1326,7 @@ const closeConnection = async function (isForgotten = false) {
     } catch (error) {
         console.error(error);
     }
-    await written;
+    return true;
 };
 
 // WHY: an answer of a connection that was closed while it came must not fill the new one
@@ -1278,23 +1359,46 @@ const editChosenConnection = function () {
 // After the dialog saved a connection: the list again; a changed open connection opens again with its new settings
 const onConnectionSaved = async function (connection) {
     const wasOpen = Boolean(App.open && App.open.connection.id == connection.id);
+    // WHY: an open with the old settings is let go; the list chooses the connection again and it opens with the new
+    // ones (a late answer would connect to the old server)
+    if (isOpening(connection.id)) dropOpening();
     // WHY asked: the connection closes; a no keeps it open with its old settings until it opens again
     const changedTabs = wasOpen ? getChangedTabs() : [];
     const isLeft = !changedTabs.length || await confirmLeave(changedTabs);
+    const openNumber = App.openNumber;
     if (wasOpen && isLeft) await closeConnection();
-    await loadConnections(connection.id);
+    // WHY: a connection chosen while this one closed (an SSH tunnel waits) keeps its place
+    const isOtherChosen = (App.openNumber != openNumber);
+    await loadConnections(isOtherChosen ? "" : connection.id);
 };
 
-// WHY asked: closing the window loses the changed cells and takes back the open transactions without a word
+// WHY asked: closing the window loses the changed cells and takes back the open transactions without a word. The last
+// change of the tabs (the text of a query) is written first: its wait would end after the window.
 const onWindowClose = async function () {
     const changedTabs = getChangedTabs();
-    if (!changedTabs.length) return true;
-    return confirmLeave(changedTabs);
+    if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
+    // WHY only then: while a connection opens, its tabs are not here yet, and an empty list would be written over them
+    if (!App.open || !App.hasTabsToWrite) return true;
+    const error = await writeTabs(App.open.connection.id);
+    return !error || confirmTabsLost(error, "window");
+};
+
+// what: "window" or "connection", the one that closes
+const confirmTabsLost = function (error, what) {
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Close without the last change of the tabs?",
+        messageText: "The tabs could not be written (" + error + "). The text an SQL tab got since their last write is lost with the " + what + ".",
+        confirmText: "Close the " + what,
+        danger: 1,
+    });
 };
 
 const onConnectionDeleted = async function (id) {
     App.passwords.delete(id);
     App.sshSecrets.delete(id);
+    // WHY: its open would come late and make a deleted connection the open one
+    if (isOpening(id)) dropOpening();
     if (App.open && App.open.connection.id == id) await closeConnection(true);
     await loadConnections();
 };
