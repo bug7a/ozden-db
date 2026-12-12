@@ -1260,6 +1260,32 @@ async fn a_running_query_is_stopped() {
     driver.close().await;
 }
 
+/// A Stop may come at any moment of a run: between two statements of the app (the plan, the mode of the session) nothing
+/// runs on the server, and a cancel that comes there is lost
+#[tokio::test]
+async fn a_stop_at_any_moment_ends_the_query() {
+    let driver: Arc<dyn Driver> = Arc::from(open().await);
+    for step in 0..40u64 {
+        let running = driver.clone();
+        let query = tokio::spawn(async move {
+            let sql = "SELECT SLEEP(3) FROM products LIMIT 2";
+            running.run_in_session("early", "shop", sql, false).await
+        });
+        let started = Instant::now();
+        while !driver.cancel_query("early").await.unwrap() {
+            tokio::time::sleep(Duration::from_micros(50 * step)).await;
+        }
+        let run = query.await.unwrap().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "step {step}: it ran {:?}: {:?}",
+            started.elapsed(),
+            run.error
+        );
+    }
+    driver.close().await;
+}
+
 #[tokio::test]
 async fn a_stop_does_not_run_the_statements_after_it() {
     let driver: Arc<dyn Driver> = Arc::from(open().await);

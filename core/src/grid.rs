@@ -18,10 +18,15 @@ use crate::{
 };
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 pub(crate) const STOPPED_TEXT: &str = "The query was stopped.";
 // The start of a value an error shows
 const EXAMPLE_MAX_CHARS: usize = 40;
+
+/// The time between two cancels of one Stop, and how many are sent at most
+const CANCEL_PAUSE: Duration = Duration::from_millis(100);
+const CANCEL_TRIES: usize = 30;
 
 /// The queries that run now, by session or by the cancel key of a page, each with what stops it on the server (the
 /// connection id of MySQL, the cancel token of PostgreSQL) and whether Stop has come for it. WHY the mark: a cancel
@@ -91,6 +96,17 @@ impl<T: Clone> Running<T> {
             Some(query) if query.is_stopped => Err(STOPPED_TEXT.to_string()),
             _ => Ok(()),
         }
+    }
+
+    /// After a cancel was sent: waits, then true when the query is still there and the cancel goes out again. WHY: one
+    /// that comes between check() and the start of the next statement on the server is lost, and that statement would
+    /// run to its end. sent: the cancels so far
+    pub(crate) async fn must_cancel_again(&self, key: &str, sent: usize) -> bool {
+        if sent >= CANCEL_TRIES {
+            return false;
+        }
+        tokio::time::sleep(CANCEL_PAUSE).await;
+        self.check(key).is_err()
     }
 
     pub(crate) fn keys(&self) -> Vec<String> {

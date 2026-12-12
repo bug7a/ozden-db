@@ -2101,9 +2101,14 @@ impl Driver for MySqlDriver {
             Some(Some(id)) => id,
         };
         let mut conn = get_conn(&self.pool).await?;
-        conn.query_drop(format!("KILL QUERY {connection_id}"))
-            .await
-            .map_err(describe)?;
+        let cancel = format!("KILL QUERY {connection_id}");
+        conn.query_drop(&cancel).await.map_err(describe)?;
+        let mut sent = 1;
+        while self.running_queries.must_cancel_again(session, sent).await {
+            // (an error: the connection of the query is gone, and the query with it)
+            let _ = conn.query_drop(&cancel).await;
+            sent += 1;
+        }
         Ok(true)
     }
 

@@ -1760,11 +1760,17 @@ impl Driver for PostgresDriver {
             Some(None) => return Ok(true),
             Some(Some(token)) => token,
         };
-        let cancelled = match self.cancel_tls() {
+        let cancel = async || match self.cancel_tls() {
             Some(tls) => token.cancel_query(tls).await,
             None => token.cancel_query(NoTls).await,
         };
-        cancelled.map_err(describe)?;
+        cancel().await.map_err(describe)?;
+        let mut sent = 1;
+        while self.running.must_cancel_again(session, sent).await {
+            // (an error: the connection of the query is gone, and the query with it)
+            let _ = cancel().await;
+            sent += 1;
+        }
         Ok(true)
     }
 

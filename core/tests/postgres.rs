@@ -24,7 +24,7 @@ use ozden_db_core::{
     RowChange, SchemaChange, Secrets, SshTrust, TableEdits,
 };
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DEFAULT_SERVER: &str = "127.0.0.1:5433";
 const TEST_DATABASE: &str = "ozden_test";
@@ -1022,6 +1022,32 @@ async fn stop_ends_a_long_query() {
         .unwrap();
     assert!(run.error.unwrap().contains("57014"));
     assert!(!driver.cancel_query("slow").await.unwrap());
+}
+
+/// A Stop may come at any moment of a run: between two statements of the app (the plan, the mode of the session) nothing
+/// runs on the server, and a cancel that comes there is lost
+#[tokio::test]
+async fn a_stop_at_any_moment_ends_the_query() {
+    let driver: Arc<dyn Driver> = Arc::from(open("shop").await);
+    for step in 0..40u64 {
+        let running = driver.clone();
+        let query = tokio::spawn(async move {
+            let sql = "SELECT pg_sleep(3)";
+            running.run_in_session("early", "public", sql, false).await
+        });
+        let started = Instant::now();
+        while !driver.cancel_query("early").await.unwrap() {
+            tokio::time::sleep(Duration::from_micros(50 * step)).await;
+        }
+        let run = query.await.unwrap().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "step {step}: it ran {:?}: {:?}",
+            started.elapsed(),
+            run.error
+        );
+    }
+    driver.close().await;
 }
 
 #[tokio::test]
