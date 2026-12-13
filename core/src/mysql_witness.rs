@@ -259,14 +259,11 @@ fn questions(info: &TableInfo, keys: &[Key]) -> Vec<Question> {
         .collect()
 }
 
-/// How many rows have a number the server gave to a new row. WHY when the key has another column too: a job taken from a
-/// queue while the Save waits has another key (its state), and the same number
+/// How many rows have a number the server gave to a new row. WHY when the key is more than the number, or another column: a
+/// job taken from a queue while the Save waits has another key (its state), and the same number
 fn questions_by_number(info: &TableInfo, new_ids: &[Option<u64>]) -> Vec<Question> {
-    let is_auto = |name: &&String| {
-        let mut columns = info.columns.iter();
-        columns.any(|column| column.is_auto && column.name == **name)
-    };
-    let Some(number) = info.key.iter().find(is_auto).filter(|_| info.key.len() > 1) else {
+    let number = info.columns.iter().find(|column| column.is_auto);
+    let Some(number) = number.filter(|number| info.key != [number.name.as_str()]) else {
         return Vec::new();
     };
     let ids: Vec<u64> = new_ids.iter().copied().flatten().collect();
@@ -276,7 +273,7 @@ fn questions_by_number(info: &TableInfo, new_ids: &[Option<u64>]) -> Vec<Questio
                 "SELECT COUNT(*) FROM {}.{} WHERE {} IN ({})",
                 quote(&info.database),
                 quote(&info.table),
-                quote(number),
+                quote(&number.name),
                 vec!["?"; ids.len()].join(", ")
             );
             (sql, ids.iter().map(|id| Value::from(*id)).collect())

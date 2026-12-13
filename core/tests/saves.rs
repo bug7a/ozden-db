@@ -672,23 +672,27 @@ async fn a_new_row_with_a_key_no_one_knows_is_not_written_twice() {
 }
 
 /// A queue whose key holds the state of the job: when another session takes every job before the answer, none is there
-/// under the key it was saved with, and all of them by their numbers
+/// under the key it was saved with, and all of them by their numbers (in the key or beside it)
 #[tokio::test]
 async fn a_new_row_that_gets_another_key_is_not_written_twice() {
-    for count in [1, 6] {
+    let in_key = (["id", "state"], "PRIMARY KEY (id, state)");
+    let beside = (
+        ["title", "state"],
+        "PRIMARY KEY (title, state), UNIQUE (id)",
+    );
+    for (count, (key, rule)) in [(1, in_key), (6, in_key), (1, beside), (6, beside)] {
         let place = make_place("mysql", "taken").await;
-        place
-            .run(
-                "CREATE TABLE jobs (id INT NOT NULL AUTO_INCREMENT, state VARCHAR(10) NOT NULL, \
-                 title VARCHAR(40), PRIMARY KEY (id, state))",
-            )
-            .await;
+        let made = format!(
+            "CREATE TABLE jobs (id INT NOT NULL AUTO_INCREMENT, state VARCHAR(10) NOT NULL, \
+             title VARCHAR(40) NOT NULL, {rule})"
+        );
+        place.run(&made).await;
         let job = |number: usize| {
             let title = cell("title", &format!("job {number}"));
             vec![cell("state", "ready"), title]
         };
         let edits = TableEdits {
-            key_columns: names(&["id", "state"]),
+            key_columns: names(&key),
             inserts: (0..count).map(job).collect(),
             ..Default::default()
         };
