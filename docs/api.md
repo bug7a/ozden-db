@@ -312,7 +312,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   would find another row.
   **A Save whose COMMIT had no answer** (`core/src/doubt.rs`) is not an error like the others: saved again, its new rows
   would be there twice. The driver asks on a new connection whether it is written (PostgreSQL: the status of its
-  transaction; MySQL, `core/src/mysql_witness.rs`: a row of the Save, read right before it and right before its COMMIT)
+  transaction; MySQL, `core/src/mysql_witness.rs`: some rows of the Save, read right before it and right before its COMMIT;
+  when they say no, any one of its other new rows found in the table says that it can not be told)
   and the answer is the count or a plain error. While the server can not be asked, the error begins with
   **`SAVE_IN_DOUBT `**: the page keeps the changes, lets nobody change them, and the next Save of the same changes
   (`isAgain: true`) asks first; a Save of other changes (the table in another tab) does not end the doubt. When nothing

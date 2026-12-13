@@ -582,6 +582,83 @@ async fn a_new_row_deleted_since_does_not_bring_the_others_again() {
     }
 }
 
+/// The new rows of a queue: the answer is lost, and another session works through all but one of them before the person
+/// saves again. The rows looked at first may all be gone; the one that stays is not added a second time
+#[tokio::test]
+async fn new_rows_that_are_nearly_all_gone_do_not_come_back() {
+    for kind in SERVERS {
+        for stays in ["job 1", "job 3", "job 4", "job 7"] {
+            let place = make_place(kind, "queue").await;
+            make_notes(&place).await;
+            let jobs = (1..=7).map(|number| vec![cell("title", &format!("job {number}"))]);
+            let edits = TableEdits {
+                key_columns: names(&["id"]),
+                inserts: jobs.collect(),
+                ..Default::default()
+            };
+            let (cable, driver) = place.open_by_cable().await;
+            cable.cut_at_commit(CutAt::AfterCommit, true);
+            let saved = driver.save_changes(&place.name, "notes", &edits).await;
+            assert!(saved.unwrap_err().starts_with(IN_DOUBT), "{kind}");
+            place
+                .run(&format!(
+                    "DELETE FROM notes WHERE title LIKE 'job%' AND title <> '{stays}'"
+                ))
+                .await;
+            cable.mend();
+            let again = TableEdits {
+                is_again: true,
+                ..edits
+            };
+            let saved = driver.save_changes(&place.name, "notes", &again).await;
+            let held = place.rows(TITLES).await;
+            assert_eq!(held, [stays, "one", "two"], "{kind}: {saved:?}");
+            driver.close().await;
+            place.close().await;
+        }
+    }
+}
+
+/// Nothing of it was written, and a key of it was there before: the second Save writes it
+#[tokio::test]
+async fn a_lost_save_that_takes_keys_of_its_deleted_rows_is_written_once() {
+    for kind in SERVERS {
+        let place = make_place(kind, "keys_again").await;
+        place
+            .run("CREATE TABLE notes (id INT PRIMARY KEY, title VARCHAR(40))")
+            .await;
+        let ids = ["1", "2", "3", "4", "5", "6"];
+        for id in ids {
+            place
+                .run(&format!("INSERT INTO notes VALUES ({id}, 'old')"))
+                .await;
+        }
+        let edits = TableEdits {
+            key_columns: names(&["id"]),
+            inserts: ids
+                .iter()
+                .map(|id| vec![cell("id", id), cell("title", "new")])
+                .collect(),
+            deletes: ids.iter().map(|id| texts(&[id])).collect(),
+            ..Default::default()
+        };
+        let (cable, driver) = place.open_by_cable().await;
+        cable.cut_at_commit(CutAt::BeforeCommit, true);
+        let saved = driver.save_changes(&place.name, "notes", &edits).await;
+        assert!(saved.unwrap_err().starts_with(IN_DOUBT), "{kind}");
+        cable.mend();
+        let again = TableEdits {
+            is_again: true,
+            ..edits
+        };
+        let saved = driver.save_changes(&place.name, "notes", &again).await;
+        assert_eq!(saved, Ok(12), "{kind}");
+        assert_eq!(place.rows(TITLES).await, ["new"; 6], "{kind}");
+        driver.close().await;
+        place.close().await;
+    }
+}
+
 /// A server may close the session right after its COMMIT (completion_type): the changes are saved, and no run says they
 /// may not be
 #[tokio::test]

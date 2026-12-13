@@ -5,7 +5,8 @@
 // transactions, so the rows of the Save tell it: they are read right before the Save and once more before its COMMIT,
 // and after the loss each is either the one from before, or the one from after. WHY both: a trigger may give a new row
 // another key, and a Save may delete a row and add one with the same key: a row that is there says nothing then. WHY more
-// than one row: another session may have deleted a new one since, and it alone would say "not written".
+// than one row: another session may have deleted a new one since, and it alone would say "not written". WHY every new row
+// before "not written": the watched ones may be the ones that are gone (the jobs of a queue that were ready).
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -18,12 +19,15 @@ use crate::mysql::{is_of_server, key_conditions, key_values, quote, read_term};
 use crate::{CellEdit, TableEdits, TableInfo};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Row, Value};
+use std::collections::HashSet;
 use std::time::Duration;
 
 /// How long the question waits for the server to end the transaction of the Save
 const WAIT: Duration = Duration::from_secs(4);
 /// How many rows of each kind (new, deleted, changed) are watched: as many of the first as of the last
 const WATCHED_MAX: usize = 4;
+/// How many new rows one question looks for
+const NEW_KEYS_IN_ASK: usize = 500;
 
 /// What a row of the Save holds: None, it is not there
 type State = Option<String>;
@@ -157,8 +161,49 @@ impl BeforeSave {
             .filter(|(_, (before, after))| before != after)
             .map(|(row, (before, after))| SeenRow { row, before, after })
             .collect();
-        Ok((!seen.is_empty()).then_some(Witness(seen)))
+        Ok((!seen.is_empty()).then(|| Witness {
+            seen,
+            others: other_new_rows(info, edits, new_ids),
+        }))
     }
+}
+
+/// The questions that find a new row out of the watched ones. WHY not one whose key a row of the Save had before: the
+/// key is there also when nothing was written
+fn other_new_rows(
+    info: &TableInfo,
+    edits: &TableEdits,
+    new_ids: &[Option<u64>],
+) -> Vec<(String, Vec<Value>)> {
+    let watched: HashSet<usize> = watched_places(edits.inserts.len()).collect();
+    let had: HashSet<&Vec<Option<String>>> = edits
+        .deletes
+        .iter()
+        .chain(edits.updates.iter().map(|change| &change.key))
+        .collect();
+    let keys: Vec<Vec<Option<String>>> = edits
+        .inserts
+        .iter()
+        .enumerate()
+        .filter(|(place, _)| !watched.contains(place))
+        .filter_map(|(place, values)| {
+            given_key(info, values, new_ids.get(place).copied().flatten())
+        })
+        .filter(|key| !had.contains(key))
+        .collect();
+    let condition = format!("({})", key_conditions(info).join(" AND "));
+    keys.chunks(NEW_KEYS_IN_ASK)
+        .map(|keys| {
+            let sql = format!(
+                "SELECT 1 FROM {}.{} WHERE {} LIMIT 1",
+                quote(&info.database),
+                quote(&info.table),
+                vec![condition.as_str(); keys.len()].join(" OR ")
+            );
+            let values = keys.iter().flat_map(|key| key_values(info, key)).collect();
+            (sql, values)
+        })
+        .collect()
 }
 
 /// A row that is another one after the Save than before it
@@ -170,7 +215,12 @@ struct SeenRow {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Witness(Vec<SeenRow>);
+pub(crate) struct Witness {
+    /// The watched rows
+    seen: Vec<SeenRow>,
+    /// other_new_rows
+    others: Vec<(String, Vec<Value>)>,
+}
 
 impl Witness {
     /// What the rows say now, on another connection. None: the server does not say
@@ -178,7 +228,7 @@ impl Witness {
         let wait = format!("SET SESSION innodb_lock_wait_timeout = {}", WAIT.as_secs());
         conn.query_drop(wait).await.ok()?;
         let (mut as_before, mut as_after) = (0, 0);
-        for seen in &self.0 {
+        for seen in &self.seen {
             let now = seen.row.read_locked(conn).await.ok()?;
             if now == seen.after {
                 as_after += 1;
@@ -188,13 +238,28 @@ impl Witness {
         }
         // WHY every row for "not written": one that is there, or is another one since, may be of this Save, and it would
         // be added a second time
-        Some(if as_before == self.0.len() {
-            Answer::NotWritten
+        Some(if as_before == self.seen.len() {
+            match self.finds_another(conn).await? {
+                true => Answer::NotKnown,
+                false => Answer::NotWritten,
+            }
         } else if as_after > 0 && as_before == 0 {
             Answer::Written
         } else {
             Answer::NotKnown
         })
+    }
+
+    /// true: a new row out of the watched ones is there. None: the server does not say. WHY no lock here: the watched rows
+    /// were read with one, so the transaction of the Save has ended
+    async fn finds_another(&self, conn: &mut Conn) -> Option<bool> {
+        for (sql, keys) in &self.others {
+            let found: Option<u8> = conn.exec_first(sql, keys.clone()).await.ok()?;
+            if found.is_some() {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 }
 
