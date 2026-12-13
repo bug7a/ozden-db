@@ -379,7 +379,11 @@ fn without_next_number(made: &str) -> String {
 // *** THE ROUTINES, THE VIEWS, THE TRIGGERS AND THE EVENTS
 
 /// A text of the answer of a SHOW CREATE (None: the server does not show it to this user)
-async fn read_made(conn: &mut Conn, sql: &str, place: usize) -> DbResult<Option<String>> {
+pub(crate) async fn read_made(
+    conn: &mut Conn,
+    sql: &str,
+    place: usize,
+) -> DbResult<Option<String>> {
     let row: Option<Row> = conn.query_first(sql).await.map_err(describe)?;
     Ok(row.and_then(|row| text_at(&row, place)))
 }

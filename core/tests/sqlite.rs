@@ -2405,20 +2405,7 @@ async fn a_new_column_is_not_what_a_view_means_by_its_text() {
     .unwrap();
     let driver = open(&file).await;
     let driver = driver.as_ref();
-    let added = SchemaChange::AddColumn {
-        column: ColumnDefinition {
-            name: "Active".to_string(),
-            type_name: "INTEGER".to_string(),
-            is_nullable: true,
-            default: ColumnDefault::None,
-            is_auto: false,
-            on_update: String::new(),
-            comment: String::new(),
-            charset: String::new(),
-            collation: String::new(),
-        },
-        after: None,
-    };
+    let added = add_column("Active");
     let changed = driver.change_schema("main", "clients", &added).await;
     assert_eq!(changed, Ok(()));
     let by_hand = "ALTER TABLE clients ADD COLUMN closed INTEGER; \
@@ -2433,6 +2420,75 @@ async fn a_new_column_is_not_what_a_view_means_by_its_text() {
     let noted: Vec<i64> = read_numbers(&db, "SELECT count(*) FROM log");
     assert_eq!(noted, [1]);
     driver.close().await;
+}
+
+/// SQLite lets a column go that a trigger writes in the list of an INSERT, and says nothing of one that writes whole rows
+/// when their table gets another number of columns: no row could be added to the table of the trigger after it
+#[tokio::test]
+async fn a_change_that_stops_a_trigger_is_taken_back() {
+    let driver = file_of(
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL);
+         CREATE TABLE log (id INTEGER PRIMARY KEY, what TEXT, note TEXT);
+         CREATE TABLE whole (id INTEGER PRIMARY KEY, what TEXT);
+         CREATE TABLE free (id INTEGER PRIMARY KEY, what TEXT);
+         CREATE TRIGGER noted AFTER INSERT ON orders BEGIN INSERT INTO log (what) VALUES ('it''s new'); END;
+         CREATE TRIGGER copied AFTER DELETE ON orders BEGIN INSERT INTO whole VALUES (NULL, OLD.total); END;",
+    )
+    .await;
+    let driver = driver.as_ref();
+    let run = async |table: &str, change: SchemaChange| {
+        driver.change_schema("main", table, &change).await
+    };
+    let drop = |name: &str| SchemaChange::DropColumn {
+        name: name.to_string(),
+    };
+    for (table, change, act) in [
+        ("log", drop("what"), "added"),
+        ("whole", drop("what"), "deleted"),
+        ("whole", add_column("more"), "deleted"),
+    ] {
+        let error = run(table, change).await.unwrap_err();
+        assert!(
+            error.contains("\"orders\"") && error.contains(act),
+            "{error}"
+        );
+    }
+    // (what breaks nothing goes on, a new name too: SQLite writes it into the triggers)
+    for (table, change) in [
+        ("log", drop("note")),
+        ("log", add_column("more")),
+        ("free", drop("what")),
+    ] {
+        assert_eq!(run(table, change).await, Ok(()), "{table}");
+    }
+    for (table, new_name) in [("log", "diary"), ("orders", "sales")] {
+        let new_name = new_name.to_string();
+        let renamed = run(table, SchemaChange::RenameTable { new_name }).await;
+        assert_eq!(renamed, Ok(()));
+    }
+    let sql = "INSERT INTO sales VALUES (1, 2.5); DELETE FROM sales WHERE id = 1; \
+               SELECT (SELECT what FROM diary) || (SELECT what FROM whole)";
+    let run = driver.run_query("", sql, false).await.unwrap();
+    assert_eq!(run.error, None);
+    assert_eq!(run.results[2].rows[0][0], text("it's new2.5"));
+    driver.close().await;
+}
+
+fn add_column(name: &str) -> SchemaChange {
+    SchemaChange::AddColumn {
+        column: ColumnDefinition {
+            name: name.to_string(),
+            type_name: "INTEGER".to_string(),
+            is_nullable: true,
+            default: ColumnDefault::None,
+            is_auto: false,
+            on_update: String::new(),
+            comment: String::new(),
+            charset: String::new(),
+            collation: String::new(),
+        },
+        after: None,
+    }
 }
 
 fn read_numbers(db: &rusqlite::Connection, sql: &str) -> Vec<i64> {

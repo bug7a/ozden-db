@@ -4,8 +4,8 @@
 // WHAT NAMES A COLUMN OR A TABLE IN A TEXT OF ITS OWN, so a new name or a drop breaks it without a word: a view and a
 // trigger of MySQL, the function of a trigger of PostgreSQL (of any table: a trigger of "orders" writes into "log"). The
 // view fails, or shows another column that gets the name later, and no row can be added to a table whose trigger fails.
-// Such a change is refused here (a view of PostgreSQL, a view and a trigger of SQLite: the server gives them the new
-// name, or refuses the drop itself).
+// Such a change is refused here (a view of PostgreSQL or SQLite: the new name goes into it, or the drop is refused, by the
+// server itself; a trigger of SQLite: most of them, so it is tried and taken back).
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -14,55 +14,73 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::mysql_dump::read_made;
+use crate::sqlite;
+use crate::sqlite_names::QuotedNames;
 use crate::{DbResult, SchemaChange};
 use mysql_async::prelude::Queryable;
 use mysql_async::Conn;
+use rusqlite::Connection;
+use std::collections::BTreeMap;
 use tokio_postgres::Client;
 
-/// The name a change takes away
-struct Lost<'a> {
-    /// None: the table itself gets another name
-    column: Option<&'a str>,
-    said: String,
+/// What a change takes from the texts that name it
+#[derive(Clone, Copy, PartialEq)]
+enum Lost<'a> {
+    /// The table gets another name
+    Table,
+    /// A column gets another name
+    Name(&'a str),
+    /// A column goes, so an INSERT that names no column has a value too many
+    Column(&'a str),
+    /// A column comes, so an INSERT that names no column has a value too few (MySQL, SQLite)
+    Count,
 }
 
-/// None: every name stays
-fn lost_name<'a>(table: &str, change: &'a SchemaChange) -> Option<Lost<'a>> {
-    let column = match change {
-        SchemaChange::DropColumn { name } => name,
-        SchemaChange::ChangeColumn { name, column } if column.name != *name => name,
-        SchemaChange::RenameTable { new_name } if new_name != table => {
-            return Some(Lost {
-                column: None,
-                said: format!("the table \"{table}\""),
-            });
+impl<'a> Lost<'a> {
+    /// None: nothing that a text may name is another one
+    fn of(table: &str, change: &'a SchemaChange) -> Option<Self> {
+        match change {
+            SchemaChange::DropColumn { name } => Some(Self::Column(name)),
+            SchemaChange::ChangeColumn { name, column } if column.name != *name => {
+                Some(Self::Name(name))
+            }
+            SchemaChange::RenameTable { new_name } if new_name != table => Some(Self::Table),
+            SchemaChange::AddColumn { .. } => Some(Self::Count),
+            _ => None,
         }
-        _ => return None,
-    };
-    Some(Lost {
-        column: Some(column),
-        said: format!("the column \"{column}\""),
-    })
+    }
+
+    fn column(&self) -> Option<&'a str> {
+        match self {
+            Self::Name(column) | Self::Column(column) => Some(column),
+            Self::Table | Self::Count => None,
+        }
+    }
 }
 
-fn refuse_used(users: Vec<String>, lost: &Lost<'_>) -> DbResult<()> {
+fn refuse_used(users: Vec<String>, table: &str, lost: Lost<'_>) -> DbResult<()> {
     if users.is_empty() {
         return Ok(());
     }
-    let verb = if users.len() == 1 { "names" } else { "name" };
+    let is_one = users.len() == 1;
+    let users = users.join(", ");
+    let why = match lost.column() {
+        None if lost == Lost::Count => format!(
+            "The table \"{table}\" can not get one more column: {users} {} whole rows into it (an INSERT that names \
+             no column), so it would fail after this change.",
+            if is_one { "writes" } else { "write" }
+        ),
+        column => format!(
+            "The {} is used by its name: {users} {} it, and the server does not change it there, so it would fail after \
+             this change.",
+            column.map_or(format!("table \"{table}\""), |name| format!("column \"{name}\"")),
+            if is_one { "names" } else { "name" }
+        ),
+    };
     Err(format!(
-        "{} is used by its name: {} {verb} it, and the server does not change it there, so it would fail after this \
-         change. Make both changes in an SQL tab, or drop it first and make it again after.",
-        upper_first(&lost.said),
-        users.join(", "),
+        "{why} Make both changes in an SQL tab, or drop it first and make it again after."
     ))
-}
-
-fn upper_first(text: &str) -> String {
-    let mut letters = text.chars();
-    letters.next().map_or(String::new(), |first| {
-        first.to_uppercase().collect::<String>() + letters.as_str()
-    })
 }
 
 // *** MYSQL
@@ -74,7 +92,7 @@ pub(crate) async fn check_mysql(
     table: &str,
     change: &SchemaChange,
 ) -> DbResult<()> {
-    let Some(lost) = lost_name(table, change) else {
+    let Some(lost) = Lost::of(table, change) else {
         return Ok(());
     };
     let views: Vec<(String, String, Option<String>)> = conn
@@ -95,7 +113,7 @@ pub(crate) async fn check_mysql(
     let mut users = Vec::new();
     for (view_database, name, definition) in views {
         let definition = definition.unwrap_or_default();
-        if view_reads(&definition, database, table, lost.column) {
+        if lost != Lost::Count && view_reads(&definition, database, table, lost.column()) {
             users.push(format!(
                 "the view {}.{}",
                 quote(&view_database),
@@ -103,17 +121,27 @@ pub(crate) async fn check_mysql(
             ));
         }
     }
-    let (schema, table) = (database.to_lowercase(), table.to_lowercase());
-    for (of_schema, name, of_table, statement) in triggers {
+    let (schema, shown_table) = (database.to_lowercase(), table);
+    let table = table.to_lowercase();
+    let column = lost.column().map(str::to_lowercase);
+    for (of_schema, name, of_table, shown) in triggers {
+        let shown = shown.to_lowercase();
+        let is_column_named = column.as_ref().is_some_and(|name| may_name(&shown, name));
+        if !is_column_named && !may_name(&shown, &table) {
+            continue;
+        }
+        let made = format!("SHOW CREATE TRIGGER {}.{}", quote(&of_schema), quote(&name));
+        let made = read_made(conn, &made, 2).await?.unwrap_or(shown);
         let is_near = of_schema.to_lowercase() == schema;
         let target = Target {
             schema: &schema,
             table: &table,
-            column: lost.column.map(str::to_lowercase),
+            column: column.as_deref(),
+            lost,
             is_own: is_near && of_table.to_lowercase() == table,
             is_near,
         };
-        if target.is_named_in(&parts_of(&statement, Language::MySql)) {
+        if target.is_named_in(body_of(&parts_of(&made, Language::MySql))) {
             users.push(format!(
                 "the trigger {}.{} of {}",
                 quote(&of_schema),
@@ -122,7 +150,29 @@ pub(crate) async fn check_mysql(
             ));
         }
     }
-    refuse_used(users, &lost)
+    refuse_used(users, shown_table, lost)
+}
+
+/// May this be the text of a trigger that names it? shown: the text of information_schema. WHY only a first look: a quote
+/// written twice stands there once ('it''s' is 'it's'), so what comes after it can not be read, and a letter of 4 bytes
+/// is a "?"
+fn may_name(shown: &str, name: &str) -> bool {
+    let is_changed =
+        |letter: char| matches!(letter, '\'' | '"' | '`' | '\\') || letter.len_utf8() == 4;
+    let longest = name.split(is_changed).max_by_key(|piece| piece.len());
+    shown.contains(longest.unwrap_or_default())
+}
+
+/// What a trigger does, without "CREATE TRIGGER ... ON `orders` FOR EACH ROW": its own table is named there
+fn body_of(parts: &[Part]) -> &[Part] {
+    let is_start = |place: &usize| {
+        ["for", "each", "row"]
+            .iter()
+            .enumerate()
+            .all(|(next, word)| name_at(parts, place + next) == Some(*word))
+    };
+    let start = (0..parts.len()).find(is_start);
+    &parts[start.map_or(0, |place| place + 3)..]
 }
 
 /// The definition as MySQL keeps it, every name in its quotes: "select `t`.`code` AS `c` from `shop`.`tracks` `t`", or
@@ -138,11 +188,11 @@ fn view_reads(definition: &str, database: &str, table: &str, column: Option<&str
     text.match_indices(&table).any(|(place, _)| {
         let after = &text[place + table.len()..];
         // (its alias is the next name in quotes: "`shop`.`tracks` `t`")
-        let alias = after
-            .strip_prefix(" `")
-            .and_then(|rest| rest.split('`').next());
-        match alias {
-            Some(alias) => text.contains(&format!("`{alias}`{column}")),
+        match after.strip_prefix(' ').filter(|rest| rest.starts_with('`')) {
+            Some(rest) => {
+                let alias = &rest[..quoted_size(rest, '`', false)];
+                text.contains(&format!("{alias}{column}"))
+            }
             None => after.starts_with(&column),
         }
     })
@@ -159,7 +209,9 @@ pub(crate) async fn check_postgres(
     table: &str,
     change: &SchemaChange,
 ) -> DbResult<()> {
-    let Some(lost) = lost_name(table, change) else {
+    // (a new column breaks nothing: an INSERT with a value less than the columns is right in PostgreSQL)
+    let lost = Lost::of(table, change).filter(|lost| *lost != Lost::Count);
+    let Some(lost) = lost else {
         return Ok(());
     };
     // WHY public: a function that writes "log" finds the one there, whatever its own schema
@@ -182,7 +234,8 @@ pub(crate) async fn check_postgres(
         let target = Target {
             schema,
             table,
-            column: lost.column.map(str::to_string),
+            column: lost.column(),
+            lost,
             is_own: row.get(3),
             is_near: row.get(4),
         };
@@ -195,7 +248,82 @@ pub(crate) async fn check_postgres(
             users.push(user);
         }
     }
-    refuse_used(users, &lost)
+    refuse_used(users, table, lost)
+}
+
+// *** SQLITE
+
+/// The writes a trigger stops: (its table, what can not be done with a row of it) -> the error
+pub(crate) type Stopped = BTreeMap<(String, &'static str), String>;
+
+/// WHY the statements are only made: SQLite makes the program of the triggers with the statement that runs them, so it
+/// tells there what they name that is gone. Its ALTER TABLE gives a new name to the triggers and refuses most drops, but
+/// it does not look at the columns of an INSERT in a trigger
+pub(crate) fn stopped_by_triggers(conn: &Connection, database: &str) -> DbResult<Stopped> {
+    let names = QuotedNames::of(conn);
+    let mut stopped = Stopped::new();
+    let list = format!(
+        "SELECT DISTINCT tbl_name FROM {}.sqlite_schema WHERE type = 'trigger'",
+        sqlite::quote(database)
+    );
+    for table in read_names(conn, &list, [])? {
+        let target = format!("{}.{}", sqlite::quote(database), sqlite::quote(&table));
+        // (hidden: a generated column, which no one writes)
+        let columns = "SELECT name FROM pragma_table_xinfo(?1, ?2) WHERE hidden = 0";
+        let sets: Vec<String> = read_names(conn, columns, [&table, database])?
+            .iter()
+            .map(|name| format!("{0} = {0}", sqlite::quote(name)))
+            .collect();
+        for (act, sql) in [
+            ("added", format!("INSERT INTO {target} DEFAULT VALUES")),
+            (
+                "changed",
+                format!("UPDATE {target} SET {}", sets.join(", ")),
+            ),
+            ("deleted", format!("DELETE FROM {target}")),
+        ] {
+            if let Err(error) = names.prepare(&sql) {
+                stopped.insert((table.clone(), act), sqlite::describe(error));
+            }
+        }
+    }
+    Ok(stopped)
+}
+
+fn read_names(
+    conn: &Connection,
+    sql: &str,
+    values: impl rusqlite::Params,
+) -> DbResult<Vec<String>> {
+    let read = || -> rusqlite::Result<Vec<String>> {
+        conn.prepare(sql)?
+            .query_map(values, |row| row.get(0))?
+            .collect()
+    };
+    read().map_err(sqlite::describe)
+}
+
+/// Err: a trigger that worked before the change stops a write now (the change is taken back then)
+pub(crate) fn check_sqlite(
+    before: &Stopped,
+    after: &Stopped,
+    table: &str,
+    change: &SchemaChange,
+) -> DbResult<()> {
+    let name_before = |name: &String| match change {
+        SchemaChange::RenameTable { new_name } if new_name == name => table.to_string(),
+        _ => name.clone(),
+    };
+    let broken = after
+        .iter()
+        .find(|((name, act), _)| !before.contains_key(&(name_before(name), *act)));
+    match broken {
+        None => Ok(()),
+        Some(((name, act), error)) => Err(format!(
+            "A trigger of the table \"{name}\" would fail after this change, and no row of it could be {act}: {error}. \
+             Make both changes in an SQL tab, or drop the trigger first and make it again after."
+        )),
+    }
 }
 
 // *** THE TEXT OF A TRIGGER
@@ -217,8 +345,9 @@ enum Part {
 struct Target<'a> {
     schema: &'a str,
     table: &'a str,
-    /// None: the table itself
-    column: Option<String>,
+    /// As the language compares it (None: of no column)
+    column: Option<&'a str>,
+    lost: Lost<'a>,
     /// The trigger is of this table: NEW and OLD are its rows
     is_own: bool,
     /// A table named without its schema may be this one
@@ -234,16 +363,20 @@ impl Target<'_> {
         let tables: Vec<usize> = (0..parts.len())
             .filter(|place| self.is_table(parts, *place))
             .collect();
-        let Some(column) = &self.column else {
+        if self.lost == Lost::Table {
             return !tables.is_empty();
-        };
-        (0..parts.len()).any(|place| {
-            name_at(parts, place) == Some(column)
+        }
+        let is_column_named = (0..parts.len()).any(|place| {
+            self.column.is_some()
+                && name_at(parts, place) == self.column
                 && match qualifier(parts, place) {
                     Some(row) if ROW_NAMES.contains(&row) => self.is_own,
                     _ => !tables.is_empty(),
                 }
-        }) || tables.iter().any(|place| is_whole_insert(parts, *place))
+        });
+        let has_other_count = matches!(self.lost, Lost::Column(_) | Lost::Count);
+        is_column_named
+            || (has_other_count && tables.iter().any(|place| is_whole_insert(parts, *place)))
     }
 
     fn is_table(&self, parts: &[Part], place: usize) -> bool {
@@ -298,8 +431,10 @@ fn parts_of(text: &str, language: Language) -> Vec<Part> {
         } else if letter == '`' || letter == '"' {
             let size = quoted_size(rest, letter, false);
             let doubled = letter.to_string().repeat(2);
-            let name = rest[1..size]
-                .trim_end_matches(letter)
+            let inner = &rest[1..size];
+            let name = inner
+                .strip_suffix(letter)
+                .unwrap_or(inner)
                 .replace(&doubled, &letter.to_string());
             parts.push(Part::Name(match language {
                 Language::MySql => name.to_lowercase(),
@@ -371,11 +506,36 @@ mod tests {
         let target = Target {
             schema: "shop",
             table,
-            column: column.map(str::to_string),
+            column,
+            lost: column.map_or(Lost::Table, Lost::Column),
             is_own: table == "clients",
             is_near: true,
         };
         target.is_named_in(&parts_of(statement, language))
+    }
+
+    #[test]
+    fn a_name_with_a_quote_in_it_is_read_whole() {
+        let made =
+            "CREATE DEFINER=`root`@`%` TRIGGER `t` AFTER INSERT ON `cli``ents` FOR EACH ROW \
+                    SET @a = 'it''s', @b = NEW.`na``me```";
+        let parts = parts_of(made, Language::MySql);
+        let names: Vec<&str> = (0..parts.len())
+            .filter_map(|at| name_at(&parts, at))
+            .collect();
+        assert!(
+            names.contains(&"cli`ents") && names.contains(&"na`me`"),
+            "{names:?}"
+        );
+        let body = body_of(&parts);
+        assert_eq!(body[0], Part::Name("set".to_string()));
+        assert!(!body.contains(&Part::Name("cli`ents".to_string())));
+        // (as information_schema gives it)
+        assert!(may_name("set @a = 'it's', @b = new.`na`me`", "na`me`"));
+        assert!(!may_name("set @a = 'it's', @b = new.`na`me`", "size"));
+        let view = "select `a``s`.`co``de` AS `x` from `shop`.`tra``cks` `a``s`";
+        assert!(view_reads(view, "shop", "tra`cks", Some("co`de")));
+        assert!(!view_reads(view, "shop", "tra`cks", Some("de")));
     }
 
     #[test]
@@ -407,6 +567,7 @@ mod tests {
             ("INSERT INTO log (id) VALUES (NEW.id)", false),
             ("INSERT INTO log SET id = NEW.id", false),
             ("INSERT INTO there.log VALUES (NEW.id)", false),
+            ("INSERT INTO log (SELECT 'it''s', NEW.id)", true),
             ("UPDATE log SET id = NEW.id", false),
         ] {
             let found = is_named(insert, Language::MySql, "log", Some("note"));

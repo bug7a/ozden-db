@@ -338,7 +338,7 @@ async fn a_column_a_trigger_of_another_table_writes_is_not_dropped() {
          CREATE TABLE used_clients (id INT PRIMARY KEY, name VARCHAR(20)); \
          CREATE TABLE used_audit (customer VARCHAR(20), name VARCHAR(20), noted INT); \
          CREATE TRIGGER used_by_name AFTER INSERT ON used_clients FOR EACH ROW \
-             INSERT INTO used_audit (customer) VALUES (NEW.name); \
+             INSERT INTO used_audit (customer) VALUES (IF(NEW.id = 0, 'it''s new', NEW.name)); \
          CREATE TABLE ozden_safety_uses.sales (id INT PRIMARY KEY, name VARCHAR(20)); \
          CREATE TRIGGER ozden_safety_uses.used_from_afar AFTER INSERT ON ozden_safety_uses.sales FOR EACH ROW \
              INSERT INTO {SAFETY_DATABASE}.used_audit (noted) VALUES (NEW.id); \
@@ -360,6 +360,19 @@ async fn a_column_a_trigger_of_another_table_writes_is_not_dropped() {
         assert!(error.contains(user), "{table}.{column}: {error}");
     }
     assert_eq!(drop("used_audit", "name").await, Ok(()));
+    // (it writes whole rows: one column more stops it too, a new name does not)
+    let whole = "CREATE TRIGGER used_whole AFTER DELETE ON used_clients FOR EACH ROW INSERT INTO used_audit VALUES (OLD.name, 1)";
+    assert_eq!(run_safely(driver, whole).await.error, None);
+    let more = SchemaChange::AddColumn {
+        column: column("more", "int"),
+        after: None,
+    };
+    let added = driver.change_schema(SAFETY_DATABASE, "used_audit", &more);
+    let error = added.await.unwrap_err();
+    assert!(
+        error.contains("used_whole") && !error.contains("used_by_name"),
+        "{error}"
+    );
     let read = "INSERT INTO used_clients VALUES (2, 'Ela'); INSERT INTO ozden_safety_uses.sales VALUES (1, 'b')";
     assert_eq!(run_safely(driver, read).await.error, None);
     let gone = "DROP DATABASE ozden_safety_uses; DROP TABLE used_clients, used_audit";

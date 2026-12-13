@@ -348,8 +348,10 @@ closed or unknown gives the error "The connection is closed: open it again."
   A column whose default or `ENUM` values the server shows as another text than it keeps (`?` for an emoji, a `FLOAT`
   with 6 digits) is locked (`lockedReason`): written again, it would be changed.
   **A change that would break something without a word is refused** (`core/src/uses.rs`): a new name or the drop of a column
-  (MySQL: a new name of a table too) that a view or a trigger names, in PostgreSQL the function of a trigger of the
-  table. PostgreSQL drops a key, a `CHECK` or an index with any one of its columns, so a column of one that has other
+  (MySQL and PostgreSQL: a new name of a table too) that a view or a trigger names, in PostgreSQL the function of a trigger;
+  the triggers of every table are read. A new column too, when a trigger writes whole rows into the table (`INSERT INTO log
+  VALUES (...)`; MySQL, SQLite). SQLite writes a new name into its triggers, but lets a column go that one of them fills: there
+  the change is made, the statements that run the triggers are tried, and it is taken back when one stopped. PostgreSQL drops a key, a `CHECK` or an index with any one of its columns, so a column of one that has other
   columns too is not dropped before it.
 - **A new database, and the drop of one** (`core/src/databases.rs`; PostgreSQL: a schema of the database of the
   connection; SQLite refuses both: its database is a file, which Ozden DB never deletes). A new database of MySQL is
