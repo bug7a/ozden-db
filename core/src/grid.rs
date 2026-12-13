@@ -17,7 +17,7 @@ use crate::{
     CellEdit, CellRequest, CellValue, ColumnDefinition, ColumnInfo, ColumnValues, DbResult,
     PageRequest, TableInfo, ValuesRequest,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -370,15 +370,17 @@ pub(crate) fn values_sql(
 }
 
 /// The values of values_sql as the page gets them. WHY no bytes: they are no text a condition can ask for (a text of
-/// SQLite that is not UTF-8)
+/// SQLite that is not UTF-8). WHY each text once: a column of SQLite without a type may hold 5 and '5', and a condition asks
+/// for both
 pub(crate) fn column_values_of(cells: Vec<CellValue>, request: &ValuesRequest) -> ColumnValues {
     let limit = request.limit.clamp(1, crate::PAGE_LIMIT_MAX) as usize;
     let has_more = cells.len() > limit;
+    let mut seen = HashSet::new();
     let values = cells
         .into_iter()
         .take(limit)
         .filter_map(|cell| match cell {
-            CellValue::Text(text) => Some(text),
+            CellValue::Text(text) => seen.insert(text.clone()).then_some(text),
             _ => None,
         })
         .collect();

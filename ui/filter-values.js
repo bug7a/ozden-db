@@ -22,6 +22,7 @@ SPDX-License-Identifier: Apache-2.0
 
 const FILTER_VALUES = { width: 326, listHeight: 250, padding: 4, limit: 200, searchWait: 250, footHeight: 28 };
 const READING_TEXT = "Reading the values…";
+const SEARCH_VALUES_TEXT = "Search the values";
 const NULL_KEY = "null"; // the key of NULL in the list; a value has "v" before it ("vnull" is a text)
 
 const FilterValues = { count: 0 };
@@ -44,6 +45,7 @@ FilterValues.open = function (filter, condition) {
         link: (link && link.comparesAsReferenced) ? null : link,
         labelColumn: "", // the column that names a row of the other table
         labels: new Map(), // a key of the other table -> the name of its row
+        hasTwins: false, // SQLite: two rows of the other table may show one key (5 and '5'), so no name is shown
         found: [], // the values the server sent last
         hasMore: false,
         text: "", // what they were searched with
@@ -80,7 +82,7 @@ FilterValues.createContent = function (values) {
     values.txtSearch = SearchInput({
         width: FILTER_VALUES.width,
         styleName: STYLE_NAME,
-        placeholder: values.link ? "Search " + values.link.referencedTable : "Search the values",
+        placeholder: values.link ? "Search " + values.link.referencedTable : SEARCH_VALUES_TEXT,
         onChange: function (self) {
             values.searchTimer = waitAndRun(values.searchTimer, function () { FilterValues.read(values, self.value); }, FILTER_VALUES.searchWait);
         },
@@ -212,6 +214,7 @@ FilterValues.paintFoot = function (values) {
     const count = values.condition.values.length + (values.condition.withNull && values.condition.ask == "inList" ? 1 : 0);
     const parts = [count ? formatCount(count) + " chosen" : "None chosen"];
     if (values.hasMore) parts.push("the first " + FILTER_VALUES.limit + " values");
+    if (values.hasTwins) parts.push("no names: 5 and '5' are two rows");
     set(parts.join(" · "), COLORS.softText, count ? "Clear" : "", function () { FilterValues.clear(values); });
 };
 
@@ -256,7 +259,9 @@ FilterValues.askValues = function (values, text, key) {
     return Backend.columnValues(values.filter.handle, { database: view.database, table: view.table, column: values.column.name, search: text, limit: FILTER_VALUES.limit, cancelKey: key });
 };
 
-// The rows of the other table a foreign key can point at (as the list of its cell: TableTab.searchLinkedRows)
+// The rows of the other table a foreign key can point at (as the list of its cell: TableTab.searchLinkedRows). WHY no names
+// when a key of them is a text that reads as a number: the condition finds both 5 and '5', so a name would stand for the
+// rows of another one too
 FilterValues.askLinked = async function (values, text, key) {
     const handle = values.filter.handle;
     const keyColumn = values.link.referencedColumns[0];
@@ -265,6 +270,12 @@ FilterValues.askLinked = async function (values, text, key) {
     const page = await TableTab.askLinkedPage(handle, values, filter, FILTER_VALUES.limit, key);
     if (!values.labelColumn) values.labelColumn = TableTab.findLabelColumn(page.info, keyColumn);
     const rows = TableTab.readLinkedRows(page, keyColumn, values.labelColumn);
+    if (rows.some(function (row) { return row.isText; })) {
+        values.link = null;
+        values.hasTwins = true;
+        values.txtSearch.setPlaceholder(SEARCH_VALUES_TEXT);
+        return FilterValues.askValues(values, text, key);
+    }
     rows.forEach(function (row) { values.labels.set(row.key, row.label); });
     return { values: rows.map(function (row) { return row.key; }), hasMore: page.rows.length >= FILTER_VALUES.limit };
 };

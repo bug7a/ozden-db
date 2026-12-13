@@ -2509,6 +2509,26 @@ async fn a_table_another_one_needs_is_not_dropped() {
     driver.close().await;
 }
 
+/// A column without a type keeps 5 and '5' apart, and the page shows 5 of both: the list of a condition has it once
+#[tokio::test]
+async fn a_value_that_shows_twice_is_listed_once() {
+    let driver = file_of(
+        "CREATE TABLE codes (code); INSERT INTO codes VALUES (5), ('5'), ('a'), (7), ('5');",
+    )
+    .await;
+    let request = ozden_db_core::ValuesRequest {
+        database: "main".to_string(),
+        table: "codes".to_string(),
+        column: "code".to_string(),
+        search: String::new(),
+        limit: 10,
+        cancel_key: String::new(),
+    };
+    let found = driver.column_values(&request).await.unwrap();
+    assert_eq!(found.values, ["5", "7", "a"]);
+    driver.close().await;
+}
+
 fn add_column(name: &str) -> SchemaChange {
     SchemaChange::AddColumn {
         column: ColumnDefinition {

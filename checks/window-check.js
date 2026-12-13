@@ -1427,6 +1427,21 @@ WindowCheck.run = async function () {
     Backend.runQuery = runQueryOfRust;
     const commitText = App.statusBar.elem.textContent;
     WindowCheck.expect(!isCommitDone && !query.inTransaction && commitText.includes("may be saved or not"), "Session: a COMMIT without an answer is not called lost: " + commitText);
+    // COMMIT pressed twice: one is sent, and the second press does not say that it is done
+    const sentEnds = [];
+    Backend.runQuery = async function (...params) {
+        sentEnds.push(params[2]);
+        await new Promise(function (resolve) { setTimeout(resolve, 200); });
+        const run = await runQueryOfRust(...params);
+        return Object.assign(run, { error: "connection closed", notice: "It may be done or not.", answerLost: true });
+    };
+    query.editor.setValue("START TRANSACTION;");
+    const runWithTransaction = runQueryOfRust(App.open.handle, query.database, "START TRANSACTION;", false, query.sessionId);
+    QueryTab.setTransaction(query, (await runWithTransaction).inTransaction);
+    const bothEnds = await Promise.all([QueryTab.endTransaction(query, "COMMIT"), QueryTab.endTransaction(query, "COMMIT")]);
+    Backend.runQuery = runQueryOfRust;
+    const twiceText = App.statusBar.elem.textContent;
+    WindowCheck.expect(sentEnds.length == 1 && !bothEnds[0] && !bothEnds[1] && twiceText.includes("may be saved or not"), "Session: Commit pressed twice is sent once: " + sentEnds.length + ", " + twiceText);
     await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET city = '" + cityBefore.replace(/'/g, "''") + "' WHERE id = 7;");
 
     // A TAB, THE CONNECTION, THE WINDOW closed with a transaction open: asked first; Cancel keeps it, Roll back ends it
@@ -2127,6 +2142,43 @@ WindowCheck.run = async function () {
     const savedItem = await WindowCheck.firstValueIn("main", "SELECT id || ' ' || name || ' ' || price FROM items;");
     WindowCheck.expect(savedItem == "1 Tea 3.5" && items.total == 1, "SQLite from nothing: a row added in the grid is saved: " + savedItem);
     closeAllTabs();
+
+    // TWO KEYS THAT SHOW THE SAME: in a column without a type 5 and '5' are two rows. The list of a foreign key keeps the
+    // one that was chosen, and the list of a condition, which would find both, shows no names
+    await Backend.runQuery(App.open.handle, "main", "CREATE TABLE twin_teams (code UNIQUE, name TEXT); INSERT INTO twin_teams VALUES ('5', 'North'), (5, 'South'), (7, 'West'); CREATE TABLE twin_kids (id INTEGER PRIMARY KEY, team REFERENCES twin_teams (code)); INSERT INTO twin_kids VALUES (1, NULL), (2, NULL), (3, '5');", true, "");
+    const twins = openTableTab("main", "twin_kids").view;
+    await WindowCheck.until(function () { return Boolean(twins.info) && !twins.isLoading(); }, "the rows of twin_kids");
+    const linkOptions = async function (rowIndex, text) {
+        TableTab.startEdit(twins, rowIndex, 1);
+        const editor = twins.editor;
+        if (text) await TableTab.searchLinkedRows(twins, editor, text);
+        await WindowCheck.until(function () { return editor.search.rows.length > 0; }, "the rows of the list of a foreign key");
+        return TableTab.makeLinkOptions(twins, editor);
+    };
+    const chooseLink = async function (rowIndex, name) {
+        const option = (await linkOptions(rowIndex, name)).find(function (item) { return item.description == name; });
+        twins.editor.chosen = option.value;
+        TableTab.finishEdit(twins, 1);
+    };
+    const thirdOptions = await linkOptions(2, "");
+    const thirdValue = twins.editor.field.getValue();
+    const thirdShown = thirdOptions.find(function (item) { return item.value == thirdValue; });
+    TableTab.finishEdit(twins, 0);
+    WindowCheck.expect(thirdShown.description == "North" && thirdOptions.length == 4, "SQLite: the list of a key shows the row of the text '5', not the one of the number: " + thirdShown.description + ", " + thirdOptions.length + " options");
+    await chooseLink(0, "North");
+    await chooseLink(1, "South");
+    await WindowCheck.reload(twins, function () { return twins.save(); });
+    const twinTeams = await WindowCheck.firstValueIn("main", "SELECT group_concat(k.id || ' ' || t.name || ' ' || typeof(k.team), ', ') FROM twin_kids k JOIN twin_teams t ON t.code = k.team;");
+    WindowCheck.expect(twinTeams == "1 North text, 2 South integer, 3 North text", "SQLite: the row that was chosen by its name is the one that is saved: " + twinTeams);
+    FilterDialog.open(twins, FilterDialog.makeList(twins.info.columns[1], "5"));
+    await WindowCheck.until(function () { return Tooltip.openedPopover != null && Tooltip.openedPopover.bubble.elem.querySelector("[role='option']"); }, "the list of the teams");
+    const twinText = Tooltip.openedPopover.bubble.elem.textContent;
+    WindowCheck.expect(!twinText.includes("North") && twinText.includes("no names"), "SQLite: the list of a condition shows no name for a key that two rows show: " + twinText);
+    Tooltip.closePopover();
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the window of the conditions closed");
+    closeTab(findTableTabs("main", "twin_kids")[0]);
+    await Backend.runQuery(App.open.handle, "main", "DROP TABLE twin_kids; DROP TABLE twin_teams;", true, "");
 
     // the file of the connection as SQL, and copied as it is
     const fileExport = await WindowCheck.exportDatabase("main");

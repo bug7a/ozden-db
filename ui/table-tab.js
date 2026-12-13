@@ -55,6 +55,8 @@ const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8, narrowGap: 4 }; // 
 const BUTTON_ICONS_WIDTH = 860;
 const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
 const NULL_CHOICE = "\u0000NULL"; // the value of NULL in the list of a cell (no value of a column has it)
+const SHOWN_NUMBER = /^-?(\d+(\.\d+)?(e[+-]?\d+)?|inf)$/i; // a number as SQLite shows it
+const TEXT_CHOICE = "\u0000TEXT"; // before a key that is a text and reads as a number ('5' beside 5: another row)
 const CALENDAR_GAP = 4; // px between the field of a date and its calendar
 const SCREEN_EDGE = 8; // px: the calendar keeps this far from the edge of the window
 const EDIT_WARNING_MS = 6000;
@@ -1631,7 +1633,7 @@ TableTab.openLinkField = function (view, place, rowIndex, columnIndex, link) {
             styleName: STYLE_NAME,
             style: { field: { color: COLORS.ground } },
             options: TableTab.makeLinkOptions(view, editor),
-            value: (value === null) ? NULL_CHOICE : value,
+            value: TableTab.makeChoice(value, TableTab.isTextCell(view, rowIndex, columnIndex)),
             panelMinWidth: LINK_PILL.listWidth,
             createItemView: function (option) { TableTab.createLinkedView(option, editor.search.pillWidth); },
             createValueView: function (option) { TableTab.createLinkedView(option, LINK_PILL.height); },
@@ -1679,7 +1681,9 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
         TableTab.searchLinkedRows(view, editor, text);
         return;
     }
-    search.rows = TableTab.readLinkedRows(page, keyColumn, search.labelColumn);
+    const column = view.info.columns[editor.columnIndex];
+    const rows = TableTab.readLinkedRows(page, keyColumn, search.labelColumn);
+    search.rows = TableTab.keepReachedRows(rows, search.link, column);
     search.text = text;
     editor.field.setOptions(TableTab.makeLinkOptions(view, editor));
     TableTab.readValueLabel(view, editor, handle);
@@ -1705,13 +1709,15 @@ TableTab.askLinkedPage = function (handle, search, filter, limit, cancelKey = ""
 TableTab.readValueLabel = async function (view, editor, handle) {
     const search = editor.search;
     const value = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
-    const isListed = search.rows.some(function (row) { return row.key === value; });
+    const isText = TableTab.isTextCell(view, editor.rowIndex, editor.columnIndex);
+    const isListed = search.rows.some(function (row) { return row.key === value && row.isText == isText; });
     if (search.isValueAsked || !search.labelColumn || typeof value != "string" || isListed) return;
     search.isValueAsked = true;
     const keyColumn = search.link.referencedColumns[0];
+    const type = isText ? "TEXT" : view.info.columns[editor.columnIndex].typeName;
     let page = null;
     try {
-        page = await TableTab.askLinkedPage(handle, search, await Backend.rowFilter(handle, [keyColumn], [value]), 1);
+        page = await TableTab.askLinkedPage(handle, search, await Backend.rowFilter(handle, [keyColumn], [value], [type]), 1);
     } catch (error) {
         console.error(error); // WHY no word: the list works without the name
         return;
@@ -1731,15 +1737,39 @@ TableTab.findLabelColumn = function (info, keyColumn) {
     return column ? column.name : "";
 };
 
-// [{ key, label }] of the rows of a page (a key of bytes can not be chosen)
+// [{ key, isText, label }] of the rows of a page (a key of bytes can not be chosen). isText: SQLite, the key is a text that
+// reads as a number, and the page shows it as the number (TableTab.isTextCell)
 TableTab.readLinkedRows = function (page, keyColumn, labelColumn) {
     const keyIndex = page.info.columns.findIndex(function (column) { return column.name == keyColumn; });
     const labelIndex = page.info.columns.findIndex(function (column) { return column.name == labelColumn; });
-    return page.rows.filter(function (row) {
-        return typeof row[keyIndex] == "string";
-    }).map(function (row) {
-        return { key: row[keyIndex], label: (labelIndex == -1) ? "" : TableTab.shortenLabel(row[labelIndex]) };
+    const textRows = new Set((page.numberTexts || []).filter(function (cell) { return cell[1] == keyIndex; }).map(function (cell) { return cell[0]; }));
+    return page.rows.map(function (row, rowIndex) {
+        const label = (labelIndex == -1) ? "" : TableTab.shortenLabel(row[labelIndex]);
+        return { key: row[keyIndex], isText: textRows.has(rowIndex), label: label };
+    }).filter(function (row) {
+        return typeof row.key == "string";
     });
+};
+
+// The rows the column can point at. WHY not all of them: a column of SQLite with a type makes 5 of a '5' (or '5' of a 5), so
+// the key of one row would be saved as the key of another one
+TableTab.keepReachedRows = function (rows, link, column) {
+    const keepsBoth = !link.comparesAsReferenced || /^$|^any$|blob/i.test(column.typeName);
+    if (keepsBoth || !rows.some(function (row) { return row.isText; })) return rows;
+    const takesTexts = (column.kind != "number");
+    return rows.filter(function (row) { return row.isText == takesTexts || !SHOWN_NUMBER.test(row.key); });
+};
+
+// A value of a cell as the value of an option (isText: as in readLinkedRows), and back: { value, isText }
+TableTab.makeChoice = function (value, isText) {
+    if (value === null) return NULL_CHOICE;
+    return isText ? TEXT_CHOICE + value : value;
+};
+
+TableTab.readMadeChoice = function (choice) {
+    if (choice === NULL_CHOICE) return { value: null, isText: false };
+    const isText = choice.startsWith(TEXT_CHOICE);
+    return { value: isText ? choice.slice(TEXT_CHOICE.length) : choice, isText: isText };
 };
 
 TableTab.shortenLabel = function (value) {
@@ -1752,9 +1782,10 @@ TableTab.shortenLabel = function (value) {
 TableTab.makeLinkOptions = function (view, editor) {
     const search = editor.search;
     const value = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
-    const options = search.rows.map(function (row) { return { value: row.key, label: row.key, description: row.label }; });
-    const isValueListed = options.some(function (option) { return option.value === value; });
-    if (typeof value == "string" && !isValueListed && !search.text.trim()) options.unshift({ value: value, label: value, description: search.valueLabel });
+    const options = search.rows.map(function (row) { return { value: TableTab.makeChoice(row.key, row.isText), label: row.key, description: row.label }; });
+    const choice = TableTab.makeChoice(value, TableTab.isTextCell(view, editor.rowIndex, editor.columnIndex));
+    const isValueListed = options.some(function (option) { return option.value === choice; });
+    if (typeof value == "string" && !isValueListed && !search.text.trim()) options.unshift({ value: choice, label: value, description: search.valueLabel });
     search.pillWidth = TableTab.findPillWidth(options);
     if (view.info.columns[editor.columnIndex].isNullable) options.push({ value: NULL_CHOICE, label: "NULL" });
     return options;
@@ -1852,10 +1883,11 @@ TableTab.finishEdit = function (view, isKept) {
         setStatus("Not kept: " + read.reason, "warn", EDIT_WARNING_MS);
         return;
     }
-    TableTab.setCell(view, editor.rowIndex, editor.columnIndex, read.value);
+    TableTab.setCell(view, editor.rowIndex, editor.columnIndex, read.value, read.isText);
 };
 
-// The text of a field as the value of its cell: { isSame, value, reason } (reason: why the column does not take it)
+// The text of a field as the value of its cell: { isSame, value, isText, reason } (isText: as setCell takes it; reason: why
+// the column does not take it)
 TableTab.readEditor = function (view, editor) {
     if (editor.kind == "choice") return TableTab.readChoice(view, editor);
     // WHY: a <textarea> gives its lines with "\n" only; a value of "\r\n" keeps its own (opened and closed: no change)
@@ -1872,9 +1904,10 @@ TableTab.readEditor = function (view, editor) {
 
 TableTab.readChoice = function (view, editor) {
     const old = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
-    const value = (editor.chosen === NULL_CHOICE) ? null : editor.chosen;
-    const isSame = (editor.chosen === undefined) || (value === old);
-    return { isSame: isSame, value: isSame ? old : value, reason: "" };
+    const isOldText = TableTab.isTextCell(view, editor.rowIndex, editor.columnIndex);
+    if (editor.chosen === undefined) return { isSame: true, value: old, isText: isOldText, reason: "" };
+    const chosen = TableTab.readMadeChoice(editor.chosen);
+    return { isSame: chosen.value === old && chosen.isText == isOldText, value: chosen.value, isText: chosen.isText, reason: "" };
 };
 
 // A text written or pasted into a cell as its value: { value, reason }. The spaces around a number or a date go; an

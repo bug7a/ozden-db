@@ -69,6 +69,7 @@ const RIGHT_AFTER_ON = /\bON\s$/i;
 const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const JOIN_ITEMS_MAX = 20;
 const TRANSACTION_DONE_MS = 5000;
+const ENDING_TEXT = "The transaction is ending: wait for the answer of the server.";
 const NOT_SAVED_TEXT = "Not saved: the transaction was taken back";
 const ANSWER_LOST_TEXT = "The connection was lost: the changes may be saved or not";
 const COMMIT_NOT_KNOWN_TEXT = "The answer of the COMMIT was lost: it may be saved or not. Look at the data before you run it again";
@@ -81,6 +82,7 @@ const QueryTab = function (database) {
         sessionId: "query-" + (++QueryTab.sessionCount),
         inTransaction: false,
         isRunning: false,
+        isEnding: false, // its COMMIT or ROLLBACK has no answer yet
         isExporting: false, // its rows are being written to a file, in its session
         isClosed: false,
         runNumber: 0,
@@ -358,6 +360,10 @@ QueryTab.createResultArea = function (view) {
 QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
 
     if (view.isRunning || !App.open) return;
+    if (view.isEnding) {
+        setStatus(ENDING_TEXT, "warn", EXPORT_BUSY_MS);
+        return;
+    }
     // WHY: a run would wait for the session without a word, until the last row is written
     if (view.isExporting) {
         setStatus("This tab is writing its rows to a file: wait for it, or run the query in another SQL tab.", "warn", EXPORT_BUSY_MS);
@@ -449,13 +455,22 @@ QueryTab.endTransaction = async function (view, sql, dialog = null) {
         say("The tab is running a query: stop it or wait for it first.");
         return false;
     }
+    // WHY one at a time: when the first one is lost, the second one ends nothing in a new session, and would say it is done
+    if (view.isEnding) {
+        if (dialog) dialog.setStatus(ENDING_TEXT, "warn");
+        else setStatus(ENDING_TEXT, "warn", EXPORT_BUSY_MS);
+        return false;
+    }
     const handle = App.open.handle;
     let run = null;
+    view.isEnding = true;
     try {
         run = await Backend.runQuery(handle, view.database, sql, false, view.sessionId);
     } catch (error) {
         say(error);
         return false;
+    } finally {
+        view.isEnding = false;
     }
     if (!isOpenHandle(handle)) return false;
     QueryTab.setTransaction(view, run.inTransaction);

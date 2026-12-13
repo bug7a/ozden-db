@@ -223,7 +223,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `value_filter` | `handle`, `filter`, `column`, `typeName`, `value: Cell` | "Filter by this value": the condition of the rows whose column (of the type `baseType`, else `typeName`, of its `Column`) has the value (`IS NULL` for null), as `filter AND ...` when filter is not "": in parentheses when it is not a plain list joined with `AND`, and as it is when it has the condition already (its line comments, `--` and `#` of MySQL, go first: the WHERE field is one line, a comment would hide the rest) |
 | `filter_text` | `handle`, `columns: [FilterColumn]`, `rows: [FilterRow]` | `FilterText`: the conditions of the window of the WHERE written in the SQL of the kind |
 | `filter_rows` | `handle`, `columns: [FilterColumn]`, `filter` | `[FilterRow]`: the text after `WHERE` read back as the conditions of the window; a part that is none of them stays as it was written, in a row of SQL (`ask: "sql"`) |
-| `column_values` | `handle`, `request: ValuesRequest` | `ColumnValues`: the values of a column, each once, in their order, for a list of a condition (not of a column of bytes or of JSON; MySQL: no text over 64 KB) |
+| `column_values` | `handle`, `request: ValuesRequest` | `ColumnValues`: the values of a column, each text once (a column of SQLite without a type keeps 5 and '5' apart), in their order, for a list of a condition (not of a column of bytes or of JSON; MySQL: no text over 64 KB) |
 | `save_changes` | `handle`, `database`, `table`, `edits: TableEdits` | the count of the changed, new and deleted rows |
 | `save_sql` | `handle`, `database`, `table`, `edits: TableEdits` | the statements `save_changes` would run, their values written in (a text): Show SQL |
 | `schema_sql` | `handle`, `database`, `table`, `change: SchemaChange` | the statement the change would run (a text) |
@@ -437,7 +437,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   run, not from the pool, kept until the tab closes (`close_query_session`) or the connection closes. A transaction
   a run leaves open (`START TRANSACTION`, or `autocommit = 0`) stays open for the next run (`inTransaction`), so
   `START TRANSACTION` and `COMMIT` can be in two runs; a `SET` or a temporary table stays too. Its changes are seen
-  only in that session until `COMMIT`. The page shows it, offers Commit and Roll back, and asks before the tab, the
+  only in that session until `COMMIT`. The page shows it, offers Commit and Roll back (one at a time: a second press would
+  commit what the next run began), and asks before the tab, the
   connection or the window closes; whatever ends a session takes a transaction still open back, never commits it
   (on a lost connection the server does the same). A session the server closed (`wait_timeout`, a `KILL`, the network)
   is opened again by the next run, and that is always said once. When no transaction was open the run goes on in the
