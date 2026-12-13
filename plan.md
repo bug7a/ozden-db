@@ -719,17 +719,27 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       (`TableTab.keepReachedRows`). Cevabı beklenen bir COMMIT durdurulamıyor, o sırada kapatılan sekme "geri alındı"
       diyebiliyordu. Dördü de **boşuna reddedilen** değişiklikti (bir sütunla aynı adlı tablo, `to_jsonb(NEW.*)`, SQLite'ın
       tanımadığı bir sanal tablo).
-    - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 76 trigger, her biri yapının her değişikliğiyle
-      karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik uygulamanın dışından yapılır ve
-      trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz bozulma (JSON'dan adıyla okunan sütun; SQLite'ta
-      silinen sütunun yerine geçen aynı adlı dış sütun) ve 51 boşuna ret buldu. Şimdi 4551 kararda üç motorla aynı şeyi
-      söylüyor; metinden bilinemeyen üç yerde bilerek çekingen (`CAREFUL`). Eski sunuculardaki ilk çalışmasında MariaDB
-      10.11'in kendi hatasını da gösterdi: bir kez çalışan trigger `SELECT *`'ın sütunlarını adlarıyla saklıyor, sütunun adı
-      değişince o trigger'ın tablosuna hiçbir satır yazılamıyordu. 11.2'den eski MariaDB'de bu ad değişikliği reddedilir.
+    - Codex'in 17. turu (5 bulgu: 3 P0, 2 P1) yalnız 16. turun düzeltmelerine baktı: anahtarında durum sütunu olan bir
+      kuyrukta iş, cevap beklenirken başka oturumca alınırsa iki kez yazılıyordu (artık sunucunun verdiği numarayla da aranır);
+      bir sekme COMMIT beklerken pencerenin sorusu öteki sekmelerin kaybını söylemiyordu; çalışan bir betik transaction'ı
+      kendisi bitirdiği hâlde kapanan sekme "geri alındı" diyebiliyordu; SQLite'ta sayı sütunu, `'05'` anahtarlı satır
+      seçilince `'5'`inkini kaydediyordu. Sonuncusu için pencere kontrolü artık listenin sunduğu **her** anahtarı kaydedip hangi
+      satırı bulduğunu SQLite'a sorar (önceki sayfada 2022 öneriden 152'si başka satıra gidiyordu, şimdi hiçbiri).
+      Beşincisi `date(...)` adlı işlevin aynı adlı sütun sanılmasıydı; hakem bunu üç motorda 19 boşuna redde çıkardı.
+    - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 91 trigger, her biri yapının her
+      değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
+      uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
+      bozulma (JSON'dan adıyla okunan sütun; SQLite'ta silinen sütunun yerine geçen aynı adlı dış sütun) ve 51 boşuna
+      ret buldu. Şimdi 6380 kararda üç motorla aynı şeyi söylüyor; metinden bilinemeyen üç yerde bilerek çekingen
+      (`CAREFUL`). Eski sunuculardaki ilk çalışmasında MariaDB 10.11'in kendi hatasını da gösterdi: bir kez çalışan
+      trigger `SELECT *`'ın sütunlarını adlarıyla saklıyor, sütunun adı değişince o trigger'ın tablosuna hiçbir satır
+      yazılamıyordu. 11.2'den eski MariaDB'de bu ad değişikliği reddedilir. (10.11 bir trigger'da, okuduğu tablonun
+      yapısı değişince kendisi de çöküyor; hakem onu orada atlar.)
     - Bilinen sınırlar: cevabı kaybolan Save'in yazdığı yeni satırların **hepsini**, bağlantı yokken, başka bir oturum
-      sildiyse "yazılmadı"dan ayırt edilemez. Bir trigger'ın çağırdığı prosedürün ya da fonksiyonun içi okunmaz. Saatlerin
-      geri alındığı gecenin iki kez yaşanan saatindeki bir `TIMESTAMP`, bir **sorgunun** SQL dosyasına yazılmaz (hata
-      söylenir; tablonun kendi dışa aktarması ya da CSV yazar).
+      sildiyse (ya da anahtarlarını, sunucunun verdiği numara dışında, değiştirdiyse) "yazılmadı"dan ayırt edilemez.
+      Bir trigger'ın çağırdığı prosedürün ya da fonksiyonun içi okunmaz. Saatlerin geri alındığı gecenin iki kez
+      yaşanan saatindeki bir `TIMESTAMP`, bir **sorgunun** SQL dosyasına yazılmaz (hata söylenir; tablonun kendi dışa
+      aktarması ya da CSV yazar).
 
     Üçüncü yol **rastgele veritabanı testi** (`core/tests/random_database/`): her tür sütun, anahtar, indeks, view ve trigger'la
     rastgele bir veritabanı kurar; dosyaya yazıp geri alır, hücre kaydeder, yapıyı değiştirir; başka hiçbir şeyin
