@@ -696,6 +696,18 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       yazıyordu (`core/src/mysql_moments.rs`); SQLite'ta bir satırı gösteren satırlar eksik görünüyordu (`link_filter`); hatalı
       bir koşuldan sonra ekrandaki satırlar yeni koşulun altında kalıyordu (dışa aktarma onu yazıyordu); koşul penceresi değişiklik
       yokken başka satır bulabiliyordu (`code = 0012`), bir domain'i metin olarak karşılaştırıyordu.
+    - Codex'in 14. turu (13 bulgu) yalnız bu düzeltmelere baktı ve onların açıklarını buldu: cevabı kaybolan bir Save, yazdığı
+      yeni satırlardan birini başka bir oturum silmişse "yazılmadı" sayılıp ötekileri iki kez yazıyordu (artık birkaç satıra
+      birden bakılır); önizlemeden sonra değişen bir CSV, sütun adları aynıysa fark edilmiyordu (boyut ve saat de
+      karşılaştırılır: `CsvFile`); `TIMESTAMP`'li bir sorgunun dosyası, tablo bu arada değişmişse eski sütunlarla yazılıyordu;
+      PostgreSQL'de bir partition'ın kendi anahtarı, silinen sütunla gidiyordu; başka bir tablonun trigger'ının yazdığı sütun
+      ya da tablo, adı değişince o trigger'ı bozuyordu (`uses.rs` metni artık kelime kelime okur); "ya da NULL" diyen iki
+      sınır tek bir aralığa iniyor, NULL satırları kayboluyordu; SQLite'ta `'5'` ile `5`'in bağlantıları birbirinin satırını
+      açıyordu, eklenen bir sütun eski bir view'un çift tırnaklı metninin yerine geçiyordu; COMMIT'ten sonra kendi kapanan
+      bir oturum (`completion_type = 2`) "geri alındı" diye anlatılıyordu.
+    - Bilinen sınırlar: cevabı kaybolan Save **tek bir** yeni satır yazdıysa ve o satırı, bağlantı yokken, başka bir oturum
+      sildiyse "yazılmadı"dan ayırt edilemez. Saatlerin geri alındığı gecenin iki kez yaşanan saatindeki bir `TIMESTAMP`,
+      bir **sorgunun** SQL dosyasına yazılmaz (hata söylenir; tablonun kendi dışa aktarması ya da CSV yazar).
 
     Üçüncü yol **rastgele veritabanı testi** (`core/tests/random_database/`): her tür sütun, anahtar, indeks, view ve trigger'la
     rastgele bir veritabanı kurar; dosyaya yazıp geri alır, hücre kaydeder, yapıyı değiştirir; başka hiçbir şeyin
