@@ -201,6 +201,13 @@ async fn check_by_hand(driver: &dyn Driver, database: &str) {
             conditions.push(format!("{column} BETWEEN {value} AND 12"));
             conditions.push(format!("({column} = {value} OR {column} IS NULL)"));
             conditions.push(format!("{column} >= {value} AND {column} < '2026-12-01'"));
+            // (limits that take a NULL: one range of days would lose the rows of NULL)
+            let or_null = format!(" OR {column} IS NULL");
+            for (first, last) in [(&*or_null, ""), ("", &*or_null), (&*or_null, &*or_null)] {
+                conditions.push(format!(
+                    "({column} >= {value}{first}) AND ({column} < '2026-12-01'{last})"
+                ));
+            }
         }
     }
     let mut found_by = 0;

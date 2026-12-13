@@ -522,9 +522,12 @@ fn range_of(
     from: &FilterRow,
     to: &FilterRow,
 ) -> Option<FilterRow> {
+    // (a range has no "or NULL" of its own: the two limits that take a NULL stay two rows)
     let is_range = from.ask == FilterAsk::GreaterOrEqual
         && to.ask == FilterAsk::Less
-        && from.column == to.column;
+        && from.column == to.column
+        && !from.with_null
+        && !to.with_null;
     if !is_range {
         return None;
     }
