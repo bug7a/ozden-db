@@ -649,16 +649,20 @@ fn is_function_or_unit(parts: &[Part], place: usize) -> bool {
     if is_word(parts, before, &["interval"]) {
         return !is_word(parts, place + 1, UNITS);
     }
-    let is_after_value = match &parts[before] {
-        Part::Sign(sign) => *sign == ')',
-        Part::Word(word) => {
-            let word = word.as_str();
-            !NOT_NAMES.contains(&word) && !VALUES_WORDS.contains(&word) && word != "between"
+    // (INTERVAL a + 1 DAY: nothing but its number stands between them)
+    let mut depth = 0;
+    for at in (statement_of(parts, place).start..place).rev() {
+        match parts[at] {
+            Part::Sign(')') => depth += 1,
+            Part::Sign('(') if depth == 0 => return false,
+            Part::Sign('(') => depth -= 1,
+            Part::Sign(',') if depth == 0 => return false,
+            Part::Word(_) if depth == 0 && is_word(parts, at, UNITS) => return false,
+            Part::Word(_) if depth == 0 && is_word(parts, at, &["interval"]) => return true,
+            _ => {}
         }
-        _ => true,
-    };
-    is_after_value
-        && (statement_of(parts, place).start..before).any(|at| is_word(parts, at, &["interval"]))
+    }
+    false
 }
 
 /// Is what stands at place the argument of a function: to_jsonb(NEW.*)?
@@ -1199,6 +1203,21 @@ mod tests {
             ),
             (
                 "UPDATE log SET note = now() + INTERVAL 1 DAY, day = 2",
+                "day",
+                true,
+            ),
+            (
+                "UPDATE log SET note = now() + INTERVAL a + 1 DAY",
+                "day",
+                false,
+            ),
+            (
+                "UPDATE log SET note = now() + INTERVAL 1 DAY LIKE day",
+                "day",
+                true,
+            ),
+            (
+                "UPDATE log SET note = (now() + INTERVAL 1 DAY) LIKE day",
                 "day",
                 true,
             ),
