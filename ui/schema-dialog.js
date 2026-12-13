@@ -22,7 +22,7 @@ SPDX-License-Identifier: Apache-2.0
 
 "use strict";
 
-const SCHEMA = { width: 520, smallWidth: 440, sqlHeight: 58, previewDelay: 250, rowGap: 12, valueWidth: 170, titleGap: 4 };
+const SCHEMA = { width: 520, smallWidth: 440, sqlHeight: 58, linesHeight: 84, previewDelay: 250, rowGap: 12, valueWidth: 170, titleGap: 4 };
 const DEFAULT_KINDS = [
     { value: "none", label: "No default" },
     { value: "null", label: "NULL" },
@@ -184,7 +184,13 @@ SchemaDialog.askAboutChanges = async function (database, table) {
 };
 
 SchemaDialog.createField = function (titleText, value, params = {}) {
-    return TextField(Object.assign({
+    const field = TextField(SchemaDialog.makeFieldParams(titleText, value, params));
+    SchemaDialog.keepGiven(field, value);
+    return field;
+};
+
+SchemaDialog.makeFieldParams = function (titleText, value, params) {
+    return Object.assign({
         width: "100%",
         styleName: STYLE_NAME,
         titleText: titleText,
@@ -193,7 +199,32 @@ SchemaDialog.createField = function (titleText, value, params = {}) {
         maxLength: 255,
         required: 0,
         warningText: "",
-    }, params));
+    }, params);
+};
+
+// The field of a text that may have lines (a comment, a default): with lines in its text it is a field of lines
+SchemaDialog.createTextField = function (titleText, value, params = {}) {
+    if (!/[\r\n]/.test(value)) return SchemaDialog.createField(titleText, value, params);
+    const field = TextAreaField(Object.assign(SchemaDialog.makeFieldParams(titleText, value, params), {
+        height: SCHEMA.linesHeight,
+        minCharCount: 0,
+        showCount: 0,
+    }));
+    field.textareaElem.spellcheck = false;
+    SchemaDialog.keepGiven(field, value);
+    return field;
+};
+
+SchemaDialog.keepGiven = function (field, value) {
+    field.givenText = value;
+    field.shownText = field.getValue();
+};
+
+// The text of a field; the one it was given when nobody wrote in it. WHY: the field of one line drops the line breaks (of
+// a type with an enum too), the one of lines makes "\r\n" a "\n", and the change would write that
+SchemaDialog.readText = function (field) {
+    const text = field.getValue();
+    return (text === field.shownText) ? field.givenText : text;
 };
 
 // A field of a type, and beside it the button of the list of the common types of the kind
@@ -309,7 +340,7 @@ SchemaDialog.createColumnFields = function (fields, onEdit, structure, definitio
     const isSqlite = SchemaDialog.isSqlite();
     const isPostgres = SchemaDialog.isPostgres();
     fields.name = SchemaDialog.createField("Name", definition.name, { maxLength: 64, onChange: onEdit });
-    fields.type = SchemaDialog.createTypeField("Type", definition.typeName, { placeholder: SchemaDialog.typeExamples() }, onEdit);
+    fields.type = SchemaDialog.createTypeField("Type", definition.typeName, { placeholder: SchemaDialog.typeExamples(), maxLength: 0 }, onEdit);
 
     // GROUP: NULL and AUTO_INCREMENT
     fields.nullRow = HGroup({ width: "100%", height: "auto", align: "left center", gap: SCHEMA.rowGap * 2, clipContent: 0 });
@@ -327,13 +358,13 @@ SchemaDialog.createColumnFields = function (fields, onEdit, structure, definitio
                 onEdit();
             },
         });
-        fields.defaultValue = SchemaDialog.createField("", (definition.default.kind == "text") ? definition.default.value : "", { placeholder: "The value", onChange: onEdit });
+        fields.defaultValue = SchemaDialog.createTextField("", (definition.default.kind == "text") ? definition.default.value : "", { placeholder: "The value", onChange: onEdit });
         fields.defaultValue.css = { minWidth: "0px", flex: "1 1 0px" };
         fields.defaultValue.visible = (definition.default.kind == "text") ? 1 : 0;
     endGroup();
 
     fields.onUpdate = CheckBox({ styleName: STYLE_NAME, labelText: "On a change of its row: the time of now", checked: definition.onUpdate ? 1 : 0, onChange: onEdit });
-    fields.comment = SchemaDialog.createField("Comment", definition.comment, { maxLength: 1024, onChange: onEdit });
+    fields.comment = SchemaDialog.createTextField("Comment", definition.comment, { maxLength: 1024, onChange: onEdit });
 
     // WHY not for SQLite and PostgreSQL: they add a column at the end of the table
     if (after !== undefined && !isSqlite && !isPostgres) fields.position = SchemaDialog.createPositionBox(structure, after, onEdit);
@@ -380,23 +411,23 @@ SchemaDialog.createPositionBox = function (structure, after, onEdit) {
 };
 
 SchemaDialog.readColumn = function (fields, definition, column) {
-    const typeName = fields.type.getValue().trim();
+    const typeName = SchemaDialog.readText(fields.type).trim();
     const kind = fields.defaultKind.value;
     const isNow = Boolean(fields.onUpdate.checked);
     const newColumn = {
-        name: fields.name.getValue(),
+        name: SchemaDialog.readText(fields.name),
         typeName: typeName,
         isNullable: Boolean(fields.nullable.checked),
         default: SchemaDialog.readDefault(fields, definition, typeName),
         isAuto: Boolean(fields.auto.checked),
         onUpdate: isNow ? (definition.onUpdate || SchemaDialog.nowFor(typeName)) : "",
-        comment: fields.comment.getValue(),
+        comment: SchemaDialog.readText(fields.comment),
         charset: definition.charset,
         collation: definition.collation,
     };
     if (!newColumn.name) return { error: "A column needs a name." };
     if (!typeName) return { error: "A column needs a type." };
-    if (kind == "text" && fields.defaultValue.getValue() === "" && !SchemaDialog.isTextType(typeName)) return { error: "Write the value of the default." };
+    if (kind == "text" && SchemaDialog.readText(fields.defaultValue) === "" && !SchemaDialog.isTextType(typeName)) return { error: "Write the value of the default." };
     if (column) return { change: { action: "changeColumn", name: column.name, column: newColumn } };
     const after = fields.position ? SchemaDialog.readPosition(fields.position.value) : null;
     return { change: { action: "addColumn", column: newColumn, after: after } };
@@ -404,7 +435,7 @@ SchemaDialog.readColumn = function (fields, definition, column) {
 
 SchemaDialog.readDefault = function (fields, definition, typeName) {
     const kind = fields.defaultKind.value;
-    if (kind == "text") return { kind: "text", value: fields.defaultValue.getValue() };
+    if (kind == "text") return { kind: "text", value: SchemaDialog.readText(fields.defaultValue) };
     if (kind != "expression") return { kind: kind };
     // WHY the old one first: CURRENT_TIMESTAMP(3) stays as it was when the column keeps its type
     const old = (definition.default.kind == "expression") ? definition.default.value : "";

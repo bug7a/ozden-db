@@ -1529,6 +1529,22 @@ WindowCheck.run = async function () {
     await WindowCheck.until(function () { return Dialog.getTop() == null && schemaView.structure.columns[1].typeName == "varchar(20)"; }, "the change runs at the second press");
     WindowCheck.expect(typeBeforeSecondPress == "varchar(80)", "a change runs only under the statement it shows: " + typeBeforeSecondPress + " until the second press, then varchar(20)");
 
+    // A COMMENT, A DEFAULT AND AN ENUM WITH LINES: a new name of the column changes nothing else (an <input> drops the
+    // line breaks of its value)
+    await Backend.runQuery(App.open.handle, "shop", "ALTER TABLE " + schemaTable + " ADD COLUMN note VARCHAR(40) DEFAULT 'a\\nb' COMMENT 'one\\r\\ntwo', ADD COLUMN sort ENUM('x\\ny', 'z') DEFAULT 'z'", true);
+    const linesOf = function (name) {
+        return WindowCheck.firstValue("SELECT HEX(CONCAT_WS('|', COLUMN_TYPE, COLUMN_DEFAULT, COLUMN_COMMENT)) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'shop' AND TABLE_NAME = '" + schemaTable + "' AND COLUMN_NAME = '" + name + "'");
+    };
+    const linesBefore = [await linesOf("note"), await linesOf("sort")].join(" ");
+    const linesStructure = await Backend.tableStructure(App.open.handle, "shop", schemaTable);
+    for (const name of ["note", "sort"]) {
+        const column = linesStructure.columns.find(function (one) { return one.name == name; });
+        await WindowCheck.changeSchema(function () { SchemaDialog.openColumn(linesStructure, column); }, [[0, name + "_new"]], "CHANGE COLUMN `" + name + "` `" + name + "_new`", "Change");
+    }
+    const linesAfter = [await linesOf("note_new"), await linesOf("sort_new")].join(" ");
+    WindowCheck.expect(Boolean(linesBefore.trim()) && linesAfter == linesBefore, "Change a column: the line breaks of its comment, its default and its enum stay: " + linesBefore + " / " + linesAfter);
+    await WindowCheck.until(function () { return schemaView.structure.columns.some(function (column) { return column.name == "sort_new"; }) && !schemaView.isLoading(); }, "the structure with the new names");
+
     await WindowCheck.changeSchema(function () { TableTab.onSchemaMenuClick(schemaView, "addIndex"); }, [[0, "title"]], "ADD INDEX (`title`)", "Add");
     await WindowCheck.until(function () { return schemaView.structure.indexes.length == 2; }, "the new index");
     WindowCheck.expect(schemaView.structureEditor.getValue().includes("KEY `title` (`title`)"), "Add an index: the CREATE statement has it");
