@@ -17,7 +17,9 @@
 mod cable;
 
 use cable::{Cable, CutAt};
-use ozden_db_core::{connect, CellEdit, ConnectionSettings, Driver, Secrets, SshTrust, TableEdits};
+use ozden_db_core::{
+    connect, CellEdit, ConnectionSettings, Driver, ForeignKey, Secrets, SshTrust, TableEdits,
+};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -205,10 +207,13 @@ impl Bridge {
             "database_columns" => json_of(driver.database_columns(database).await?),
             "database_foreign_keys" => json_of(driver.database_foreign_keys(database).await?),
             "page_sql" => json_of(driver.page_sql(&arg(args, "request")?).await?),
-            "row_filter" => json_of(driver.row_filter(
-                &arg::<Vec<String>>(args, "columns")?,
-                &arg::<Vec<_>>(args, "values")?,
-            )?),
+            "row_filter" => {
+                let values = arg::<Vec<_>>(args, "values")?;
+                json_of(match arg::<Option<ForeignKey>>(args, "key")? {
+                    Some(key) => driver.link_filter(&key, &values)?,
+                    None => driver.row_filter(&arg::<Vec<String>>(args, "columns")?, &values)?,
+                })
+            }
             "search_filter" => json_of(driver.search_filter(
                 &arg::<Vec<String>>(args, "columns")?,
                 args["text"].as_str().unwrap_or_default(),

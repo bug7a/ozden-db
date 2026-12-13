@@ -56,9 +56,10 @@ TableInfo       { database, table, kind: "table" | "view", columns: [Column], ke
                   foreignKeys: its columns that point at other rows; referencedBy: the keys that point at its rows
                   (a key of a table that points at its own rows is in both)
 ForeignKey      { name, database, table, columns, referencedDatabase, referencedTable, referencedColumns,
-                  onDelete, onUpdate } referencedColumns: in the order of columns; onDelete / onUpdate: "CASCADE",
+                  onDelete, onUpdate, comparesAsReferenced } referencedColumns: in the order of columns; onDelete / onUpdate: "CASCADE",
                   "SET NULL", "SET DEFAULT", "RESTRICT" or "NO ACTION" (what a delete or a change of a key does
-                  to the rows that point at it)
+                  to the rows that point at it); comparesAsReferenced: SQLite, left out when false: the two columns
+                  compare a text otherwise (NOCASE, a number and a text), and the key compares as the referenced one
 PageRequest     { database, table, filter, orderBy, descending, offset, limit, knownTotal, cancelKey, skipCount }
                   filter: the text after WHERE ("" = all rows); orderBy: "" = the order of the key; limit <= 1000
                   (a column of orderBy is followed by the key: rows of the same value keep one order across pages)
@@ -213,7 +214,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `database_columns` | `handle`, `database` | `[{ table, name, typeName }]`: every column of its tables and views (at most 20 000), the names the SQL editor offers |
 | `database_foreign_keys` | `handle`, `database` | `[ForeignKey]`: the foreign keys of its tables (at most 5 000), the `JOIN ... ON` the SQL editor offers |
 | `page_sql` | `handle`, `request` (as `table_page`) | the `SELECT` of the rows of that page (its condition, its order with the key, its `LIMIT` / `OFFSET`), a text for a new SQL tab: Open as SQL |
-| `row_filter` | `handle`, `columns`, `values: [Cell]` | the condition of the rows whose columns have these values (a text) |
+| `row_filter` | `handle`, `columns`, `values: [Cell]`, `key: ForeignKey or null` | the condition of the rows whose columns have these values (a text); `key` (one of `referencedBy`): of the rows that point by it at the row with these values |
 | `search_filter` | `handle`, `columns`, `text` | the condition of the rows whose columns hold the text (a part of a value, as a text, the case not counted where the server can: `ILIKE` of PostgreSQL); `""` for an empty text: the list of the rows a foreign key can point at |
 | `value_filter` | `handle`, `filter`, `column`, `typeName`, `value: Cell` | "Filter by this value": the condition of the rows whose column (of the type `typeName` of its `ColumnInfo`) has the value (`IS NULL` for null), as `filter AND ...` when filter is not "": in parentheses when it is not a plain list joined with `AND`, and as it is when it has the condition already (its line comments, `--` and `#` of MySQL, go first: the WHERE field is one line, a comment would hide the rest) |
 | `filter_text` | `handle`, `columns: [FilterColumn]`, `rows: [FilterRow]` | `FilterText`: the conditions of the window of the WHERE written in the SQL of the kind |
@@ -256,7 +257,9 @@ closed or unknown gives the error "The connection is closed: open it again."
 - `row_filter` writes the condition a link of a foreign key opens a table with (`` `id` = '8' ``): the names quoted, a
   text in quotes (a quote written twice), a text with a backslash or a control character as the hex of its UTF-8
   bytes (`_utf8mb4 X'...'`), bytes as their hex (`X'...'`), so it means the same in every `sql_mode`. A NULL value,
-  and bytes the page has only the first of (more than 16), point at no row it can find: an error.
+  and bytes the page has only the first of (more than 16), point at no row it can find: an error. With a `key` that
+  `comparesAsReferenced` the rows are looked for through the referenced table (`EXISTS (...)`): SQLite compares a key as
+  the referenced column does, so `"kind" = 'ABC'` would show fewer rows than a deleted row takes with it.
 - **SQLite reads a name in double quotes that is no column as a text**; a statement or a condition the person writes does not
   (`core/src/sqlite_names.rs`, as the `sqlite3` program since 3.41): `WHERE "stauts" <> 'done'` is an error, not every
   row, and a column a view or a trigger uses is not dropped. A view or a trigger of the file with such a text works;

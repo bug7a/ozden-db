@@ -116,6 +116,7 @@ fn group_keys(rows: Vec<KeyRow>) -> (Vec<ForeignKey>, Vec<ForeignKey>) {
             referenced_columns: vec![referenced_column],
             on_delete: row.7,
             on_update: row.8,
+            compares_as_referenced: false,
         };
         last = Some((key, row.9 == 1, row.10 == 1));
     }

@@ -18,8 +18,9 @@ use crate::filter::{is_plain_number, Dialect};
 use crate::grid::check_new_columns;
 use crate::import::hex_bytes;
 use crate::sqlite::{
-    column_value, default_text, describe, is_text_column, is_unchanged_column, kind_of_type, quote,
-    read_columns, read_table_info, read_table_names, real_text, value_of, ColumnRow,
+    affinity_of, column_value, default_text, describe, is_text_column, is_unchanged_column,
+    kind_of_type, quote, read_columns, read_table_info, read_table_names, real_text, value_of,
+    ColumnRow,
 };
 use crate::written::{check_default, Keeper};
 use crate::{
@@ -29,6 +30,7 @@ use crate::{
 use rusqlite::types::Value;
 use rusqlite::Connection;
 use std::collections::HashMap;
+use std::ffi::CStr;
 
 // The key of a new table: one INTEGER PRIMARY KEY is the rowid, a new row gets the next number
 const NEW_TABLE_KEY: &str = "id";
@@ -361,6 +363,7 @@ pub(crate) fn read_foreign_keys(
                 referenced_columns: Vec::new(),
                 on_delete,
                 on_update,
+                compares_as_referenced: false,
             };
             keys.push((key, referenced_column.is_none()));
         }
@@ -376,7 +379,10 @@ pub(crate) fn read_foreign_keys(
     for (mut key, points_at_key) in keys {
         if points_at_key {
             key.referenced_columns = primary_key_of(conn, database, &key.referenced_table);
+        } else {
+            name_as_its_table(conn, database, &mut key);
         }
+        key.compares_as_referenced = !compares_alike(conn, &key);
         key.name = format!("{}_{}_fkey", key.table, key.columns.join("_"));
         if key.referenced_table.eq_ignore_ascii_case(table) {
             referencing.push(key.clone());
@@ -386,6 +392,80 @@ pub(crate) fn read_foreign_keys(
         }
     }
     Ok((own, referencing))
+}
+
+/// The referenced columns by the names of their table: a key may write them in other letters (id for ID), and a row of
+/// the grid is asked for its value by the name
+fn name_as_its_table(conn: &Connection, database: &str, key: &mut ForeignKey) {
+    let Ok(rows) = read_columns(conn, database, &key.referenced_table) else {
+        return;
+    };
+    for name in &mut key.referenced_columns {
+        if let Some(row) = rows.iter().find(|row| row.name.eq_ignore_ascii_case(name)) {
+            name.clone_from(&row.name);
+        }
+    }
+}
+
+/// false: a column of the key and the one it points at compare a text otherwise (their collation or their affinity)
+fn compares_alike(conn: &Connection, key: &ForeignKey) -> bool {
+    let rule_of = |table: &str, column: &str| {
+        let (type_name, collation, ..) = conn
+            .column_metadata(Some(key.database.as_str()), table, column)
+            .ok()?;
+        let text = |value: Option<&CStr>| {
+            value
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        Some((
+            affinity_of(&text(type_name)),
+            text(collation).to_ascii_uppercase(),
+        ))
+    };
+    key.columns
+        .iter()
+        .zip(&key.referenced_columns)
+        .all(|(column, referenced)| {
+            let own = rule_of(&key.table, column);
+            let other = rule_of(&key.referenced_table, referenced);
+            own.is_none() || other.is_none() || own == other
+        })
+}
+
+/// The condition of the rows of key.table that point at the row with these values. WHY through the referenced table when
+/// the columns compare otherwise: SQLite compares a key as the referenced column does ("abc" points at "ABC" of a
+/// NOCASE column), so "Pid" = 'ABC' shows fewer rows than a deleted row takes with it. WHY the +: the value of the key
+/// is taken as it is, and the referenced column says how it is compared.
+pub(crate) fn link_filter(key: &ForeignKey, values: &[CellValue]) -> DbResult<String> {
+    if !key.compares_as_referenced || key.columns.len() != key.referenced_columns.len() {
+        return row_filter(&key.columns, values);
+    }
+    if key.referenced_columns.len() != values.len() {
+        return Err("A link needs a value for each of its columns.".to_string());
+    }
+    let row = if key.table.eq_ignore_ascii_case("referenced") {
+        quote("referenced row")
+    } else {
+        quote("referenced")
+    };
+    let mut parts = Vec::new();
+    for ((column, referenced), value) in key.columns.iter().zip(&key.referenced_columns).zip(values)
+    {
+        let referenced = format!("{row}.{}", quote(referenced));
+        parts.push(format!(
+            "{referenced} = +{}.{}",
+            quote(&key.table),
+            quote(column)
+        ));
+        parts.push(equals(&referenced, value)?);
+    }
+    Ok(format!(
+        "EXISTS (SELECT 1 FROM {}.{} AS {row} WHERE {})",
+        quote(&key.referenced_database),
+        quote(&key.referenced_table),
+        parts.join(" AND ")
+    ))
 }
 
 /// The condition of the rows whose columns have these values (Ex: "id" = 5 AND "code" = 'a''b')

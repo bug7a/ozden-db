@@ -1956,6 +1956,20 @@ WindowCheck.run = async function () {
     Backend.chooseSaveFile = chooseFileOfCodes;
     WindowCheck.expect(typesNote.includes('the column "code"') && Dialog.getTop() == null, "SQLite: a CSV file with the text '5' says it keeps no types, an SQL file does not: " + typesNote);
 
+    // THE ROWS THAT POINT AT A ROW, AS SQLITE COMPARES THE KEY: "abc" points at "ABC" of a NOCASE column (a delete of the
+    // row would take both with it), and the key writes the name of the column in other letters
+    await Backend.runQuery(App.open.handle, "main",
+        "CREATE TABLE kinds (ID TEXT COLLATE NOCASE PRIMARY KEY); INSERT INTO kinds VALUES ('ABC'), ('x');"
+        + " CREATE TABLE things (id INTEGER PRIMARY KEY, kind TEXT REFERENCES kinds (id) ON DELETE CASCADE); INSERT INTO things VALUES (1, 'abc'), (2, 'ABC'), (3, 'x');", true, "");
+    const kinds = await openFileTable("kinds");
+    const kindLinks = TableTab.findRowLinks(kinds, 0);
+    if (kindLinks[0] && kindLinks[0].canOpen) TableTab.openLink(kindLinks[0]);
+    await WindowCheck.until(function () { return App.activeTab.isLink && App.activeTab.view.info && !App.activeTab.view.isLoading(); }, "the things of a kind");
+    const thingsView = App.activeTab.view;
+    WindowCheck.expect(thingsView.table == "things" && thingsView.total == 2 && thingsView.lblError.visible == 0, "SQLite: a link shows every row the foreign key holds: " + thingsView.total + " of 2, " + thingsView.filter);
+    App.tabs.filter(function (tab) { return tab.isLink; }).forEach(closeTab);
+    closeTab(findTableTab("main", "kinds"));
+
     // A LINKED TABLE GETS ANOTHER NAME: the open tab that points at it opens the new one, and its unsaved cell stays
     await Backend.runQuery(App.open.handle, "main",
         "CREATE TABLE makers (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO makers VALUES (1, 'Ada');"

@@ -20,8 +20,8 @@ mod locked;
 
 use ozden_db_core::{
     connect, create_sqlite_file, BytesStart, CellEdit, CellRequest, CellValue, ConnectionSettings,
-    CsvImport, CsvOptions, DatabaseChange, Driver, ExportFormat, PageRequest, QueryRun, RowChange,
-    SchemaChange, Secrets, SshTrust, TableEdits, TablePage,
+    CsvImport, CsvOptions, DatabaseChange, Driver, ExportFormat, ForeignKey, PageRequest, QueryRun,
+    RowChange, SchemaChange, Secrets, SshTrust, TableEdits, TablePage,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -2287,6 +2287,57 @@ async fn a_wrong_name_in_double_quotes_changes_and_shows_nothing() {
 
     let right = rows(driver, "tasks", "\"the state\" <> 'done'").await;
     assert_eq!(right.len(), 1);
+    driver.close().await;
+}
+
+/// A foreign key may write the names of its columns in other letters, and compares its values as the column it points
+/// at does: the page finds both columns by their names, and a link shows the rows a delete takes
+#[tokio::test]
+async fn a_link_finds_the_rows_the_foreign_key_holds() {
+    let driver = file_of(
+        "CREATE TABLE Parent (ID INTEGER PRIMARY KEY, Code TEXT COLLATE NOCASE UNIQUE);
+         CREATE TABLE child (id INTEGER PRIMARY KEY, Pid REFERENCES parent(id) ON UPDATE SET NULL,
+                             code TEXT, num TEXT REFERENCES parent ON DELETE CASCADE,
+                             FOREIGN KEY (CODE) REFERENCES PARENT (code) ON DELETE CASCADE);
+         INSERT INTO Parent VALUES (7, 'ABC'), (8, 'x');
+         INSERT INTO child VALUES (1, 7, 'abc', '8'), (2, 8, 'ABC', '07'), (3, NULL, 'x', NULL);",
+    )
+    .await;
+    let driver = driver.as_ref();
+    let parent = driver.table_page(&request("Parent", "")).await.unwrap();
+    let columns = |key: &ForeignKey| (key.columns.clone(), key.referenced_columns.clone());
+    let keys: Vec<_> = parent.info.referenced_by.iter().map(columns).collect();
+    let name = |text: &str| vec![text.to_string()];
+    for pair in [
+        (name("Pid"), name("ID")),
+        (name("code"), name("Code")),
+        (name("num"), name("ID")),
+    ] {
+        assert!(keys.contains(&pair), "{pair:?}: {keys:?}");
+    }
+    let child = driver.table_page(&request("child", "")).await.unwrap();
+    assert!(child
+        .info
+        .foreign_keys
+        .iter()
+        .all(|key| key.referenced_table == "Parent"));
+    for (column, value, expected) in [("code", "ABC", "1 2"), ("num", "7", "2"), ("Pid", "7", "1")]
+    {
+        let key = parent
+            .info
+            .referenced_by
+            .iter()
+            .find(|key| key.columns == [column])
+            .unwrap();
+        let filter = driver.link_filter(key, &[text(value)]).unwrap();
+        let found = rows(driver, "child", &filter).await;
+        let ids: Vec<String> = found.iter().map(|row| format!("{:?}", row[0])).collect();
+        let wanted: Vec<String> = expected
+            .split(' ')
+            .map(|id| format!("{:?}", text(id)))
+            .collect();
+        assert_eq!(ids, wanted, "{filter}");
+    }
     driver.close().await;
 }
 

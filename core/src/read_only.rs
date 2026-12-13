@@ -132,6 +132,10 @@ impl Driver for ReadOnlyDriver {
         self.inner.row_filter(columns, values)
     }
 
+    fn link_filter(&self, key: &ForeignKey, values: &[CellValue]) -> DbResult<String> {
+        self.inner.link_filter(key, values)
+    }
+
     fn value_filter(
         &self,
         filter: &str,

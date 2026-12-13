@@ -243,7 +243,7 @@ pub struct TableInfo {
 }
 
 /// A foreign key: the values of its columns are the values of the referenced columns of a row of another table
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ForeignKey {
     pub name: String,
@@ -259,6 +259,10 @@ pub struct ForeignKey {
     pub on_delete: String,
     /// The same for a change of the referenced columns
     pub on_update: String,
+    /// SQLite: the two columns compare otherwise (NOCASE, a number and a text), and the key compares its values as the
+    /// referenced column does: link_filter looks through that one
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compares_as_referenced: bool,
 }
 
 /// A column as the structure of its table shows it
@@ -741,6 +745,10 @@ pub trait Driver: Send + Sync {
     /// The condition (the text after WHERE) of the rows whose columns have these values: the rows a foreign key
     /// links. It means the same in every sql_mode of the server.
     fn row_filter(&self, columns: &[String], values: &[CellValue]) -> DbResult<String>;
+    /// The condition of the rows of key.table that point at the row with these values in its referenced columns
+    fn link_filter(&self, key: &ForeignKey, values: &[CellValue]) -> DbResult<String> {
+        self.row_filter(&key.columns, values)
+    }
     /// The condition of the rows whose column has this value (NULL: IS NULL), after filter (the condition of the rows
     /// shown) when it has one, and not a second time: "Filter by this value" of the menu of a cell. type_name: of the column, as its
     /// ColumnInfo has it

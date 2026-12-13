@@ -35,16 +35,16 @@ use crate::sqlite_save::{
     import_rows, imported_value, make_statements, read_cell, save_sql, write_statements,
 };
 use crate::sqlite_schema::{
-    read_database_foreign_keys, read_export_structure, read_foreign_keys, read_structure,
-    row_filter, statement_of, try_default, value_condition, SqliteDialect,
+    link_filter, read_database_foreign_keys, read_export_structure, read_foreign_keys,
+    read_structure, row_filter, statement_of, try_default, value_condition, SqliteDialect,
 };
 use crate::tunnel::expand_home;
 use crate::{
     check_condition, one_statement, CellRequest, CellValue, ColumnInfo, ColumnValues,
     ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter, Exported,
-    FilterColumn, FilterRow, FilterText, PageRequest, QueryResult, QueryRun, SchemaChange,
-    SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage, TableStructure, TreeNode,
-    ValuesRequest, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
+    FilterColumn, FilterRow, FilterText, ForeignKey, PageRequest, QueryResult, QueryRun,
+    SchemaChange, SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage,
+    TableStructure, TreeNode, ValuesRequest, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
 use rusqlite::config::DbConfig;
@@ -411,7 +411,7 @@ pub(crate) fn text_value(text: &Option<String>) -> Value {
 
 /// What a column makes of the values it is given, by its declared type (the affinity of SQLite)
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Affinity {
+pub(crate) enum Affinity {
     /// A number becomes a text
     Text,
     /// A text that is a number becomes the number
@@ -421,7 +421,7 @@ enum Affinity {
 }
 
 // WHY in this order: the rules of SQLite look for "INT" first ("CHARINT" holds numbers)
-fn affinity_of(declared: &str) -> Affinity {
+pub(crate) fn affinity_of(declared: &str) -> Affinity {
     let upper = declared.trim().to_uppercase();
     let has = |words: &[&str]| words.iter().any(|word| upper.contains(word));
     if has(&["INT"]) {
@@ -1217,6 +1217,10 @@ impl Driver for SqliteDriver {
         row_filter(columns, values)
     }
 
+    fn link_filter(&self, key: &ForeignKey, values: &[CellValue]) -> DbResult<String> {
+        link_filter(key, values)
+    }
+
     fn search_filter(&self, columns: &[String], text: &str) -> DbResult<String> {
         let term = |column: &str| format!("CAST({} AS TEXT)", quote(column));
         crate::grid::search_filter(
@@ -1263,7 +1267,7 @@ impl Driver for SqliteDriver {
         .await
     }
 
-    async fn database_foreign_keys(&self, database: &str) -> DbResult<Vec<crate::ForeignKey>> {
+    async fn database_foreign_keys(&self, database: &str) -> DbResult<Vec<ForeignKey>> {
         let database = schema_of(database).to_string();
         self.with_main(move |conn| read_database_foreign_keys(conn, &database))
             .await

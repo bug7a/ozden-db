@@ -2408,12 +2408,15 @@ TableTab.findRowLinks = function (view, rowIndex) {
         links.push(TableTab.makeLink(key.referencedDatabase, key.referencedTable, key.referencedColumns, key.columns.map(valueOf)));
     });
     (view.info.referencedBy || []).forEach(function (key) {
-        links.push(TableTab.makeLink(key.database, key.table, key.columns, key.referencedColumns.map(valueOf)));
+        const link = TableTab.makeLink(key.database, key.table, key.columns, key.referencedColumns.map(valueOf));
+        link.key = key;
+        links.push(link);
     });
     return links;
 };
 
-// A link: the table, its columns and the values they must have (a NULL value points at no row)
+// A link: the table, its columns and the values they must have (a NULL value points at no row). key: the foreign key
+// that points at this row (Rust compares the values as the key does)
 TableTab.makeLink = function (database, table, columns, values) {
     const pairs = columns.map(function (name, index) {
         return name + " = " + TableTab.shortenValue(values[index]);
@@ -2423,6 +2426,7 @@ TableTab.makeLink = function (database, table, columns, values) {
         table: table,
         columns: columns,
         values: values,
+        key: null,
         canOpen: !values.includes(null),
         text: "Open " + table + " where " + pairs.join(" and "),
     };
@@ -2439,7 +2443,7 @@ TableTab.openLink = async function (link) {
     const handle = App.open.handle;
     let filter = "";
     try {
-        filter = await Backend.rowFilter(handle, link.columns, link.values);
+        filter = await Backend.rowFilter(handle, link.columns, link.values, link.key);
     } catch (error) {
         showError(error);
         return;

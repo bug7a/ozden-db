@@ -902,6 +902,7 @@ fn key_of_row(row: &tokio_postgres::Row) -> ForeignKey {
         referenced_columns: row.get(6),
         on_delete: action_of(&on_delete).to_string(),
         on_update: action_of(&on_update).to_string(),
+        compares_as_referenced: false,
     }
 }
 

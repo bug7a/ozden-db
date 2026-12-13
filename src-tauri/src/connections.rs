@@ -247,15 +247,21 @@ pub async fn page_sql(
     open.get(handle)?.page_sql(&request).await
 }
 
-/// The condition of the rows a foreign key links to: the columns of the other table and the values of this row
+/// The condition of the rows a foreign key links to: the columns of the other table and the values of this row. key: the
+/// foreign key of the other table that points at this row (its values are compared as the key does)
 #[tauri::command]
 pub fn row_filter(
     open: State<'_, OpenConnections>,
     handle: u32,
     columns: Vec<String>,
     values: Vec<CellValue>,
+    key: Option<ForeignKey>,
 ) -> Result<String, String> {
-    open.get(handle)?.row_filter(&columns, &values)
+    let driver = open.get(handle)?;
+    match key {
+        Some(key) => driver.link_filter(&key, &values),
+        None => driver.row_filter(&columns, &values),
+    }
 }
 
 /// The condition of the rows whose columns hold a text: the list of the rows a foreign key can point at
