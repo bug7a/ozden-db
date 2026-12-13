@@ -85,7 +85,7 @@ pub(crate) fn comment_text(text: &str) -> String {
 /// escapes of a backslash, which NO_BACKSLASH_ESCAPES of the session that runs the file would keep as letters ("\r\n"
 /// for a line break), and a 0 of an AUTO_INCREMENT column must stay 0, not become the next number; a
 /// zero date (0000-00-00) of an old table is a value a strict session refuses. WHY UTC: its
-/// TIMESTAMPs were read in UTC (read_in_utc of mysql.rs), and are the same moments in a session of another zone
+/// TIMESTAMPs are written in UTC (mysql_moments.rs), and are the same moments in a session of another zone
 const MYSQL_START: &str = "\nSET NAMES utf8mb4;\nSET @OZDEN_DB_SQL_MODE = @@SESSION.sql_mode;\n\
      SET SESSION sql_mode = CONCAT_WS(',', NULLIF(TRIM(BOTH ',' FROM REPLACE(REPLACE(REPLACE(REPLACE(\
      CONCAT(',', @@SESSION.sql_mode, ','), ',NO_BACKSLASH_ESCAPES,', ','), ',NO_ZERO_DATE,', ','), \

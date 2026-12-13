@@ -34,6 +34,7 @@ use crate::mysql_links::{
     literal_of, read_database_foreign_keys, read_foreign_keys, row_filter, value_condition,
     MySqlDialect,
 };
+use crate::mysql_moments::{file_term, query_in_utc, InUtc};
 use crate::mysql_restore;
 use crate::mysql_schema::{
     definition_of, is_mariadb_json, read_mariadb_check, statement_of, ColumnRow, SchemaContext,
@@ -1120,44 +1121,12 @@ async fn export_read_only(
             .await
             .map_err(describe)?;
     }
-    let zone = read_in_utc(conn, format).await?;
-    let exported = async {
-        conn.query_drop("START TRANSACTION READ ONLY")
-            .await
-            .map_err(describe)?;
-        let exported = export_result(conn, statement, format, out).await;
-        let _ = conn.query_drop("ROLLBACK").await;
-        exported
-    }
-    .await;
-    give_zone_back(conn, zone).await;
+    conn.query_drop("START TRANSACTION READ ONLY")
+        .await
+        .map_err(describe)?;
+    let exported = export_result(conn, statement, format, out).await;
+    let _ = conn.query_drop("ROLLBACK").await;
     exported
-}
-
-/// Before the rows of an SQL file: the session reads its TIMESTAMPs in UTC, the zone the file sets before its rows
-/// (MYSQL_START of export.rs), as mysqldump. WHY: a TIMESTAMP is written in the zone of the session with no zone in its
-/// text, so a file run in another zone (another server, a SET of a tab) put other moments back. The zone the session
-/// had (give_zone_back); None for a CSV, which keeps the zone of its session as the grid shows it
-async fn read_in_utc(conn: &mut Conn, format: ExportFormat) -> DbResult<Option<String>> {
-    if format == ExportFormat::Csv {
-        return Ok(None);
-    }
-    let zone: Option<String> = conn
-        .query_first("SELECT @@SESSION.time_zone")
-        .await
-        .map_err(describe)?;
-    conn.query_drop("SET time_zone = '+00:00'")
-        .await
-        .map_err(describe)?;
-    Ok(zone)
-}
-
-/// The session gets the zone read_in_utc kept (a tab keeps its own SET; a connection goes back to the pool as it was)
-async fn give_zone_back(conn: &mut Conn, zone: Option<String>) {
-    let Some(zone) = zone else {
-        return;
-    };
-    let _ = conn.exec_drop("SET time_zone = ?", (zone,)).await;
 }
 
 /// Exports the rows of the one statement of sql (export_query)
@@ -1167,22 +1136,32 @@ async fn export_result(
     format: ExportFormat,
     out: &mut (dyn Write + Send),
 ) -> DbResult<Exported> {
-    if let Some(statement) = prepare_exact(conn, sql).await {
+    // (a CSV keeps the moments as the grid shows them)
+    let in_utc = match format {
+        ExportFormat::Csv => None,
+        _ => query_in_utc(conn, sql).await?,
+    };
+    let (sql, columns) = match in_utc {
+        Some(InUtc { sql, columns }) => (sql, Some(columns)),
+        None => (sql.to_string(), None),
+    };
+    if let Some(statement) = prepare_exact(conn, &sql).await {
         let mut result = conn.exec_iter(statement, ()).await.map_err(describe)?;
-        return write_result(&mut result, format, out).await;
+        return write_result(&mut result, columns, format, out).await;
     }
     let mut result = conn.query_iter(sql).await.map_err(describe)?;
-    write_result(&mut result, format, out).await
+    write_result(&mut result, columns, format, out).await
 }
 
+/// columns: the ones of the query of the person, when another one gives its rows (query_in_utc)
 async fn write_result<P: Protocol>(
     result: &mut mysql_async::QueryResult<'_, '_, P>,
+    columns: Option<Vec<Column>>,
     format: ExportFormat,
     out: &mut (dyn Write + Send),
 ) -> DbResult<Exported> {
-    let columns = result
-        .columns()
-        .map(|columns| columns.to_vec())
+    let columns = columns
+        .or_else(|| result.columns().map(|columns| columns.to_vec()))
         .unwrap_or_default();
     if columns.is_empty() {
         return Err("The statement gives no rows to export.".to_string());
@@ -2353,7 +2332,11 @@ impl Driver for MySqlDriver {
         check_condition(&request.filter)?;
         let info = self.table_info(&request.database, &request.table).await?;
         let columns = export_columns(&info, format);
-        let sql = make_select_sql(request, &info, &columns);
+        let terms: Vec<String> = match format {
+            ExportFormat::Csv => columns.iter().map(read_term).collect(),
+            _ => columns.iter().map(file_term).collect(),
+        };
+        let sql = select_sql(request, &info, &terms, &[]);
         let names = SqlNames {
             table: quote(&info.table),
             columns: quoted_names(&columns),
@@ -2364,17 +2347,11 @@ impl Driver for MySqlDriver {
             after_rows: String::new(),
         };
         let mut conn = get_conn(&self.pool).await?;
-        let zone = read_in_utc(&mut conn, format).await?;
-        let written = async {
-            let mut result = conn.query_iter(sql).await.map_err(describe)?;
-            let mut writer = ExportWriter::start(out, format, &columns, names)?;
-            let floats: Vec<bool> = columns.iter().map(is_short_float).collect();
-            write_rows(&mut result, &mut writer, &floats).await?;
-            writer.finish()
-        }
-        .await;
-        give_zone_back(&mut conn, zone).await;
-        written
+        let mut result = conn.query_iter(sql).await.map_err(describe)?;
+        let mut writer = ExportWriter::start(out, format, &columns, names)?;
+        let floats: Vec<bool> = columns.iter().map(is_short_float).collect();
+        write_rows(&mut result, &mut writer, &floats).await?;
+        writer.finish()
     }
 
     async fn import_csv(

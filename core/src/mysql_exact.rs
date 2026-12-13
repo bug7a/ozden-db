@@ -31,8 +31,7 @@ const PLAIN_BELOW: f64 = 1e15;
 /// The statement, ready to run in the binary protocol, when a column of its result is a FLOAT. None: the text protocol
 /// loses nothing of it, or the server does not prepare it (its run says the error)
 pub(crate) async fn prepare_exact(conn: &mut Conn, sql: &str) -> Option<Statement> {
-    let word = first_word(sql).to_uppercase();
-    if !READING_WORDS.contains(&word.as_str()) {
+    if !is_reading(sql) {
         return None;
     }
     let statement = conn.prep(sql).await.ok()?;
@@ -40,6 +39,12 @@ pub(crate) async fn prepare_exact(conn: &mut Conn, sql: &str) -> Option<Statemen
         column.column_type() == ColumnType::MYSQL_TYPE_FLOAT && column.decimals() >= NO_DECIMALS
     });
     (has_float && statement.num_params() == 0).then_some(statement)
+}
+
+/// true: the statement only gives rows, and the server can prepare it
+pub(crate) fn is_reading(sql: &str) -> bool {
+    let word = first_word(sql).to_uppercase();
+    READING_WORDS.contains(&word.as_str())
 }
 
 /// A value of the binary protocol as the bytes the text protocol sends for it

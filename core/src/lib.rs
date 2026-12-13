@@ -29,6 +29,7 @@ mod mysql_exact;
 mod mysql_import;
 mod mysql_kept;
 mod mysql_links;
+mod mysql_moments;
 mod mysql_restore;
 mod mysql_schema;
 mod mysql_sessions;

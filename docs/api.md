@@ -436,9 +436,11 @@ closed or unknown gives the error "The connection is closed: open it again."
   millions of rows is not held in memory. The file is written under a name no other file has and moved at the end
   (`core/src/new_file.rs`), so an export cut in the middle leaves no half file.
   An SQL file of MySQL sets the `sql_mode` of its session without `NO_BACKSLASH_ESCAPES` and with
-  `NO_AUTO_VALUE_ON_ZERO`, and `time_zone` `'+00:00'` (its `TIMESTAMP`s are read in UTC), as mysqldump, and gives both
+  `NO_AUTO_VALUE_ON_ZERO`, and `time_zone` `'+00:00'` (its `TIMESTAMP`s are written in UTC), as mysqldump, and gives both
   back at its end: it puts the same texts, the same 0 of an `AUTO_INCREMENT` column and the same moments back in any
-  session and on another server. A CSV keeps the time zone of its session (the one the grid shows). A plain `FLOAT`
+  session and on another server. Each `TIMESTAMP` is turned into UTC by the server, value by value
+  (`core/src/mysql_moments.rs`); the session keeps its own zone, so the condition and the dates of a query mean the same as
+  on the screen. A CSV keeps the time zone of its session (the one the grid shows). A plain `FLOAT`
   of MySQL is read as a `DOUBLE` and written with the shortest digits of the same FLOAT (`16777216`, `1.2345679`; the
   text protocol gives `16777200`, `1.23457`): in the grid (`table_page`) and in the file; a result of the SQL tab with a
   `FLOAT` is read in the binary protocol for it (`core/src/mysql_exact.rs`).

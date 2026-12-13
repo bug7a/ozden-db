@@ -854,6 +854,78 @@ async fn an_sql_file_keeps_its_moments_in_another_time_zone() {
             "{file}"
         );
     }
+    // The rows of a condition on a moment: the ones the grid shows, whose days are the ones of its session (a server
+    // in UTC shows no difference)
+    let more = "INSERT INTO moments VALUES (3, '2026-12-11 01:15:00', NULL), (4, '2026-12-11 23:30:00.5', NULL), \
+                (5, '2026-12-12 01:15:00', NULL)";
+    assert_eq!(run_safely(driver, more).await.error, None);
+    let mut of_day = page("moments", "at >= '2026-12-11' AND at < '2026-12-12'", 0, 10);
+    of_day.database = SAFETY_DATABASE.to_string();
+    let shown = driver.table_page(&of_day).await.unwrap().rows;
+    assert_eq!(shown.len(), 3);
+    let mut day: Vec<u8> = Vec::new();
+    driver
+        .export_table(&of_day, ExportFormat::Sql, &mut day)
+        .await
+        .unwrap();
+    let day = String::from_utf8(day).unwrap();
+    let moments = "SELECT id, UNIX_TIMESTAMP(at) FROM moments WHERE id IN (1, 3, 4) ORDER BY id";
+    let before = run_safely(driver, moments).await.results[0].rows.clone();
+    driver
+        .run_query(SAFETY_DATABASE, "DELETE FROM moments", true)
+        .await
+        .unwrap();
+    in_tab("west", &day).await;
+    let all = run_safely(driver, "SELECT COUNT(*) FROM moments").await;
+    assert_eq!(all.results[0].rows[0][0], CellValue::Text("3".to_string()));
+    let after = run_safely(driver, moments).await.results[0].rows.clone();
+    assert_eq!(after, before, "{day}");
+    // A query of a tab: the rows its result shows, in the zone of the tab; a zero date, and the hour a summer time ends
+    // with (it comes twice: two moments of one text)
+    let odd = "SET SESSION sql_mode = ''; SET time_zone = '+00:00'; DELETE FROM moments WHERE id > 0; \
+               INSERT INTO moments VALUES (1, '2026-12-10 20:59:59', NULL), (2, '2026-12-10 21:00:00', NULL), \
+               (3, '2026-12-11 20:59:59.25', NULL), (4, '2026-12-11 21:00:00', NULL), (5, 0, NULL), \
+               (6, '2026-10-25 00:30:00', NULL), (7, '2026-10-25 01:30:00', NULL), (8, NULL, NULL)";
+    assert_eq!(run_safely(driver, odd).await.error, None);
+    let moments = "SELECT id, UNIX_TIMESTAMP(at) FROM moments ORDER BY id";
+    for (query, ids) in [
+        (
+            "SELECT * FROM moments WHERE DATE(at) = '2026-12-11' -- the day",
+            "2 3",
+        ),
+        (
+            "(SELECT id, at, seen FROM moments WHERE id > 4) ORDER BY id",
+            "5 6 7 8",
+        ),
+    ] {
+        let run = in_tab("east", query).await;
+        let shown: Vec<String> = run.results[0]
+            .rows
+            .iter()
+            .map(|row| text(&row[0]).to_string())
+            .collect();
+        assert_eq!(shown.join(" "), ids, "{query}");
+        let all = run_safely(driver, moments).await.results[0].rows.clone();
+        let mut out: Vec<u8> = Vec::new();
+        driver
+            .export_query("east", SAFETY_DATABASE, query, ExportFormat::Sql, &mut out)
+            .await
+            .unwrap();
+        let file = String::from_utf8(out).unwrap();
+        let copy = "DROP TABLE IF EXISTS moments_copy; CREATE TABLE moments_copy LIKE moments";
+        assert_eq!(run_safely(driver, copy).await.error, None);
+        in_tab("west", &file.replace("`moments`", "`moments_copy`")).await;
+        let copied = run_safely(
+            driver,
+            "SELECT id, UNIX_TIMESTAMP(at) FROM moments_copy ORDER BY id",
+        )
+        .await;
+        let expected: Vec<_> = all
+            .into_iter()
+            .filter(|row| ids.split(' ').any(|id| id == text(&row[0])))
+            .collect();
+        assert_eq!(copied.results[0].rows, expected, "{file}");
+    }
     let zones = in_tab("east", "SELECT @@SESSION.time_zone").await;
     assert_eq!(
         zones.results[0].rows[0][0],
@@ -866,7 +938,7 @@ async fn an_sql_file_keeps_its_moments_in_another_time_zone() {
     );
     driver.close_session("east").await;
     driver.close_session("west").await;
-    run_safely(driver, "DROP TABLE moments").await;
+    run_safely(driver, "DROP TABLE moments, moments_copy").await;
     opened.close().await;
 }
 
