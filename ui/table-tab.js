@@ -835,21 +835,27 @@ TableTab.loadPage = async function (view) {
     }
     TableTab.showError(view, error);
     if (!page && view.isWritten) return TableTab.dropWrittenRows(view, error);
-    if (!page) return TableTab.keepShownPlace(view);
+    if (!page) return TableTab.backToShown(view);
     TableTab.showPage(view, page);
     const isOrderKept = (page.orderBy == request.orderBy);
     view.shown = { filter: request.filter, orderBy: page.orderBy, descending: isOrderKept && request.descending, offset: page.offset };
 
 };
 
-// A page that could not be read: the rows before it stay, and so does their place. WHY: the footer would tell another place
-// than the one of the rows shown, and the next press of a page button would pass over the page that did not come. (With
-// another condition or order the asked one stays: Refresh asks for it again)
-TableTab.keepShownPlace = function (view) {
+// The rows asked did not come (an error, a Stop): the ones read before stay, with the condition, the order and the place
+// they were read with. WHY: they stood under a condition they were not read with, the Export took that one, and the next
+// press of a page button passed over the page that did not come. (The field keeps the condition written, to be changed)
+TableTab.backToShown = function (view) {
     const shown = view.shown;
-    const isSameList = Boolean(shown) && shown.filter == view.filter && shown.orderBy == view.orderBy && shown.descending == view.descending;
-    if (!isSameList) return;
+    if (!shown) return;
+    view.filter = shown.filter;
+    TableTab.paintWhereButtons(view);
+    view.orderBy = shown.orderBy;
+    view.descending = shown.descending;
     view.offset = shown.offset;
+    view.knownTotal = view.total;
+    if (shown.orderBy) view.dataTable.sortBy(shown.orderBy, shown.descending ? "desc" : "asc");
+    else view.dataTable.clearSort();
     TableTab.paintFooter(view);
 };
 
@@ -895,20 +901,11 @@ TableTab.stopLoad = function (view) {
     view.waitedLoad = 0;
     TableTab.hideLoading(view);
     if (view.isWritten) return TableTab.dropWrittenRows(view, "");
-    const shown = view.shown;
-    if (!shown) {
+    if (!view.shown) {
         TableTab.showError(view, "Stopped: the rows were not read. Refresh (F5) reads them again.");
         return;
     }
-    view.filter = shown.filter;
-    TableTab.paintWhereButtons(view);
-    view.orderBy = shown.orderBy;
-    view.descending = shown.descending;
-    view.offset = shown.offset;
-    view.knownTotal = view.total;
-    if (shown.orderBy) view.dataTable.sortBy(shown.orderBy, shown.descending ? "desc" : "asc");
-    else view.dataTable.clearSort();
-    TableTab.paintFooter(view);
+    TableTab.backToShown(view);
     setStatus("Stopped: the rows shown are the ones read before", "warn", 4000);
 };
 

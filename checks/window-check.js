@@ -1239,8 +1239,16 @@ WindowCheck.run = async function () {
         closeTab(sqlTab);
     }
     showTab(findTableTab("shop", "customers").key);
-    await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, "1 = 1; DROP TABLE customers"); });
+    const filterBeforeError = view.filter;
+    await WindowCheck.reload(view, function () {
+        typeWhere("1 = 1; DROP TABLE customers");
+        return TableTab.applyFilter(view, view.txtWhere.value);
+    });
     WindowCheck.expect(view.lblError.visible == 1 && view.lblError.elem.textContent.includes(";"), "a second statement in WHERE is refused: " + view.lblError.elem.textContent);
+    // THE ROWS STAY UNDER THEIR OWN CONDITION when the new one fails: an Export would write other rows than the ones shown
+    const refusedWhere = view.txtWhere.value;
+    const askedAfterError = TableTab.makeRequest(view).filter;
+    WindowCheck.expect(askedAfterError == filterBeforeError && refusedWhere.includes("DROP TABLE") && view.btnApplyWhere.tone == INK_TONE, "a condition that fails: the rows shown keep theirs (Export takes it), the field keeps the text: " + JSON.stringify(askedAfterError));
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, ""); });
     view.dataTable.sortBy("id", "desc");
     await WindowCheck.reload(view, function () { return TableTab.onSort(view, view.dataTable); });
