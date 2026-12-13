@@ -112,7 +112,7 @@ core/src/mysql_type.rs   a new type of a column tried on its values before the c
                          same ALTER on a temporary copy, there and back
 core/src/mysql_witness.rs  the rows that tell whether a Save without an answer was written: as they were before the Save, as they
                          are before its COMMIT, as they are now (some of each kind: another session may have deleted one); "not written"
-                         is said only when none of its other new rows is there
+                         is said only when none of its other new rows is there and every one has a known key
 core/src/mysql_moments.rs  the TIMESTAMPs of an SQL file in UTC, value by value (the session keeps its zone: its condition too); a
                          moment a query can not tell (the hour that comes twice) is refused
 core/src/uses.rs         what names a column or a table in a text of its own (a view or a trigger of MySQL, the function of a

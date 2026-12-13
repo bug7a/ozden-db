@@ -619,6 +619,58 @@ async fn new_rows_that_are_nearly_all_gone_do_not_come_back() {
     }
 }
 
+/// The same queue, with a job whose key the Save does not know: a column of it has its default, or a trigger gives it
+/// another value. When every other job is gone, nothing tells whether the Save was written, so nothing is written again
+#[tokio::test]
+async fn a_new_row_with_a_key_no_one_knows_is_not_written_twice() {
+    let triggers = [
+        "",
+        "CREATE TRIGGER set_lane BEFORE INSERT ON jobs FOR EACH ROW \
+         SET NEW.lane = IF(NEW.lane = 0, 1, NEW.lane)",
+    ];
+    for (trigger, unknown) in [(0, 0), (0, 2), (1, 0), (1, 2)] {
+        let place = make_place("mysql", "lanes").await;
+        place
+            .run(
+                "CREATE TABLE jobs (id INT NOT NULL AUTO_INCREMENT, lane INT NOT NULL DEFAULT 1, \
+                 title VARCHAR(40), PRIMARY KEY (id, lane))",
+            )
+            .await;
+        if trigger == 1 {
+            place.run(triggers[trigger]).await;
+        }
+        let job = |number: usize| {
+            let title = cell("title", &format!("job {number}"));
+            match (number == unknown, trigger) {
+                (false, _) => vec![cell("lane", "2"), title],
+                (true, 0) => vec![title],
+                (true, _) => vec![cell("lane", "0"), title],
+            }
+        };
+        let edits = TableEdits {
+            key_columns: names(&["id", "lane"]),
+            inserts: (0..5).map(job).collect(),
+            ..Default::default()
+        };
+        let (cable, driver) = place.open_by_cable().await;
+        cable.cut_at_commit(CutAt::AfterCommit, true);
+        let saved = driver.save_changes(&place.name, "jobs", &edits).await;
+        assert!(saved.unwrap_err().starts_with(IN_DOUBT), "{unknown}");
+        place.run("DELETE FROM jobs WHERE lane = 2").await;
+        cable.mend();
+        let again = TableEdits {
+            is_again: true,
+            ..edits
+        };
+        let saved = driver.save_changes(&place.name, "jobs", &again).await;
+        let held = place.rows("SELECT title FROM jobs").await;
+        assert_eq!(held, [format!("job {unknown}")], "{trigger}: {saved:?}");
+        assert!(saved.is_err(), "{trigger}, {unknown}: {saved:?}");
+        driver.close().await;
+        place.close().await;
+    }
+}
+
 /// Nothing of it was written, and a key of it was there before: the second Save writes it
 #[tokio::test]
 async fn a_lost_save_that_takes_keys_of_its_deleted_rows_is_written_once() {

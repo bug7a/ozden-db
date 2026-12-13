@@ -6,7 +6,8 @@
 // and after the loss each is either the one from before, or the one from after. WHY both: a trigger may give a new row
 // another key, and a Save may delete a row and add one with the same key: a row that is there says nothing then. WHY more
 // than one row: another session may have deleted a new one since, and it alone would say "not written". WHY every new row
-// before "not written": the watched ones may be the ones that are gone (the jobs of a queue that were ready).
+// before "not written": the watched ones may be the ones that are gone (the jobs of a queue that were ready). One that can
+// not be looked for (a trigger gave it another key, or a default did) leaves the question open.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -31,12 +32,15 @@ const NEW_KEYS_IN_ASK: usize = 500;
 
 /// What a row of the Save holds: None, it is not there
 type State = Option<String>;
+type Key = Vec<Option<String>>;
 
 /// A row of the Save: the statement that reads what it holds in the columns the Save writes
 #[derive(Clone, Debug)]
 struct WatchedRow {
     sql: String,
     key: Vec<Value>,
+    /// The new row it is: its place among them
+    insert: Option<usize>,
 }
 
 impl WatchedRow {
@@ -57,7 +61,23 @@ impl WatchedRow {
         Self {
             sql,
             key: key_values(info, key),
+            insert: None,
         }
+    }
+
+    fn of_insert(
+        info: &TableInfo,
+        edits: &TableEdits,
+        place: usize,
+        new_id: Option<u64>,
+    ) -> Option<Self> {
+        let values = &edits.inserts[place];
+        let key = given_key(info, values, new_id)?;
+        let row = Self::new(info, &key, values);
+        Some(Self {
+            insert: Some(place),
+            ..row
+        })
     }
 
     /// The row of the key only when no other session holds it. WHY: while the server still ends the transaction of the Save
@@ -104,10 +124,7 @@ impl BeforeSave {
     pub(crate) async fn read(conn: &mut Conn, info: &TableInfo, edits: &TableEdits) -> Self {
         let mut rows = Vec::new();
         for place in watched_places(edits.inserts.len()) {
-            let values = &edits.inserts[place];
-            if let Some(key) = given_key(info, values, None) {
-                rows.push(WatchedRow::new(info, &key, values));
-            }
+            rows.extend(WatchedRow::of_insert(info, edits, place, None));
         }
         for place in watched_places(edits.deletes.len()) {
             rows.push(WatchedRow::new(info, &edits.deletes[place], &[]));
@@ -139,21 +156,35 @@ impl BeforeSave {
             mut states,
         } = self;
         for place in watched_places(edits.inserts.len()) {
-            let values = &edits.inserts[place];
-            if given_key(info, values, None).is_some() {
+            if rows.iter().any(|row| row.insert == Some(place)) {
                 continue;
             }
             let new_id = new_ids.get(place).copied().flatten();
-            if let Some(key) = given_key(info, values, new_id) {
+            if let Some(row) = WatchedRow::of_insert(info, edits, place, new_id) {
                 // (its number is new: no row had it)
-                rows.push(WatchedRow::new(info, &key, values));
+                rows.push(row);
                 states.push(None);
             }
         }
-        let after = match read_all(conn, &rows).await {
-            Ok(after) => after,
-            Err(error) if is_of_server(&error) => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(after) = if_server_says(read_all(conn, &rows).await)? else {
+            return Ok(None);
+        };
+        let had = keys_before(edits);
+        let reuses_key = |place: usize| {
+            given_key(info, &edits.inserts[place], None).is_some_and(|key| had.contains(&key))
+        };
+        let are_watched_there = watched_places(edits.inserts.len()).all(|place| {
+            let found = rows.iter().position(|row| row.insert == Some(place));
+            // (a row that was there before under this key is not the new one)
+            found.is_some_and(|at| {
+                after[at].is_some() && (after[at] != states[at] || reuses_key(place))
+            })
+        });
+        let others = unwatched_keys(info, edits, new_ids);
+        let are_others_there = match &others {
+            Some(keys) => if_server_says(count_rows(conn, &questions(info, keys)).await)?
+                .is_some_and(|count| count == keys.len() as u64),
+            None => false,
         };
         let seen: Vec<SeenRow> = rows
             .into_iter()
@@ -161,41 +192,61 @@ impl BeforeSave {
             .filter(|(_, (before, after))| before != after)
             .map(|(row, (before, after))| SeenRow { row, before, after })
             .collect();
+        // WHY not a key a row of the Save had before: it is there also when nothing was written
+        let others: Vec<Key> = others
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|key| !had.contains(key))
+            .collect();
         Ok((!seen.is_empty()).then(|| Witness {
             seen,
-            others: other_new_rows(info, edits, new_ids),
+            others: questions(info, &others),
+            knows_every_row: are_watched_there && are_others_there,
         }))
     }
 }
 
-/// The questions that find a new row out of the watched ones. WHY not one whose key a row of the Save had before: the
-/// key is there also when nothing was written
-fn other_new_rows(
+/// None: the server answered with an error. Err: the connection was lost
+fn if_server_says<T>(read: mysql_async::Result<T>) -> mysql_async::Result<Option<T>> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(error) if is_of_server(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The keys of the rows the Save deletes or changes, as they were before it
+fn keys_before(edits: &TableEdits) -> HashSet<&Key> {
+    let changed = edits.updates.iter().map(|change| &change.key);
+    edits.deletes.iter().chain(changed).collect()
+}
+
+/// The keys of the new rows out of the watched ones. None: one of them is not known
+fn unwatched_keys(
     info: &TableInfo,
     edits: &TableEdits,
     new_ids: &[Option<u64>],
-) -> Vec<(String, Vec<Value>)> {
+) -> Option<Vec<Key>> {
     let watched: HashSet<usize> = watched_places(edits.inserts.len()).collect();
-    let had: HashSet<&Vec<Option<String>>> = edits
-        .deletes
-        .iter()
-        .chain(edits.updates.iter().map(|change| &change.key))
-        .collect();
-    let keys: Vec<Vec<Option<String>>> = edits
+    edits
         .inserts
         .iter()
         .enumerate()
         .filter(|(place, _)| !watched.contains(place))
-        .filter_map(|(place, values)| {
-            given_key(info, values, new_ids.get(place).copied().flatten())
-        })
-        .filter(|key| !had.contains(key))
-        .collect();
+        .map(|(place, values)| given_key(info, values, new_ids.get(place).copied().flatten()))
+        .collect()
+}
+
+/// A question to the server and its values
+type Question = (String, Vec<Value>);
+
+/// How many of the rows with these keys are there
+fn questions(info: &TableInfo, keys: &[Key]) -> Vec<Question> {
     let condition = format!("({})", key_conditions(info).join(" AND "));
     keys.chunks(NEW_KEYS_IN_ASK)
         .map(|keys| {
             let sql = format!(
-                "SELECT 1 FROM {}.{} WHERE {} LIMIT 1",
+                "SELECT COUNT(*) FROM {}.{} WHERE {}",
                 quote(&info.database),
                 quote(&info.table),
                 vec![condition.as_str(); keys.len()].join(" OR ")
@@ -204,6 +255,15 @@ fn other_new_rows(
             (sql, values)
         })
         .collect()
+}
+
+async fn count_rows(conn: &mut impl Queryable, questions: &[Question]) -> mysql_async::Result<u64> {
+    let mut count = 0;
+    for (sql, values) in questions {
+        let found: Option<u64> = conn.exec_first(sql, values.clone()).await?;
+        count += found.unwrap_or_default();
+    }
+    Ok(count)
 }
 
 /// A row that is another one after the Save than before it
@@ -218,8 +278,10 @@ struct SeenRow {
 pub(crate) struct Witness {
     /// The watched rows
     seen: Vec<SeenRow>,
-    /// other_new_rows
-    others: Vec<(String, Vec<Value>)>,
+    /// The other new rows
+    others: Vec<Question>,
+    /// false: a new row has a key no one knows, so it may be there when no other one is
+    knows_every_row: bool,
 }
 
 impl Witness {
@@ -238,10 +300,11 @@ impl Witness {
         }
         // WHY every row for "not written": one that is there, or is another one since, may be of this Save, and it would
         // be added a second time
+        // WHY no lock for the others: the watched rows were read with one, so the transaction of the Save has ended
         Some(if as_before == self.seen.len() {
-            match self.finds_another(conn).await? {
-                true => Answer::NotKnown,
-                false => Answer::NotWritten,
+            match self.knows_every_row && count_rows(conn, &self.others).await.ok()? == 0 {
+                true => Answer::NotWritten,
+                false => Answer::NotKnown,
             }
         } else if as_after > 0 && as_before == 0 {
             Answer::Written
@@ -249,26 +312,10 @@ impl Witness {
             Answer::NotKnown
         })
     }
-
-    /// true: a new row out of the watched ones is there. None: the server does not say. WHY no lock here: the watched rows
-    /// were read with one, so the transaction of the Save has ended
-    async fn finds_another(&self, conn: &mut Conn) -> Option<bool> {
-        for (sql, keys) in &self.others {
-            let found: Option<u8> = conn.exec_first(sql, keys.clone()).await.ok()?;
-            if found.is_some() {
-                return Some(true);
-            }
-        }
-        Some(false)
-    }
 }
 
 /// The key of a new row: each value the person gave, else the number the server gave it (None: not known)
-fn given_key(
-    info: &TableInfo,
-    values: &[CellEdit],
-    new_id: Option<u64>,
-) -> Option<Vec<Option<String>>> {
+fn given_key(info: &TableInfo, values: &[CellEdit], new_id: Option<u64>) -> Option<Key> {
     let value_of = |name: &String| {
         let given = values.iter().find(|edit| &edit.column == name);
         let is_auto = info
@@ -278,6 +325,6 @@ fn given_key(
         let number = new_id.filter(|_| is_auto).map(|id| id.to_string());
         given.and_then(|edit| edit.value.clone()).or(number)
     };
-    let key: Vec<Option<String>> = info.key.iter().map(value_of).collect();
+    let key: Key = info.key.iter().map(value_of).collect();
     key.iter().all(Option::is_some).then_some(key)
 }
