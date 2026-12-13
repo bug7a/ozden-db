@@ -713,9 +713,23 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       alıyordu. Yedisi trigger'ların anlatımıydı: `SELECT *` / `NEW.*` ile bütün satırı alan, tabloyu başka adla ya da `INTO`
       olmadan yazan, bir partition'ı kendi adıyla anan trigger'lar tanınmıyor, silinen bir **tablo** hiç sorulmuyor, başka
       oturumun tuttuğu bir tablo yüzünden ilgisiz bir değişiklik duruyordu (`core/src/trigger_text.rs`; `uses.rs` onunla küçüldü).
+    - Codex'in 16. turu (9 bulgu: 3 P0, 6 P1) 15. turun düzeltmelerine baktı. Anahtarı bilinmeyen (varsayılanı olan bir sütun,
+      anahtarı değiştiren bir trigger) bir yeni satır varken Save yine iki kez yazabiliyordu: öyle bir satır varsa artık
+      "yazılmadı" denmez. SQLite'ta türü olan bir sütun, listede başka satırı gösterecek anahtarı sunuyordu
+      (`TableTab.keepReachedRows`). Cevabı beklenen bir COMMIT durdurulamıyor, o sırada kapatılan sekme "geri alındı"
+      diyebiliyordu. Dördü de **boşuna reddedilen** değişiklikti (bir sütunla aynı adlı tablo, `to_jsonb(NEW.*)`, SQLite'ın
+      tanımadığı bir sanal tablo).
+    - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 76 trigger, her biri yapının her değişikliğiyle
+      karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik uygulamanın dışından yapılır ve
+      trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz bozulma (JSON'dan adıyla okunan sütun; SQLite'ta
+      silinen sütunun yerine geçen aynı adlı dış sütun) ve 51 boşuna ret buldu. Şimdi 4551 kararda üç motorla aynı şeyi
+      söylüyor; metinden bilinemeyen üç yerde bilerek çekingen (`CAREFUL`). Eski sunuculardaki ilk çalışmasında MariaDB
+      10.11'in kendi hatasını da gösterdi: bir kez çalışan trigger `SELECT *`'ın sütunlarını adlarıyla saklıyor, sütunun adı
+      değişince o trigger'ın tablosuna hiçbir satır yazılamıyordu. 11.2'den eski MariaDB'de bu ad değişikliği reddedilir.
     - Bilinen sınırlar: cevabı kaybolan Save'in yazdığı yeni satırların **hepsini**, bağlantı yokken, başka bir oturum
-      sildiyse "yazılmadı"dan ayırt edilemez. Bir trigger'ın çağırdığı prosedürün ya da fonksiyonun içi okunmaz. Saatlerin geri alındığı gecenin iki kez yaşanan saatindeki bir `TIMESTAMP`,
-      bir **sorgunun** SQL dosyasına yazılmaz (hata söylenir; tablonun kendi dışa aktarması ya da CSV yazar).
+      sildiyse "yazılmadı"dan ayırt edilemez. Bir trigger'ın çağırdığı prosedürün ya da fonksiyonun içi okunmaz. Saatlerin
+      geri alındığı gecenin iki kez yaşanan saatindeki bir `TIMESTAMP`, bir **sorgunun** SQL dosyasına yazılmaz (hata
+      söylenir; tablonun kendi dışa aktarması ya da CSV yazar).
 
     Üçüncü yol **rastgele veritabanı testi** (`core/tests/random_database/`): her tür sütun, anahtar, indeks, view ve trigger'la
     rastgele bir veritabanı kurar; dosyaya yazıp geri alır, hücre kaydeder, yapıyı değiştirir; başka hiçbir şeyin
