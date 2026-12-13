@@ -48,8 +48,11 @@ impl Act {
         }
     }
 
-    /// The same with the names of after the change. None: it was only of the column that is gone
+    /// The same with the names of after the change. None: it was only of the column or of the table that is gone
     fn after(&self, changed: &str, change: &SchemaChange) -> Option<Self> {
+        if self.table == changed && matches!(change, SchemaChange::DropTable) {
+            return None;
+        }
         if self.table != changed {
             return Some(Self {
                 table: self.table.clone(),
@@ -178,6 +181,8 @@ fn is_fault(change: &SchemaChange, error: &str) -> bool {
         "no such",
         "has no column",
         "values were supplied",
+        // (a value went into the column of another one)
+        "is of type",
     ];
     // (a new row of chance that points at itself: the counter that gives its key moved)
     if error.to_lowercase().contains("foreign key") {

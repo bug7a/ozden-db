@@ -39,7 +39,7 @@ use crate::sqlite_schema::{
     read_structure, row_filter, statement_of, try_default, value_condition, SqliteDialect,
 };
 use crate::tunnel::expand_home;
-use crate::uses::{check_sqlite, stopped_by_triggers};
+use crate::uses::{check_sqlite, stopped_writes};
 use crate::{
     check_condition, one_statement, CellRequest, CellValue, ColumnInfo, ColumnValues,
     ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter, Exported,
@@ -1451,15 +1451,13 @@ impl Driver for SqliteDriver {
             // (without its commit() it is taken back)
             let tried = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
                 .map_err(describe)?;
-            let before = stopped_by_triggers(conn, &database)?;
+            let before = stopped_writes(conn, &database)?;
             // WHY execute: it runs one statement, never a second one a name or a type could hide
             QuotedNames::of(conn)
                 .run(&sql, || conn.execute(&sql, []))
                 .map_err(describe)?;
-            if !matches!(change, SchemaChange::DropTable) {
-                let after = stopped_by_triggers(conn, &database)?;
-                check_sqlite(&before, &after, &table, &change)?;
-            }
+            let after = stopped_writes(conn, &database)?;
+            check_sqlite(&before, &after, &table, &change)?;
             tried.commit().map_err(describe)
         })
         .await

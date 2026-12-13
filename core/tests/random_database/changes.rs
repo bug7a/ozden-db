@@ -14,6 +14,8 @@ use crate::file::{differences, first_difference, without_counter};
 use crate::maker::{quote, MadeColumn, MadeTable, Rng};
 use crate::seen::{look, Rows, Seen};
 use crate::Place;
+use std::collections::BTreeMap;
+
 use ozden_db_core::{
     CellEdit, CellValue, ColumnDefault, ColumnDefinition, PageRequest, RowChange, SchemaChange,
     TableEdits,
@@ -281,7 +283,7 @@ async fn change_structure(
         words: Vec::new(),
         is_free_text: place.kind == "sqlite",
     };
-    match rng.below(9) {
+    match rng.below(10) {
         0 | 1 if !definitions.is_empty() => {
             let column = rng.pick(&definitions);
             change.column = column.name.clone();
@@ -314,7 +316,9 @@ async fn change_structure(
                 },
             };
         }
-        4 => {
+        // (as it was made: the table goes)
+        4 => {}
+        9 => {
             change.new_table = NEW_NAME.to_string();
             change.change = SchemaChange::RenameTable {
                 new_name: NEW_NAME.to_string(),
@@ -392,8 +396,11 @@ async fn run_change(place: &Place, change: &Change, acts: &[Act]) -> Vec<String>
     if std::env::var("OZDEN_DB_SHOW").is_ok() {
         println!("-- {} {done:?}", change.said);
     }
+    let is_dropped = matches!(change.change, SchemaChange::DropTable);
     let mut broken: Vec<String> = Vec::new();
-    for (view, error) in &after.unread {
+    // (a view of a dropped table can not be read any more: the wish of the person, and no data is lost)
+    let unread = after.unread.iter().filter(|_| !is_dropped);
+    for (view, error) in unread {
         let was_there = before.things.contains_key(&format!("view {view}"));
         if was_there && !before.unread.contains_key(view) {
             broken.push(format!(
@@ -407,6 +414,14 @@ async fn run_change(place: &Place, change: &Change, acts: &[Act]) -> Vec<String>
     }
     let found = match &done {
         Err(_) => differences(&before, &after, &[]),
+        // WHY only the rows of the others: what is of the table goes with it
+        Ok(()) if is_dropped => {
+            let others = |seen: &Seen| Seen {
+                rows: rows_of_others(seen, &change.table),
+                ..Default::default()
+            };
+            differences(&others(&before), &others(&after), &[])
+        }
         Ok(()) => {
             let change = &with_its_keys(change, &before);
             let (left, right) = (plain(&before, change), plain(&after, change));
@@ -432,6 +447,15 @@ async fn run_change(place: &Place, change: &Change, acts: &[Act]) -> Vec<String>
         found = take_back(place, change, &before).await;
     }
     found
+}
+
+fn rows_of_others(seen: &Seen, table: &str) -> BTreeMap<String, Rows> {
+    let others = seen.rows.iter().filter(|(name, _)| {
+        *name != table && !is_part_of(name, table) && *name != "sqlite_sequence"
+    });
+    others
+        .map(|(name, rows)| (name.clone(), rows.clone()))
+        .collect()
 }
 
 /// The keys, checks and indexes of PostgreSQL that went with a column and held others too. WHY asked: what names the column

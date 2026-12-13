@@ -350,9 +350,14 @@ closed or unknown gives the error "The connection is closed: open it again."
   with 6 digits) is locked (`lockedReason`): written again, it would be changed.
   **A change that would break something without a word is refused** (`core/src/uses.rs`): a new name or the drop of a column
   (MySQL and PostgreSQL: a new name of a table too) that a view or a trigger names, in PostgreSQL the function of a trigger;
-  the triggers of every table are read. A new column too, when a trigger writes whole rows into the table (`INSERT INTO log
-  VALUES (...)`; MySQL, SQLite). SQLite writes a new name into its triggers, but lets a column go that one of them fills: there
-  the change is made, the statements that run the triggers are tried, and it is taken back when one stopped. PostgreSQL drops a key, a `CHECK` or an index with any one of its columns, so a column of one that has other
+  the triggers of every table are read, word by word (`core/src/trigger_text.rs`: a table under another name, `INTO` left
+  out, a partition by its own name, the transition tables of PostgreSQL). A new column or the drop of one too, when a trigger
+  takes or writes whole rows of the table (`INSERT INTO log VALUES (...)`, `SELECT *`, `NEW.*`), and the drop of a table the
+  trigger of another one needs (a view of it stays, broken: no data is lost, and MySQL and SQLite let it). MySQL shows no
+  trigger of a table another session holds: one that can not name the table is not waited for, one that may is, for 5 s.
+  SQLite writes a new name into its triggers, but lets a column go that one of them fills, and a table a trigger or a foreign
+  key of another table needs: there the change is made, a write into every table is tried, and the change is taken back when
+  one stopped that worked before. Not read: a routine a trigger calls. PostgreSQL drops a key, a `CHECK` or an index with any one of its columns, so a column of one that has other
   columns too is not dropped before it.
 - **A new database, and the drop of one** (`core/src/databases.rs`; PostgreSQL: a schema of the database of the
   connection; SQLite refuses both: its database is a file, which Ozden DB never deletes). A new database of MySQL is
@@ -538,7 +543,8 @@ The same commands and shapes; what is not the same as MySQL:
 - **The structure**: `addColumn` only at the end (`after: null`), not an auto column; `changeColumn` changes only the
   name (SQLite can not change a type, NULL or a default without a new table: the dialog says to write it in the SQL
   tab); `createTable` makes `"id" INTEGER PRIMARY KEY` (its rowid). `dropTable` is refused while rows of another
-  table point at its rows with an `ON DELETE` that would delete or change them (`DROP TABLE` deletes its rows first);
+  table point at its rows with an `ON DELETE` that would delete or change them (`DROP TABLE` deletes its rows first),
+  and while no row could be added to a table that points at it or whose trigger writes into it (`uses.rs`, above);
   `dropIndex` of the unique index a foreign key finds its rows by is refused (every write of that table would fail
   with "foreign key mismatch"), unless another one serves the key: not partial, and with the collation of each column
   (a `COLLATE NOCASE` one does not serve a `BINARY` column). `createSql` is the `CREATE` statements of the

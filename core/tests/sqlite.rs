@@ -2474,6 +2474,41 @@ async fn a_change_that_stops_a_trigger_is_taken_back() {
     driver.close().await;
 }
 
+/// SQLite drops a table other tables point at or write into: no new row could be added to them after it. Also when no row
+/// of them points at it yet (the rows that do are the ones of a_drop_changes_no_other_table)
+#[tokio::test]
+async fn a_table_another_one_needs_is_not_dropped() {
+    let driver = file_of(
+        "CREATE TABLE teams (id INTEGER PRIMARY KEY);
+         CREATE TABLE kids (id INTEGER PRIMARY KEY, team INTEGER REFERENCES teams ON DELETE CASCADE);
+         CREATE TABLE sales (id INTEGER PRIMARY KEY);
+         CREATE TABLE journal (id INTEGER PRIMARY KEY, sale INTEGER);
+         CREATE TRIGGER noted AFTER INSERT ON sales BEGIN INSERT INTO journal (sale) VALUES (NEW.id); END;
+         INSERT INTO teams VALUES (1);",
+    )
+    .await;
+    let driver = driver.as_ref();
+    let drop = async |table: &str| {
+        driver
+            .change_schema("main", table, &SchemaChange::DropTable)
+            .await
+    };
+    for (table, user) in [("teams", "kids"), ("journal", "sales")] {
+        let error = drop(table).await.unwrap_err();
+        assert!(error.contains(&format!("\"{user}\"")), "{error}");
+    }
+    let sql = "INSERT INTO sales VALUES (1); INSERT INTO kids VALUES (1, 1); \
+               SELECT (SELECT count(*) FROM kids) || ' ' || (SELECT count(*) FROM journal)";
+    let run = driver.run_query("", sql, false).await.unwrap();
+    assert_eq!(run.error, None);
+    assert_eq!(run.results[2].rows[0][0], text("1 1"));
+    // (what needs it first, then the table)
+    for table in ["kids", "teams", "sales", "journal"] {
+        assert_eq!(drop(table).await, Ok(()), "{table}");
+    }
+    driver.close().await;
+}
+
 fn add_column(name: &str) -> SchemaChange {
     SchemaChange::AddColumn {
         column: ColumnDefinition {

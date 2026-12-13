@@ -1,0 +1,854 @@
+// Bismillah
+//
+// trigger_text.rs - Ozden DB v0.4
+// WHAT A TRIGGER SAYS OF A TABLE (uses.rs asks before a change of the structure): its text is read word by word, and each
+// name is looked up: the column of which table it is ("c.name" with "FROM clients c" is of clients), and whether the rows of
+// the table are taken whole (INSERT INTO log VALUES (...), SELECT NEW.*, SELECT * FROM log): such a statement counts the
+// columns, so one more or one less stops it, or moves its values into other columns. WHY what is not known is taken for a
+// use: a change refused for nothing can be made in an SQL tab, a trigger that fails stops every write of its table.
+//
+// Started Date: December 2026
+// Webpage: https://bug7a.github.io/
+//
+// Licensed under the Apache License, Version 2.0
+// SPDX-License-Identifier: Apache-2.0
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Language {
+    MySql,
+    Postgres,
+}
+
+/// What a change takes from the texts that name it
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Lost<'a> {
+    /// The table gets another name
+    Table,
+    /// The table goes, with its own triggers
+    Dropped,
+    /// A column gets another name
+    Name(&'a str),
+    /// A column goes
+    Column(&'a str),
+    /// A column comes
+    Count,
+}
+
+impl<'a> Lost<'a> {
+    pub fn column(&self) -> Option<&'a str> {
+        match self {
+            Self::Name(column) | Self::Column(column) => Some(column),
+            Self::Table | Self::Dropped | Self::Count => None,
+        }
+    }
+}
+
+/// How a trigger uses what the change takes away
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Use {
+    Named,
+    /// It takes or gives whole rows of the table
+    WholeRows,
+}
+
+/// What a change takes away, looked for in the text of a trigger
+pub(crate) struct Target<'a> {
+    /// The table and what changes with it (a partition of PostgreSQL): (its schema, its name)
+    pub tables: &'a [(String, String)],
+    /// Where a table named without its schema is looked for
+    pub near: &'a [&'a str],
+    /// The name of the column is written as the language compares it
+    pub lost: Lost<'a>,
+    /// The trigger is of one of the tables: NEW and OLD are its rows
+    pub is_own: bool,
+    /// The names its changed rows have as tables (REFERENCING NEW TABLE AS ... of PostgreSQL)
+    pub row_tables: &'a [String],
+    /// Where the column stands among the columns of the table (1: the first one); PostgreSQL lets an INSERT give only the
+    /// values of the first ones
+    pub column_place: Option<usize>,
+    pub language: Language,
+}
+
+/// The table a word before a column stands for ("c" of c.name)
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Owner {
+    Ours,
+    Other,
+    NotKnown,
+}
+
+/// A table of a FROM, a JOIN or an UPDATE
+struct TableRef<'a> {
+    /// Where its name stands
+    place: usize,
+    alias: Option<&'a str>,
+}
+
+/// What a text is read as
+#[derive(Debug, PartialEq)]
+pub(crate) enum Part {
+    /// A word of the language or a name, in small letters, as the server compares it
+    Word(String),
+    /// A name in its quotes: never a word of the language
+    Quoted(String),
+    Sign(char),
+}
+
+const ROW_NAMES: &[&str] = &["new", "old"];
+const INSERT_WORDS: &[&str] = &["insert", "replace"];
+/// The words that may stand between INSERT and the table
+const INSERT_MODIFIERS: &[&str] = &["into", "ignore", "low_priority", "high_priority", "delayed"];
+/// The words a list of tables begins after
+const TABLE_WORDS: &[&str] = &["from", "join", "straight_join", "update"];
+/// The words that begin the rows of an INSERT
+const ROW_WORDS: &[&str] = &["values", "value", "select", "with", "table"];
+/// The words that begin a query in parentheses
+const QUERY_WORDS: &[&str] = &["select", "with", "values", "table"];
+/// The words before a * that is every column (not a product, not COUNT(*))
+const STAR_WORDS: &[&str] = &["select", "distinct", "distinctrow", "all", "returning"];
+/// The words before TABLE in a statement that does not read its rows
+const NOT_READ_WORDS: &[&str] = &[
+    "create",
+    "alter",
+    "drop",
+    "truncate",
+    "lock",
+    "temporary",
+    "temp",
+    "unlogged",
+    "new",
+    "old",
+];
+/// The words that may stand between FROM or UPDATE and the table
+const TABLE_MODIFIERS: &[&str] = &["only", "lateral", "low_priority", "ignore"];
+/// The words that are no table and no alias of one
+const NOT_NAMES: &[&str] = &[
+    "and",
+    "as",
+    "begin",
+    "by",
+    "case",
+    "cross",
+    "do",
+    "else",
+    "elsif",
+    "end",
+    "except",
+    "exists",
+    "fetch",
+    "for",
+    "force",
+    "from",
+    "full",
+    "group",
+    "having",
+    "if",
+    "ignore",
+    "in",
+    "inner",
+    "intersect",
+    "into",
+    "is",
+    "join",
+    "lateral",
+    "left",
+    "limit",
+    "lock",
+    "loop",
+    "natural",
+    "not",
+    "offset",
+    "on",
+    "only",
+    "or",
+    "order",
+    "outer",
+    "partition",
+    "returning",
+    "right",
+    "select",
+    "set",
+    "straight_join",
+    "tablesample",
+    "then",
+    "union",
+    "use",
+    "using",
+    "values",
+    "when",
+    "where",
+    "while",
+    "window",
+    "with",
+];
+
+impl Target<'_> {
+    /// None: the trigger goes on after the change
+    pub fn use_in(&self, parts: &[Part]) -> Option<Use> {
+        let has_table = (0..parts.len()).any(|place| self.is_table(parts, place));
+        if matches!(self.lost, Lost::Table | Lost::Dropped) {
+            return has_table.then_some(Use::Named);
+        }
+        let refs = table_refs(parts);
+        let is_near = has_table || refs.iter().any(|found| self.is_ours(parts, found.place));
+        let is_named = self.lost.column().is_some_and(|column| {
+            (0..parts.len()).any(|place| {
+                name_at(parts, place) == Some(column)
+                    && self.is_of_ours(parts, &refs, place, is_near)
+            })
+        });
+        if is_named {
+            return Some(Use::Named);
+        }
+        let has_other_count = matches!(self.lost, Lost::Column(_) | Lost::Count);
+        let takes_whole_rows = has_other_count
+            && (0..parts.len()).any(|place| {
+                self.is_filled_whole(parts, place)
+                    || self.is_read_whole(parts, &refs, place, is_near)
+            });
+        takes_whole_rows.then_some(Use::WholeRows)
+    }
+
+    /// Is the column named at place one of the table? is_near: the text names the table
+    fn is_of_ours(&self, parts: &[Part], refs: &[TableRef], place: usize, is_near: bool) -> bool {
+        match qualifier(parts, place) {
+            Some(row) => match self.owner_of(parts, refs, row) {
+                Owner::Ours => true,
+                Owner::Other => false,
+                Owner::NotKnown => is_near,
+            },
+            // (SELECT c.title AS name: a name given there)
+            None => is_near && (place == 0 || !is_word(parts, place - 1, &["as"])),
+        }
+    }
+
+    fn owner_of(&self, parts: &[Part], refs: &[TableRef], row: &str) -> Owner {
+        if ROW_NAMES.contains(&row) {
+            return match self.is_own {
+                true => Owner::Ours,
+                false => Owner::Other,
+            };
+        }
+        let named: Vec<&TableRef> = refs
+            .iter()
+            .filter(|found| found.alias == Some(row) || name_at(parts, found.place) == Some(row))
+            .collect();
+        if named.iter().any(|found| self.is_ours(parts, found.place)) {
+            return Owner::Ours;
+        }
+        let has_its_name = self.tables.iter().any(|(_, table)| table == row);
+        match named.is_empty() || has_its_name {
+            true => Owner::NotKnown,
+            false => Owner::Other,
+        }
+    }
+
+    /// The table, or the changed rows of its own trigger as a table
+    fn is_ours(&self, parts: &[Part], place: usize) -> bool {
+        let is_row_table = || {
+            self.is_own
+                && qualifier(parts, place).is_none()
+                && name_at(parts, place)
+                    .is_some_and(|name| self.row_tables.iter().any(|row| row == name))
+        };
+        self.is_table(parts, place) || is_row_table()
+    }
+
+    fn is_table(&self, parts: &[Part], place: usize) -> bool {
+        let Some(name) = name_at(parts, place) else {
+            return false;
+        };
+        let schema = qualifier(parts, place);
+        self.tables.iter().any(|(of_schema, table)| {
+            table == name
+                && match schema {
+                    Some(schema) => schema == of_schema,
+                    None => self.near.contains(&of_schema.as_str()),
+                }
+        })
+    }
+
+    /// INSERT INTO log VALUES (...), with no list of the columns: every column of the table has its value there. place: of
+    /// the name of the table. WHY not a new column in PostgreSQL: a value less than the columns is right there
+    fn is_filled_whole(&self, parts: &[Part], place: usize) -> bool {
+        if !self.is_table(parts, place)
+            || (self.language == Language::Postgres && self.lost == Lost::Count)
+        {
+            return false;
+        }
+        let mut first = match qualifier(parts, place) {
+            Some(_) => place - 2,
+            None => place,
+        };
+        while first > 0 && is_word(parts, first - 1, INSERT_MODIFIERS) {
+            first -= 1;
+        }
+        if first == 0 {
+            return false;
+        }
+        // MERGE INTO log USING ... THEN INSERT VALUES (...)
+        let is_merged = is_word(parts, first - 1, &["merge"])
+            && statement_of(parts, place)
+                .any(|at| is_word(parts, at, INSERT_WORDS) && is_word(parts, at + 1, ROW_WORDS));
+        is_merged
+            || (is_word(parts, first - 1, INSERT_WORDS)
+                && rows_start(parts, place + 1)
+                    .is_some_and(|rows| self.reaches_column(parts, rows)))
+    }
+
+    /// false: the INSERT gives no value to the column, which stands behind the ones it fills. rows: rows_start()
+    fn reaches_column(&self, parts: &[Part], rows: usize) -> bool {
+        let is_exact = self.language == Language::MySql || !is_word(parts, rows, &["values"]);
+        match self.column_place.filter(|_| !is_exact) {
+            Some(column_place) => {
+                given_count(parts, rows + 1).is_none_or(|count| column_place <= count)
+            }
+            None => true,
+        }
+    }
+
+    /// SELECT NEW.*, SELECT * FROM log, TABLE log: every column of the table, one after the other. place: of the sign or
+    /// the word
+    fn is_read_whole(
+        &self,
+        parts: &[Part],
+        refs: &[TableRef],
+        place: usize,
+        is_near: bool,
+    ) -> bool {
+        if is_word(parts, place, &["table"]) {
+            let is_read = place == 0 || !is_word(parts, place - 1, NOT_READ_WORDS);
+            return is_read
+                && self.feeds_columns(parts, place)
+                && self.is_ours(parts, last_of_name(parts, place + 1));
+        }
+        if place == 0
+            || parts.get(place) != Some(&Part::Sign('*'))
+            || !self.feeds_columns(parts, place)
+        {
+            return false;
+        }
+        if parts[place - 1] == Part::Sign('.') {
+            // NEW.*, (NEW).*, ($1).*
+            let row = match parts.get(place.wrapping_sub(2)) {
+                Some(Part::Sign(')')) => name_at(parts, place.wrapping_sub(3)),
+                _ => name_at(parts, place.wrapping_sub(2)),
+            };
+            return match row.map_or(Owner::NotKnown, |row| self.owner_of(parts, refs, row)) {
+                Owner::Ours => true,
+                Owner::Other => false,
+                Owner::NotKnown => self.is_own || is_near,
+            };
+        }
+        let is_every_column =
+            parts[place - 1] == Part::Sign(',') || is_word(parts, place - 1, STAR_WORDS);
+        // (EXISTS (SELECT * ...) counts no column)
+        let is_asked = place > 2
+            && parts[place - 2] == Part::Sign('(')
+            && is_word(parts, place - 3, &["exists"]);
+        let sources = match is_word(parts, place - 1, &["returning"]) {
+            true => statement_of(parts, place).collect(),
+            false => query_after(parts, place),
+        };
+        is_every_column
+            && !is_asked
+            && refs
+                .iter()
+                .any(|found| sources.contains(&found.place) && self.is_ours(parts, found.place))
+    }
+
+    /// Do the columns of this query go into others by their places? WHY always in MySQL: a SELECT of a trigger there fills a
+    /// table or variables, one for each column. In PostgreSQL it may fill a record, which has the columns by their names
+    fn feeds_columns(&self, parts: &[Part], place: usize) -> bool {
+        if self.language == Language::MySql {
+            return true;
+        }
+        let statement = statement_of(parts, place);
+        let has_before =
+            |words: &[&str]| (statement.start..place).any(|at| is_word(parts, at, words));
+        let has_insert_after = (place..statement.end).any(|at| is_word(parts, at, INSERT_WORDS));
+        // SELECT * INTO a, b FROM log; FOR a, b IN SELECT * FROM log
+        let fills_some = statement.clone().any(|at| {
+            let first = at + 1 + usize::from(is_word(parts, at + 1, &["strict"]));
+            is_word(parts, at, &["into", "for"])
+                && parts.get(last_of_name(parts, first) + 1) == Some(&Part::Sign(','))
+        });
+        has_before(INSERT_WORDS)
+            || has_before(&["cursor", "open"])
+            || (has_before(&["with"]) && has_insert_after)
+            || fills_some
+    }
+}
+
+/// The count of the values in "( ... )" that begins at place. None: it is not known (NEW.*)
+fn given_count(parts: &[Part], place: usize) -> Option<usize> {
+    let end = after_parentheses(parts, place);
+    let mut count = 1;
+    let mut at = place + 1;
+    while at + 1 < end {
+        match parts.get(at)? {
+            Part::Sign('*') if parts[at - 1] == Part::Sign('.') => return None,
+            Part::Sign('(') => {
+                at = after_parentheses(parts, at);
+                continue;
+            }
+            Part::Sign(',') => count += 1,
+            _ => {}
+        }
+        at += 1;
+    }
+    Some(count)
+}
+
+/// Where the rows of an INSERT begin ("VALUES", "SELECT"). None: the list of its columns comes after the name of the table
+fn rows_start(parts: &[Part], after: usize) -> Option<usize> {
+    let mut next = after;
+    loop {
+        // INSERT INTO log PARTITION (p0) VALUES ...
+        if is_word(parts, next, &["partition"]) {
+            next = after_parentheses(parts, next + 1);
+        // INSERT INTO log AS l VALUES ...
+        } else if is_word(parts, next, &["as"]) {
+            next += 2;
+        // INSERT INTO log OVERRIDING SYSTEM VALUE VALUES ...
+        } else if is_word(parts, next, &["overriding"]) {
+            next += 3;
+        } else {
+            break;
+        }
+    }
+    if is_word(parts, next, ROW_WORDS) {
+        return Some(next);
+    }
+    // INSERT INTO log (SELECT ...), and not INSERT INTO log ("values", at): PostgreSQL takes it without its quotes too
+    let is_column = is_word(parts, next + 1, &["values"])
+        && matches!(parts.get(next + 2), Some(Part::Sign(',' | ')')));
+    let is_query = parts.get(next) == Some(&Part::Sign('('))
+        && is_word(parts, next + 1, QUERY_WORDS)
+        && !is_column;
+    is_query.then_some(next + 1)
+}
+
+/// The place after "( ... )" that begins at place
+fn after_parentheses(parts: &[Part], place: usize) -> usize {
+    let mut depth = 0;
+    for (at, part) in parts.iter().enumerate().skip(place) {
+        match part {
+            Part::Sign('(') => depth += 1,
+            Part::Sign(')') => depth -= 1,
+            _ => {}
+        }
+        if depth <= 0 {
+            return at + 1;
+        }
+    }
+    parts.len()
+}
+
+/// The places of the statement a place is in
+fn statement_of(parts: &[Part], place: usize) -> std::ops::Range<usize> {
+    let is_end = |at: &usize| parts[*at] == Part::Sign(';');
+    let start = (0..place).rev().find(is_end).map_or(0, |at| at + 1);
+    let end = (place..parts.len()).find(is_end).unwrap_or(parts.len());
+    start..end
+}
+
+/// The places of the query of the * at place: the rest of it, without the queries in it
+fn query_after(parts: &[Part], place: usize) -> Vec<usize> {
+    let mut places = Vec::new();
+    let mut at = place + 1;
+    let mut depth = 0;
+    while let Some(part) = parts.get(at) {
+        match part {
+            Part::Sign(';') => break,
+            Part::Sign('(') if is_word(parts, at + 1, QUERY_WORDS) => {
+                at = after_parentheses(parts, at);
+                continue;
+            }
+            Part::Sign('(') => depth += 1,
+            Part::Sign(')') if depth == 0 => break,
+            Part::Sign(')') => depth -= 1,
+            _ => {}
+        }
+        places.push(at);
+        at += 1;
+    }
+    places
+}
+
+/// The tables the statements read or change, each with the name it has there
+fn table_refs(parts: &[Part]) -> Vec<TableRef<'_>> {
+    let mut refs = Vec::new();
+    for start in 0..parts.len() {
+        if !is_word(parts, start, TABLE_WORDS) {
+            continue;
+        }
+        let mut next = start + 1;
+        loop {
+            while is_word(parts, next, TABLE_MODIFIERS) {
+                next += 1;
+            }
+            // (a table in parentheses: FROM (log JOIN other))
+            while parts.get(next) == Some(&Part::Sign('(')) {
+                next += 1;
+            }
+            if name_at(parts, next).is_none() || is_word(parts, next, NOT_NAMES) {
+                break;
+            }
+            let place = last_of_name(parts, next);
+            next = place + 1;
+            if is_word(parts, next, &["partition"]) {
+                next = after_parentheses(parts, next + 1);
+            }
+            next += usize::from(is_word(parts, next, &["as"]));
+            let alias = name_at(parts, next).filter(|_| !is_word(parts, next, NOT_NAMES));
+            next += usize::from(alias.is_some());
+            refs.push(TableRef { place, alias });
+            if parts.get(next) != Some(&Part::Sign(',')) {
+                break;
+            }
+            next += 1;
+        }
+    }
+    refs
+}
+
+/// The name at place, in quotes or not
+pub(crate) fn name_at(parts: &[Part], place: usize) -> Option<&str> {
+    match parts.get(place) {
+        Some(Part::Word(name) | Part::Quoted(name)) => Some(name),
+        _ => None,
+    }
+}
+
+/// true: one of these words of the language stands at place
+fn is_word(parts: &[Part], place: usize, words: &[&str]) -> bool {
+    matches!(parts.get(place), Some(Part::Word(word)) if words.contains(&word.as_str()))
+}
+
+/// The place of "orders" in shop.orders, which begins at place
+fn last_of_name(parts: &[Part], place: usize) -> usize {
+    let mut last = place;
+    while parts.get(last + 1) == Some(&Part::Sign('.')) && name_at(parts, last + 2).is_some() {
+        last += 2;
+    }
+    last
+}
+
+/// "shop" of shop.orders
+fn qualifier(parts: &[Part], place: usize) -> Option<&str> {
+    (place > 1 && parts[place - 1] == Part::Sign('.')).then(|| name_at(parts, place - 2))?
+}
+
+/// What a trigger of MySQL does, without "CREATE TRIGGER ... ON `orders` FOR EACH ROW": its own table is named there
+pub(crate) fn body_of(parts: &[Part]) -> &[Part] {
+    let is_start = |place: &usize| {
+        ["for", "each", "row"]
+            .iter()
+            .enumerate()
+            .all(|(next, word)| is_word(parts, place + next, &[word]))
+    };
+    let start = (0..parts.len()).find(is_start);
+    &parts[start.map_or(0, |place| place + 3)..]
+}
+
+/// The names and the signs of a text; comments are left out, and the texts in it too. WHY not the texts of a function of
+/// PostgreSQL with an EXECUTE: it runs them as statements
+pub(crate) fn parts_of(text: &str, language: Language) -> Vec<Part> {
+    let reads_texts = language == Language::Postgres && text.to_lowercase().contains("execute");
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some(letter) = rest.chars().next() {
+        let size = if is_comment(rest, language) {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if rest.starts_with("/*") {
+            rest.find("*/").map_or(rest.len(), |end| end + 2)
+        } else if letter == '\'' && !reads_texts {
+            quoted_size(rest, letter, language == Language::MySql)
+        } else if letter == '`' || letter == '"' {
+            let size = quoted_size(rest, letter, false);
+            let doubled = letter.to_string().repeat(2);
+            let inner = &rest[1..size];
+            let name = inner
+                .strip_suffix(letter)
+                .unwrap_or(inner)
+                .replace(&doubled, &letter.to_string());
+            parts.push(Part::Quoted(match language {
+                Language::MySql => name.to_lowercase(),
+                Language::Postgres => name,
+            }));
+            size
+        } else if is_of_word(letter) {
+            let size = rest
+                .find(|letter| !is_of_word(letter))
+                .unwrap_or(rest.len());
+            parts.push(Part::Word(rest[..size].to_lowercase()));
+            size
+        } else {
+            if !letter.is_whitespace() {
+                parts.push(Part::Sign(letter));
+            }
+            letter.len_utf8()
+        };
+        rest = &rest[size..];
+    }
+    parts
+}
+
+fn is_comment(rest: &str, language: Language) -> bool {
+    rest.starts_with("--") || (language == Language::MySql && rest.starts_with('#'))
+}
+
+/// The size of a text or a name in quotes at the start of rest (a quote in it is written twice, or after a backslash)
+pub(crate) fn quoted_size(rest: &str, quote: char, has_escapes: bool) -> usize {
+    let mut letters = rest.char_indices().skip(1).peekable();
+    while let Some((place, letter)) = letters.next() {
+        if has_escapes && letter == '\\' {
+            letters.next();
+        } else if letter == quote && letters.next_if(|(_, next)| *next == quote).is_none() {
+            return place + quote.len_utf8();
+        }
+    }
+    rest.len()
+}
+
+fn is_of_word(letter: char) -> bool {
+    letter.is_alphanumeric() || letter == '_' || letter == '$'
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLIENTS: &str = "clients";
+
+    /// What a trigger of clients says of the table when it loses this
+    fn used(statement: &str, language: Language, table: &str, lost: Lost<'_>) -> Option<Use> {
+        let tables = [("shop".to_string(), table.to_string())];
+        let target = Target {
+            tables: &tables,
+            near: &["shop"],
+            lost,
+            is_own: table == CLIENTS,
+            row_tables: &["added".to_string()],
+            column_place: Some(3),
+            language,
+        };
+        target.use_in(&parts_of(statement, language))
+    }
+
+    /// column None: the table gets another name
+    fn is_named(statement: &str, language: Language, table: &str, column: Option<&str>) -> bool {
+        used(
+            statement,
+            language,
+            table,
+            column.map_or(Lost::Table, Lost::Column),
+        )
+        .is_some()
+    }
+
+    #[test]
+    fn a_trigger_names_the_column_of_its_own_table_or_of_the_one_it_writes() {
+        let trigger = "BEGIN -- price of the clients\n INSERT INTO `Log` (customer, `note`) \
+                       VALUES (NEW . `Name`, 'the it''s price \\' code'); SET NEW.size = old.renew_size; END";
+        for (table, column, is_read) in [
+            ("clients", "name", true),
+            ("clients", "size", true),
+            ("clients", "renew", false),
+            ("clients", "customer", false),
+            ("clients", "price", false),
+            ("log", "note", true),
+            ("log", "customer", true),
+            ("log", "name", false),
+            ("log", "code", false),
+            ("other", "note", false),
+        ] {
+            let found = is_named(trigger, Language::MySql, table, Some(column));
+            assert_eq!(found, is_read, "{table}.{column}");
+        }
+        assert!(is_named(trigger, Language::MySql, "log", None));
+        assert!(!is_named(trigger, Language::MySql, "other", None));
+
+        // With no list of the columns each one has its value, also the one that is not named
+        for (insert, is_whole) in [
+            ("INSERT INTO log VALUES (NEW.id)", true),
+            ("insert into shop.log (SELECT id FROM other)", true),
+            ("INSERT INTO log (id) VALUES (NEW.id)", false),
+            ("INSERT INTO log SET id = NEW.id", false),
+            ("INSERT INTO there.log VALUES (NEW.id)", false),
+            ("INSERT INTO log (SELECT 'it''s', NEW.id)", true),
+            ("UPDATE log SET id = NEW.id", false),
+        ] {
+            let found = is_named(insert, Language::MySql, "log", Some("note"));
+            assert_eq!(found, is_whole, "{insert}");
+        }
+    }
+
+    #[test]
+    fn a_function_of_postgresql_is_read_with_its_statements_in_texts() {
+        let plain =
+            "BEGIN INSERT INTO shop.log (\"Note\", NAME) VALUES ('size', NEW.id); RETURN NEW; END";
+        let by_text = "BEGIN EXECUTE 'INSERT INTO log (name) VALUES ($1)' USING NEW.id; END";
+        for (source, column, is_read) in [
+            (plain, "Note", true),
+            (plain, "note", false),
+            (plain, "name", true),
+            (plain, "size", false),
+            (by_text, "name", true),
+        ] {
+            let found = is_named(source, Language::Postgres, "log", Some(column));
+            assert_eq!(found, is_read, "{column} in {source}");
+        }
+    }
+
+    #[test]
+    fn a_column_belongs_to_the_table_before_its_point() {
+        const MYSQL: Language = Language::MySql;
+        for (statement, column, is_read) in [
+            (
+                "INSERT INTO journal (sale, note) SELECT NEW.id, c.name FROM buyers c",
+                "name",
+                false,
+            ),
+            (
+                "INSERT INTO journal (sale, note) SELECT NEW.id, c.name FROM buyers AS c",
+                "name",
+                false,
+            ),
+            (
+                "INSERT INTO journal (sale) SELECT c.name FROM items i, shop.buyers c",
+                "name",
+                false,
+            ),
+            (
+                "INSERT INTO journal (sale) SELECT buyers.name FROM items JOIN buyers",
+                "name",
+                false,
+            ),
+            (
+                "UPDATE buyers b JOIN journal j ON j.sale = b.id SET b.seen = j.name",
+                "name",
+                true,
+            ),
+            ("UPDATE journal, buyers SET journal.name = 1", "name", true),
+            (
+                "UPDATE shop.journal SET shop.journal.name = 1",
+                "name",
+                true,
+            ),
+            (
+                "SET @x = (SELECT j.name FROM journal j LIMIT 1)",
+                "name",
+                true,
+            ),
+            // The same letter for two tables; a query in parentheses: it may be of ours
+            (
+                "UPDATE journal c SET c.sale = 1; SET @x = (SELECT c.name FROM buyers c)",
+                "name",
+                true,
+            ),
+            (
+                "SET @x = (SELECT x.name FROM (SELECT name FROM journal) x)",
+                "name",
+                true,
+            ),
+            // (a name given in the statement)
+            (
+                "INSERT INTO journal (sale) SELECT c.title AS name FROM buyers c",
+                "name",
+                false,
+            ),
+            // (a name in quotes is no word of the language)
+            ("UPDATE journal `set` SET `set`.name = 1", "name", true),
+        ] {
+            let found = is_named(statement, MYSQL, "journal", Some(column));
+            assert_eq!(found, is_read, "{column} in {statement}");
+        }
+        // A record of PostgreSQL may hold a row of the table
+        let record = "SELECT * INTO r FROM journal; INSERT INTO other (a) VALUES (r.name)";
+        assert!(is_named(
+            record,
+            Language::Postgres,
+            "journal",
+            Some("name")
+        ));
+        let of_other = "SELECT * INTO r FROM buyers; INSERT INTO other (a) VALUES (r.name)";
+        assert!(!is_named(
+            of_other,
+            Language::Postgres,
+            "journal",
+            Some("name")
+        ));
+    }
+
+    #[test]
+    fn a_statement_that_takes_whole_rows_is_found() {
+        use Language::{MySql, Postgres};
+        // (the statement, its language, the table, is a drop found, is a new column found)
+        for (statement, language, table, drop, more) in [
+            ("INSERT log VALUES (NEW.id)", MySql, "log", true, true),
+            ("INSERT LOW_PRIORITY IGNORE log VALUES (NEW.id)", MySql, "log", true, true),
+            ("REPLACE log SELECT NEW.id", MySql, "log", true, true),
+            ("REPLACE INTO `log` PARTITION (p0, p1) VALUES (NEW.id)", MySql, "log", true, true),
+            ("INSERT INTO log (value, at) VALUES (NEW.id, 1)", MySql, "log", false, false),
+            ("INSERT INTO log (`values`) VALUES (NEW.id)", MySql, "log", false, false),
+            ("INSERT INTO log () VALUES ()", MySql, "log", false, false),
+            ("INSERT INTO log VALUES (1, 2, 3)", Postgres, "log", true, false),("INSERT INTO log VALUES (1, coalesce(NEW.a, 2))", Postgres, "log", false, false),("INSERT INTO log VALUES (1, NEW.*)", Postgres, "log", true, false),
+            ("INSERT INTO log AS l VALUES (1, (2), f(3, 4))", Postgres, "log", true, false),
+            ("INSERT INTO log OVERRIDING SYSTEM VALUE VALUES (1, 2, 3)", Postgres, "log", true, false),
+            ("INSERT INTO log (values, at) VALUES (1, 2)", Postgres, "log", false, false),
+            ("INSERT INTO log DEFAULT VALUES", Postgres, "log", false, false),
+            ("MERGE INTO log USING buyers b ON b.id = log.id WHEN NOT MATCHED THEN INSERT VALUES (1)", Postgres, "log", true, false),
+            // The rows of the table, whole
+            ("INSERT INTO kept SELECT * FROM log WHERE id = NEW.id", MySql, "log", true, true),
+            ("INSERT INTO kept SELECT 1, l.* FROM log l", MySql, "log", true, true),
+            ("INSERT INTO kept SELECT 1, b.* FROM log l, buyers b", MySql, "log", false, false),
+            ("INSERT INTO kept SELECT * FROM buyers WHERE id IN (SELECT id FROM log)", MySql, "log", false, false),
+            ("INSERT INTO kept SELECT * FROM (SELECT * FROM log) x", MySql, "log", true, true),
+            ("INSERT INTO kept SELECT * FROM (buyers b JOIN log l ON l.id = b.id)", MySql, "log", true, true),
+            ("INSERT INTO kept TABLE log", MySql, "log", true, true),
+            ("SELECT * INTO @a, @b FROM log", MySql, "log", true, true),
+            ("IF EXISTS (SELECT * FROM log) THEN SET NEW.id = 1; END IF", MySql, "log", false, false),
+            ("SET NEW.id = (SELECT COUNT(*) * 2 FROM log)", MySql, "log", false, false),
+            ("INSERT INTO `order` SELECT * FROM `group`", MySql, "group", true, true),
+            ("INSERT INTO kept SELECT NEW.*", Postgres, CLIENTS, true, true),
+            ("INSERT INTO kept VALUES ((OLD).*, now())", Postgres, CLIENTS, true, true),
+            ("INSERT INTO kept SELECT NEW.*", Postgres, "log", false, false),
+            ("EXECUTE 'INSERT INTO kept SELECT ($1).*' USING NEW", Postgres, CLIENTS, true, true),
+            ("INSERT INTO kept SELECT * FROM added", Postgres, CLIENTS, true, true),
+            ("INSERT INTO kept SELECT a.* FROM added a", Postgres, CLIENTS, true, true),
+            ("INSERT INTO kept (a) SELECT a.id FROM added a", Postgres, CLIENTS, false, false),
+            ("WITH gone AS (DELETE FROM log RETURNING *) INSERT INTO kept SELECT * FROM gone", Postgres, "log", true, true),
+            ("SELECT * INTO a, b FROM log", Postgres, "log", true, true),
+            ("SELECT * INTO STRICT a, b FROM log", Postgres, "log", true, true),
+            ("SELECT * INTO r FROM log", Postgres, "log", false, false),
+            ("PERFORM * FROM log; INSERT INTO kept VALUES (1)", Postgres, "log", false, false),
+            ("FOR r IN SELECT * FROM log LOOP INSERT INTO kept VALUES (r.id); END LOOP", Postgres, "log", false, false),
+            ("FOR a, b IN SELECT * FROM log LOOP NULL; END LOOP", Postgres, "log", true, true),
+            ("TRUNCATE TABLE log; INSERT INTO kept VALUES (1)", Postgres, "log", false, false),
+        ] {
+            let dropped = used(statement, language, table, Lost::Column("note"));
+            let added = used(statement, language, table, Lost::Count);
+            let whole = |is_found: bool| is_found.then_some(Use::WholeRows);
+            assert_eq!((dropped, added), (whole(drop), whole(more)), "{table}: {statement}");
+        }
+    }
+
+    #[test]
+    fn a_dropped_table_is_found_where_it_is_named() {
+        for (statement, is_found) in [
+            ("INSERT INTO log (id) VALUES (NEW.id)", true),
+            ("INSERT INTO shop.log VALUES (NEW.id)", true),
+            ("INSERT INTO there.log VALUES (NEW.id)", false),
+            ("UPDATE buyers SET seen = NEW.log", false),
+            (
+                "UPDATE buyers SET note = 'in the log' -- and the log",
+                false,
+            ),
+        ] {
+            let found = used(statement, Language::MySql, "log", Lost::Dropped);
+            assert_eq!(found.is_some(), is_found, "{statement}");
+        }
+    }
+}

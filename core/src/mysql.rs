@@ -518,22 +518,34 @@ async fn in_time(opened: impl Future<Output = mysql_async::Result<Conn>>) -> DbR
     }
 }
 
-/// Runs a change of the structure, with a short wait for the tables it needs. WHY: the wait of the server is a year, and
-/// while it waits every reader of the table waits behind it (a transaction left open in an SQL tab is enough)
+/// Runs a change of the structure, with a short wait for the tables it needs
 pub(crate) async fn wait_shortly(conn: &mut Conn, sql: &str) -> DbResult<()> {
+    limit_wait(conn).await?;
+    let done = conn.query_drop(sql).await;
+    free_wait(conn).await;
+    done.map_err(|error| match is_lock_wait(&error) {
+        true => LOCKED_TEXT.to_string(),
+        false => describe(error),
+    })
+}
+
+/// The next statements wait only shortly for a table another session holds (free_wait() after them). WHY: the wait of the
+/// server is a year, and while a change waits every reader of the table waits behind it (a transaction left open in an SQL
+/// tab is enough)
+pub(crate) async fn limit_wait(conn: &mut Conn) -> DbResult<()> {
     conn.query_drop(format!("SET SESSION lock_wait_timeout = {LOCK_WAIT_S}"))
         .await
-        .map_err(describe)?;
-    let done = conn.query_drop(sql).await.map_err(|error| match error {
-        mysql_async::Error::Server(server) if server.code == LOCK_WAIT_ERROR => {
-            LOCKED_TEXT.to_string()
-        }
-        other => describe(other),
-    });
+        .map_err(describe)
+}
+
+pub(crate) async fn free_wait(conn: &mut Conn) {
     let _ = conn
         .query_drop("SET SESSION lock_wait_timeout = DEFAULT")
         .await;
-    done
+}
+
+pub(crate) fn is_lock_wait(error: &mysql_async::Error) -> bool {
+    matches!(error, mysql_async::Error::Server(server) if server.code == LOCK_WAIT_ERROR)
 }
 
 /// The error of the server as the person reads it: "Error 1054 (42S22): Unknown column ..."

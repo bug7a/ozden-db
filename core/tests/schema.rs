@@ -379,6 +379,113 @@ async fn a_column_a_trigger_of_another_table_writes_is_not_dropped() {
     run_safely(driver, gone).await;
 }
 
+/// What a trigger of one table does with the whole rows of another, or with a column that only has the same name: the next
+/// new row says whether the change was right
+#[tokio::test]
+async fn a_new_row_goes_where_it_went_before_the_change() {
+    let driver = open().await;
+    let driver = driver.as_ref();
+    let tables = "used_rows, used_kept, used_buyers, used_journal";
+    let drop = |name: &str| SchemaChange::DropColumn {
+        name: name.to_string(),
+    };
+    let more = || SchemaChange::AddColumn {
+        column: column("more", "int"),
+        after: None,
+    };
+    let by_alias = "INSERT INTO used_journal (sale, note) SELECT NEW.id, b.name FROM used_buyers b";
+    let whole = "INSERT used_kept VALUES (NEW.id, NEW.note)";
+    let copied = "INSERT INTO used_kept SELECT id, name FROM used_buyers";
+    let all = "REPLACE used_kept SELECT * FROM used_buyers";
+    for (does, table, change, is_refused) in [
+        (whole, "used_kept", more(), true),
+        (whole, "used_kept", drop("note"), true),
+        (whole, "used_rows", more(), false),
+        (all, "used_buyers", more(), true),
+        (all, "used_buyers", drop("name"), true),
+        (copied, "used_buyers", more(), false),
+        (by_alias, "used_journal", drop("name"), false),
+        (by_alias, "used_buyers", drop("name"), true),
+        (by_alias, "used_journal", drop("note"), true),
+        (by_alias, "used_journal", SchemaChange::DropTable, true),
+        (by_alias, "used_kept", SchemaChange::DropTable, false),
+        // (its trigger goes with it)
+        (by_alias, "used_rows", SchemaChange::DropTable, false),
+    ] {
+        let made = format!(
+            "DROP TABLE IF EXISTS {tables}; \
+             CREATE TABLE used_rows (id INT PRIMARY KEY, note VARCHAR(20)); CREATE TABLE used_kept (id INT, note VARCHAR(20)); \
+             CREATE TABLE used_buyers (id INT, name VARCHAR(20)); INSERT INTO used_buyers VALUES (7, 'Ada'); \
+             CREATE TABLE used_journal (sale INT, name VARCHAR(20), note VARCHAR(20)); \
+             CREATE TRIGGER used_does AFTER INSERT ON used_rows FOR EACH ROW {does}"
+        );
+        assert_eq!(run_safely(driver, &made).await.error, None);
+        let shown = driver.schema_sql(SAFETY_DATABASE, table, &change).await;
+        let done = driver.change_schema(SAFETY_DATABASE, table, &change).await;
+        assert_eq!(shown.is_err(), is_refused, "{does}, {table}: {shown:?}");
+        assert_eq!(done.is_err(), is_refused, "{does}, {table}: {done:?}");
+        if matches!(change, SchemaChange::DropTable) && table == "used_rows" {
+            continue;
+        }
+        let added = "INSERT INTO used_rows (id, note) VALUES (1, 'a')";
+        assert_eq!(
+            run_safely(driver, added).await.error,
+            None,
+            "{does}, {table}"
+        );
+    }
+    run_safely(driver, &format!("DROP TABLE IF EXISTS {tables}")).await;
+}
+
+/// The server gives the text of a trigger only when its table is free: a table that is held by others keeps a change of
+/// another one waiting only when its trigger names that one, and only shortly
+#[tokio::test]
+async fn a_trigger_of_a_held_table_stops_no_other_change() {
+    // WHY a database of its own: a CREATE DATABASE IF NOT EXISTS of another test waits for the tables of this one
+    const HELD: &str = "ozden_safety_behind";
+    let driver = open().await;
+    let driver = driver.as_ref();
+    let made = "DROP DATABASE IF EXISTS ozden_safety_behind; CREATE DATABASE ozden_safety_behind; USE ozden_safety_behind; \
+                CREATE TABLE held_sales (id INT PRIMARY KEY); CREATE TABLE held_log (id INT, note INT); \
+                CREATE TABLE held_catalog (id INT, code INT); \
+                CREATE TRIGGER held_noted AFTER INSERT ON held_sales FOR EACH ROW INSERT INTO held_log (id) VALUES (NEW.id)";
+    assert_eq!(run_safely(driver, made).await.error, None);
+    let run_in = async |tab: &str, sql: &str| {
+        let run = driver.run_in_session(tab, HELD, sql, false).await;
+        run.unwrap()
+    };
+    let begun = run_in("held-1", "BEGIN; SELECT * FROM held_sales").await;
+    assert_eq!(begun.error, None);
+    // A change of the table waits for the transaction, and every new reader of the table waits behind it
+    let waits = run_in("held-2", "ALTER TABLE held_sales ADD COLUMN more INT");
+    let changes = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let started = std::time::Instant::now();
+        let free = SchemaChange::DropColumn {
+            name: "id".to_string(),
+        };
+        let shown = driver.schema_sql(HELD, "held_catalog", &free).await;
+        let done = driver.change_schema(HELD, "held_catalog", &free).await;
+        assert!(shown.is_ok() && done.is_ok(), "{shown:?} {done:?}");
+        assert!(started.elapsed().as_secs() < 3, "{:?}", started.elapsed());
+        let named = driver
+            .schema_sql(HELD, "held_log", &free)
+            .await
+            .unwrap_err();
+        assert!(
+            named.contains("held_noted") && named.contains("Another session uses it"),
+            "{named}"
+        );
+        assert!(started.elapsed().as_secs() < 12, "{:?}", started.elapsed());
+        run_in("held-1", "ROLLBACK").await
+    };
+    let (altered, ended) = tokio::join!(waits, changes);
+    assert_eq!((altered.error, ended.error), (None, None));
+    driver.close_session("held-1").await;
+    driver.close_session("held-2").await;
+    run_safely(driver, "DROP DATABASE ozden_safety_behind").await;
+}
+
 /// MySQL leaves the views and the triggers that name a renamed or dropped column as they are: the view fails (or shows
 /// another column that gets the name later), and no row can be added to a table with such a trigger
 #[tokio::test]

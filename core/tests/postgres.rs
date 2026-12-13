@@ -771,6 +771,108 @@ async fn a_table_the_function_of_a_trigger_writes_keeps_its_names() {
     driver.close().await;
 }
 
+/// What the function of a trigger does with whole rows, with a partition by its own name, or with a column that only has the
+/// same name: what it writes is the same before and after a change that is not refused
+#[tokio::test]
+async fn a_new_row_goes_where_it_went_before_the_change() {
+    let drop = |name: &str| SchemaChange::DropColumn {
+        name: name.to_string(),
+    };
+    let more = || SchemaChange::AddColumn {
+        column: column("more", "text"),
+        after: None,
+    };
+    let copied = "INSERT INTO history SELECT NEW.*";
+    let by_table = "INSERT INTO history SELECT * FROM rows WHERE id = NEW.id";
+    let by_parts = "INSERT INTO history VALUES (NEW.id, NEW.note)";
+    let by_alias = "INSERT INTO journal (sale, note) SELECT NEW.id, b.name FROM buyers b";
+    let in_part = "INSERT INTO logs_2026 (yr, id, note) VALUES (2026, NEW.id, 'new')";
+    for (does, table, change, is_refused) in [
+        (copied, "rows", drop("note"), true),
+        (copied, "rows", more(), true),
+        (copied, "history", drop("note"), true),
+        (by_table, "rows", drop("note"), true),
+        (by_table, "rows", more(), true),
+        (by_parts, "rows", more(), false),
+        (by_parts, "history", drop("note"), true),
+        // (the two values of the INSERT go into the columns before it)
+        (by_parts, "history", drop("city"), false),
+        (by_parts, "history", more(), false),
+        (by_alias, "journal", drop("name"), false),
+        (by_alias, "buyers", drop("name"), true),
+        (by_alias, "journal", SchemaChange::DropTable, true),
+        (by_alias, "history", SchemaChange::DropTable, false),
+        (in_part, "archive", drop("note"), true),
+        (in_part, "archive", drop("free"), false),
+        (in_part, "archive", SchemaChange::DropTable, true),
+        // (a partition keeps its name)
+        (
+            in_part,
+            "archive",
+            SchemaChange::RenameTable {
+                new_name: "older".to_string(),
+            },
+            false,
+        ),
+    ] {
+        let driver = test_schema(
+            "t_trigger_rows",
+            &format!(
+                "CREATE TABLE rows (id integer, note text, city text); CREATE TABLE history (id integer, note text, city text); \
+                 CREATE TABLE buyers (id integer, name text); INSERT INTO buyers VALUES (7, 'Ada'); \
+                 CREATE TABLE journal (sale integer, name text, note text); \
+                 CREATE TABLE archive (yr integer, id integer, note text, free text) PARTITION BY LIST (yr); \
+                 CREATE TABLE logs_2026 PARTITION OF archive FOR VALUES IN (2026); \
+                 CREATE FUNCTION does() RETURNS trigger LANGUAGE plpgsql SET search_path = t_trigger_rows AS \
+                    $$ BEGIN {does}; RETURN NULL; END $$; \
+                 CREATE TRIGGER noted AFTER INSERT ON rows FOR EACH ROW EXECUTE FUNCTION does()"
+            ),
+        )
+        .await;
+        let done = driver.change_schema("t_trigger_rows", table, &change).await;
+        assert_eq!(done.is_err(), is_refused, "{does}, {table}: {done:?}");
+        let add = "INSERT INTO rows (id, city) VALUES (1, 'Izmir')";
+        let run = driver.run_query("t_trigger_rows", add, false).await;
+        assert_eq!(run.unwrap().error, None, "{does}, {table}, {change:?}");
+        driver.close().await;
+    }
+}
+
+/// A table that inherits a column and has it of its own too keeps it, and its keys, when the column of the parent goes
+#[tokio::test]
+async fn a_column_of_a_child_keeps_its_key_when_the_one_of_the_parent_goes() {
+    let driver = test_schema(
+        "t_inherits",
+        "CREATE TABLE master (id integer, city text); CREATE TABLE other (city text); \
+         CREATE TABLE own (city text, UNIQUE (id, city)) INHERITS (master); \
+         CREATE TABLE of_two (UNIQUE (id, city)) INHERITS (master, other); \
+         CREATE TABLE only_his () INHERITS (master); \
+         INSERT INTO own VALUES (1, 'Izmir')",
+    )
+    .await;
+    let drop = SchemaChange::DropColumn {
+        name: "city".to_string(),
+    };
+    let sql = "CREATE UNIQUE INDEX of_his ON only_his (id, city)";
+    let run = driver.run_query("t_inherits", sql, false).await.unwrap();
+    assert_eq!(run.error, None);
+    let refused = driver.change_schema("t_inherits", "master", &drop).await;
+    let error = refused.unwrap_err();
+    assert!(
+        error.contains("of_his") && !error.contains("own") && !error.contains("of_two"),
+        "{error}"
+    );
+    let sql = "DROP INDEX of_his";
+    let run = driver.run_query("t_inherits", sql, false).await.unwrap();
+    assert_eq!(run.error, None);
+    let done = driver.change_schema("t_inherits", "master", &drop).await;
+    assert_eq!(done, Ok(()));
+    let again = "INSERT INTO own (id, city) VALUES (1, 'Izmir')";
+    let run = driver.run_query("t_inherits", again, false).await.unwrap();
+    assert!(run.error.unwrap().contains("own_id_city_key"));
+    driver.close().await;
+}
+
 /// The function of a trigger reads a column of its row by its name: PostgreSQL gives the column a new name without a word,
 /// and every row added after it fails
 #[tokio::test]

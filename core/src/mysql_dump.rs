@@ -379,12 +379,17 @@ fn without_next_number(made: &str) -> String {
 // *** THE ROUTINES, THE VIEWS, THE TRIGGERS AND THE EVENTS
 
 /// A text of the answer of a SHOW CREATE (None: the server does not show it to this user)
-pub(crate) async fn read_made(
+async fn read_made(conn: &mut Conn, sql: &str, place: usize) -> DbResult<Option<String>> {
+    try_made(conn, sql, place).await.map_err(describe)
+}
+
+/// read_made() with the error of the server
+pub(crate) async fn try_made(
     conn: &mut Conn,
     sql: &str,
     place: usize,
-) -> DbResult<Option<String>> {
-    let row: Option<Row> = conn.query_first(sql).await.map_err(describe)?;
+) -> mysql_async::Result<Option<String>> {
+    let row: Option<Row> = conn.query_first(sql).await?;
     Ok(row.and_then(|row| text_at(&row, place)))
 }
 

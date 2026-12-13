@@ -1625,11 +1625,49 @@ async fn with_partitions(client: &Client, relation: &Relation) -> DbResult<Vec<u
     Ok(std::iter::once(relation.oid).chain(parts).collect())
 }
 
+/// The tables that lose the column when it is dropped from the table, the table first. WHY not all of with_partitions(): a
+/// table that inherits a column and has it of its own too, or from another table, keeps it
+async fn tables_that_lose(
+    client: &Client,
+    relation: &Relation,
+    column: &str,
+) -> DbResult<Vec<u32>> {
+    let rows = client
+        .query(
+            "WITH RECURSIVE parts AS (SELECT i.inhparent, i.inhrelid FROM pg_inherits i WHERE i.inhparent = $1 \
+             UNION SELECT i.inhparent, i.inhrelid FROM pg_inherits i JOIN parts ON parts.inhrelid = i.inhparent) \
+             SELECT parts.inhparent, parts.inhrelid, a.attinhcount::int4 FROM parts \
+             JOIN pg_attribute a ON a.attrelid = parts.inhrelid AND a.attname = $2 AND NOT a.attislocal",
+            &[&relation.oid, &column],
+        )
+        .await
+        .map_err(describe)?;
+    let parts: Vec<(u32, u32, i32)> = rows
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    let mut gone = vec![relation.oid];
+    loop {
+        // A table loses the column with the last one it has it from
+        let next = parts.iter().find(|(_, table, from_count)| {
+            let gone_count = parts
+                .iter()
+                .filter(|(parent, child, _)| child == table && gone.contains(parent))
+                .count();
+            !gone.contains(table) && gone_count as i32 >= *from_count
+        });
+        match next {
+            Some((_, table, _)) => gone.push(*table),
+            None => return Ok(gone),
+        }
+    }
+}
+
 /// WHY: PostgreSQL drops a key, a CHECK or an index with any one of its columns, without a word: the other columns lose
 /// their rule (a primary key with INCLUDE, the UNIQUE of two columns), and the same row can be added twice. What is only
 /// of the column goes with it.
-/// tables: the table and its partitions, which may have keys of their own (what a partition has from its table is told
-/// once, as the one of the table).
+/// tables: tables_that_lose(): a partition may have keys of its own (what it has from its table is told once, as the one of
+/// the table).
 async fn check_no_shared_key(client: &Client, tables: &[u32], column: &str) -> DbResult<()> {
     let rows = client
         .query(
@@ -1712,7 +1750,10 @@ async fn plan_of(
     }
     let relation = find_relation(client, schema, table).await?;
     let word = relation_word(&relation);
-    let tables = with_partitions(client, &relation).await?;
+    let tables = match change {
+        SchemaChange::DropColumn { name } => tables_that_lose(client, &relation, name).await?,
+        _ => with_partitions(client, &relation).await?,
+    };
     match change {
         SchemaChange::RenameTable { new_name } => {
             check_name(new_name.trim(), "table")?;
@@ -1723,7 +1764,8 @@ async fn plan_of(
             )]));
         }
         SchemaChange::DropTable => {
-            return Ok(ChangePlan::of(vec![format!("DROP {word} {target}")]))
+            check_postgres(client, &tables, schema, table, change).await?;
+            return Ok(ChangePlan::of(vec![format!("DROP {word} {target}")]));
         }
         _ => {}
     }

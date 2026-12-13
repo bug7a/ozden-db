@@ -2,7 +2,8 @@
 //
 // random_database/triggers.rs - Ozden DB v0.4
 // The triggers of a random database that know the names of others: each names a column of its own row, and often a column of
-// another table. A change that takes such a name away stops every new row of the table of the trigger.
+// another table, or takes whole rows of it. A change that takes such a name away, or another count of columns, stops every
+// new row of the table of the trigger.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -74,8 +75,13 @@ fn trigger_of(maker: &mut Maker<'_>) -> Option<(usize, Vec<String>)> {
     let (event, row) = *maker.rng.pick(EVENTS);
     let own = maker.rng.below(maker.tables[place].columns.len());
     let own = maker.quote(&maker.tables[place].columns[own].name);
-    let written = (other != place).then(|| write_of(maker, other)).flatten();
-    let written = written.unwrap_or_default();
+    let (mut first, mut written) = (Vec::new(), String::new());
+    if maker.rng.chance(30) {
+        let copied = if maker.rng.chance(50) { place } else { other };
+        (first, written) = copy_of(maker, copied, (copied == place).then_some(row));
+    } else if other != place {
+        written = write_of(maker, other).unwrap_or_default();
+    }
     let table = maker.quote(&maker.tables[place].name);
     let name = maker.name();
     let trigger = maker.quote(&name);
@@ -98,7 +104,36 @@ fn trigger_of(maker: &mut Maker<'_>) -> Option<(usize, Vec<String>)> {
             "CREATE TRIGGER {trigger} {event} ON {table} BEGIN SELECT {row}.{own}; {written} END"
         )],
     };
-    Some((place, statements))
+    first.extend(statements);
+    Some((place, first))
+}
+
+/// A table with the columns of another one, and what copies whole rows into it: it counts the columns. row: the trigger is
+/// of the table itself (PostgreSQL has its row whole)
+fn copy_of(maker: &mut Maker<'_>, table: usize, row: Option<&str>) -> (Vec<String>, String) {
+    let table = maker.quote(&maker.tables[table].name);
+    let name = maker.name();
+    let copy = maker.quote(&format!("copy of {name}"));
+    let made = format!("CREATE TABLE {copy} AS SELECT * FROM {table} WHERE 1 = 0");
+    let insert = match maker.kind {
+        "mysql" => *maker.rng.pick(&["INSERT INTO", "INSERT", "REPLACE"]),
+        _ => "INSERT INTO",
+    };
+    // WHY no row, where the words allow it: the rows are compared after each change
+    let rows = match row.filter(|_| maker.kind == "postgres") {
+        Some(row) => maker
+            .rng
+            .pick(&["SELECT #.*", "VALUES (#.*)", "SELECT (#).*"])
+            .replace('#', row),
+        None => {
+            let from = *maker.rng.pick(&[
+                "SELECT * FROM # WHERE 1 = 0",
+                "SELECT x.* FROM # x WHERE 1 = 0",
+            ]);
+            from.replace('#', &table)
+        }
+    };
+    (vec![made], format!("{insert} {copy} {rows};"))
 }
 
 /// What a trigger writes into another table. WHY no row of it: the rows are compared after each change
@@ -107,19 +142,36 @@ fn write_of(maker: &mut Maker<'_>, other: usize) -> Option<String> {
     let quoted = maker.quote(&table.name);
     if table.name == LOG && maker.rng.chance(40) {
         // (an INSERT that names no column counts them)
-        let next = if maker.kind == "postgres" {
-            "DEFAULT"
-        } else {
-            "NULL"
+        let start = match maker.kind {
+            "postgres" => "INSERT INTO # VALUES (DEFAULT",
+            "mysql" => *maker.rng.pick(&[
+                "INSERT INTO # VALUES (NULL",
+                "INSERT # VALUES (NULL",
+                "REPLACE # VALUES (NULL",
+            ]),
+            _ => "INSERT INTO # VALUES (NULL",
         };
-        return Some(format!("INSERT INTO {quoted} VALUES ({next}, 'whole');"));
+        return Some(format!("{}, 'whole');", start.replace('#', &quoted)));
     }
     let writable: Vec<&MadeColumn> = table.columns.iter().filter(|one| !one.is_given).collect();
     if writable.is_empty() {
         return None;
     }
     let column = maker.rng.pick(&writable).name.clone();
+    // (a partition of PostgreSQL is written by its own name too: make_partitions)
+    let is_parted = maker.kind == "postgres" && column.starts_with("part ") || column == "the day";
+    let quoted = match is_parted && maker.rng.chance(50) {
+        true => maker.quote(&format!("{} low", table.name)),
+        false => quoted,
+    };
     let column = maker.quote(&column);
+    if maker.has_log && maker.rng.chance(40) {
+        // The column by another name of its table, beside a table whose column is not used
+        let log = maker.quote(LOG);
+        return Some(format!(
+            "INSERT INTO {log} (what) SELECT 'x' FROM {quoted} x WHERE x.{column} IS NOT NULL AND 1 = 0;"
+        ));
+    }
     Some(format!(
         "UPDATE {quoted} SET {column} = {column} WHERE 1 = 0;"
     ))
