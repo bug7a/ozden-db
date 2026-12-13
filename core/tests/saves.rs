@@ -892,7 +892,7 @@ async fn a_stopped_script_writes_no_more() {
                 tokio::spawn(
                     async move { runner.run_in_session("tab", &name, &script, true).await },
                 );
-            while count_notes(&place).await == 0 {
+            while !has_notes(&place).await {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             match way {
@@ -915,6 +915,16 @@ async fn a_stopped_script_writes_no_more() {
         place.close().await;
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Has the script written a row? WHY an error is a yes: SQLite finds no moment to read while it writes without a stop
+async fn has_notes(place: &Place) -> bool {
+    let sql = "SELECT count(*) FROM notes";
+    let run = place.driver.run_query(&place.name, sql, true).await;
+    let Some(result) = run.ok().and_then(|run| run.results.into_iter().next()) else {
+        return true;
+    };
+    result.rows[0][0] != CellValue::Text("0".to_string())
 }
 
 async fn count_notes(place: &Place) -> usize {
