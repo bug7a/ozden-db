@@ -726,11 +726,20 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       seçilince `'5'`inkini kaydediyordu. Sonuncusu için pencere kontrolü artık listenin sunduğu **her** anahtarı kaydedip hangi
       satırı bulduğunu SQLite'a sorar (önceki sayfada 2022 öneriden 152'si başka satıra gidiyordu, şimdi hiçbiri).
       Beşincisi `date(...)` adlı işlevin aynı adlı sütun sanılmasıydı; hakem bunu üç motorda 19 boşuna redde çıkardı.
-    - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 91 trigger, her biri yapının her
+    - Codex'in 18. turu (6 bulgu: 3 P0, 3 P1), 17. turun düzeltmelerine bakan en dar tur: otomatik numaraya elle `0` yazılmış
+      bir iş yine iki kez yazılabiliyordu (sunucu 0'ı ve eksi numarayı geri söylemez: artık yazılan numara da aranır);
+      transaction'ı kendisi açan bir betik çalışırken sekme ya da pencere **sorulmadan** kapanıyor, yarıda kalan iş geri
+      alınıyordu (çalışan her sorgu artık sorulur, yalnız okuyan bağlantıda sorulmaz); cevabı kaybolmuş bir Save için pencere
+      "kaydedilmedi" diyordu; `INTERVAL '1 hour' * NEW.hour` gibi bir trigger'ın sütunu birim sanılıyordu. Hakeme sorunca
+      Codex'in görmediği bir tanesi daha çıktı: `EXTRACT(MONTH FROM date)`, `TRIM(... FROM day)` ve `IS DISTINCT FROM`'un
+      FROM'u tablo listesi sanılıyordu. SQLite'ta `ANY` ve `COLLATE RTRIM` sütunlarında anahtar listesi yine yanlıştı. Tür
+      kuralları sayfada üç tur üst üste eksik çıktığı için kaldırıldı: satıra ulaşılıp ulaşılamadığını artık **SQLite'ın
+      kendisi** söyler (`core/src/sqlite_reach.rs`; 182 tür çiftinde iki yönde de denendi).
+    - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
       bozulma (JSON'dan adıyla okunan sütun; SQLite'ta silinen sütunun yerine geçen aynı adlı dış sütun) ve 51 boşuna
-      ret buldu. Şimdi 6380 kararda üç motorla aynı şeyi söylüyor; metinden bilinemeyen üç yerde bilerek çekingen
+      ret buldu. Şimdi 8721 kararda üç motorla aynı şeyi söylüyor; metinden bilinemeyen üç yerde bilerek çekingen
       (`CAREFUL`). Eski sunuculardaki ilk çalışmasında MariaDB 10.11'in kendi hatasını da gösterdi: bir kez çalışan
       trigger `SELECT *`'ın sütunlarını adlarıyla saklıyor, sütunun adı değişince o trigger'ın tablosuna hiçbir satır
       yazılamıyordu. 11.2'den eski MariaDB'de bu ad değişikliği reddedilir. (10.11 bir trigger'da, okuduğu tablonun
