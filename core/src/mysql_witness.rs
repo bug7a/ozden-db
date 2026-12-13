@@ -198,9 +198,11 @@ impl BeforeSave {
             .into_iter()
             .filter(|key| !had.contains(key))
             .collect();
-        Ok((!seen.is_empty()).then(|| Witness {
+        let mut others = questions(info, &others);
+        others.extend(questions_by_number(info, new_ids));
+        Ok((!seen.is_empty()).then_some(Witness {
             seen,
-            others: questions(info, &others),
+            others,
             knows_every_row: are_watched_there && are_others_there,
         }))
     }
@@ -257,6 +259,31 @@ fn questions(info: &TableInfo, keys: &[Key]) -> Vec<Question> {
         .collect()
 }
 
+/// How many rows have a number the server gave to a new row. WHY when the key has another column too: a job taken from a
+/// queue while the Save waits has another key (its state), and the same number
+fn questions_by_number(info: &TableInfo, new_ids: &[Option<u64>]) -> Vec<Question> {
+    let is_auto = |name: &&String| {
+        let mut columns = info.columns.iter();
+        columns.any(|column| column.is_auto && column.name == **name)
+    };
+    let Some(number) = info.key.iter().find(is_auto).filter(|_| info.key.len() > 1) else {
+        return Vec::new();
+    };
+    let ids: Vec<u64> = new_ids.iter().copied().flatten().collect();
+    ids.chunks(NEW_KEYS_IN_ASK)
+        .map(|ids| {
+            let sql = format!(
+                "SELECT COUNT(*) FROM {}.{} WHERE {} IN ({})",
+                quote(&info.database),
+                quote(&info.table),
+                quote(number),
+                vec!["?"; ids.len()].join(", ")
+            );
+            (sql, ids.iter().map(|id| Value::from(*id)).collect())
+        })
+        .collect()
+}
+
 async fn count_rows(conn: &mut impl Queryable, questions: &[Question]) -> mysql_async::Result<u64> {
     let mut count = 0;
     for (sql, values) in questions {
@@ -278,7 +305,7 @@ struct SeenRow {
 pub(crate) struct Witness {
     /// The watched rows
     seen: Vec<SeenRow>,
-    /// The other new rows
+    /// The other new rows, and every one by its number
     others: Vec<Question>,
     /// false: a new row has a key no one knows, so it may be there when no other one is
     knows_every_row: bool,

@@ -314,7 +314,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   would be there twice. The driver asks on a new connection whether it is written (PostgreSQL: the status of its
   transaction; MySQL, `core/src/mysql_witness.rs`: some rows of the Save, read right before it and right before its COMMIT;
   when they say no, any one of its other new rows found in the table says that it can not be told, and so does one whose
-  key nobody knows: a column of it has its default, or a trigger gave it another value)
+  key nobody knows: a column of it has its default, or a trigger gave it another value; a key of more columns is looked for
+  by the number the server gave too, because its other column, the state of a job, may have changed since)
   and the answer is the count or a plain error. While the server can not be asked, the error begins with
   **`SAVE_IN_DOUBT `**: the page keeps the changes, lets nobody change them, and the next Save of the same changes
   (`isAgain: true`) asks first; a Save of other changes (the table in another tab) does not end the doubt. When nothing

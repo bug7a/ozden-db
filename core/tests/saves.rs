@@ -671,6 +671,47 @@ async fn a_new_row_with_a_key_no_one_knows_is_not_written_twice() {
     }
 }
 
+/// A queue whose key holds the state of the job: when another session takes every job before the answer, none is there
+/// under the key it was saved with, and all of them by their numbers
+#[tokio::test]
+async fn a_new_row_that_gets_another_key_is_not_written_twice() {
+    for count in [1, 6] {
+        let place = make_place("mysql", "taken").await;
+        place
+            .run(
+                "CREATE TABLE jobs (id INT NOT NULL AUTO_INCREMENT, state VARCHAR(10) NOT NULL, \
+                 title VARCHAR(40), PRIMARY KEY (id, state))",
+            )
+            .await;
+        let job = |number: usize| {
+            let title = cell("title", &format!("job {number}"));
+            vec![cell("state", "ready"), title]
+        };
+        let edits = TableEdits {
+            key_columns: names(&["id", "state"]),
+            inserts: (0..count).map(job).collect(),
+            ..Default::default()
+        };
+        let (cable, driver) = place.open_by_cable().await;
+        cable.cut_at_commit(CutAt::AfterCommit, true);
+        let saved = driver.save_changes(&place.name, "jobs", &edits).await;
+        assert!(saved.unwrap_err().starts_with(IN_DOUBT), "{count}");
+        place.run("UPDATE jobs SET state = 'running'").await;
+        cable.mend();
+        let again = TableEdits {
+            is_again: true,
+            ..edits
+        };
+        let saved = driver.save_changes(&place.name, "jobs", &again).await;
+        let held = place.rows("SELECT title FROM jobs ORDER BY id").await;
+        let expected: Vec<String> = (0..count).map(|number| format!("job {number}")).collect();
+        assert_eq!(held, expected, "{saved:?}");
+        assert!(saved.is_err(), "{count}: {saved:?}");
+        driver.close().await;
+        place.close().await;
+    }
+}
+
 /// Nothing of it was written, and a key of it was there before: the second Save writes it
 #[tokio::test]
 async fn a_lost_save_that_takes_keys_of_its_deleted_rows_is_written_once() {
