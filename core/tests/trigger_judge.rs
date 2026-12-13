@@ -19,7 +19,7 @@ use ozden_db_core::{
 use std::collections::BTreeMap;
 
 /// The tables, each with its columns and its row. WHY texts: a value that moves into the column beside it is no error there.
-/// "status" is a table and a column of others
+/// "status" is a table and a column of others; "date" and "day" are words of the language too
 const TABLES: &[(&str, &[&str], &str)] = &[
     ("orders", &["id", "status", "note", "amount"], ""),
     (
@@ -30,6 +30,7 @@ const TABLES: &[(&str, &[&str], &str)] = &[
     ("kept", &["id", "status", "note", "amount"], ""),
     ("buyers", &["id", "status", "note"], "7, 'bs', 'bn'"),
     ("status", &["id", "code"], "1, 'sc'"),
+    ("days", &["id", "date", "day"], "1, '2026-01-31', 'dd'"),
 ];
 const MYSQL: &str = "mysql";
 const POSTGRES: &str = "postgres";
@@ -129,6 +130,21 @@ const BODIES: &[(&[&str], &str)] = &[
     (&[POSTGRES], "INSERT INTO kept (note) SELECT string_agg(l.note, ',') FROM log l;"),
     (&[POSTGRES], "INSERT INTO log SELECT (jsonb_populate_record(NULL::log, to_jsonb(NEW))).*;"),
     (&[POSTGRES], "INSERT INTO kept (note) VALUES (jsonb_build_object('status', NEW.note)->>'status');"),
+    (&[MYSQL, POSTGRES, SQLITE], "UPDATE days SET day = date('2026-01-02');"),
+    (&[MYSQL, POSTGRES, SQLITE], "UPDATE days SET date = date('2026-01-02') WHERE id = 1;"),
+    (&[MYSQL, POSTGRES, SQLITE], "UPDATE days SET day = CAST('2026-01-02' AS date);"),
+    (&[MYSQL, SQLITE], "UPDATE days SET day = date(date);"),
+    (&[MYSQL], "UPDATE days SET date = DATE_ADD('2026-01-02', INTERVAL 1 DAY);"),
+    (&[MYSQL], "UPDATE days SET date = '2026-01-02' + INTERVAL (1 + 1) DAY WHERE id < 5;"),
+    (&[MYSQL], "UPDATE days SET date = '2026-01-02' + INTERVAL '1' DAY;"),
+    (&[MYSQL], "UPDATE days SET date = TIMESTAMPDIFF(DAY, '2026-01-01', '2026-02-01');"),
+    (&[MYSQL], "UPDATE days SET day = TIMESTAMPDIFF(DAY, date, '2026-02-01');"),
+    (&[MYSQL], "UPDATE days SET date = EXTRACT(DAY FROM '2026-01-02');"),
+    (&[POSTGRES], "UPDATE days SET date = EXTRACT(day FROM '2026-01-02'::timestamp);"),
+    (&[POSTGRES], "UPDATE days SET day = '2026-01-02'::date;"),
+    (&[POSTGRES], "UPDATE days SET day = date::date + 1;"),
+    (&[POSTGRES], "DECLARE d date := '2026-01-02'; BEGIN UPDATE days SET day = d; END;"),
+    (&[SQLITE], "UPDATE days SET day = strftime('%d', date);"),
     (&[SQLITE], "INSERT OR REPLACE INTO buyers (id, note) VALUES (NEW.id, NEW.status);"),
     (&[SQLITE], "INSERT INTO kept ([note]) SELECT [note] FROM [log];"),
     (&[SQLITE], "INSERT INTO kept (note) SELECT \"log\".\"note\" FROM \"log\";"),
@@ -152,6 +168,9 @@ const CAREFUL: &[(&str, &str, &str)] = &[
         "the row of the type is not told from the one it is written into",
     ),
 ];
+
+/// MariaDB 10 itself ends with a signal 11 when this one runs again after a change of a table it reads (10.11, in CI)
+const STOPS_MARIADB_10: &str = "note IN (SELECT status FROM log)";
 
 struct Change {
     table: &'static str,
@@ -414,10 +433,12 @@ async fn check(kind: &str) {
     };
     let driver = open(kind).await;
     let words = std::env::var("OZDEN_DB_JUDGE").unwrap_or_default();
+    let is_mariadb_10 = kind == MYSQL && driver.server_version().starts_with("10.");
     let mut faults = Vec::new();
     let mut count = 0;
     for (kinds, body) in BODIES {
-        if !kinds.contains(&kind) || !body.contains(&words) {
+        let stops_server = is_mariadb_10 && body.contains(STOPS_MARIADB_10);
+        if !kinds.contains(&kind) || !body.contains(&words) || stops_server {
             continue;
         }
         for change in changes() {

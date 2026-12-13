@@ -157,6 +157,20 @@ const NOT_READ_WORDS: &[&str] = &[
 ];
 /// The words that may stand between FROM or UPDATE and the table
 const TABLE_MODIFIERS: &[&str] = &["only", "lateral", "low_priority", "ignore"];
+/// The units of a time, which may be the names of columns
+const UNITS: &[&str] = &[
+    "microsecond",
+    "second",
+    "minute",
+    "hour",
+    "day",
+    "week",
+    "month",
+    "quarter",
+    "year",
+];
+/// The functions whose first word is one
+const UNIT_FUNCTIONS: &[&str] = &["extract", "timestampadd", "timestampdiff"];
 /// The words that are no table and no alias of one
 const NOT_NAMES: &[&str] = &[
     "and",
@@ -291,6 +305,9 @@ impl Target<'_> {
         place: usize,
         is_in_records: bool,
     ) -> bool {
+        if is_function_or_unit(parts, place) {
+            return false;
+        }
         if let Some(row) = qualifier(parts, place) {
             // (excluded.size of ON CONFLICT: the row that was to be written)
             if row == "excluded" {
@@ -304,9 +321,11 @@ impl Target<'_> {
                 Owner::NotKnown => is_in_records,
             };
         }
-        // SELECT c.title AS name, @name: a name given there. FROM name, name.size: a table
+        // SELECT c.title AS name, @name: a name given there, '...'::name: a type. FROM name, name.size: a table
         let is_given = place > 0
-            && (is_word(parts, place - 1, &["as"]) || parts[place - 1] == Part::Sign('@'));
+            && (is_word(parts, place - 1, &["as"])
+                || parts[place - 1] == Part::Sign('@')
+                || (place > 1 && parts[place - 2..place] == [Part::Sign(':'), Part::Sign(':')]));
         let is_table_name = refs.iter().any(|found| found.place == place)
             || parts.get(place + 1) == Some(&Part::Sign('.'));
         if is_given || is_table_name {
@@ -611,6 +630,35 @@ fn is_type_or_text(parts: &[Part], first: usize, place: usize) -> bool {
         || sign_before == Some(':')
         || (sign_before == Some('\'') && sign(last + 1) == Some('\''))
         || is_declared()
+}
+
+/// Is the name at place a word of the language, not a column with the same name: date('now'), INTERVAL 1 DAY,
+/// EXTRACT(DAY FROM a), TIMESTAMPDIFF(DAY, a, b)?
+fn is_function_or_unit(parts: &[Part], place: usize) -> bool {
+    if parts.get(place + 1) == Some(&Part::Sign('(')) {
+        return true;
+    }
+    if place == 0 || !is_word(parts, place, UNITS) {
+        return false;
+    }
+    let before = place - 1;
+    if parts[before] == Part::Sign('(') {
+        return before > 0 && is_word(parts, before - 1, UNIT_FUNCTIONS);
+    }
+    // (the number of an interval in quotes is left out of the parts)
+    if is_word(parts, before, &["interval"]) {
+        return !is_word(parts, place + 1, UNITS);
+    }
+    let is_after_value = match &parts[before] {
+        Part::Sign(sign) => *sign == ')',
+        Part::Word(word) => {
+            let word = word.as_str();
+            !NOT_NAMES.contains(&word) && !VALUES_WORDS.contains(&word) && word != "between"
+        }
+        _ => true,
+    };
+    is_after_value
+        && (statement_of(parts, place).start..before).any(|at| is_word(parts, at, &["interval"]))
 }
 
 /// Is what stands at place the argument of a function: to_jsonb(NEW.*)?
@@ -1123,6 +1171,58 @@ mod tests {
             let added = used(statement, language, table, Lost::Count);
             let whole = |is_found: bool| is_found.then_some(Use::WholeRows);
             assert_eq!((dropped, added), (whole(drop), whole(more)), "{table}: {statement}");
+        }
+    }
+
+    /// A word of the language is no column, and the column with its name beside it is one
+    #[test]
+    fn a_function_or_a_unit_is_not_a_column_with_its_name() {
+        for (statement, column, is_column) in [
+            ("UPDATE log SET note = date('now')", "date", false),
+            ("UPDATE log SET note = date(date)", "date", true),
+            ("UPDATE log SET note = date(NEW.date)", "date", false),
+            ("UPDATE log SET note = now() + INTERVAL 1 DAY", "day", false),
+            (
+                "UPDATE log SET note = now() + INTERVAL '1' DAY",
+                "day",
+                false,
+            ),
+            (
+                "UPDATE log SET note = now() + INTERVAL (a + 1) DAY",
+                "day",
+                false,
+            ),
+            (
+                "UPDATE log SET note = now() + INTERVAL day DAY",
+                "day",
+                true,
+            ),
+            (
+                "UPDATE log SET note = now() + INTERVAL 1 DAY, day = 2",
+                "day",
+                true,
+            ),
+            (
+                "UPDATE log SET note = INTERVAL 1 DAY + a WHERE day > 2",
+                "day",
+                true,
+            ),
+            (
+                "UPDATE log SET note = TIMESTAMPDIFF(DAY, a, b)",
+                "day",
+                false,
+            ),
+            (
+                "UPDATE log SET note = TIMESTAMPDIFF(DAY, day, b)",
+                "day",
+                true,
+            ),
+            ("UPDATE log SET note = EXTRACT(YEAR FROM a)", "year", false),
+            ("UPDATE log SET note = COALESCE(year, a)", "year", true),
+            ("INSERT INTO log (day, note) VALUES (1, 2)", "day", true),
+        ] {
+            let found = is_named(statement, Language::MySql, "log", Some(column));
+            assert_eq!(found, is_column, "{statement}");
         }
     }
 

@@ -357,7 +357,7 @@ closed or unknown gives the error "The connection is closed: open it again."
   takes or writes whole rows of the table (`INSERT INTO log VALUES (...)`, `SELECT *`, `NEW.*`), and the drop of a table the
   trigger of another one needs (a view of it stays, broken: no data is lost, and MySQL and SQLite let it). A name is looked
   up in its place: the list of an INSERT is of its table, `status` may be a table here and a column there, `to_jsonb(NEW.*)`
-  is one value, and `to_jsonb(NEW)->>'size'` names a column. `core/tests/trigger_judge.rs` asks the server whether each
+  is one value, `to_jsonb(NEW)->>'size'` names a column, and `date(...)`, `INTERVAL 1 DAY` or `::date` does not. `core/tests/trigger_judge.rs` asks the server whether each
   answer was right. MySQL shows no
   trigger of a table another session holds: one that can not name the table is not waited for, one that may is, for 5 s.
   SQLite writes a new name into its triggers, but lets a column go that one of them fills, and a table a trigger or a foreign
