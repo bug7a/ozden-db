@@ -5,16 +5,18 @@
 app.js - Ozden DB v0.4
 
 THE WINDOW OF THE APP: a small editor of MySQL, PostgreSQL and SQLite databases, in the minimal theme of OzdenUI: light or
-dark (as the system is when the app starts, or as Settings says), or one of the two dark themes with meaningful colors,
-Night blue and Warm brown. The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
-- The tool bar: the connection (a list of the saved ones), a new one, its settings, refresh, a new query; Run.
+dark (as the system is when the app starts, or as Settings says), or one of the dark themes with meaningful colors,
+Night blue, Warm brown, Forest green and Deep teal. The draft of its look: _designs/ozden-db.htm of the OzdenUI repository.
+- The tool bar: the connection (a list of the saved ones), a new one, its settings, refresh, a new query; Run. Another
+  connection closes the open one only when it has opened itself; one that does not open stays selected, with its error.
 - The side: a filter and the tree of the databases and their tables (the tables are asked when a database opens).
 - The main part: the tabs of the open tables (table-tab.js) and of the queries (query-tab.js).
 - The status bar: the connection at the left, the numbers of the shown tab at the right.
 The page never calls Rust itself: backend.js does (docs/api.md). The dialogs of a connection: connection-dialog.js.
 
-KEYS: ⌘↵ (Ctrl+Enter) runs the query, ⌘S (Ctrl+S) saves the changed cells, ⌘T (Ctrl+T) a new query, F5 (⌘R) refresh,
-⌘, (Ctrl+,) Settings, ⌘+ / ⌘− / ⌘0 the size of the text.
+KEYS: ⌘↵ (Ctrl+Enter) runs the query, ⌘S (Ctrl+S) saves the changed cells, ⌘Z / ⇧⌘Z (Ctrl+Z / Ctrl+Y) takes them back
+step by step / does them again, ⌘T (Ctrl+T) a new query, F5 (⌘R) refresh, ⌘, (Ctrl+,) Settings, ⌘+ / ⌘− / ⌘0 the size of
+the text.
 
 Started Date: December 2026
 Webpage: https://bug7a.github.io/
@@ -34,11 +36,11 @@ SPDX-License-Identifier: Apache-2.0
 // openConnection: the connection that was open when the app was closed (not a choice: Rust keeps it, see below)
 const PREFERENCES_AT_START = Object.assign({ theme: "system", zoom: 1, openConnection: "" }, window.OZDEN_DB_PREFERENCES);
 
-// The themes of Settings ("system" is light or dark). The last two are dark, on a colored ground, with a color where
-// it says something (_designs/ozden-db.htm of OzdenUI: colorDark, colorWarm).
-const THEME_NAMES = ["light", "dark", "nightBlue", "warmBrown"];
+// The themes of Settings ("system" is light or dark). The last four are dark, on a colored ground, with a color where
+// it says something (_designs/ozden-db.htm of OzdenUI).
+const THEME_NAMES = ["light", "dark", "nightBlue", "warmBrown", "forestGreen", "deepTeal"];
 
-// ?dark / ?light / ?nightBlue / ?warmBrown: a page in a browser can be drawn in another theme
+// ?dark / ?light / ?nightBlue... (a name of THEME_NAMES): a page in a browser can be drawn in another theme
 const chooseTheme = function () {
     const params = new URLSearchParams(location.search);
     const asked = THEME_NAMES.find(function (name) { return params.has(name); });
@@ -90,34 +92,71 @@ const DARK_COLORS = {
     keyword: "#D7A2E8",
 };
 
-// The two colored themes: the colors of the dark one on another ground, the side a tone darker, a blue accent (the
-// selected row and tab, the main button, a field while typing) and the colors of meaning. Every text and color reads
-// on their grounds (4.65:1 at least). The title bar of macOS takes its own color from Rust (preferences.rs).
-const ACCENT = { light: "#2A78D6", dark: "#7AB8FF" }; // the light one is not drawn: MinimalAccent asks for it
+// The colored themes: the colors of the dark one on another ground, the side a tone darker, an accent (the selected row
+// and tab, the main button, a field while typing) and the colors of meaning. Every text and color reads on their
+// grounds (4.5:1 at least). The title bar of macOS takes its own color from Rust (preferences.rs).
+// WHY a theme moves some colors: a color says one thing. What was near its accent takes another color, in the grid
+// (meaning), in the code (code: the kinds of CodeEditor) and in the states (colors).
 const MEANING_COLORS = {
     number: "#F0B56A", // a number in the grid (the color of a number in the code)
-    date: "#6FC6CD", // a date or a time
+    date: "#6FC6CD", // a date or a time (the color of a function in the code)
     json: "#F2A2C8", // a JSON value
     key: "#E5C07B", // the key of the primary key in the head of the grid
     database: "#C3A6FF", // a database (a schema of PostgreSQL) in the tree
 };
+const WARM_BLUE = "#8AB4F8";
+const SKY_BLUE = "#8FC0F5";
 const COLORED_THEMES = {
-    nightBlue: { packageName: "minimalNightBlue", ground: "#161B27", sideGround: "#121722" },
-    warmBrown: { packageName: "minimalWarmBrown", ground: "#201B15", sideGround: "#1A1611" },
+    nightBlue: { packageName: "minimalNightBlue", ground: "#161B27", sideGround: "#121722", accent: "#7AB8FF" },
+    // The accent is the hue of cadetblue, lighter: a date had it, so a date is blue
+    warmBrown: {
+        packageName: "minimalWarmBrown", ground: "#201B15", sideGround: "#1A1611", accent: "#7FBFC2", ring: "#7FBFC2",
+        meaning: { date: WARM_BLUE },
+        code: { builtin: WARM_BLUE },
+    },
+    // The accent is gold: a number is blue and a change orange, not two more yellows
+    forestGreen: {
+        packageName: "minimalForestGreen", ground: "#14211A", sideGround: "#101B15", accent: "#E3C15A", ring: "#E3C15A",
+        meaning: { number: SKY_BLUE },
+        code: { number: SKY_BLUE },
+        // WHY stronger than in the other themes: a thin red or orange over green turns gray, as a row under the mouse
+        colors: { changed: "rgba(245, 150, 60, 0.26)", changedDot: "#F5A25D", deleted: "rgba(255, 110, 95, 0.24)" },
+    },
+    // The accent is yellow: a number is blue and a change orange, as on the forest green
+    deepTeal: {
+        packageName: "minimalDeepTeal", ground: "#0D2A35", sideGround: "#09202A", accent: "#D9B656", ring: "#D9B656",
+        meaning: { number: SKY_BLUE },
+        code: { number: SKY_BLUE },
+        // WHY its own fills: over teal a thin orange or red turns gray, and the green of the others is the teal itself. Not
+        // stronger than these: a NULL and a "required" are read on them
+        colors: {
+            changed: "rgba(255, 140, 50, 0.24)",
+            changedDot: "#F79A52",
+            added: "rgba(127, 227, 140, 0.12)",
+            deleted: "rgba(255, 80, 70, 0.3)",
+        },
+    },
 };
 
 const makeColoredTheme = function (colored) {
     return Object.assign({}, DARK_COLORS, {
         ground: colored.ground,
         sideGround: colored.sideGround,
-        ink: ACCENT.dark,
-        meaning: MEANING_COLORS,
+        ink: colored.accent,
+        meaning: Object.assign({}, MEANING_COLORS, colored.meaning),
+    }, colored.colors);
+};
+
+// The packages of the components in the colors of the theme: { light: "", dark: their name }
+const addColoredLook = function (colored) {
+    return MinimalAccent.addPackages(colored.packageName, {
+        dark: { accent: colored.accent, ground: colored.ground, focus: colored.ring, code: colored.code },
     });
 };
 
 const COLORED = COLORED_THEMES[THEME] || null;
 // WHY here: the packages of MinimalAccent are made from the components loaded before this file (components.min.js)
-const COLORED_LOOK = COLORED ? MinimalAccent.addPackages(COLORED.packageName, ACCENT.light, ACCENT.dark, COLORED.ground) : null;
+const COLORED_LOOK = COLORED ? addColoredLook(COLORED) : null;
 const STYLE_NAME = COLORED_LOOK ? COLORED_LOOK.dark : (IS_DARK ? "minimalDark" : "minimal");
 const INK_TONE = COLORED_LOOK ? COLORED_LOOK.dark : (IS_DARK ? "inkDark" : "ink");
 const COLORS = COLORED ? makeColoredTheme(COLORED) : (IS_DARK ? DARK_COLORS : LIGHT_COLORS);
@@ -139,11 +178,17 @@ const SIZE = { control: 28, text: 13, small: 12, line: 1, dot: 7, iconSize: 14 }
 const LINE = SIZE.line + "px solid " + COLORS.line;
 const CODE_FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
 const TOOL_BAR = { height: 40, padding: [8, 0], gap: 4, connectionWidth: 230, separatorHeight: 16 };
+// The list of the connections: wider than its field, so an address is read. addressWidth: the room of the address in a row
+const CONNECTION_LIST = { width: 380, rowGap: 8, addressWidth: 328, lockGap: 6 };
 const SIDE = { width: 230, minWidth: 160, padding: 8, gap: 6 };
+// openedTables: the databases after so many tables found stay closed. drawStep: ms between two draws while the filter
+// reads. maxErrors: it stops reading after so many databases that can not be read (a connection that is gone)
+const TREE_FILTER = { openedTables: 500, drawStep: 250, maxErrors: 3 };
 const MAIN_MIN_WIDTH = 420;
 const STATUS_HEIGHT = 24;
-const EMPTY = { width: 380, height: 210, gap: 10, iconSize: 28, textWidth: 320 };
+const EMPTY = { width: 380, height: 210, gap: 10, iconSize: 28, textWidth: 320, errorWidth: 480 };
 const MOD_KEY_NAME = IS_MAC ? "⌘" : "Ctrl+";
+const UNDO_KEY_NAME = MOD_KEY_NAME + "Z";
 
 // *** THE ICONS (24 x 24 lines). A button takes them dark: the dark package of SmartButton turns them white.
 
@@ -156,10 +201,16 @@ const ICON_PATHS = {
     play: '<path d="M7 5v14l11-7z"/>',
     stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    enter: '<path d="M20 5v6a3 3 0 0 1-3 3H5"/><path d="m9 10-4 4 4 4"/>',
+    cross: '<path d="M6 6l12 12M18 6 6 18"/>',
+    save: '<path d="M5 4h11l4 4v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>',
     edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2M17 6l3 3M15 8l2 2"/>',
     lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+    check: '<path d="m5 12 5 5 9-10"/>',
+    filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
     chevronDown: '<path d="m6 9 6 6 6-6"/>',
     chevronLeft: '<path d="m15 6-6 6 6 6"/>',
     chevronRight: '<path d="m9 6 6 6-6 6"/>',
@@ -192,18 +243,21 @@ const App = {
     open: null, // the open connection: { connection, handle, serverVersion }
     openNumber: 0, // the newest openConnection: an older one that comes late is dropped
     opening: null, // the connection openConnection waits for: { id, number } (its openNumber)
+    notOpened: null, // the chosen connection that did not open: { id, error, isCanceled } (isCanceled: the person closed its question)
     passwords: new Map(), // id -> a password given in this run (never written anywhere)
     sshSecrets: new Map(), // id -> an SSH password or key passphrase given in this run (never written anywhere)
     databases: [], // the names under the connection
-    tablesOf: new Map(), // database -> its tables and views ([{ name, kind }]), once it was opened
+    tablesOf: new Map(), // database -> its tables and views ([{ name, kind }]), once they were read (it was opened, or the filter looked into it)
+    filterReadOf: null, // the handle whose tables are read for the filter now (readTablesForFilter)
     expanded: new Set(), // the databases that are open in the tree
     tabs: [], // { key, kind: "table" | "query", title, view, isLink (the rows of a link of a foreign key) }
     activeTab: null,
-    treeMenuNode: null, // the row of the tree of the right click
     queryCount: 0,
     tabCount: 0,
     tabsTimer: null, // the waiting write of the open tabs (rememberTabs)
     hasTabsToWrite: false, // a change of the tabs is not written yet
+    textsNotKept: [], // the SQL tabs whose text the last write left out: { title, reason } (TEXT_NOT_KEPT_REASONS)
+    tabsNotRead: "", // why the saved tabs of the open connection could not be read: no list is written over them
     isRestoringTabs: false, // the tabs of the connection come back: they are not written while they are made
     isClosingTabs: false, // the connection closes: its tabs were written before they close
     tabsRead: Promise.resolve(), // the read of the tabs of the open connection (restoreTabs): its close waits for it
@@ -241,6 +295,7 @@ const start = function () {
     document.addEventListener("cut", TableTab.doubtCopied, true);
     Backend.onWindowClose(onWindowClose);
     paintConnectionState();
+    fillConnectionList();
     startConnections();
 
 };
@@ -260,6 +315,9 @@ const createToolBar = function () {
             searchable: 0,
             options: [],
             ariaLabel: "Connection",
+            panelMinWidth: CONNECTION_LIST.width,
+            style: { fieldOption: { iconSize: SIZE.iconSize, gap: CONNECTION_LIST.lockGap } },
+            createItemView: createConnectionRow,
             onChange: function (self) {
                 CutTextHint.hide();
                 onConnectionChosen(self.value);
@@ -311,6 +369,38 @@ const createQuietButton = function (text, iconName, onClick) {
     });
 };
 
+// LABEL: A button that is only its text, underlined, in a line of small texts
+const createTextLink = function (text, onClick) {
+    const link = Label({ plainText: text, fontSize: SIZE.small, textColor: COLORS.text, shrink: 0, role: "button", tabIndex: 0 });
+    link.css = { textDecoration: "underline", textUnderlineOffset: "3px" };
+    link.clickable = 1;
+    link.cursor = "pointer";
+    link.on("click", onClick);
+    link.on("keydown", function (self, event) {
+        if (event.key != "Enter" && event.key != " ") return;
+        event.preventDefault();
+        onClick();
+    });
+    return link;
+};
+
+// GROUP: The check mark of a row of a list (the row takes the click). box.setOn(isOn)
+const CHECK_MARK = { size: 14, round: 3, tickSize: 10, stroke: 3 };
+
+const createCheckMark = function (isOn) {
+    const box = HGroup({ width: CHECK_MARK.size, height: CHECK_MARK.size, align: "center center", round: CHECK_MARK.round, border: SIZE.line, shrink: 0 });
+        const tick = Icon({ width: CHECK_MARK.tickSize, height: CHECK_MARK.tickSize });
+        tick.load(lineIcon("check", COLORS.ground, CHECK_MARK.stroke));
+    endGroup();
+    box.setOn = function (isOn) {
+        box.color = isOn ? COLORS.ink : "transparent";
+        box.borderColor = isOn ? COLORS.ink : COLORS.edge;
+        tick.visible = isOn ? 1 : 0;
+    };
+    box.setOn(isOn);
+    return box;
+};
+
 // *** A TEXT CUT WITH "…" (the chosen connection, a long name in the tree): its whole text in a bubble while the mouse
 // is on it, only when it is cut. WHY not a text that slides (ScrollingText): a bubble is read at once and without
 // motion, and it has room for the address of the connection; a text that moves draws the eye in a tool used for hours
@@ -329,6 +419,67 @@ CutTextHint.show = function (target, text, side) {
 CutTextHint.hide = function () {
     if (CutTextHint.bubble) CutTextHint.bubble.remove();
     CutTextHint.bubble = null;
+};
+
+// *** THE LIST OF THE CONNECTIONS: a row is the name and the kind, the address under them
+
+const createConnectionRow = function (option, row) {
+
+    const dot = Icon({ width: SIZE.iconSize, height: SIZE.iconSize, shrink: 0 });
+    dot.load(option.iconFile || option.dotFile);
+
+    // GROUP: The name and the kind, the address under them
+    VGroup({ width: 1, grow: 1, height: "auto", align: "left top", gap: 0 });
+
+        // GROUP: The name and the kind in a row
+        HGroup({ width: "100%", height: "auto", align: "left center", gap: CONNECTION_LIST.rowGap });
+            Label({ plainText: option.label, width: 1, grow: 1, fontSize: SIZE.text, textColor: COLORS.text, ellipsis: 1 });
+            Label({ plainText: option.kindName, fontSize: SIZE.small, textColor: COLORS.faintText, shrink: 0 });
+        endGroup();
+
+        // GROUP: The address (a cut one slides while the mouse is on its row)
+        const addressBox = HGroup({ width: "100%", height: "auto", align: "left center", gap: 0 });
+            const shownAddress = shortenAddress(option);
+            const lblAddress = Label({ plainText: shownAddress, width: "100%", fontSize: SIZE.small, textColor: COLORS.softText, ellipsis: 1 });
+        endGroup();
+
+    endGroup();
+
+    const isCut = (shownAddress != option.description) || measureText(shownAddress, SIZE.small) > CONNECTION_LIST.addressWidth;
+    if (!isCut) return;
+    row.onHoverChange(function (self, isOver) { slideAddress(addressBox, lblAddress, option.description, isOver); });
+
+};
+
+// The whole address in the place of the cut one, from its start to its end and back
+const slideAddress = function (addressBox, lblAddress, address, isSliding) {
+    if (addressBox.slidingText) addressBox.slidingText.remove();
+    addressBox.slidingText = null;
+    lblAddress.visible = isSliding ? 0 : 1;
+    if (!isSliding) return;
+    createIn(addressBox, function () {
+        addressBox.slidingText = ScrollingText({ width: "100%", labelText: address, style: { label: { fontSize: SIZE.small, textColor: COLORS.softText } } });
+    });
+};
+
+// WHY the start of a path is cut, not its end: the end names the file (…/databases/shop.sqlite)
+const shortenAddress = function (option) {
+    if (!option.isFile || measureText(option.description, SIZE.small) <= CONNECTION_LIST.addressWidth) return option.description;
+    const parts = option.description.split(/(?=[\\/])/); // "/Users", "/me", "/shop.sqlite"
+    while (parts.length > 1) {
+        parts.shift();
+        const shortText = "…" + parts.join("");
+        if (measureText(shortText, SIZE.small) <= CONNECTION_LIST.addressWidth) return shortText;
+    }
+    return "…" + parts[0];
+};
+
+// px of a text on one line
+const measureText = function (text, fontSize) {
+    const context = measureText.context || document.createElement("canvas").getContext("2d");
+    measureText.context = context;
+    context.font = fontSize + "px opensans";
+    return context.measureText(text).width;
 };
 
 // The chosen connection: its name and its address, when its name is cut in the box (not while its list is open)
@@ -496,7 +647,13 @@ const createSide = function () {
     // GROUP: Side
     VGroup({ width: "100%", height: "100%", align: "left top", gap: SIDE.gap, padding: SIDE.padding, color: COLORS.sideGround || "transparent" });
 
-        App.txtFilter = SearchInput({ width: "100%", styleName: STYLE_NAME, placeholder: "Filter tables", clearOnEscape: 1, onChange: function () { fillTree(); } });
+        // GROUP: The filter, and what can be made
+        App.sideTop = HGroup({ width: "100%", height: "auto", align: "left center", gap: SIDE.gap, shrink: 0, clipContent: 0 });
+
+            App.txtFilter = SearchInput({ width: 1, grow: 1, styleName: STYLE_NAME, placeholder: "Filter tables", clearOnEscape: 1, onChange: function () { onTreeFilter(); } });
+            App.btnNewThing = createIconButton("plus", "New table or database", openNewMenu);
+
+        endGroup();
 
         App.tree = TreeView({
             width: "100%",
@@ -514,7 +671,7 @@ const createSide = function () {
         // WHY a basis of 0: the tree takes the room under the filter, not the height of the side
         App.tree.css = { flexBasis: "0px", minHeight: "0px" };
         App.tree.listenTo(App.tree.elem, "contextmenu", onTreeRightClick);
-        App.treeMenu = ContextMenu({ styleName: STYLE_NAME, items: [], onClick: function (self, item) { onTreeMenuClick(item.key); } });
+        App.treeMenu = ContextMenu({ styleName: STYLE_NAME, items: [], onClick: function (self, item) { onTreeMenuClick(item); } });
 
     endGroup();
 
@@ -537,8 +694,17 @@ const makeTableNode = function (database, item) {
     };
 };
 
-// A database of the tree. filterText: only its tables that have it (and it opens), "": all of them
-const makeDatabaseNode = function (database, filterText) {
+const getTreeFilter = function () {
+    return App.txtFilter.getValue().trim().toLowerCase();
+};
+
+// The tables of a database that have filterText ("": all of them); none when its tables were not read
+const findTables = function (database, filterText) {
+    const tables = App.tablesOf.get(database) || [];
+    return tables.filter(function (item) { return item.name.toLowerCase().includes(filterText); });
+};
+
+const makeDatabaseNode = function (database, foundTables) {
     const node = {
         key: databaseKey(database),
         text: database,
@@ -549,24 +715,83 @@ const makeDatabaseNode = function (database, filterText) {
     };
     const tables = App.tablesOf.get(database);
     if (!tables) return node;
-    const shownTables = tables.filter(function (item) { return item.name.toLowerCase().includes(filterText); });
+    // WHY all of them when none is found: the database stands there for its own name, and it would open empty
+    const shownTables = foundTables.length ? foundTables : tables;
     node.children = shownTables.map(function (item) { return makeTableNode(database, item); });
-    if (filterText) node.expanded = 1;
     return node;
 };
 
-// The tree again, with the filter of the side (a database is shown when its name or one of its tables has it)
+// The tree again, with the filter of the side (a database is shown when its name or one of its tables has it, and it
+// opens on the tables found)
 const fillTree = function () {
-    const filterText = App.txtFilter.getValue().trim().toLowerCase();
+    const filterText = getTreeFilter();
     const items = [];
+    let openedCount = 0;
     App.databases.forEach(function (database) {
-        const node = makeDatabaseNode(database, filterText);
-        const hasMatch = (node.children && node.children.length) || database.toLowerCase().includes(filterText);
-        if (filterText && !hasMatch) return;
+        const foundTables = findTables(database, filterText);
+        if (!foundTables.length && !database.toLowerCase().includes(filterText)) return;
+        const node = makeDatabaseNode(database, foundTables);
+        // WHY a limit: one letter is in the names of thousands of tables; a closed database makes no rows
+        if (filterText && foundTables.length && openedCount < TREE_FILTER.openedTables) {
+            node.expanded = 1;
+            openedCount += foundTables.length;
+        }
         items.push(node);
     });
     App.tree.setItems(items, App.tree.value);
-    App.tree.setEmptyText(App.open ? "No table has \"" + filterText + "\"" : "No connection");
+    App.tree.setEmptyText(describeEmptyTree(filterText));
+};
+
+// WHY three answers: a table is not missing when its database was not read
+const describeEmptyTree = function (filterText) {
+    if (!App.open) return "No connection";
+    const words = DatabaseDialog.word() + "s";
+    if (App.filterReadOf == App.open.handle) return "Looking in the other " + words + "…";
+    const unreadCount = App.databases.filter(isUnread).length;
+    if (unreadCount) return "No table found, but " + unreadCount + " of " + App.databases.length + " " + words + " were not read";
+    return "No table has \"" + filterText + "\"";
+};
+
+// *** THE FILTER OF THE TREE looks into every database: the ones that were not opened are read for it, one by one
+
+const onTreeFilter = function () {
+    readTablesForFilter();
+    fillTree();
+};
+
+const isUnread = function (database) {
+    return !App.tablesOf.has(database);
+};
+
+// Ends when every database was read or the filter is empty. One that can not be read is passed over (the next letter
+// tries it again)
+const readTablesForFilter = async function () {
+    if (!App.open || !getTreeFilter() || App.filterReadOf == App.open.handle) return;
+    const handle = App.open.handle;
+    const failed = new Set();
+    const findNext = function () {
+        return App.databases.find(function (database) { return isUnread(database) && !failed.has(database); });
+    };
+    let drawnAt = 0;
+    App.filterReadOf = handle;
+    while (isOpenHandle(handle) && getTreeFilter() && failed.size < TREE_FILTER.maxErrors) {
+        const database = findNext();
+        if (!database) break;
+        try {
+            await readTables(handle, database);
+        } catch (error) {
+            failed.add(database);
+            // WHY not showError: a long error opens a dialog there, and the person is typing
+            if (isOpenHandle(handle)) setStatus(String(error), "error");
+        }
+        // WHY not at each one: a server may hold hundreds of databases, and the whole tree is drawn again
+        const isDrawTime = (Date.now() - drawnAt > TREE_FILTER.drawStep);
+        if (!isDrawTime || !isOpenHandle(handle) || !findTables(database, getTreeFilter()).length) continue;
+        fillTree();
+        drawnAt = Date.now();
+    }
+    if (App.filterReadOf == handle) App.filterReadOf = null;
+    if (isOpenHandle(handle) && getTreeFilter()) fillTree();
 };
 
 const loadDatabases = async function () {
@@ -575,6 +800,7 @@ const loadDatabases = async function () {
         const nodes = await Backend.treeChildren(handle, []);
         if (!isOpenHandle(handle)) return;
         App.databases = nodes.map(function (node) { return node.name; });
+        readTablesForFilter();
         fillTree();
         // WHY: an open database drawn again with no tables (Refresh) does not open again, so the tree never asks them
         App.databases.forEach(function (database) {
@@ -587,13 +813,20 @@ const loadDatabases = async function () {
     }
 };
 
+// Keeps the tables of a database; the answer of a connection that is not the open one any more is dropped
+const readTables = async function (handle, database) {
+    const nodes = await Backend.treeChildren(handle, [database]);
+    if (isOpenHandle(handle)) App.tablesOf.set(database, nodes);
+};
+
 const loadTables = async function (database) {
     const handle = App.open.handle;
     try {
-        const nodes = await Backend.treeChildren(handle, [database]);
+        await readTables(handle, database);
         if (!isOpenHandle(handle)) return;
-        App.tablesOf.set(database, nodes);
-        App.tree.setChildren(databaseKey(database), nodes.map(function (item) { return makeTableNode(database, item); }));
+        // WHY: only the tables found are shown while the filter is on
+        if (getTreeFilter()) fillTree();
+        else App.tree.setChildren(databaseKey(database), App.tablesOf.get(database).map(function (item) { return makeTableNode(database, item); }));
     } catch (error) {
         showError(error);
     }
@@ -614,25 +847,73 @@ const onTreeSelect = function (node) {
     openTableTab(node.data.database, node.data.table);
 };
 
-// The menu of a database (a new table) or of a table (also its new name, or to drop it)
+// The title of a menu whose changes a read-only connection does not take
+const READ_ONLY_TITLE = "Read-only connection";
+
+// The menu of a database (a new table, to drop it), of a table (its new name, to drop it), or of the empty room under
+// them (a new database)
 const onTreeRightClick = function (self, event) {
+    if (!App.open) return;
     const node = App.tree.getNodeOfEvent(event);
-    if (!node || !App.open) return;
     event.preventDefault();
-    App.treeMenuNode = node;
-    const isTable = (node.data.kind == "table");
-    const items = [{ key: "newTable", text: "New table…" }];
-    if (isTable) items.push("-", { key: "rename", text: "Rename the table…" }, { key: "drop", text: "Drop the table…" });
+    const items = node ? makeTreeMenuItems(node.data) : makeNewItems("");
+    if (!items.length) return;
+    if (isReadOnlyConnection()) lockMenuItems(items);
     App.treeMenu.setItems(items);
     App.treeMenu.openAt(event.clientX, event.clientY);
 };
 
-const onTreeMenuClick = function (key) {
-    const data = App.treeMenuNode ? App.treeMenuNode.data : null;
-    if (!data || !App.open) return;
-    if (key == "newTable") SchemaDialog.createTable(data.database);
-    if (key == "rename") SchemaDialog.renameTable(data.database, data.table);
-    if (key == "drop") SchemaDialog.dropTable(data.database, data.table);
+// isReading: an item that changes nothing stays (an export)
+const lockMenuItems = function (items) {
+    items.forEach(function (item) { if (item != "-" && !item.isReading) item.enabled = false; });
+    items.unshift(READ_ONLY_TITLE);
+};
+
+// What can be made: a table in database ("": none is chosen), a database, one from a file
+const makeNewItems = function (database) {
+    const items = [];
+    if (database) items.push({ key: "newTable", text: "New table…", data: { database: database } });
+    if (DatabaseDialog.isOffered()) items.push({ key: "newDatabase", text: "New " + DatabaseDialog.word() + "…", data: {} });
+    items.push({ key: "importDatabase", text: "Import a " + DatabaseDialog.word() + "…", data: {} });
+    return items;
+};
+
+const makeTreeMenuItems = function (data) {
+    if (data.kind == "table") {
+        return makeNewItems(data.database).slice(0, 1).concat([
+            "-",
+            { key: "rename", text: "Rename the table…", data: data },
+            { key: "drop", text: "Drop the table…", data: data },
+        ]);
+    }
+    const items = makeNewItems(data.database);
+    if (data.kind != "database") return items;
+    items.push("-", { key: "exportDatabase", text: "Export the " + DatabaseDialog.word() + "…", data: data, isReading: true });
+    if (DatabaseDialog.isOffered()) items.push("-", { key: "dropDatabase", text: "Drop the " + DatabaseDialog.word() + "…", data: data });
+    return items;
+};
+
+// The menu of the button over the tree: the same things, the table in the database chosen in the tree
+const openNewMenu = function () {
+    if (!App.open) return;
+    const database = getChosenDatabase();
+    const items = makeNewItems(database);
+    if (database) items[0].text = "New table in " + database + "…";
+    if (isReadOnlyConnection()) lockMenuItems(items);
+    App.treeMenu.setItems(items);
+    App.treeMenu.openBelow(App.btnNewThing);
+};
+
+const onTreeMenuClick = function (item) {
+    if (!App.open) return;
+    const data = item.data;
+    if (item.key == "newTable") SchemaDialog.createTable(data.database);
+    if (item.key == "rename") SchemaDialog.renameTable(data.database, data.table);
+    if (item.key == "drop") SchemaDialog.dropTable(data.database, data.table);
+    if (item.key == "newDatabase") DatabaseDialog.create();
+    if (item.key == "exportDatabase") DatabaseExport.open(data.database);
+    if (item.key == "importDatabase") DatabaseImport.start();
+    if (item.key == "dropDatabase") DatabaseDialog.drop(data.database);
 };
 
 // The database of a new query: the one chosen in the tree, else the one of the connection
@@ -679,6 +960,7 @@ const createMain = function () {
     createIn(App.views, function () {
         App.firstStart = createFirstStart();
         App.noTab = createNoTab();
+        App.notOpenedView = createNotOpenedView();
     });
 
 };
@@ -718,6 +1000,33 @@ const createNoTab = function () {
     return view;
 };
 
+// GROUP: The chosen connection did not open, and no other one is open: why, its settings, another try
+const createNotOpenedView = function () {
+
+    const view = VGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "center center", gap: EMPTY.gap, visible: 0 });
+
+        view.lblTitle = Label({ fontSize: 14, fontFamily: "opensans-bold", textColor: COLORS.text, textAlign: "center", css: { maxWidth: "90%" } });
+        view.lblError = Label({ width: EMPTY.errorWidth, fontSize: SIZE.text, textColor: COLORS.softText, textAlign: "center", lineHeight: "1.45", css: { maxWidth: "90%", whiteSpace: "normal", overflowWrap: "anywhere" } });
+        HGroup({ hug: 1, align: "center center", gap: EMPTY.gap, clipContent: 0 });
+            createQuietButton("Edit the connection", "edit", editChosenConnection);
+            view.btnConnect = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Try again", iconFile: lineIcon("refresh"), onClick: function () { onConnectionChosen(App.notOpened.id); } });
+        endGroup();
+
+    endGroup();
+
+    return view;
+
+};
+
+const paintNotOpened = function () {
+    const connection = App.notOpened ? findConnection(App.notOpened.id) : null;
+    if (!connection) return;
+    const error = App.notOpened.error;
+    App.notOpenedView.lblTitle.plainText = connection.name + (error ? " did not open" : " is not open");
+    App.notOpenedView.lblError.plainText = error || describeConnection(connection);
+    App.notOpenedView.btnConnect.setLabelText(error ? "Try again" : "Connect");
+};
+
 const getPasswordStoreName = function () {
     if (IS_MAC) return "the Keychain";
     if (IS_WINDOWS) return "the Credential Manager";
@@ -749,6 +1058,11 @@ const findTableTabs = function (database, table) {
     return App.tabs.filter(function (tab) {
         return tab.kind == "table" && tab.view.database == database && tab.view.table == table;
     });
+};
+
+// The tabs that show a table of a database, and the SQL tabs that run in it
+const findDatabaseTabs = function (database) {
+    return App.tabs.filter(function (tab) { return tab.view.database == database; });
 };
 
 const findTableTab = function (database, table) {
@@ -801,7 +1115,8 @@ const askToCloseTab = function (key) {
         return true;
     }
     tab.view.confirmClose().then(function (isDiscarded) {
-        if (!isDiscarded) return;
+        // (the connection may have closed meanwhile)
+        if (!isDiscarded || !findTab(key)) return;
         removeTabView(tab);
         App.tabBar.removeTab(key);
     });
@@ -850,6 +1165,31 @@ const onSchemaChanged = function (database, table, change) {
     tabs.forEach(function (tab) { tab.view.reloadAfterSchemaChange(); });
 };
 
+// A new database stands in the tree, open and chosen: a new table or a query goes into it
+const onDatabaseMade = async function (database) {
+    App.expanded.add(database);
+    await loadDatabases();
+    if (!App.databases.includes(database)) return;
+    const key = databaseKey(database);
+    App.tree.expand(key);
+    App.tree.setValue(key, 1);
+    App.tree.reveal(key);
+    setStatus("Made " + database, "success", SCHEMA_DONE_MS);
+};
+
+// The tabs of its tables close (their changes were asked about); an SQL tab stays with its text, in the default database
+const onDatabaseDropped = function (database) {
+    findDatabaseTabs(database).forEach(function (tab) {
+        if (tab.kind == "table") closeTab(tab);
+        else QueryTab.useDatabase(tab.view, getDefaultDatabase());
+    });
+    App.expanded.delete(database);
+    App.tablesOf.delete(database);
+    if (App.tree.getSelectedNode() && App.tree.getSelectedNode().data.database == database) App.tree.setValue(null, 1);
+    loadDatabases();
+    setStatus("Dropped " + database, "success", SCHEMA_DONE_MS);
+};
+
 // The other open tables linked to this one (a foreign key of theirs, or one that points at them) read their keys again:
 // the menu of a row opened the old name, which is gone
 const refreshLinks = function (database, table) {
@@ -888,6 +1228,13 @@ const closeAllTabs = function () {
 
 const TABS_WRITE_MS = 800; // the tabs are written when the changes rest
 
+// Why Rust leaves the text of an SQL tab out of the file (tabs.rs)
+const TEXT_NOT_KEPT_REASONS = {
+    password: "A text with the word \"password\" or \"identified\" is never written to a file.",
+    long: "A text of more than 200 KB is not kept.",
+    many: "Only the first 40 tabs are kept.",
+};
+
 const rememberTabs = function () {
     if (!App.open || App.isRestoringTabs || App.isClosingTabs) return;
     const connectionId = App.open.connection.id;
@@ -900,13 +1247,22 @@ const rememberTabs = function () {
 // The answer: "" when written, else the error. WHY a failed write keeps its mark and is said: the next change or the
 // close of the window tries again, and the close asks before the last text of an SQL tab is lost (a full disk)
 const writeTabs = async function (connectionId) {
+    const isStillOpen = function () { return Boolean(App.open && App.open.connection.id == connectionId); };
     clearTimeout(App.tabsTimer);
+    // WHY: the saved tabs come a moment after the connection; a list written before them would take their place
+    await App.tabsRead;
+    if (!isStillOpen()) return "";
     App.hasTabsToWrite = false;
+    const titles = App.tabs.map(function (tab) { return tab.title; });
     try {
-        await Backend.saveTabs(connectionId, describeTabs());
+        if (App.tabsNotRead) throw App.tabsNotRead;
+        const notKept = await Backend.saveTabs(connectionId, describeTabs());
+        if (!isStillOpen()) return "";
+        App.textsNotKept = notKept.map(function (text) { return { title: titles[text.place], reason: text.reason }; });
         return "";
     } catch (error) {
-        if (App.open && App.open.connection.id == connectionId) App.hasTabsToWrite = true;
+        if (!isStillOpen()) return "";
+        App.hasTabsToWrite = true;
         setStatus("The tabs could not be written: " + error, "error");
         return String(error);
     }
@@ -928,7 +1284,9 @@ const restoreTabs = async function (handle, connectionId) {
     try {
         saved = await Backend.loadTabs(connectionId);
     } catch (error) {
-        console.error(error);
+        if (!isOpenHandle(handle)) return;
+        App.tabsNotRead = "the saved ones could not be read: " + error;
+        setStatus("The tabs of this connection could not be read, they come back when it opens again: " + error, "error");
         return;
     }
     if (!isOpenHandle(handle) || saved.tabs.length == 0) return;
@@ -960,13 +1318,14 @@ const paintViews = function () {
     App.tabBar.visible = hasTabs ? 1 : 0;
     App.firstStart.visible = (!App.open && App.connections.length == 0) ? 1 : 0;
     App.noTab.visible = (App.open && !hasTabs) ? 1 : 0;
+    App.notOpenedView.visible = (App.notOpened && !App.open) ? 1 : 0;
     paintRunButton();
     setNumbers(App.activeTab ? App.activeTab.view.numbersText : "");
 };
 
 const paintRunButton = function () {
     const isQuery = Boolean(App.activeTab && App.activeTab.kind == "query");
-    const isRunning = isQuery && App.activeTab.view.isRunning;
+    const isRunning = isQuery && Boolean(App.activeTab.view.isRunning || App.activeTab.view.ending);
     App.btnRun.visible = (isQuery && !isRunning) ? 1 : 0;
     App.btnStop.visible = isRunning ? 1 : 0;
 };
@@ -975,21 +1334,68 @@ const getChangedTabs = function () {
     return App.tabs.filter(function (tab) { return tab.view.hasChanges(); });
 };
 
-// The question before tabs with something not saved are let go: their changed cells are discarded, their open
-// transactions taken back
+// What tabs with something not saved lose when they are let go, each tab in one of the lists. waiting: the server has not
+// answered its Save or its COMMIT; inDoubt: the answer of its Save was lost (nobody here knows what these two lose)
+const sortLostTabs = function (tabs) {
+    const lost = { waiting: [], inDoubt: [], running: [], transactions: [], cells: [] };
+    const listOf = function (view) {
+        if (view.isSaving || view.ending) return lost.waiting;
+        if (view.isInDoubt) return lost.inDoubt;
+        if (view.isRunning) return lost.running;
+        return view.inTransaction ? lost.transactions : lost.cells;
+    };
+    tabs.forEach(function (tab) { listOf(tab.view).push(tab); });
+    return lost;
+};
+
+// What is done to the tabs whose loss is known, for the title and the button of the question: [{ name, what }]
+const describeLoss = function (lost, cellCount) {
+    const countOf = function (list, one, many) { return (list.length == 1) ? "the " + one : list.length + " " + many; };
+    const acts = [];
+    if (cellCount) acts.push({ name: "discard", what: (cellCount == 1) ? "1 changed cell" : cellCount + " changed cells" });
+    if (lost.running.length) acts.push({ name: "stop", what: countOf(lost.running, "running query", "running queries") });
+    if (lost.transactions.length) acts.push({ name: "roll back", what: countOf(lost.transactions, "open transaction", "open transactions") });
+    return acts;
+};
+
+// "Discard, stop and roll back"
+const joinActs = function (texts) {
+    const text = [texts.slice(0, -1).join(", "), texts[texts.length - 1]].filter(Boolean).join(" and ");
+    return text.charAt(0).toUpperCase() + text.slice(1);
+};
+
+// The question before tabs with something not saved are let go: their changed cells are discarded, their queries stopped,
+// their open transactions taken back. WHY the ones nobody knows of apart: what the others lose is told by its name
 const confirmLeave = function (tabs) {
-    const transactionCount = tabs.filter(function (tab) { return tab.kind == "query"; }).length;
-    const cellCount = countChanges(tabs);
-    if (!transactionCount) return confirmDiscard(cellCount);
-    const transactions = (transactionCount == 1) ? "the open transaction" : transactionCount + " open transactions";
-    const cells = (cellCount == 1) ? "1 changed cell" : cellCount + " changed cells";
-    let message = "The changes of an open transaction are not saved until COMMIT in its SQL tab.";
-    if (cellCount) message += " The changed cells are not saved to the database either.";
+    const lost = sortLostTabs(tabs);
+    const cellCount = countChanges(lost.cells);
+    const acts = describeLoss(lost, cellCount);
+    const isNotKnown = Boolean(lost.waiting.length || lost.inDoubt.length);
+    if (!isNotKnown && acts.length == 1 && cellCount) return confirmDiscard(cellCount);
+    if (!acts.length && !lost.inDoubt.length) return confirmLeaveSave();
+    if (!acts.length && !lost.waiting.length) return TableTab.confirmLetGo(lost.inDoubt[0].view);
+    const messages = [];
+    if (lost.running.length) messages.push("A query that still runs is stopped: what it has committed stays saved, its other changes are taken back.");
+    if (lost.transactions.length) messages.push("The changes of an open transaction are not saved until COMMIT in its SQL tab.");
+    if (cellCount) messages.push("The changed cells are not saved to the database" + (messages.length ? " either." : "."));
+    if (lost.waiting.length) messages.push("The server has not answered a Save or a COMMIT of " + (acts.length ? "another tab" : "a tab") + " yet: its changes may be written or not.");
+    if (lost.inDoubt.length) messages.push("The answer of a Save in " + (acts.length ? "another tab" : "a tab") + " was lost: its changes may be written or not, and Save there asks the server again.");
     return Dialog.confirm({
         styleName: STYLE_NAME,
-        titleText: cellCount ? "Discard " + cells + " and roll back " + transactions + "?" : "Roll back " + transactions + "?",
-        messageText: message,
-        confirmText: cellCount ? "Discard and roll back" : "Roll back",
+        titleText: acts.length ? joinActs(acts.map(function (act) { return act.name + " " + act.what; })) + "?" : "Leave without the answer of a Save?",
+        messageText: messages.join(" "),
+        confirmText: acts.length ? joinActs(acts.map(function (act) { return act.name; })) : "Leave",
+        danger: 1,
+    });
+};
+
+// WHY its own words: the changes are with the server, and nobody here knows yet if they are written
+const confirmLeaveSave = function () {
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Leave while a Save is on its way?",
+        messageText: "The server has not answered yet: the changes may be written to the database or not.",
+        confirmText: "Leave",
         danger: 1,
     });
 };
@@ -1007,7 +1413,8 @@ const confirmDiscard = function (count) {
 
 // *** THE CONNECTIONS
 
-const loadConnections = async function (chosenId = "") {
+// isAtStart: the app opens the connection by itself, so one that does not open brings no dialog
+const loadConnections = async function (chosenId = "", isAtStart = false) {
     try {
         App.connections = await Backend.listConnections();
     } catch (error) {
@@ -1018,7 +1425,8 @@ const loadConnections = async function (chosenId = "") {
     paintViews();
     // chosenId: a connection just saved, or at the start the one that was open when the app was closed. WHY no other
     // (not even the only saved one): it may be a server of production that the person did not mean to open now
-    if (chosenId && findConnection(chosenId)) App.selConnection.setValue(chosenId);
+    // WHY not awaited: a server that does not answer would hold the files opened meanwhile (startConnections)
+    if (chosenId) onConnectionChosen(chosenId, isAtStart);
 };
 
 // *** SQLITE FILES OPENED FROM THE SYSTEM (a double-click in Finder or Explorer, Open With > Ozden DB): Rust keeps
@@ -1033,7 +1441,7 @@ const startConnections = function () {
         App.openedFiles = App.openedFiles.then(takeOpenedFiles).then(openOpenedFiles);
     });
     App.openedFiles = takeOpenedFiles().then(async function (paths) {
-        await loadConnections(paths.length ? "" : PREFERENCES_AT_START.openConnection);
+        await loadConnections(paths.length ? "" : PREFERENCES_AT_START.openConnection, true);
         await openOpenedFiles(paths);
     });
 };
@@ -1073,7 +1481,7 @@ const openFileConnection = async function (path, name) {
         return ConnectionDialog.usesFile(item) && isSamePath(item.file, path);
     });
     if (!connection) {
-        const made = { id: "", name: name, kind: "sqlite", host: "", port: 0, user: "", file: path, database: "", useTls: false, keepPassword: false, ssh: null };
+        const made = { id: "", name: name, kind: "sqlite", host: "", port: 0, user: "", file: path, database: "", useTls: false, keepPassword: false, ssh: null, readOnly: false };
         try {
             connection = await Backend.saveConnection(made, null, null);
         } catch (error) {
@@ -1082,9 +1490,7 @@ const openFileConnection = async function (path, name) {
         }
         await loadConnections();
     }
-    if (App.open && App.open.connection.id == connection.id) return;
-    const isOpened = await openConnection(connection);
-    fillConnectionList();
+    const isOpened = await onConnectionChosen(connection.id);
     if (isOpened) setStatus("Opened " + connection.file, "success", OPENED_FILE_NOTE_MS);
 };
 
@@ -1112,6 +1518,7 @@ const describeConnection = function (connection) {
 // *** THE KEY OF AN SSH SERVER: asked the first time (the error SSH_UNKNOWN_HOST_KEY of Rust), then kept by Rust
 
 const UNKNOWN_HOST_KEY = "SSH_UNKNOWN_HOST_KEY";
+const SSH_NOT_TRUSTED = "The key of the SSH server is not trusted: nothing was sent to it.";
 
 // connect(acceptedHostKey) is a promise of a command; when the SSH server is not known yet, the person sees its key
 // and connect runs again with it
@@ -1122,7 +1529,7 @@ const connectTrusting = async function (ssh, connect) {
         const parts = String(error).split(" ");
         if (!ssh || parts[0] != UNKNOWN_HOST_KEY) throw error;
         const isTrusted = await askHostKey(ssh, parts[1], parts[2]);
-        if (!isTrusted) throw "The key of the SSH server is not trusted: nothing was sent to it.";
+        if (!isTrusted) throw SSH_NOT_TRUSTED;
         return connect(parts[1]);
     }
 };
@@ -1136,57 +1543,109 @@ const askHostKey = function (ssh, fingerprint, algorithm) {
     });
 };
 
+// true: nothing is written through the open connection. WHY only for what the page shows: Rust refuses a write itself
+const isReadOnlyConnection = function () {
+    return Boolean(App.open && App.open.connection.readOnly);
+};
+
+// The color of a connection: open, chosen and not opened, or neither
+const getConnectionColor = function (id) {
+    if (App.notOpened && App.notOpened.id == id && App.notOpened.error) return COLORS.danger;
+    if (App.open && App.open.connection.id == id) return COLORS.ok;
+    return COLORS.icon;
+};
+
+// The connection the tool bar shows: the one that opens, the one that did not open, else the open one
+const getShownConnectionId = function () {
+    if (App.opening) return App.opening.id;
+    if (App.notOpened) return App.notOpened.id;
+    return App.open ? App.open.connection.id : "";
+};
+
 const fillConnectionList = function () {
-    const openId = App.open ? App.open.connection.id : "";
     const options = App.connections.map(function (connection) {
-        const isOpen = (connection.id == openId);
         return {
             value: connection.id,
             label: connection.name,
             description: describeConnection(connection),
-            iconFile: lineIcon("dot", isOpen ? COLORS.ok : COLORS.icon),
+            kindName: ConnectionDialog.kindName(connection.kind),
+            isFile: ConnectionDialog.usesFile(connection),
+            // The lock of a read-only one: beside its name in the tool bar, in the place of its dot in the list
+            iconFile: connection.readOnly ? lineIcon("lock", getConnectionColor(connection.id)) : "",
+            dotFile: lineIcon("dot", getConnectionColor(connection.id)),
         };
     });
-    App.selConnection.setOptions(options);
-    App.selConnection.setValue(openId || null, 1);
+    App.selConnection.setOptions(options, 1);
+    App.selConnection.setValue(getShownConnectionId() || null, 1);
+    App.btnEditConnection.setEnabled(getConnectionToEdit() ? 1 : 0);
 };
 
 const findConnection = function (id) {
     return App.connections.find(function (connection) { return connection.id == id; }) || null;
 };
 
-const onConnectionChosen = async function (id) {
+// Returns true when it is open. One that does not open stays chosen, and its settings come with the error, so it can
+// be corrected, tried again or deleted (isAtStart: no dialog, the person asked for nothing yet).
+const onConnectionChosen = async function (id, isAtStart = false) {
     const connection = findConnection(id);
-    if (!connection) return;
-    if (App.open && App.open.connection.id == id) return;
+    if (!connection) return false;
+    if (App.open && App.open.connection.id == id) {
+        stayOnOpenConnection();
+        return false;
+    }
     const isOpened = await openConnection(connection);
-    if (!isOpened) fillConnectionList();
+    const isFailed = Boolean(App.notOpened && App.notOpened.id == id && !App.notOpened.isCanceled);
+    if (isFailed && !isAtStart) editChosenConnection();
+    return isOpened;
+};
+
+// The open connection is the chosen one again: one that was opening, or did not open, is let go
+const stayOnOpenConnection = function () {
+    App.notOpened = null;
+    if (App.opening) dropOpening();
+    else paintConnectionState();
+    fillConnectionList();
 };
 
 // Returns true when it is open. givenSecrets: the ones to send ({ password, sshSecret }), else getSecrets()
 const openConnection = async function (connection, givenSecrets = null) {
 
-    const changedTabs = getChangedTabs();
-    if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
-
+    App.notOpened = null;
     const secrets = givenSecrets || await getSecrets(connection);
-    if (!secrets) return false;
+    if (!secrets) {
+        keepNotOpened(connection, "", true);
+        return false;
+    }
 
-    // WHY the number before the close: closing the open connection waits (an SSH tunnel), and a connection chosen in
-    // that time must win over this one
     const openNumber = ++App.openNumber;
     App.opening = { id: connection.id, number: openNumber };
+    fillConnectionList();
+    paintViews();
+    let isOpened = false;
     try {
-        return await openNumbered(connection, secrets, givenSecrets, openNumber);
+        isOpened = await openNumbered(connection, secrets, givenSecrets, openNumber);
     } finally {
-        if (App.opening && App.opening.number == openNumber) App.opening = null;
+        // WHY: a newer open (another connection, the same one with another password) paints its own end
+        if (openNumber == App.openNumber) {
+            App.opening = null;
+            fillConnectionList();
+            paintViews();
+        }
     }
+    return isOpened;
 
 };
 
+// The connection stays chosen though it is not open: the pencil and the view in the middle are about it. isCanceled:
+// the person closed its question (a password, the key of an SSH server), so an open connection is the chosen one again.
+const keepNotOpened = function (connection, error, isCanceled = false) {
+    App.notOpened = (isCanceled && App.open) ? null : { id: connection.id, error: error, isCanceled: isCanceled };
+    paintNotOpened();
+    paintConnectionState();
+    fillConnectionList();
+};
+
 const openNumbered = async function (connection, secrets, givenSecrets, openNumber) {
-    if (!(await closeConnection())) return false;
-    if (openNumber != App.openNumber) return false;
     setStatus("Connecting to " + describeConnection(connection) + "...", "info");
 
     let answer;
@@ -1198,16 +1657,17 @@ const openNumbered = async function (connection, secrets, givenSecrets, openNumb
         App.passwords.delete(connection.id);
         App.sshSecrets.delete(connection.id);
         if (openNumber != App.openNumber) return false;
-        paintConnectionState();
         const refused = findRefusedSecret(connection, error);
         if (refused) return openWithNewSecret(connection, refused, error);
-        showError(error);
+        keepNotOpened(connection, String(error), error == SSH_NOT_TRUSTED);
         return false;
     }
+    // WHY only now: a connection that does not open takes nothing from the open one (its tabs, its changed cells)
+    const isLeft = (openNumber == App.openNumber) && await leaveOpenConnection();
     // WHY: another connection was chosen while this one opened, or this one was changed or deleted: the late one must
     // not take its place (its tabs would send their statements to this server), and its connection is closed, not
-    // left open in Rust
-    if (openNumber != App.openNumber) {
+    // left open in Rust. The same when the person stays on the open one.
+    if (!isLeft || openNumber != App.openNumber) {
         Backend.closeConnection(answer.handle).catch(function (error) { console.error(error); });
         return false;
     }
@@ -1220,6 +1680,15 @@ const openNumbered = async function (connection, secrets, givenSecrets, openNumb
     App.tabsRead = restoreTabs(answer.handle, connection.id).catch(function (error) { console.error(error); });
     if (givenSecrets && connection.keepPassword) keepNewSecrets(connection, givenSecrets);
     return true;
+};
+
+// The open connection makes room for another one: false when the person keeps it (not saved, or its tabs not written)
+const leaveOpenConnection = async function () {
+    const changedTabs = getChangedTabs();
+    const isLeft = !changedTabs.length || await confirmLeave(changedTabs);
+    if (isLeft && await closeConnection()) return true;
+    paintConnectionState();
+    return false;
 };
 
 const isOpening = function (id) {
@@ -1258,9 +1727,10 @@ const openWithNewSecret = async function (connection, refused, error) {
         password: refused == "password",
         ssh: refused == "ssh",
         messageText: String(error),
+        onEdit: function () { ConnectionDialog.open(connection, String(error)); },
     });
     if (!asked) {
-        setStatus(String(error), "error");
+        keepNotOpened(connection, String(error), true);
         return false;
     }
     return openConnection(connection, asked);
@@ -1272,7 +1742,7 @@ const keepNewSecrets = function (connection, secrets) {
 };
 
 const countChanges = function (tabs) {
-    return tabs.reduce(function (sum, tab) { return sum + tab.view.getChangeCount(); }, 0);
+    return tabs.reduce(function (sum, tab) { return sum + tab.view.getUnsavedCount(); }, 0);
 };
 
 // The secrets to send: { password, sshSecret }, null in them when Rust takes the kept one; the ones of this run, or new
@@ -1283,7 +1753,7 @@ const getSecrets = async function (connection) {
     const needsSshSecret = ConnectionDialog.needsSshSecret(connection.ssh);
     const isGiven = App.passwords.has(connection.id) && (!needsSshSecret || App.sshSecrets.has(connection.id));
     if (isGiven) return { password: App.passwords.get(connection.id), sshSecret: App.sshSecrets.get(connection.id) || null };
-    const secrets = await ConnectionDialog.askSecrets(connection);
+    const secrets = await ConnectionDialog.askSecrets(connection, { onEdit: function () { ConnectionDialog.open(connection); } });
     if (!secrets) return null;
     App.passwords.set(connection.id, secrets.password);
     if (needsSshSecret) App.sshSecrets.set(connection.id, secrets.sshSecret);
@@ -1299,18 +1769,14 @@ const closeConnection = async function (isForgotten = false) {
     await App.tabsRead;
     // WHY written before the tabs close: the connection may be opened again at once, and it reads them; a write that
     // fails would lose the text of an SQL tab with no word
-    if (!isForgotten && App.open == open && App.hasTabsToWrite) {
-        const error = await writeTabs(open.connection.id);
-        if (error && App.open == open && !(await confirmTabsLost(error, "connection"))) {
-            App.hasTabsToWrite = true;
-            return false;
-        }
-    }
+    if (!isForgotten && App.open == open && !(await confirmTabsWritten("connection"))) return false;
     // WHY: another close (a connection chosen meanwhile) closed it already
     if (App.open != open) return true;
     const handle = open.handle;
     clearTimeout(App.tabsTimer);
     App.hasTabsToWrite = false;
+    App.textsNotKept = [];
+    App.tabsNotRead = "";
     App.isClosingTabs = true;
     closeAllTabs();
     App.isClosingTabs = false;
@@ -1336,24 +1802,40 @@ const isOpenHandle = function (handle) {
 
 const paintConnectionState = function () {
     const isOpen = Boolean(App.open);
-    App.btnEditConnection.setEnabled(App.connections.length > 0 ? 1 : 0);
     App.btnRefresh.setEnabled(isOpen ? 1 : 0);
     App.btnNewQuery.setEnabled(isOpen ? 1 : 0);
     App.btnHistory.setEnabled(isOpen ? 1 : 0);
-    App.txtFilter.visible = isOpen ? 1 : 0;
-    if (isOpen) {
+    App.sideTop.visible = isOpen ? 1 : 0;
+    if (App.notOpened && App.notOpened.error) {
+        setStatus(App.notOpened.error, "error");
+    } else if (isOpen) {
         const kindName = ConnectionDialog.kindName(App.open.connection.kind);
-        setStatus("Connected · " + kindName + " " + App.open.serverVersion + " · " + describeConnection(App.open.connection), "success");
+        const lockText = isReadOnlyConnection() ? "read only · " : "";
+        setStatus("Connected · " + kindName + " " + App.open.serverVersion + " · " + lockText + describeConnection(App.open.connection), "success");
     } else {
         setStatus("Not connected", "");
     }
     paintViews();
 };
 
+// The connection the pencil edits: the one the tool bar shows, else the only one there is. WHY never the first of
+// more: the person would change, or delete, a connection they did not choose
+const getConnectionToEdit = function () {
+    if (App.connections.length == 1) return App.connections[0];
+    return findConnection(App.selConnection.value);
+};
+
 const editChosenConnection = function () {
-    const id = App.open ? App.open.connection.id : App.selConnection.value;
-    const connection = findConnection(id) || App.connections[0];
-    if (connection) ConnectionDialog.open(connection);
+    const connection = getConnectionToEdit();
+    if (!connection) return;
+    const isNotOpened = Boolean(App.notOpened && App.notOpened.id == connection.id);
+    ConnectionDialog.open(connection, isNotOpened ? App.notOpened.error : "");
+};
+
+// The dialog of a connection that did not open was closed with no change: the open connection is the chosen one again
+// (with none open, the one that did not open stays chosen)
+const onEditCanceled = function () {
+    if (App.notOpened && App.open) stayOnOpenConnection();
 };
 
 // After the dialog saved a connection: the list again; a changed open connection opens again with its new settings
@@ -1375,12 +1857,31 @@ const onConnectionSaved = async function (connection) {
 // WHY asked: closing the window loses the changed cells and takes back the open transactions without a word. The last
 // change of the tabs (the text of a query) is written first: its wait would end after the window.
 const onWindowClose = async function () {
+    if (!(await WorkDialog.confirmClose())) return false;
+    if (ValueDialog.hasUnsavedText() && !(await confirmTextLost())) return false;
     const changedTabs = getChangedTabs();
     if (changedTabs.length && !(await confirmLeave(changedTabs))) return false;
     // WHY only then: while a connection opens, its tabs are not here yet, and an empty list would be written over them
-    if (!App.open || !App.hasTabsToWrite) return true;
-    const error = await writeTabs(App.open.connection.id);
-    return !error || confirmTabsLost(error, "window");
+    return confirmTabsWritten("window");
+};
+
+// The tabs are written before the window or the connection closes (what). false: a text would be lost, and the person
+// keeps it open
+const confirmTabsWritten = async function (what) {
+    if (!App.open) return true;
+    const error = App.hasTabsToWrite ? await writeTabs(App.open.connection.id) : "";
+    return error ? confirmTabsLost(error, what) : confirmTextsNotKept(what);
+};
+
+// A value written in its own window, not applied to its cell yet
+const confirmTextLost = function () {
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Close without the text of the value?",
+        messageText: "The text written in the open window is not applied to its cell, and not saved to the database.",
+        confirmText: "Close the window",
+        danger: 1,
+    });
 };
 
 // what: "window" or "connection", the one that closes
@@ -1394,12 +1895,30 @@ const confirmTabsLost = function (error, what) {
     });
 };
 
+// The text of an SQL tab that is not written to a file (it may hold a password) is gone with its tab: true when there is
+// none, or the person closes all the same
+const confirmTextsNotKept = async function (what) {
+    const texts = App.textsNotKept;
+    if (texts.length == 0) return true;
+    const titles = texts.map(function (text) { return text.title; });
+    const reasons = Array.from(new Set(texts.map(function (text) { return TEXT_NOT_KEPT_REASONS[text.reason]; })));
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Close without the text of " + titles.join(", ") + "?",
+        messageText: "The other tabs come back when the connection is opened again, this text does not. " + reasons.join(" ") + " Copy it first if you need it.",
+        confirmText: "Close the " + what,
+        danger: 1,
+    });
+};
+
 const onConnectionDeleted = async function (id) {
     App.passwords.delete(id);
     App.sshSecrets.delete(id);
     // WHY: its open would come late and make a deleted connection the open one
     if (isOpening(id)) dropOpening();
+    if (App.notOpened && App.notOpened.id == id) App.notOpened = null;
     if (App.open && App.open.connection.id == id) await closeConnection(true);
+    else paintConnectionState();
     await loadConnections();
 };
 
@@ -1436,7 +1955,9 @@ const isModKey = function (event) {
 
 const onShortcutKey = function (event) {
     const tab = App.activeTab;
-    if (event.key == "F5" || (isModKey(event) && event.key == "r")) {
+    // WHY: with Caps Lock the key is "S"
+    const letter = event.key.toLowerCase();
+    if (event.key == "F5" || (isModKey(event) && letter == "r")) {
         event.preventDefault();
         refreshAll();
         return;
@@ -1458,15 +1979,32 @@ const onShortcutKey = function (event) {
         runActiveQuery();
         return;
     }
-    if (event.key == "s" && tab && tab.kind == "table") {
+    if (letter == "s" && tab && tab.kind == "table") {
         event.preventDefault();
         tab.view.save();
         return;
     }
-    if (event.key == "t") {
+    if (tab && tab.kind == "table" && isUndoKey(event) && !isWritingText(event.target)) {
+        event.preventDefault();
+        if (letter == "z" && !event.shiftKey) TableUndo.undo(tab.view);
+        else TableUndo.redo(tab.view);
+        return;
+    }
+    if (letter == "t") {
         event.preventDefault();
         openQueryTab();
     }
+};
+
+// ⌘Z, ⇧⌘Z; Ctrl+Y too where the system has it
+const isUndoKey = function (event) {
+    return event.key.toLowerCase() == "z" || (event.key == "y" && !IS_MAC);
+};
+
+// true: the key belongs to a field or to a dialog, not to the grid
+const isWritingText = function (elem) {
+    if (elem.closest && elem.closest("input, textarea, [contenteditable='true'], [role='dialog']")) return true;
+    return false;
 };
 
 const runActiveQuery = function () {

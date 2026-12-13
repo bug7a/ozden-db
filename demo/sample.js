@@ -50,11 +50,12 @@ Sample.connections = (location.search.includes("empty")) ? [] : [
 
 // The tables of shop in each kind: the databases of its tree, the one that holds them, its quote of a name
 Sample.KINDS = {
-    mysql: { databases: Sample.DATABASES, home: "shop", quoteMark: "`" },
-    postgres: { databases: ["public"], home: "public", quoteMark: "\"" },
-    sqlite: { databases: ["main"], home: "main", quoteMark: "\"" },
+    mysql: { label: "MySQL", databases: Sample.DATABASES, home: "shop", quoteMark: "`" },
+    postgres: { label: "PostgreSQL", databases: ["public"], home: "public", quoteMark: "\"" },
+    sqlite: { label: "SQLite", databases: ["main"], home: "main", quoteMark: "\"" },
 };
 Sample.kind = "mysql"; // the kind of the open connection
+Sample.isReadOnly = false; // the open connection is read only
 Sample.isFirstList = true;
 
 // WHY: the demo starts with its first example open (the app opens by itself only the connection that was open when
@@ -87,6 +88,9 @@ Sample.keptFiles = new Map(); // the token of a file chosen for a cell -> { bina
 // The first bytes of a PNG file: the sample "reads" one of this size
 Sample.FILE_START = { binary: 2048, hex: "89504E470D0A1A0A0000000D49484452" };
 Sample.HOST_KEY = "SHA256:q3Nf8mZbV0xTqk7nL2pE1wYcR5uJ9dHs4aGiK6oBtXM";
+
+// What a read-only connection runs (in small: ALLOWED_WORDS of core/src/read_only.rs)
+Sample.READING_WORDS = ["SELECT", "WITH", "SHOW", "DESCRIBE", "EXPLAIN", "USE", "SET", "START", "BEGIN", "COMMIT", "ROLLBACK"];
 
 Sample.later = function (value, ms = Sample.WAIT) {
     return new Promise(function (resolve) { setTimeout(function () { resolve(value); }, ms); });
@@ -457,6 +461,7 @@ Sample.withoutComments = function (sql) {
 };
 
 Sample.readOnlyReason = function (table) {
+    if (Sample.isReadOnly) return "This connection is read only.";
     if (table.kind == "view") return "A view: its rows are not changed here.";
     if (table.key.length == 0) return "No primary key: a row can not be found again to change it.";
     return "";
@@ -523,8 +528,107 @@ Sample.makeNewRow = function (table, values) {
 
 Sample.findTable = function (database, name) {
     const table = Sample.tables[name];
-    if (database != Sample.kindInfo().home || !table) return null;
+    if (!table || Sample.databaseOf(table) != database) return null;
     return table;
+};
+
+// The database of a table: the home of the kind, or the one the page made it in
+Sample.databaseOf = function (table) {
+    return table.database || Sample.kindInfo().home;
+};
+
+Sample.tableNamesOf = function (database) {
+    return Object.keys(Sample.tables).sort().filter(function (name) { return Sample.databaseOf(Sample.tables[name]) == database; });
+};
+
+// *** A NEW DATABASE, AND THE DROP OF ONE (the real ones: core/src/mysql_databases.rs, pg_databases.rs)
+
+Sample.contentOf = function (database) {
+    const tables = Sample.tableNamesOf(database).map(function (name) { return Sample.tables[name]; });
+    const countOf = function (kind) { return tables.filter(function (table) { return table.kind == kind; }).length; };
+    const isSystem = (Sample.kind == "mysql" && database != "shop" && Sample.DATABASES.includes(database));
+    return {
+        tables: countOf("table"),
+        views: countOf("view"),
+        rows: tables.reduce(function (sum, table) { return sum + ((table.kind == "table") ? table.rows.length : 0); }, 0),
+        hasMoreRows: false,
+        others: [],
+        lockedReason: isSystem ? database + " is a database of the server itself: the server does not work without it." : "",
+    };
+};
+
+// An export, a copy or an import that is on its way: key -> { step, rows, percent, isStopped }
+Sample.works = new Map();
+Sample.WORK_STEP = 250; // ms: long enough to see the window of a work
+
+// Plays a work: steps: the states it goes through. The answer: makeAnswer(), when it was not stopped
+Sample.playWork = async function (key, steps, makeAnswer) {
+    const work = { state: null, isStopped: false };
+    Sample.works.set(key, work);
+    for (const step of steps) {
+        work.state = step;
+        await Sample.later(null, Sample.WORK_STEP);
+        if (work.isStopped) break;
+    }
+    Sample.works.delete(key);
+    if (work.isStopped) throw "It was stopped.";
+    return makeAnswer();
+};
+
+Sample.exportDatabase = function (key, request) {
+    const names = Sample.tableNamesOf(request.database).filter(function (name) {
+        return Sample.tables[name].kind == "table" && (!request.tables || request.tables.includes(name));
+    });
+    const countOf = function (name) { return (request.content == "structure") ? 0 : Sample.tables[name].rows.length; };
+    let rows = 0;
+    const steps = names.map(function (name) {
+        rows += countOf(name);
+        return { step: name, rows: rows, percent: null };
+    });
+    return Sample.playWork(key, steps, function () {
+        const notes = (Sample.kind == "sqlite") ? [] : ["Users, passwords and permissions are not in the file: they belong to the server, not to the database."];
+        return { tables: names.map(function (name) { return { name: name, rows: countOf(name) }; }), notes: notes };
+    });
+};
+
+Sample.homeTableNames = function () {
+    return Sample.tableNamesOf(Sample.kindInfo().home).filter(function (name) { return Sample.tables[name].kind == "table"; });
+};
+
+// database: the new one ("": a new SQLite file). It stays empty: the sample has each table once
+Sample.importDatabase = function (key, database) {
+    const names = Sample.homeTableNames();
+    let rows = 0;
+    const checking = [30, 80].map(function (percent) { return { step: "", rows: 0, percent: percent }; });
+    const writing = names.map(function (name, index) {
+        rows += Sample.tables[name].rows.length;
+        return { step: name, rows: rows, percent: Math.round((index + 1) * 100 / names.length) };
+    });
+    return Sample.playWork(key, checking.concat(writing), function () {
+        const error = database ? Sample.changeDatabase(database, "create") : "";
+        if (error) throw error;
+        return { tables: names.map(function (name) { return { name: name, rows: Sample.tables[name].rows.length }; }), notes: [] };
+    });
+};
+
+Sample.databaseSqlOf = function (database, change) {
+    if (Sample.kind == "mysql") return (change == "create") ? "CREATE DATABASE " + Sample.quote(database) + " CHARACTER SET utf8mb4" : "DROP DATABASE " + Sample.quote(database);
+    return (change == "create") ? "CREATE SCHEMA " + Sample.quote(database) : "DROP SCHEMA " + Sample.quote(database) + " CASCADE";
+};
+
+// Returns an error text ("" when it is done)
+Sample.changeDatabase = function (database, change) {
+    const info = Sample.kindInfo();
+    if (change == "create") {
+        if (info.databases.includes(database)) return "Error 1007 (HY000): Can't create database '" + database + "'; database exists";
+        info.databases = info.databases.concat([database]).sort();
+        return "";
+    }
+    const reason = Sample.contentOf(database).lockedReason;
+    if (reason) return reason;
+    info.databases = info.databases.filter(function (name) { return name != database; });
+    Sample.tableNamesOf(database).forEach(function (name) { delete Sample.tables[name]; });
+    return "";
 };
 
 // SHOW CREATE TABLE of MySQL
@@ -560,9 +664,12 @@ Sample.createSqlOfKind = function (database, table, columns, indexes) {
     return statements.join("\n");
 };
 
-// The sample knows one kind of condition: column = 'text' (or a number). Any other condition shows every row.
+// The sample knows the conditions of filter_text (the window of the WHERE) and column = 'text' (or a number). Any other
+// condition shows every row.
 Sample.filterRows = function (table, filter) {
     if (filter.includes(";")) throw "The condition is one expression: it can not have a \";\" in it.";
+    const written = Sample.writtenFilters.get(filter.trim());
+    if (written) return table.rows.filter(function (row) { return Sample.isFound(table, row, written); });
     const searched = Sample.readSearch(table, filter);
     if (searched) return searched;
     const match = filter.trim().match(/^[`"]?(\w+)[`"]?\s*=\s*'?([^']*)'?$/);
@@ -570,6 +677,92 @@ Sample.filterRows = function (table, filter) {
     const index = table.columns.findIndex(function (column) { return column.name == match[1]; });
     if (index == -1) throw "Error 1054 (42S22): Unknown column '" + match[1] + "' in 'where clause'";
     return table.rows.filter(function (row) { return row[index] == match[2]; });
+};
+
+// *** THE WINDOW OF THE WHERE, in small (Rust: core/src/filter.rs)
+
+Sample.writtenFilters = new Map(); // a text filter_text wrote -> its rows
+
+Sample.ASK_SIGNS = { equals: "=", notEquals: "<>", less: "<", lessOrEqual: "<=", greater: ">", greaterOrEqual: ">=" };
+
+Sample.literal = function (column, value) {
+    const isNumber = (column.kind == "number" && /^-?\d+(\.\d+)?$/.test(value));
+    return isNumber ? value : "'" + String(value).replace(/'/g, "''") + "'";
+};
+
+Sample.dayAfter = function (day) {
+    const date = new Date(day + "T00:00:00Z");
+    date.setUTCDate(date.getUTCDate() + 1);
+    return date.toISOString().slice(0, 10);
+};
+
+// "`city` IN ('Ankara', 'İzmir')"
+Sample.writeCondition = function (columns, row) {
+    if (row.ask == "sql") return "(" + row.values[0] + ")";
+    const column = columns.find(function (one) { return one.name == row.column; });
+    const name = Sample.quote(row.column);
+    const values = row.values.map(function (value) { return Sample.literal(column, value); });
+    const like = (Sample.kind == "postgres") ? " ILIKE '" : " LIKE '";
+    const part = String(row.values[0] || "").replace(/'/g, "''");
+    if (row.ask == "isNull") return name + " IS NULL";
+    if (row.ask == "isNotNull") return name + " IS NOT NULL";
+    if (row.ask == "contains") return name + like + "%" + part + "%'";
+    if (row.ask == "startsWith") return name + like + part + "%'";
+    if (row.ask == "endsWith") return name + like + "%" + part + "'";
+    const isDays = (row.ask == "between" && /^(datetime|timestamp)/i.test(column.typeName) && /^\d{4}-\d\d-\d\d$/.test(row.values[1]));
+    if (isDays) return name + " >= " + values[0] + " AND " + name + " < '" + Sample.dayAfter(row.values[1]) + "'";
+    if (row.ask == "between") return name + " BETWEEN " + values.join(" AND ");
+    let text = "";
+    if (row.ask == "inList" && values.length) text = name + " IN (" + values.join(", ") + ")";
+    if (row.ask == "notInList" && values.length) text = name + " NOT IN (" + values.join(", ") + ")";
+    if (Sample.ASK_SIGNS[row.ask]) text = name + " " + Sample.ASK_SIGNS[row.ask] + " " + values[0];
+    if (!row.withNull) return text;
+    return text ? "(" + text + " OR " + name + " IS NULL)" : name + " IS NULL";
+};
+
+// The conditions an OR joins: [[the ones joined with AND], ...]
+Sample.groupConditions = function (rows) {
+    const groups = [];
+    rows.forEach(function (row, index) {
+        if (index == 0 || row.isOr) groups.push([]);
+        groups[groups.length - 1].push(row);
+    });
+    return groups;
+};
+
+Sample.isFound = function (table, cells, rows) {
+    return Sample.groupConditions(rows).some(function (group) {
+        return group.every(function (row) { return Sample.isAnswer(table, cells, row); });
+    });
+};
+
+Sample.isAnswer = function (table, cells, row) {
+    if (row.ask == "sql") return true;
+    const index = table.columns.findIndex(function (column) { return column.name == row.column; });
+    const cell = cells[index];
+    if (row.ask == "isNull") return cell === null;
+    if (cell === null) return row.withNull;
+    if (row.ask == "isNotNull") return true;
+    const isNumber = (table.columns[index].kind == "number");
+    const compare = function (value) { return isNumber ? parseFloat(cell) - parseFloat(value) : String(cell).localeCompare(String(value)); };
+    const text = String(cell).toLowerCase();
+    const part = String(row.values[0] || "").toLowerCase();
+    const isDay = /^\d{4}-\d\d-\d\d$/.test(row.values[1] || "");
+    const answers = {
+        equals: function () { return compare(row.values[0]) == 0; },
+        notEquals: function () { return compare(row.values[0]) != 0; },
+        less: function () { return compare(row.values[0]) < 0; },
+        lessOrEqual: function () { return compare(row.values[0]) <= 0; },
+        greater: function () { return compare(row.values[0]) > 0; },
+        greaterOrEqual: function () { return compare(row.values[0]) >= 0; },
+        between: function () { return compare(row.values[0]) >= 0 && (isDay ? String(cell) < Sample.dayAfter(row.values[1]) : compare(row.values[1]) <= 0); },
+        contains: function () { return text.includes(part); },
+        startsWith: function () { return text.startsWith(part); },
+        endsWith: function () { return text.endsWith(part); },
+        inList: function () { return row.values.includes(String(cell)); },
+        notInList: function () { return !row.values.includes(String(cell)); },
+    };
+    return answers[row.ask]();
 };
 
 // The rows of a condition of search_filter ("`id` LIKE '%8%' OR `name` LIKE '%8%'"), or null for another condition
@@ -646,6 +839,7 @@ Sample.commands = {
     open_connection: function (args) {
         const connection = Sample.connections.find(function (item) { return item.id == args.id; });
         Sample.kind = connection ? connection.kind : "mysql";
+        Sample.isReadOnly = Boolean(connection && connection.readOnly);
         return Sample.later({ handle: 1, serverVersion: Sample.versionOf(Sample.kind) });
     },
 
@@ -657,8 +851,7 @@ Sample.commands = {
         if (args.path.length == 0) {
             return Sample.later(Sample.kindInfo().databases.map(function (name) { return { name: name, kind: "database", hasChildren: true }; }));
         }
-        if (args.path[0] != Sample.kindInfo().home) return Sample.later([]);
-        const names = Object.keys(Sample.tables).sort();
+        const names = Sample.tableNamesOf(args.path[0]);
         return Sample.later(names.map(function (name) { return { name: name, kind: Sample.tables[name].kind, hasChildren: false }; }));
     },
 
@@ -702,9 +895,10 @@ Sample.commands = {
 
     // The sample writes a value in quotes only (Rust writes a backslash or a control character as hex)
     row_filter: function (args) {
-        if (args.values.some(function (value) { return value === null; })) return Sample.fail("The value is NULL: it points at no row.");
-        const parts = args.columns.map(function (column, index) {
-            return Sample.quote(column) + " = '" + String(args.values[index]).replace(/'/g, "''") + "'";
+        const link = args.link;
+        if (link.values.some(function (value) { return value === null; })) return Sample.fail("The value is NULL: it points at no row.");
+        const parts = link.columns.map(function (column, index) {
+            return Sample.quote(column) + " = '" + String(link.values[index]).replace(/'/g, "''") + "'";
         });
         return Sample.later(parts.join(" AND "));
     },
@@ -717,9 +911,57 @@ Sample.commands = {
         return Sample.later(parts.join(" OR "));
     },
 
+    filter_text: function (args) {
+        const errors = args.rows.map(function (row) {
+            const column = args.columns.find(function (one) { return one.name == row.column; });
+            if (!column || column.kind != "number" || ["inList", "notInList"].includes(row.ask)) return "";
+            const wrong = row.values.find(function (value) { return !/^\s*[+-]?\d+(\.\d+)?\s*$/.test(value); });
+            return (wrong === undefined) ? "" : column.name + " is a number: \"" + wrong + "\" is not one.";
+        });
+        if (errors.some(Boolean)) return Sample.later({ filter: "", errors: errors });
+        const groups = Sample.groupConditions(args.rows);
+        const texts = groups.map(function (group) {
+            const text = group.map(function (row) { return Sample.writeCondition(args.columns, row); }).join(" AND ");
+            return (groups.length > 1 && group.length > 1) ? "(" + text + ")" : text;
+        });
+        const isByHand = (args.rows.length == 1 && args.rows[0].ask == "sql");
+        const filter = isByHand ? args.rows[0].values[0].trim() : texts.join(" OR ");
+        if (filter && !isByHand) Sample.writtenFilters.set(filter, args.rows);
+        return Sample.later({ filter: filter, errors: errors });
+    },
+
+    // (the rows of a text it wrote, and column = 'text'; Rust reads every text it can write)
+    filter_rows: function (args) {
+        const filter = args.filter.trim();
+        const written = Sample.writtenFilters.get(filter);
+        if (written) return Sample.later(JSON.parse(JSON.stringify(written)));
+        const parts = filter ? filter.split(" AND ") : [];
+        return Sample.later(parts.map(function (part) {
+            const match = part.match(/^[`"]?(\w+)[`"]?\s*=\s*'?([^']*)'?$/);
+            const isRow = match && args.columns.some(function (column) { return column.name == match[1]; });
+            if (isRow) return { isOr: false, column: match[1], ask: "equals", values: [match[2]], withNull: false };
+            return { isOr: false, column: "", ask: "sql", values: [part], withNull: false };
+        }));
+    },
+
+    column_values: function (args) {
+        const request = args.request;
+        const table = Sample.findTable(request.database, request.table);
+        const index = table.columns.findIndex(function (column) { return column.name == request.column; });
+        const isNumber = (table.columns[index].kind == "number");
+        const text = request.search.trim().toLowerCase();
+        const all = table.rows.map(function (row) { return row[index]; }).filter(function (value) { return value !== null && String(value).toLowerCase().includes(text); });
+        const values = Array.from(new Set(all)).sort(function (a, b) { return isNumber ? parseFloat(a) - parseFloat(b) : String(a).localeCompare(String(b)); });
+        return Sample.later({ values: values.slice(0, request.limit), hasMore: values.length > request.limit });
+    },
+
     value_filter: function (args) {
         const condition = (args.value === null) ? Sample.quote(args.column) + " IS NULL" : Sample.quote(args.column) + " = '" + String(args.value).replace(/'/g, "''") + "'";
-        return Sample.later(args.filter.trim() ? "(" + args.filter.trim() + ") AND " + condition : condition);
+        const filter = args.filter.trim();
+        if (!filter) return Sample.later(condition);
+        // (Rust reads the list word by word: core/src/conditions.rs)
+        if (filter.split(" AND ").includes(condition)) return Sample.later(filter);
+        return Sample.later((filter.includes(" OR ") ? "(" + filter + ")" : filter) + " AND " + condition);
     },
 
     preview_csv: function (args) {
@@ -731,7 +973,7 @@ Sample.commands = {
         ];
         const delimiter = args.delimiter || ",";
         if (!args.hasHeader) rows.unshift(header);
-        return Sample.later({ delimiter: delimiter, header: args.hasHeader ? header : [], rows: rows });
+        return Sample.later({ delimiter: delimiter, header: args.hasHeader ? header : [], rows: rows, stamp: "1" });
     },
 
     import_csv: function (args) {
@@ -743,7 +985,7 @@ Sample.commands = {
     database_columns: function (args) {
         if (args.database != Sample.kindInfo().home) return Sample.later([]);
         const columns = [];
-        Object.keys(Sample.tables).sort().forEach(function (name) {
+        Sample.tableNamesOf(args.database).forEach(function (name) {
             Sample.columnsOfKind(Sample.tables[name]).forEach(function (column) {
                 columns.push({ table: name, name: column.name, typeName: column.typeName });
             });
@@ -773,6 +1015,21 @@ Sample.commands = {
         const statement = Sample.statementOf(args.database, args.table, args.change);
         if (statement.error) return Sample.fail(statement.error, 300);
         const error = Sample.changeSchema(args.table, args.change);
+        if (error) return Sample.fail(error, 300);
+        if (args.change.action == "createTable") Sample.tables[args.table].database = args.database;
+        return Sample.later(null, 300);
+    },
+
+    database_content: function (args) {
+        return Sample.later(Sample.contentOf(args.database), 600);
+    },
+
+    database_sql: function (args) {
+        return Sample.later(Sample.databaseSqlOf(args.database, args.change));
+    },
+
+    change_database: function (args) {
+        const error = Sample.changeDatabase(args.database, args.change);
         if (error) return Sample.fail(error, 300);
         return Sample.later(null, 300);
     },
@@ -868,7 +1125,7 @@ Sample.commands = {
         const session = args.session || "";
         const run = function (results, error, more = {}) {
             const inTransaction = Boolean(session) && Sample.openTransactions.has(session);
-            return Sample.later(Object.assign({ results: results, error: error, millis: 3, everyRow: false, warnings: [], notice: null, sessionNote: null, inTransaction: inTransaction }, more), Sample.QUERY_WAIT);
+            return Sample.later(Object.assign({ results: results, error: error, millis: 3, everyRow: false, warnings: [], notice: null, answerLost: false, sessionNote: null, inTransaction: inTransaction }, more), Sample.QUERY_WAIT);
         };
         const changed = function (count) {
             return { hasRows: false, columns: [], rows: [], rowCount: 0, affectedRows: count, lastInsertId: null, warnings: 0 };
@@ -878,6 +1135,8 @@ Sample.commands = {
         }
         // WHY: the safe updates of the server, as run_query of Rust answers them
         const sql = Sample.withoutComments(args.sql);
+        const word = (sql.match(/^\s*(\w+)/) || ["", ""])[1].toUpperCase();
+        if (Sample.isReadOnly && !Sample.READING_WORDS.includes(word)) return run([], "This connection is read only: " + word + " is not run.");
         const isEveryRow = /^\s*(update|delete)\b/i.test(sql) && !/\b(where|limit)\b/i.test(sql);
         if (isEveryRow && !args.allowEveryRow) {
             return run([], "Error 1175 (HY000): This UPDATE or DELETE has no WHERE on a key column and no LIMIT: it may change every row of its table.", { everyRow: true });
@@ -934,7 +1193,7 @@ Sample.commands = {
 
     save_tabs: function (args) {
         Sample.savedTabs.set(args.connectionId, args.saved);
-        return Sample.later(null);
+        return Sample.later([]);
     },
 
     // WHY nothing more: a browser has no zoom of the app (settings-dialog.js says its own ⌘+ does it)
@@ -943,6 +1202,11 @@ Sample.commands = {
     },
 
     remember_open_connection: function () {
+        return Sample.later(null);
+    },
+
+    // (never asked in a browser: settings-dialog.js)
+    restart_app: function () {
         return Sample.later(null);
     },
 
@@ -961,6 +1225,42 @@ Sample.commands = {
         } catch (error) {
             return Sample.fail(String(error));
         }
+    },
+
+    export_database: function (args) {
+        return Sample.exportDatabase(args.work, args.request);
+    },
+
+    copy_database: function (args) {
+        const steps = [20, 45, 70, 95].map(function (percent) { return { step: "shop.sqlite", rows: 0, percent: percent }; });
+        return Sample.playWork(args.work, steps, function () { return null; });
+    },
+
+    read_database_file: function () {
+        const info = Sample.kindInfo();
+        const tables = Sample.homeTableNames().map(function (name) { return Sample.tables[name]; });
+        const rows = tables.reduce(function (sum, table) { return sum + table.rows.length; }, 0);
+        const name = (Sample.kind == "postgres") ? info.home : "shop";
+        return Sample.later({ kind: Sample.kind, content: "all", source: name + " (" + Sample.KINDS[Sample.kind].label + " " + Sample.versionOf(Sample.kind) + ")", name: name, tables: tables.length, rows: rows });
+    },
+
+    import_database: function (args) {
+        return Sample.importDatabase(args.work, args.database);
+    },
+
+    import_to_sqlite_file: function (args) {
+        return Sample.importDatabase(args.work, "");
+    },
+
+    work_progress: function (args) {
+        const work = Sample.works.get(args.work);
+        return Sample.later(work ? work.state : null);
+    },
+
+    stop_work: function (args) {
+        const work = Sample.works.get(args.work);
+        if (work) work.isStopped = true;
+        return Sample.later(Boolean(work));
     },
 
     export_query: function (args) {

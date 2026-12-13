@@ -101,6 +101,11 @@ Backend.savePreferences = function (preferences) {
     return Backend.call("save_preferences", { preferences: preferences });
 };
 
+// The app ends and starts again (a new theme is taken). WHY the page asks first: the changes that are not saved go
+Backend.restartApp = function () {
+    return Backend.call("restart_app");
+};
+
 // The connection open now ("": none): it opens again at the next start (window.OZDEN_DB_PREFERENCES.openConnection)
 Backend.rememberOpenConnection = function (connectionId) {
     return Backend.call("remember_open_connection", { connectionId: connectionId });
@@ -154,14 +159,15 @@ Backend.pageSql = function (handle, request) {
     return Backend.call("page_sql", { handle: handle, request: request });
 };
 
-// The condition of the rows a foreign key links to: the columns of the other table, the values of this row (a text,
-// or { binary, hex }); Rust writes it, so it means the same in every sql_mode of the server
-Backend.rowFilter = function (handle, columns, values) {
-    return Backend.call("row_filter", { handle: handle, columns: columns, values: values });
+// The condition of the rows the link of a row opens: the columns of the other table and the values of this row (a text, null
+// or { binary, hex }); Rust writes it, so it means the same in every sql_mode of the server. types: the type of the column
+// each value is of (TableTab.findLinkType); key: a foreign key of the other table whose rows point at this one
+Backend.rowFilter = function (handle, columns, values, types = [], key = null) {
+    return Backend.call("row_filter", { handle: handle, link: { columns: columns, values: values, types: types, key: key } });
 };
 
 // "Filter by this value": the condition of the rows whose column has the value of a cell (null: IS NULL), after
-// filter (the condition of the rows shown); Rust writes it
+// filter (the condition of the rows shown); filter itself when it has the condition already; Rust writes it
 Backend.valueFilter = function (handle, filter, column, typeName, value) {
     return Backend.call("value_filter", { handle: handle, filter: filter, column: column, typeName: typeName, value: value });
 };
@@ -170,6 +176,23 @@ Backend.valueFilter = function (handle, filter, column, typeName, value) {
 // rows a foreign key can point at; Rust writes it (the % and _ of the text are letters)
 Backend.searchFilter = function (handle, columns, text) {
     return Backend.call("search_filter", { handle: handle, columns: columns, text: text });
+};
+
+// The window of the WHERE (filter-dialog.js). columns: [{ name, kind, typeName, baseType }] of the table; rows: its conditions
+// [{ isOr, column, ask, values: [text], withNull }]. The answer: { filter, errors: ["" or why, for each row] }; filter is
+// "" while a row is wrong
+Backend.filterText = function (handle, columns, rows) {
+    return Backend.call("filter_text", { handle: handle, columns: columns, rows: rows });
+};
+
+// The text after WHERE as the conditions of the window: what is no condition of it is a row of SQL (ask: "sql")
+Backend.filterRows = function (handle, columns, filter) {
+    return Backend.call("filter_rows", { handle: handle, columns: columns, filter: filter });
+};
+
+// request: { database, table, column, search, limit, cancelKey }. The answer: { values: [text], hasMore }, each value once
+Backend.columnValues = function (handle, request) {
+    return Backend.call("column_values", { handle: handle, request: request });
 };
 
 // edits: { updates: [{ key: [values of info.key], values: [{ column, value }], old: [{ column, value }] }],
@@ -192,6 +215,21 @@ Backend.schemaSql = function (handle, database, table, change) {
 
 Backend.changeSchema = function (handle, database, table, change) {
     return Backend.call("change_schema", { handle: handle, database: database, table: table, change: change });
+};
+
+// What is in a database (PostgreSQL: a schema), counted: { tables, views, rows, hasMoreRows (rows: at least), others
+// (Ex: ["2 functions"]), lockedReason (why it can not be dropped; "": it can) }
+Backend.databaseContent = function (handle, database) {
+    return Backend.call("database_content", { handle: handle, database: database });
+};
+
+// change: "create" or "drop". databaseSql answers the statement it would run (shown before it runs)
+Backend.databaseSql = function (handle, database, change) {
+    return Backend.call("database_sql", { handle: handle, database: database, change: change });
+};
+
+Backend.changeDatabase = function (handle, database, change) {
+    return Backend.call("change_database", { handle: handle, database: database, change: change });
 };
 
 // The answer: { results: [{ hasRows, columns, rows, rowCount, affectedRows, lastInsertId }], error, millis }
@@ -235,6 +273,7 @@ Backend.loadTabs = function (connectionId) {
     return Backend.call("load_tabs", { connectionId: connectionId });
 };
 
+// The answer: the SQL tabs whose text is not written, [{ place, reason: "password" | "long" | "many" }]
 Backend.saveTabs = function (connectionId, saved) {
     return Backend.call("save_tabs", { connectionId: connectionId, saved: saved });
 };
@@ -254,10 +293,63 @@ Backend.exportQuery = function (handle, database, sql, format, path, sessionId =
     return Backend.call("export_query", { handle: handle, session: sessionId, database: database, sql: sql, format: format, path: path });
 };
 
+// *** A WHOLE DATABASE INTO A FILE. work: a key the page makes for a work that may take minutes: workProgress and stopWork
+// find it by that
+
+// request: { database, content: "all", "structure" or "rows", tables: [names of tables and views] (null: all) }.
+// The answer: { tables: [{ name, rows }], notes: [a sentence: what is not in the file, what to know of it] }
+Backend.exportDatabase = function (handle, request, path, work) {
+    return Backend.call("export_database", { handle: handle, request: request, path: path, work: work });
+};
+
+// Copies the file of a SQLite database
+Backend.copyDatabase = function (handle, path, work) {
+    return Backend.call("copy_database", { handle: handle, path: path, work: work });
+};
+
+// *** A FILE OF A WHOLE DATABASE READ BACK (path: a file the person chose with Backend.chooseDatabaseFile)
+
+// The open dialog of the system for a file of Backend.exportDatabase. The answer: its path, null when they closed the dialog
+Backend.chooseDatabaseFile = function () {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/shop-2026-12-12.sql");
+    return window.__TAURI__.dialog.open({ multiple: false, directory: false, filters: [EXPORT_FILTERS.sql] });
+};
+
+// What the file says of itself: { kind, content ("all", "structure" or "rows"), source (Ex: "shop (MySQL 8.4.11)"), name
+// (Ex: "shop"), tables, rows }
+Backend.readDatabaseFile = function (path) {
+    return Backend.call("read_database_file", { path: path });
+};
+
+// The file into the new database, or (a file of only the rows) into the tables of the one that is there: all of it or
+// nothing. The answer: { tables: [{ name, rows }], notes: [a sentence] }
+Backend.importDatabase = function (handle, database, path, work) {
+    return Backend.call("import_database", { handle: handle, database: database, path: path, work: work });
+};
+
+// The file into a new SQLite file (newPath: from Backend.chooseNewSqliteFile). The same answer
+Backend.importToSqliteFile = function (path, newPath, work) {
+    return Backend.call("import_to_sqlite_file", { path: path, newPath: newPath, work: work });
+};
+
+// *** THE WORKS ABOVE
+
+// How far a work is: { step (the table), rows (so far), percent (null: not known) }, null when it does not run
+Backend.workProgress = function (work) {
+    return Backend.call("work_progress", { work: work });
+};
+
+// Stops a work; its command then fails. The answer: false when it does not run. handle: its connection, null for a work
+// without one (importToSqliteFile)
+Backend.stopWork = function (handle, work) {
+    return Backend.call("stop_work", { handle: handle, work: work });
+};
+
 const EXPORT_FILTERS = {
     csv: { name: "CSV", extensions: ["csv"] },
     sql: { name: "SQL", extensions: ["sql"] },
     sqlWithStructure: { name: "SQL", extensions: ["sql"] },
+    sqlite: { name: "SQLite", extensions: ["sqlite", "db"] },
 };
 
 // The open dialog of the system for a CSV file. The answer: its path, null when the person closed the dialog
@@ -268,16 +360,17 @@ Backend.chooseCsvFile = function () {
 
 // *** IMPORT (path: a file the person chose with Backend.chooseCsvFile)
 
-// The first rows of the file: { delimiter, header: [names] ([] when hasHeader is false), rows: [[text or null]] }.
+// The first rows of the file: { delimiter, header: [names] ([] when hasHeader is false), rows: [[text or null]], stamp }.
 // delimiter: "" finds it from the first line
 Backend.previewCsv = function (path, delimiter, hasHeader) {
     return Backend.call("preview_csv", { path: path, delimiter: delimiter, hasHeader: hasHeader });
 };
 
 // request: { database, table, options: { delimiter, hasHeader }, columns: [the column of each value of a row, or
-// null] }. All the rows or none; the answer: their count
-Backend.importCsv = function (handle, request, path) {
-    return Backend.call("import_csv", { handle: handle, import: request, path: path });
+// null] }. All the rows or none; the answer: their count. stamp: of the preview the columns were chosen from: a file that
+// changed since is refused (the error begins with CSV_CHANGED)
+Backend.importCsv = function (handle, request, path, stamp) {
+    return Backend.call("import_csv", { handle: handle, import: request, path: path, stamp: stamp });
 };
 
 // The open dialog of the system, in ~/.ssh. The answer: the path of the key file, null when they closed the dialog
@@ -298,9 +391,9 @@ Backend.chooseSqliteFile = function () {
 };
 
 // The save dialog of the system for a new database file. The answer: its path, null when the person closed the dialog
-Backend.chooseNewSqliteFile = function () {
-    if (!Backend.isInApp()) return Promise.resolve("/sample/new.sqlite");
-    return window.__TAURI__.dialog.save({ defaultPath: "database.sqlite", filters: [{ name: "SQLite", extensions: ["sqlite", "db"] }] });
+Backend.chooseNewSqliteFile = function (fileName = "database.sqlite") {
+    if (!Backend.isInApp()) return Promise.resolve("/sample/" + fileName);
+    return window.__TAURI__.dialog.save({ defaultPath: fileName, filters: [{ name: "SQLite", extensions: ["sqlite", "db"] }] });
 };
 
 // Makes a new empty database file (a file that is there is never written over)

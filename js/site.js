@@ -26,7 +26,7 @@ SPDX-License-Identifier: Apache-2.0
 // *** THE SETTINGS
 
 const SITE_CONFIG = {
-    version: "0.4.4",
+    version: "0.4.5",
     // The window of the app, for the demo. tools/make-site.sh copies it into demo/ of the copy that works alone and
     // writes "demo/" here: keep this line as it is.
     demoFolder: "demo/",
@@ -37,20 +37,20 @@ const SITE_CONFIG = {
     licenseURL: "https://github.com/bug7a/ozden-db/blob/main/LICENSE",
     authorURL: "https://bug7a.github.io/",
     claudeCodeURL: "https://claude.com/product/claude-code",
-    // The files of a release (the names tauri-action gives them; the sizes of v0.4.4, in MB of 1000 kB). A new version: the version,
+    // The files of a release (the names tauri-action gives them; the sizes of v0.4.5, in MB of 1000 kB). A new version: the version,
     // then the sizes from `gh release view vX.Y.Z --json assets`.
     downloads: {
         mac: [
-            { key: "macArm", type: ".dmg", file: "Ozden.DB_{version}_aarch64.dmg", size: "5.6 MB" },
-            { key: "macIntel", type: ".dmg", file: "Ozden.DB_{version}_x64.dmg", size: "6.1 MB" },
+            { key: "macArm", type: ".dmg", file: "Ozden.DB_{version}_aarch64.dmg", size: "6.0 MB" },
+            { key: "macIntel", type: ".dmg", file: "Ozden.DB_{version}_x64.dmg", size: "6.6 MB" },
         ],
         windows: [
-            { key: "windowsSetup", type: ".exe", file: "Ozden.DB_{version}_x64-setup.exe", size: "4.3 MB" },
-            { key: "windowsMsi", type: ".msi", file: "Ozden.DB_{version}_x64_en-US.msi", size: "5.6 MB" },
+            { key: "windowsSetup", type: ".exe", file: "Ozden.DB_{version}_x64-setup.exe", size: "4.6 MB" },
+            { key: "windowsMsi", type: ".msi", file: "Ozden.DB_{version}_x64_en-US.msi", size: "6.0 MB" },
         ],
         linux: [
-            { key: "linuxDeb", type: ".deb", file: "Ozden.DB_{version}_amd64.deb", size: "6.6 MB" },
-            { key: "linuxRpm", type: ".rpm", file: "Ozden.DB-{version}-1.x86_64.rpm", size: "6.6 MB" },
+            { key: "linuxDeb", type: ".deb", file: "Ozden.DB_{version}_amd64.deb", size: "7.0 MB" },
+            { key: "linuxRpm", type: ".rpm", file: "Ozden.DB-{version}-1.x86_64.rpm", size: "7.0 MB" },
             { key: "linuxAppImage", type: "", file: "Ozden.DB_{version}_amd64.AppImage", size: "85 MB" },
         ],
     },
@@ -124,6 +124,9 @@ const SITE_ICON_PATHS = {
     table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/>',
     columns: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/>',
     query: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4"/>',
+    filter: '<path d="M4 5h16l-6 7.5V19l-4-2v-4.5z"/>',
+    database: '<ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"/><path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13"/><path d="M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5"/>',
+    eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
     edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
     lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
     link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',

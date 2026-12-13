@@ -5,9 +5,14 @@
 table-tab.js - Ozden DB v0.3
 
 A TAB OF A TABLE: the rows of a table, a page of TABLE_PAGE_SIZE at a time, asked from the server in its order.
-- WHERE: a condition of the rows (Enter applies it, Escape clears it). A click on a title orders by that column.
+- WHERE: a condition of the rows (Enter applies it, Escape clears it; the last two buttons of its field do the same, the
+  last in the main color while the text is not applied). The first one makes it with rows in place of SQL
+  (filter-dialog.js), and the menu of a cell opens the same window. A click on a title orders by that column.
 - A double click on a cell writes it (Enter keeps it, Escape leaves it); the right click: write, NULL, copy, undo.
-  A changed cell is yellow until Save (⌘S) writes all the changes in one transaction, found by the primary key.
+  A changed cell is yellow until Save (⌘S) writes all the changes in one transaction, found by the primary key; until
+  then ⌘Z takes them back step by step (table-undo.js).
+- The cell of a foreign key opens the rows it may point at: the key in a round pill, the column that names the row
+  beside it; what is typed there is searched on the server.
 - The grid: the arrows and Tab go from cell to cell (Enter / F2 write the selected cell); Shift and ⌘ / Ctrl select
   more rows (⌘A all of them), Delete marks them; ⌘C copies the rows as TSV (one row: its cell); the edge of a title
   changes the width of its column (kept with the tab).
@@ -39,6 +44,8 @@ const TABLE_STOP = { attempts: 20, wait: 100 }; // the asks to stop a page (ms b
 const COLUMN_WIDTHS = { number: 110, date: 160, json: 220, binary: 180 }; // a text column takes what is left
 const COLUMN_MIN_WIDTH = 120;
 const WHERE_BAR = { height: 40, padding: [10, 6], gap: 8 };
+// The field of the condition: where its text starts, and the buttons over its right end (room: what the text leaves them)
+const WHERE_BUTTONS = { textLeft: 10, size: 22, gap: 2, margin: 3, room: 78 };
 const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8, narrowGap: 4 }; // narrowGap: a narrow tab (BUTTON_ICONS_WIDTH)
 // Under this width of the tab its named buttons (Open as SQL above, Add row, Import and Export below) show only their
 // icons, their names in a bubble: the field of the condition keeps its room, and in the footer a change not saved and
@@ -48,17 +55,27 @@ const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8, narrowGap: 4 }; // 
 const BUTTON_ICONS_WIDTH = 860;
 const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
 const NULL_CHOICE = "\u0000NULL"; // the value of NULL in the list of a cell (no value of a column has it)
+// SQLite: a key that may be a number
+const READS_AS_NUMBER = /^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i;
+const TEXT_CHOICE = "\u0000TEXT"; // before a key that is a text and reads as a number ('5' beside 5: another row)
 const CALENDAR_GAP = 4; // px between the field of a date and its calendar
 const SCREEN_EDGE = 8; // px: the calendar keeps this far from the edge of the window
 const EDIT_WARNING_MS = 6000;
 const LINK_LIST_LIMIT = 50; // the rows of the list of a foreign key (a search finds the others)
 const LINK_SEARCH_WAIT_MS = 200; // ms after the last letter typed in the list of a foreign key
 const LINK_LABEL_LENGTH = 60; // the letters of the column that names a row, in that list
+// The key of a row in that list: a round pill, as wide as the longest key of the list up to maxWidth (a UUID is cut
+// when a name stands beside it). listWidth: the list is at least so wide
+const LINK_PILL = { height: 20, paddingX: 7, maxWidth: 150, listWidth: 300 };
 const LABEL_COLUMN_NAMES = ["name", "title", "label", "full_name", "fullname", "username", "email", "code"];
 const NEEDS_VALUE_TEXT = "The column needs a value (it takes no NULL)."; // ms: why a text of a cell is not kept, in the status bar
 const CELL_AREA = { minWidth: 360, height: 120 }; // px: the field of a value of more lines (about 6 lines)
 const LINK_VALUE_LENGTH = 24; // the letters of a value in the menu item of a link
 const BUSY_NOTE_MS = 3000; // ms: the note that the cells wait for a Save or for the rows
+// The starts of two errors of a Save (core/src/grid.rs): the server was lost at its end, so it may be written or not; a
+// table that can not take changes back holds the ones before the failed one
+const SAVE_IN_DOUBT = "SAVE_IN_DOUBT ";
+const SAVE_PART_WRITTEN = "SAVE_PART_WRITTEN ";
 // What a Save does to the rows of other tables that point at a deleted row or at a changed key (ON DELETE / ON
 // UPDATE): the end of "The rows of orders that point at the deleted rows ..."; " in": the columns come after it
 const LINKED_CHANGE_TEXTS = {
@@ -104,7 +121,13 @@ const TableTab = function (database, table, filter = "") {
         textCells: new Set(), // SQLite: "row:column" of the texts that read as a number in a column without a type ('5')
         added: new Set(), // the indexes of the new rows (at the end of rows; a value not given yet: undefined)
         deleted: new Set(), // the indexes of the rows Save deletes
+        undoSteps: [], // the steps ⌘Z takes back (table-undo.js), the last one at the end
+        redoSteps: [], // the ones taken back, to do again
+        openStep: null, // the step that is being made: the index of a row -> what it was before
         isSaving: false, // a Save is on its way (its questions, then the server)
+        isWritten: false, // the changes are in the table, and its rows were not read again yet (they hold the old values)
+        isInDoubt: false, // the server was lost at the end of the last Save: its changes may be written or not
+        isClosed: false, // the tab is gone (an answer that comes late changes nothing)
         serverRowCount: 0, // the rows of the page the server sent (the new ones come after them)
         numbersText: "", // the right side of the status bar while the tab is shown
         dataTable: null,
@@ -113,11 +136,13 @@ const TableTab = function (database, table, filter = "") {
         menuCell: null, // the cell of the right click: { rowIndex, columnIndex }
         menuLinks: [], // the links of the row of the right click: [{ database, table, columns, values }]
         loadNumber: 0,
+        rowsNumber: 0, // which rows are shown: one more each time rows came (WHY not loadNumber: it counts the pages asked)
         waitedLoad: 0, // the number of the page that is asked and not come yet (0: none)
         loadKey: "", // the key Stop names the query of that page by (cancel_query)
         shown: null, // what the rows shown were read with: { filter, orderBy, descending, offset } (null: none yet)
         mode: "rows", // "rows" or "structure"
         isNarrow: 0, // 1: the tab is narrower than BUTTON_ICONS_WIDTH (its named buttons are icons)
+        footerMeasuredWith: "", // what the footer was fitted for (fitFooter): the same is not measured again
         structureNumber: 0,
         waitedStructure: 0, // the number of the structure that is asked and not come yet (0: none)
         structureTable: null, // the view of the structure, made the first time it is shown
@@ -167,11 +192,20 @@ const TableTab = function (database, table, filter = "") {
     endBox();
 
     view.namedButtons = [view.btnOpenSql, view.btnAddRow, view.btnShowSql, view.btnImport, view.btnExport];
-    view.namedButtons.forEach(function (button) { button.ariaLabel = button.labelText; });
-    view.box.onResize(function () { TableTab.fitButtons(view); });
+    view.namedButtons.concat(view.btnDiscard, view.btnSave).forEach(function (button) { button.ariaLabel = button.labelText; });
+    view.box.onResize(function () {
+        TableTab.fitButtons(view);
+        TableTab.fitFooter(view);
+    });
 
     view.menu = TableTab.createCellMenu(view);
-    view.txtWhere.value = filter;
+    TableTab.setWhereText(view, filter);
+
+    // WHY: a press on them would take the focus from an open field, and a text its column does not take would go before
+    // the Save could refuse it
+    [view.btnSave, view.btnShowSql].forEach(function (button) {
+        view.box.listenTo(button.elem, "mousedown", function (self, event) { if (view.editor) event.preventDefault(); });
+    });
 
     // *** WHAT app.js CALLS
 
@@ -184,10 +218,19 @@ const TableTab = function (database, table, filter = "") {
         else TableTab.leavePage(view, view.offset);
     };
     view.hasChanges = function () {
-        return view.getChangeCount() > 0;
+        return view.getUnsavedCount() > 0;
+    };
+    // The changes, and the text written in a field over a cell that is still open (a close of the window leaves it so)
+    view.getUnsavedCount = function () {
+        const count = view.getChangeCount();
+        const editor = view.editor;
+        if (!editor || TableTab.readEditor(view, editor).isSame) return count;
+        const isCounted = view.added.has(editor.rowIndex) || TableTab.isChanged(view, editor.rowIndex, editor.columnIndex);
+        return isCounted ? count : count + 1;
     };
     // A changed cell, a new row and a deleted row count one each (the changed cells of a deleted row are not saved)
     view.getChangeCount = function () {
+        if (view.isWritten) return 0;
         let count = view.added.size + view.deleted.size;
         view.changes.forEach(function (edits, rowIndex) {
             if (!view.added.has(rowIndex) && !view.deleted.has(rowIndex)) count += edits.size;
@@ -198,21 +241,20 @@ const TableTab = function (database, table, filter = "") {
         return TableTab.saveChanges(view);
     };
     view.confirmClose = function () {
-        return confirmDiscard(view.getChangeCount());
+        return view.isSaving ? confirmLeaveSave() : TableTab.confirmLetGo(view);
     };
     view.close = function () {
         TableTab.finishEdit(view, 0);
         // WHY: the query of a page still read must not run on for a tab that is gone
         if (view.waitedLoad && App.open) TableTab.stopQuery(App.open.handle, view.loadKey);
         view.loadNumber++;
+        view.isClosed = true;
     };
     // After a change of the structure: the changes were let go before it (SchemaDialog.askAboutChanges)
     view.reloadAfterSchemaChange = function () {
         TableTab.finishEdit(view, 0);
         view.knownTotal = null;
-        view.changes.clear();
-        view.added.clear();
-        view.deleted.clear();
+        TableTab.forgetChanges(view);
         if (view.mode == "structure") {
             view.isStale = 1;
             TableTab.loadStructure(view);
@@ -242,10 +284,14 @@ TableTab.createWhereBar = function (view) {
 
         view.lblWhere = Label({ text: "WHERE", fontSize: SIZE.small, fontFamily: CODE_FONT, textColor: COLORS.keyword });
 
+        // BOX: The field of the condition, its buttons over its right end
+        view.whereBox = startBox({ width: "auto", height: SIZE.control, grow: 1, color: "transparent" });
+        view.whereBox.css = { minWidth: "0px" };
         view.txtWhere = Input({
-            width: "auto",
+            left: 0,
+            top: 0,
+            width: "100%",
             height: SIZE.control,
-            grow: 1,
             placeholder: "a condition, Ex: city = 'İzmir' AND email IS NOT NULL",
             fontSize: SIZE.small,
             fontFamily: CODE_FONT,
@@ -254,15 +300,16 @@ TableTab.createWhereBar = function (view) {
             border: SIZE.line,
             borderColor: COLORS.edge,
             round: 4,
-            padding: [8, 0],
         });
+        // WHY the element: the padding of an Input is around its field, not around its text
+        view.txtWhere.inputElement.style.padding = "0px " + WHERE_BUTTONS.room + "px 0px " + WHERE_BUTTONS.textLeft + "px";
         view.txtWhere.on("keydown", function (self, event) {
             if (event.key == "Enter") TableTab.applyFilter(view, view.txtWhere.value);
-            if (event.key == "Escape") {
-                view.txtWhere.value = "";
-                TableTab.applyFilter(view, "");
-            }
+            if (event.key == "Escape") TableTab.clearFilter(view);
         });
+        view.txtWhere.on("input", function () { TableTab.paintWhereButtons(view); });
+        TableTab.createWhereButtons(view);
+        endBox();
 
         // BUTTON: The SELECT of the rows shown, in a new SQL tab (WHY here: the field of the condition gives it its room)
         view.btnOpenSql = createQuietButton("Open as SQL", "query", function () { TableTab.openAsSql(view); });
@@ -291,6 +338,53 @@ TableTab.createWhereBar = function (view) {
 
 };
 
+// GROUP: The buttons in the field of the condition: its window (filter-dialog.js), clear (seen when there is a text),
+// then apply at the end
+TableTab.createWhereButtons = function (view) {
+    const group = HGroup({ left: 0, top: 0, width: "100%", height: "100%", align: "right center", gap: WHERE_BUTTONS.gap, padding: [WHERE_BUTTONS.margin, 0] });
+        view.btnFilter = TableTab.createWhereButton("filter", "Make the condition with rows", function () { FilterDialog.open(view); });
+        view.btnClearWhere = TableTab.createWhereButton("cross", "Clear (Esc)", function () {
+            TableTab.clearFilter(view);
+            view.txtWhere.focus();
+        });
+        view.btnApplyWhere = TableTab.createWhereButton("enter", "Apply (Enter)", function () { TableTab.applyFilter(view, view.txtWhere.value); });
+    endGroup();
+    return group;
+};
+
+TableTab.createWhereButton = function (iconName, name, onClick) {
+    const button = SmartButton({
+        styleName: STYLE_NAME,
+        width: WHERE_BUTTONS.size,
+        height: WHERE_BUTTONS.size,
+        labelText: "",
+        iconFile: lineIcon(iconName),
+        ariaLabel: name,
+        style: { box: { borderColor: "transparent" } },
+        onClick: onClick,
+    });
+    button.tooltip = Tooltip({ target: button, hintText: name, hintPosition: "bottom", styleName: STYLE_NAME });
+    return button;
+};
+
+// Apply takes the main color while the text is not the condition of the rows yet
+TableTab.paintWhereButtons = function (view) {
+    const text = view.txtWhere.value;
+    const tone = (text.trim() == view.filter) ? "" : INK_TONE;
+    view.btnClearWhere.visible = text ? 1 : 0;
+    if (tone != view.btnApplyWhere.tone) view.btnApplyWhere.setTone(tone);
+};
+
+TableTab.setWhereText = function (view, text) {
+    view.txtWhere.value = text;
+    TableTab.paintWhereButtons(view);
+};
+
+TableTab.clearFilter = function (view) {
+    view.txtWhere.value = "";
+    TableTab.applyFilter(view, "");
+};
+
 // GROUP: The changes and Save at the left, the pages at the right
 TableTab.createFooter = function (view) {
 
@@ -304,10 +398,16 @@ TableTab.createFooter = function (view) {
         view.changeGroup = HGroup({ hug: 1, align: "left center", gap: TABLE_FOOTER.gap, visible: 0, clipContent: 0 });
             Box({ width: SIZE.dot, height: SIZE.dot, round: SIZE.dot / 2, color: COLORS.changedDot });
             view.lblChanges = Label({ text: "", fontSize: SIZE.text, textColor: COLORS.text });
+            view.btnUndo = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("undo"), ariaLabel: "Undo", style: { box: { borderColor: "transparent" } }, onClick: function () { TableUndo.undo(view); } });
+            Tooltip({ target: view.btnUndo, hintText: "Undo (" + UNDO_KEY_NAME + ")", hintPosition: "top", styleName: STYLE_NAME });
             view.btnShowSql = createQuietButton("Show SQL", "query", function () { TableTab.showSaveSql(view); });
-            createQuietButton("Discard", "", function () { TableTab.discardChanges(view); });
-            view.btnSave = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Save", onClick: function () { TableTab.saveChanges(view); } });
+            // (their icons are seen only when their names do not fit: fitFooter)
+            view.btnDiscard = createQuietButton("Discard", "cross", function () { TableTab.discardChanges(view); });
+            view.btnDiscard.icon.visible = 0;
+            view.btnSave = SmartButton({ styleName: STYLE_NAME, tone: INK_TONE, labelText: "Save", iconFile: lineIcon("save"), onClick: function () { TableTab.saveChanges(view); } });
         endGroup();
+        view.btnSave.icon.visible = 0;
+        view.changeGroup.shrink = 0;
 
         // GROUP: Why the rows can not be changed
         view.readOnlyGroup = HGroup({ hug: 1, align: "left center", gap: 6, visible: 0 });
@@ -332,9 +432,12 @@ TableTab.createFooter = function (view) {
         view.btnFirst = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsLeft"), ariaLabel: "The first page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, 0); } });
         view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
         // WHY nowrap: "1–500 of 1,284" in two lines made the footer taller and pushed its buttons
-        view.lblPage = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText, css: { whiteSpace: "nowrap" } });
+        view.lblPage = Label({ text: "", fontSize: SIZE.small, textColor: COLORS.softText, shrink: 0, css: { whiteSpace: "nowrap" } });
         view.btnNext = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronRight"), ariaLabel: "The next page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset + TABLE_PAGE_SIZE); } });
         view.btnLast = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsRight"), ariaLabel: "The last page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, TableTab.lastPageOffset(view.total)); } });
+
+        // WHY: a button gives no width away, so a footer without room is wider than its place (fitFooter measures it)
+        [view.btnAddRow, view.btnStopLoad, view.btnImport, view.btnExport, view.btnFirst, view.btnPrevious, view.btnNext, view.btnLast].forEach(function (button) { button.shrink = 0; });
 
     endGroup();
 
@@ -366,13 +469,13 @@ TableTab.createDataTable = function (view) {
             style: { box: { border: 0, round: 0 } },
             paintCell: function (cell, value, row, self) { TableTab.paintCell(view, cell, row, self); },
             onSort: function (self) { TableTab.onSort(view, self); },
-            onCopy: function (self, text) {
-                TableTab.rememberCopy(
-                    text,
-                    self,
-                    function (rowIndex, columnIndex) { return TableTab.getCellValue(view, rowIndex, columnIndex); },
-                    function (rowIndex, columnIndex) { return TableTab.isTextCell(view, rowIndex, columnIndex); }
-                );
+            onCopy: function (self, text, copied) {
+                TableTab.rememberCopy(text, copied, {
+                    columns: self.columns,
+                    textAt: function (rowIndex, columnIndex) { return view.rows[rowIndex] ? TableTab.getShownText(view, rowIndex, columnIndex) : null; },
+                    valueAt: function (rowIndex, columnIndex) { return TableTab.getCellValue(view, rowIndex, columnIndex); },
+                    isTextAt: function (rowIndex, columnIndex) { return TableTab.isTextCell(view, rowIndex, columnIndex); },
+                });
             },
             onColumnResize: function (self, column) {
                 view.columnWidths[column.key] = Math.round(column.width);
@@ -429,10 +532,10 @@ TableTab.showMode = function (view, mode) {
     view.mode = mode;
     const isStructure = (mode == "structure");
     view.lblWhere.visible = isStructure ? 0 : 1;
-    view.txtWhere.visible = isStructure ? 0 : 1;
+    view.whereBox.visible = isStructure ? 0 : 1;
     view.btnOpenSql.visible = isStructure ? 0 : 1;
     view.lblStructure.visible = isStructure ? 1 : 0;
-    view.btnChange.visible = (isStructure && view.info && view.info.kind == "table") ? 1 : 0;
+    view.btnChange.visible = (isStructure && view.info && view.info.kind == "table" && !isReadOnlyConnection()) ? 1 : 0;
     view.tableHolder.visible = isStructure ? 0 : 1;
     view.footer.visible = isStructure ? 0 : 1;
     view.structureBox.visible = isStructure ? 1 : 0;
@@ -565,7 +668,7 @@ TableTab.loadStructure = async function (view) {
     if (!structure) return;
     view.structure = structure;
     TableTab.keepLinks(view, structure);
-    view.btnChange.visible = (structure.kind == "table" && view.mode == "structure") ? 1 : 0;
+    view.btnChange.visible = (structure.kind == "table" && view.mode == "structure" && !isReadOnlyConnection()) ? 1 : 0;
     view.structureTable.setRows(structure.columns.map(TableTab.makeStructureRow));
     TableTab.showLinks(view, structure);
     view.structureEditor.setValue(structure.createSql, 1);
@@ -641,9 +744,9 @@ TableTab.onSchemaMenuClick = function (view, key) {
     if (key == "drop") SchemaDialog.dropTable(structure.database, structure.table);
 };
 
-// The column of a row of the structure (null: the structure of a view)
+// The column of a row of the structure that may be changed (null: the one of a view, or of a read-only connection)
 TableTab.findStructureColumn = function (view, row) {
-    if (!view.structure || view.structure.kind != "table") return null;
+    if (!view.structure || view.structure.kind != "table" || isReadOnlyConnection()) return null;
     return view.structure.columns[row.id] || null;
 };
 
@@ -734,11 +837,29 @@ TableTab.loadPage = async function (view) {
         return TableTab.loadPage(view);
     }
     TableTab.showError(view, error);
-    if (!page) return;
+    if (!page && view.isWritten) return TableTab.dropWrittenRows(view, error);
+    if (!page) return TableTab.backToShown(view);
     TableTab.showPage(view, page);
     const isOrderKept = (page.orderBy == request.orderBy);
     view.shown = { filter: request.filter, orderBy: page.orderBy, descending: isOrderKept && request.descending, offset: page.offset };
 
+};
+
+// The rows asked did not come (an error, a Stop): the ones read before stay, with the condition, the order and the place
+// they were read with. WHY: they stood under a condition they were not read with, the Export took that one, and the next
+// press of a page button passed over the page that did not come. (The field keeps the condition written, to be changed)
+TableTab.backToShown = function (view) {
+    const shown = view.shown;
+    if (!shown) return;
+    view.filter = shown.filter;
+    TableTab.paintWhereButtons(view);
+    view.orderBy = shown.orderBy;
+    view.descending = shown.descending;
+    view.offset = shown.offset;
+    view.knownTotal = view.total;
+    if (shown.orderBy) view.dataTable.sortBy(shown.orderBy, shown.descending ? "desc" : "asc");
+    else view.dataTable.clearSort();
+    TableTab.paintFooter(view);
 };
 
 // WHY later: a page that comes at once shows no cover (no flash)
@@ -782,19 +903,12 @@ TableTab.stopLoad = function (view) {
     view.loadNumber++;
     view.waitedLoad = 0;
     TableTab.hideLoading(view);
-    const shown = view.shown;
-    if (!shown) {
+    if (view.isWritten) return TableTab.dropWrittenRows(view, "");
+    if (!view.shown) {
         TableTab.showError(view, "Stopped: the rows were not read. Refresh (F5) reads them again.");
         return;
     }
-    view.filter = shown.filter;
-    view.orderBy = shown.orderBy;
-    view.descending = shown.descending;
-    view.offset = shown.offset;
-    view.knownTotal = view.total;
-    if (shown.orderBy) view.dataTable.sortBy(shown.orderBy, shown.descending ? "desc" : "asc");
-    else view.dataTable.clearSort();
-    TableTab.paintFooter(view);
+    TableTab.backToShown(view);
     setStatus("Stopped: the rows shown are the ones read before", "warn", 4000);
 };
 
@@ -802,14 +916,15 @@ TableTab.showPage = function (view, page) {
     const signature = JSON.stringify(page.info.columns.map(function (column) { return [column.name, column.kind, column.isKey]; }));
     view.info = page.info;
     view.rows = page.rows;
+    view.rowsNumber++;
+    // WHY: an open menu is about a row that is gone (its Delete would mark the row that came to its place)
+    view.menu.close();
     view.textCells = new Set((page.numberTexts || []).map(function (cell) { return cell[0] + ":" + cell[1]; }));
     view.serverRowCount = page.rows.length;
     view.total = page.total;
     view.knownTotal = page.total;
     view.offset = page.offset;
-    view.changes.clear();
-    view.added.clear();
-    view.deleted.clear();
+    TableTab.forgetChanges(view);
     // WHY: a column the table has no more (renamed or dropped since the tab was opened) orders nothing: the server
     // ordered the rows by the key, ascending, and the arrow goes
     if (page.orderBy != view.orderBy) {
@@ -830,24 +945,44 @@ TableTab.showPage = function (view, page) {
     rememberTabs();
 };
 
-// The page goes, after the person lets its changes go
+// The page goes, after the person lets its changes go. WHY not in a Save: they are on their way to the server, so the
+// question "Discard?" would not be true
 TableTab.leavePage = async function (view, offset) {
+    if (view.isSaving) {
+        TableTab.sayBusy(view);
+        return false;
+    }
     TableTab.finishEdit(view, 1);
-    if (view.hasChanges() && !(await confirmDiscard(view.getChangeCount()))) return false;
+    if (view.hasChanges() && !(await TableTab.confirmLetGo(view))) return false;
     view.offset = Math.max(0, offset);
     TableTab.loadPage(view);
     return true;
 };
 
+// The question before the changes of the tab go
+TableTab.confirmLetGo = function (view) {
+    if (!view.isInDoubt) return confirmDiscard(view.getUnsavedCount());
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Let the changes go?",
+        messageText: "The answer of the last Save was lost: its changes may be in the table or not, and the rows will show it. Save asks the server again.",
+        confirmText: "Let them go",
+        danger: 1,
+    });
+};
+
 TableTab.applyFilter = async function (view, filter) {
+    // WHY here too: the condition that was written stays in its field
+    if (view.isSaving) return TableTab.sayBusy(view);
     const oldFilter = view.filter;
     view.filter = filter.trim();
     view.knownTotal = null;
+    TableTab.paintWhereButtons(view);
     const isLeft = await TableTab.leavePage(view, 0);
     if (isLeft) return;
     view.filter = oldFilter;
     // WHY: the field shows the condition of the rows (and of Export), not the one that was let go
-    view.txtWhere.value = oldFilter;
+    TableTab.setWhereText(view, oldFilter);
 };
 
 // DataTable ordered the rows of the page itself; the server orders all the pages (a page of the order from the first)
@@ -878,28 +1013,60 @@ TableTab.fitButtons = function (view) {
     view.isNarrow = isNarrow;
     // WHY: in the narrowest window (820 px) the footer had 11 px too few and cut "1–500 of 1,284"
     view.footer.gap = isNarrow ? TABLE_FOOTER.narrowGap : TABLE_FOOTER.gap;
+    view.changeGroup.gap = view.footer.gap;
     view.namedButtons.forEach(function (button) {
-        button.setLabelText(isNarrow ? "" : button.ariaLabel);
-        if (isNarrow) {
-            // WHY below: the WHERE bar is at the top of the tab, a bubble above it would cover the names of the tabs
-            const hintPosition = (button == view.btnOpenSql) ? "bottom" : "top";
-            button.tooltip = createIn(button, function () {
-                return Tooltip({ target: button, hintText: button.ariaLabel, hintPosition: hintPosition, styleName: STYLE_NAME });
-            });
-            return;
-        }
-        if (button.tooltip) button.tooltip.remove();
-        button.tooltip = null;
+        // WHY below: the WHERE bar is at the top of the tab, a bubble above it would cover the names of the tabs
+        TableTab.showButtonName(button, !isNarrow, (button == view.btnOpenSql) ? "bottom" : "top");
     });
+};
+
+// A button with its name in it, or only its icon and its name in a bubble
+TableTab.showButtonName = function (button, isNamed, hintPosition) {
+    if (isNamed == Boolean(button.labelText)) return;
+    button.setLabelText(isNamed ? button.ariaLabel : "");
+    if (button.tooltip) button.tooltip.remove();
+    button.tooltip = isNamed ? null : createIn(button, function () {
+        return Tooltip({ target: button, hintText: button.ariaLabel, hintPosition: hintPosition, styleName: STYLE_NAME });
+    });
+};
+
+// The steps that give room to the footer, one after the other, until it fits: 1: Show SQL is an icon, 2: Discard too, 3:
+// Save too, 4: only the number of the changes, and no arrow to the first and to the last page. WHY measured, not a width of the tab: the
+// count of the changes and the numbers of the page are as long as the table is big
+const FOOTER_STEP_COUNT = 4;
+
+TableTab.fitFooter = function (view) {
+    const footerElem = view.footer.elem;
+    // WHY not in a Save: its button waits (its clock), and the footer is painted again after it
+    if (!view.info || !footerElem.clientWidth || view.isSaving) return;
+    const measuredWith = [footerElem.clientWidth, view.isNarrow, view.getChangeCount(), view.lblPage.text, view.btnStopLoad.visible].join(" ");
+    if (view.footerMeasuredWith == measuredWith) return;
+    view.footerMeasuredWith = measuredWith;
+    for (let step = 0; step <= FOOTER_STEP_COUNT; step++) {
+        TableTab.setFooterStep(view, step);
+        if (footerElem.scrollWidth <= footerElem.clientWidth) return;
+    }
+};
+
+TableTab.setFooterStep = function (view, step) {
+    const count = view.getChangeCount();
+    const countText = (count == 1) ? "1 change" : formatCount(count) + " changes";
+    TableTab.showButtonName(view.btnShowSql, step < 1 && !view.isNarrow, "top");
+    TableTab.showButtonName(view.btnDiscard, step < 2, "top");
+    TableTab.showButtonName(view.btnSave, step < 3, "top");
+    view.btnDiscard.icon.visible = (step < 2) ? 0 : 1;
+    view.btnSave.icon.visible = (step < 3) ? 0 : 1;
+    view.lblChanges.text = (step < 4) ? countText : formatCount(count);
+    view.btnFirst.visible = (step < 4) ? 1 : 0;
+    view.btnLast.visible = (step < 4) ? 1 : 0;
 };
 
 TableTab.paintFooter = function (view) {
     const count = view.getChangeCount();
     view.changeGroup.visible = (count > 0) ? 1 : 0;
-    view.lblChanges.text = (count == 1) ? "1 change" : count + " changes";
     view.readOnlyGroup.visible = view.info.canEdit ? 0 : 1;
     view.btnAddRow.visible = view.info.canEdit ? 1 : 0;
-    view.btnImport.visible = (view.info.kind == "table") ? 1 : 0;
+    view.btnImport.visible = (view.info.kind == "table" && !isReadOnlyConnection()) ? 1 : 0;
     view.lblReadOnly.plainText = view.info.readOnlyReason;
     const first = (view.total == 0) ? 0 : view.offset + 1;
     const last = view.offset + view.serverRowCount;
@@ -908,6 +1075,7 @@ TableTab.paintFooter = function (view) {
     view.btnPrevious.setEnabled(view.offset > 0 ? 1 : 0);
     view.btnNext.setEnabled(last < view.total ? 1 : 0);
     view.btnLast.setEnabled(last < view.total ? 1 : 0);
+    TableTab.fitFooter(view);
 };
 
 // *** THE CELLS
@@ -1003,8 +1171,11 @@ TableTab.whyNotEditable = function (view, rowIndex, columnIndex) {
     const rowReason = TableTab.whyRowNotEditable(view, rowIndex);
     if (rowReason) return rowReason;
     if (view.info.columns[columnIndex].kind == "binary") return "A binary value is written from a file: Load from a file in the menu of the cell.";
+    // WHY the value too: SQLite keeps bytes in a column of any type, and a field would write them as a text
+    const value = TableTab.getCellValue(view, rowIndex, columnIndex);
+    if (value !== null && typeof value == "object") return "The cell holds bytes: a text can not show them, so they are changed in an SQL tab.";
     // WHY: the field gives every line break as "\n"; mixed ones would change without a word, even when nothing is written
-    if (TableTab.findLineBreak(TableTab.getCellValue(view, rowIndex, columnIndex)) === null) return "A value with mixed line breaks is changed in an SQL tab.";
+    if (TableTab.findLineBreak(value) === null) return "A value with mixed line breaks is changed in an SQL tab.";
     return "";
 };
 
@@ -1036,14 +1207,14 @@ TableTab.findCellRequest = function (view, rowIndex, columnIndex) {
 
 // The rows of the page are the ones a file was chosen for (a file chosen while they were read again is not put
 // into another row)
-TableTab.isSameLoad = function (view, handle, loadNumber) {
-    return isOpenHandle(handle) && view.loadNumber == loadNumber && !TableTab.isBusy(view);
+TableTab.isSameRows = function (view, handle, rowsNumber) {
+    return isOpenHandle(handle) && view.rowsNumber == rowsNumber && !TableTab.isBusy(view);
 };
 
 // The open dialog of the system, then the file into the cell (as a change: Save writes it)
 TableTab.loadFile = async function (view, rowIndex, columnIndex) {
     const handle = App.open.handle;
-    const loadNumber = view.loadNumber;
+    const rowsNumber = view.rowsNumber;
     let chosen = null;
     try {
         const path = await Backend.chooseCellFile();
@@ -1053,7 +1224,7 @@ TableTab.loadFile = async function (view, rowIndex, columnIndex) {
         showError(error);
         return;
     }
-    if (!TableTab.isSameLoad(view, handle, loadNumber) || !view.rows[rowIndex]) {
+    if (!TableTab.isSameRows(view, handle, rowsNumber) || !view.rows[rowIndex]) {
         setStatus("Not loaded: the rows were read again or saved while the file was chosen", "warn", EDIT_WARNING_MS);
         return;
     }
@@ -1089,14 +1260,21 @@ TableTab.findFileEnding = function (value) {
 // WHY: when a Save ends or a page comes, the changes of the page are let go (the rows are read again), so a cell
 // written, a row added or deleted while one waits would be lost without a word
 TableTab.isBusy = function (view) {
-    return view.isSaving || view.waitedLoad != 0;
+    return view.isSaving || view.waitedLoad != 0 || view.isInDoubt;
+};
+
+// Why the rows can not be changed now, in the status bar
+TableTab.sayBusy = function (view) {
+    let text = "Reading the rows: they can be changed when they come";
+    if (view.isInDoubt) text = "The answer of the last Save was lost: press Save to ask the server again";
+    if (view.isSaving) text = "Saving: the rows can be changed when it ends";
+    setStatus(text, "warn", BUSY_NOTE_MS);
 };
 
 // true (and the status says why) when the page can not be changed now
 TableTab.refuseWhileBusy = function (view) {
     if (!TableTab.isBusy(view)) return false;
-    const text = view.isSaving ? "Saving: the rows can be changed when it ends" : "Reading the rows: they can be changed when they come";
-    setStatus(text, "warn", BUSY_NOTE_MS);
+    TableTab.sayBusy(view);
     return true;
 };
 
@@ -1229,13 +1407,13 @@ TableTab.openValue = function (view, rowIndex, columnIndex) {
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
     const reason = TableTab.whyNotEditable(view, rowIndex, columnIndex);
     const lineBreak = TableTab.findLineBreak(value);
-    const loadNumber = view.loadNumber;
+    const rowsNumber = view.rowsNumber;
     // "": written; else why not (the window stays open with its text)
     const write = function (text) {
         if (!isOpenHandle(handle) || !view.rows[rowIndex]) return "The connection or the tab is closed.";
-        if (TableTab.isBusy(view)) return "The rows are saved or read now: Apply again when they come.";
         // WHY: the row of rowIndex may be another one now
-        if (view.loadNumber != loadNumber) return "The rows were read again: copy the text, close the window and open the cell again.";
+        if (view.rowsNumber != rowsNumber) return "The rows were read again: copy the text, close the window and open the cell again.";
+        if (TableTab.isBusy(view)) return "The rows are saved or read now: Apply again when it ends.";
         // WHY: the editor gives its lines with "\n" only; a value of "\r\n" keeps its own
         const written = lineBreak ? text.split("\n").join(lineBreak) : text;
         // WHY the check of the cell: the window must not take what the cell refuses (12.345 in a DECIMAL(12,2): MySQL
@@ -1440,11 +1618,13 @@ TableTab.findLinkOfColumn = function (view, columnIndex) {
 };
 
 // SELECTBOX: the rows a foreign key can point at, found by the server while a person types (onSearch): the value of
-// their key, and a column that names them (name, title...) under it. A row chosen is kept, as in the list of an ENUM.
+// their key in a pill, and a column that names them (name, title...) beside it. A row chosen is kept, as in the list of
+// an ENUM.
 TableTab.openLinkField = function (view, place, rowIndex, columnIndex, link) {
     const value = TableTab.getCellValue(view, rowIndex, columnIndex);
     const editor = { kind: "choice", rowIndex: rowIndex, columnIndex: columnIndex, lineBreak: "", chosen: undefined };
-    editor.search = { link: link, labelColumn: "", count: 0, timer: null };
+    // rows, text: the rows found and their text; valueLabel: the name of the row of the cell when it is not one of them
+    editor.search = { link: link, labelColumn: "", count: 0, timer: null, rows: [], text: "", valueLabel: "", isValueAsked: false, pillWidth: LINK_PILL.height };
     editor.field = createIn(page, function () {
         return SelectBox({
             left: place.left,
@@ -1453,8 +1633,11 @@ TableTab.openLinkField = function (view, place, rowIndex, columnIndex, link) {
             height: place.height,
             styleName: STYLE_NAME,
             style: { field: { color: COLORS.ground } },
-            options: TableTab.makeLinkOptions(view, editor, []),
-            value: (value === null) ? NULL_CHOICE : value,
+            options: TableTab.makeLinkOptions(view, editor),
+            value: TableTab.makeChoice(value, TableTab.isTextCell(view, rowIndex, columnIndex)),
+            panelMinWidth: LINK_PILL.listWidth,
+            createItemView: function (option) { TableTab.createLinkedView(option, editor.search.pillWidth); },
+            createValueView: function (option) { TableTab.createLinkedView(option, LINK_PILL.height); },
             searchPlaceholder: "Search " + link.referencedTable + "...",
             emptyText: "No rows",
             ariaLabel: view.info.columns[columnIndex].name,
@@ -1484,18 +1667,7 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
     let page = null;
     try {
         const filter = await Backend.searchFilter(handle, columns, text);
-        page = await Backend.tablePage(handle, {
-            database: search.link.referencedDatabase,
-            table: search.link.referencedTable,
-            filter: filter,
-            orderBy: search.labelColumn,
-            descending: false,
-            offset: 0,
-            limit: LINK_LIST_LIMIT,
-            knownTotal: null,
-            cancelKey: "",
-            skipCount: true,
-        });
+        page = await TableTab.askLinkedPage(handle, search, filter, LINK_LIST_LIMIT);
     } catch (error) {
         setStatus(String(error), "warn", EDIT_WARNING_MS);
         return;
@@ -1510,7 +1682,50 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
         TableTab.searchLinkedRows(view, editor, text);
         return;
     }
-    editor.field.setOptions(TableTab.makeLinkOptions(view, editor, TableTab.readLinkedRows(page, keyColumn, search.labelColumn), text));
+    search.rows = TableTab.readLinkedRows(page, keyColumn, search.labelColumn);
+    search.text = text;
+    editor.field.setOptions(TableTab.makeLinkOptions(view, editor));
+    TableTab.readValueLabel(view, editor, handle);
+};
+
+// search: { link, labelColumn }; cancelKey: the key cancel_query stops it by ("": none)
+TableTab.askLinkedPage = function (handle, search, filter, limit, cancelKey = "") {
+    return Backend.tablePage(handle, {
+        database: search.link.referencedDatabase,
+        table: search.link.referencedTable,
+        filter: filter,
+        orderBy: search.labelColumn,
+        descending: false,
+        offset: 0,
+        limit: limit,
+        knownTotal: null,
+        cancelKey: cancelKey,
+        skipCount: true,
+        listedFor: search.link,
+    });
+};
+
+// The name of the row the cell points at, asked by its key once, when that row is not one of the first rows
+TableTab.readValueLabel = async function (view, editor, handle) {
+    const search = editor.search;
+    const value = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
+    const isText = TableTab.isTextCell(view, editor.rowIndex, editor.columnIndex);
+    const isListed = search.rows.some(function (row) { return row.key === value && row.isText == isText; });
+    if (search.isValueAsked || !search.labelColumn || typeof value != "string" || isListed) return;
+    search.isValueAsked = true;
+    const keyColumn = search.link.referencedColumns[0];
+    const type = isText ? "TEXT" : view.info.columns[editor.columnIndex].typeName;
+    let page = null;
+    try {
+        page = await TableTab.askLinkedPage(handle, search, await Backend.rowFilter(handle, [keyColumn], [value], [type]), 1);
+    } catch (error) {
+        console.error(error); // WHY no word: the list works without the name
+        return;
+    }
+    const row = TableTab.readLinkedRows(page, keyColumn, search.labelColumn)[0];
+    if (view.editor !== editor || !row) return;
+    search.valueLabel = row.label;
+    editor.field.setOptions(TableTab.makeLinkOptions(view, editor));
 };
 
 // The column that names a row: a text column with a name a person reads (name, title...), else the first text
@@ -1522,15 +1737,38 @@ TableTab.findLabelColumn = function (info, keyColumn) {
     return column ? column.name : "";
 };
 
-// [{ key, label }] of the rows of a page (a key of bytes can not be chosen)
+// [{ key, isText, label }] of the rows of a page (a key of bytes can not be chosen). isText: SQLite, the key is a text that
+// reads as a number, and the page shows it as the number (TableTab.isTextCell). WHY not the rows of unreached: a column of
+// SQLite with a type makes 5 of a '05', so the key of one row would be saved as the key of another one
 TableTab.readLinkedRows = function (page, keyColumn, labelColumn) {
     const keyIndex = page.info.columns.findIndex(function (column) { return column.name == keyColumn; });
     const labelIndex = page.info.columns.findIndex(function (column) { return column.name == labelColumn; });
-    return page.rows.filter(function (row) {
-        return typeof row[keyIndex] == "string";
-    }).map(function (row) {
-        return { key: row[keyIndex], label: (labelIndex == -1) ? "" : TableTab.shortenLabel(row[labelIndex]) };
+    const textRows = new Set((page.numberTexts || []).filter(function (cell) { return cell[1] == keyIndex; }).map(function (cell) { return cell[0]; }));
+    const unreached = new Set(page.unreached || []);
+    return page.rows.map(function (row, rowIndex) {
+        const label = (labelIndex == -1) ? "" : TableTab.shortenLabel(row[labelIndex]);
+        return { key: row[keyIndex], isText: textRows.has(rowIndex), label: label };
+    }).filter(function (row, rowIndex) {
+        return typeof row.key == "string" && !unreached.has(rowIndex);
     });
+};
+
+// SQLite: a column that keeps 5 and '5' apart (it has no type; an ANY says what it is in baseType)
+TableTab.keepsBoth = function (column) {
+    const typeName = column.baseType || column.typeName;
+    return !/int|char|clob|text/i.test(typeName) && /^\s*$|blob/i.test(typeName);
+};
+
+// A value of a cell as the value of an option (isText: as in readLinkedRows), and back: { value, isText }
+TableTab.makeChoice = function (value, isText) {
+    if (value === null) return NULL_CHOICE;
+    return isText ? TEXT_CHOICE + value : value;
+};
+
+TableTab.readMadeChoice = function (choice) {
+    if (choice === NULL_CHOICE) return { value: null, isText: false };
+    const isText = choice.startsWith(TEXT_CHOICE);
+    return { value: isText ? choice.slice(TEXT_CHOICE.length) : choice, isText: isText };
 };
 
 TableTab.shortenLabel = function (value) {
@@ -1540,13 +1778,46 @@ TableTab.shortenLabel = function (value) {
 
 // The options of the list: the rows found, the value of the cell first when no text was searched (it may be past the
 // first rows), NULL last when the column takes it
-TableTab.makeLinkOptions = function (view, editor, rows, text = "") {
+TableTab.makeLinkOptions = function (view, editor) {
+    const search = editor.search;
     const value = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
-    const options = rows.map(function (row) { return { value: row.key, label: row.key, description: row.label }; });
-    const isValueListed = options.some(function (option) { return option.value === value; });
-    if (typeof value == "string" && !isValueListed && !text.trim()) options.unshift({ value: value, label: value });
+    const options = search.rows.map(function (row) { return { value: TableTab.makeChoice(row.key, row.isText), label: row.key, description: row.label }; });
+    const choice = TableTab.makeChoice(value, TableTab.isTextCell(view, editor.rowIndex, editor.columnIndex));
+    const isValueListed = options.some(function (option) { return option.value === choice; });
+    if (typeof value == "string" && !isValueListed && !search.text.trim()) options.unshift({ value: choice, label: value, description: search.valueLabel });
+    search.pillWidth = TableTab.findPillWidth(options);
     if (view.info.columns[editor.columnIndex].isNullable) options.push({ value: NULL_CHOICE, label: "NULL" });
     return options;
+};
+
+// WHY one width for every key of the list: the names start at the same place
+TableTab.findPillWidth = function (options) {
+    const widths = options.map(function (option) { return Math.ceil(measureText(option.label, SIZE.small)) + 2 * LINK_PILL.paddingX; });
+    return Math.min(LINK_PILL.maxWidth, Math.max(LINK_PILL.height, ...widths));
+};
+
+// A row of the other table: its key in a pill and its name (a row of the list, or the chosen one in the field)
+TableTab.createLinkedView = function (option, pillWidth) {
+    if (option.value == NULL_CHOICE) {
+        Label({ text: "NULL", fontSize: SIZE.text, textColor: COLORS.faintText, italic: 1 });
+        return;
+    }
+    const pill = Label({
+        plainText: option.label,
+        height: LINK_PILL.height,
+        padding: [LINK_PILL.paddingX, 0],
+        round: LINK_PILL.height / 2,
+        color: COLORS.hover,
+        fontSize: SIZE.small,
+        textColor: COLORS.text,
+        textAlign: "center",
+        lineHeight: LINK_PILL.height + "px",
+        ellipsis: 1,
+        shrink: 0,
+    });
+    // WHY the whole width with no name: a key is all there is to choose by
+    pill.css = { minWidth: pillWidth + "px", maxWidth: option.description ? LINK_PILL.maxWidth + "px" : "100%" };
+    Label({ plainText: option.description, width: 1, grow: 1, fontSize: SIZE.text, textColor: COLORS.text, ellipsis: 1 });
 };
 
 TableTab.finishChoice = function (view, editor) {
@@ -1611,10 +1882,11 @@ TableTab.finishEdit = function (view, isKept) {
         setStatus("Not kept: " + read.reason, "warn", EDIT_WARNING_MS);
         return;
     }
-    TableTab.setCell(view, editor.rowIndex, editor.columnIndex, read.value);
+    TableTab.setCell(view, editor.rowIndex, editor.columnIndex, read.value, read.isText);
 };
 
-// The text of a field as the value of its cell: { isSame, value, reason } (reason: why the column does not take it)
+// The text of a field as the value of its cell: { isSame, value, isText, reason } (isText: as setCell takes it; reason: why
+// the column does not take it)
 TableTab.readEditor = function (view, editor) {
     if (editor.kind == "choice") return TableTab.readChoice(view, editor);
     // WHY: a <textarea> gives its lines with "\n" only; a value of "\r\n" keeps its own (opened and closed: no change)
@@ -1631,9 +1903,10 @@ TableTab.readEditor = function (view, editor) {
 
 TableTab.readChoice = function (view, editor) {
     const old = TableTab.getCellValue(view, editor.rowIndex, editor.columnIndex);
-    const value = (editor.chosen === NULL_CHOICE) ? null : editor.chosen;
-    const isSame = (editor.chosen === undefined) || (value === old);
-    return { isSame: isSame, value: isSame ? old : value, reason: "" };
+    const isOldText = TableTab.isTextCell(view, editor.rowIndex, editor.columnIndex);
+    if (editor.chosen === undefined) return { isSame: true, value: old, isText: isOldText, reason: "" };
+    const chosen = TableTab.readMadeChoice(editor.chosen);
+    return { isSame: chosen.value === old && chosen.isText == isOldText, value: chosen.value, isText: chosen.isText, reason: "" };
 };
 
 // A text written or pasted into a cell as its value: { value, reason }. The spaces around a number or a date go; an
@@ -1666,6 +1939,11 @@ TableTab.isTextCell = function (view, rowIndex, columnIndex) {
 // read as its column reads it)
 TableTab.setCell = function (view, rowIndex, columnIndex, value, isText) {
     if (TableTab.refuseWhileBusy(view)) return;
+    TableUndo.asStep(view, function () { TableTab.writeCell(view, rowIndex, columnIndex, value, isText); });
+};
+
+TableTab.writeCell = function (view, rowIndex, columnIndex, value, isText) {
+    TableUndo.rememberRow(view, rowIndex);
     const name = view.info.columns[columnIndex].name;
     const original = view.rows[rowIndex][columnIndex];
     const wasText = view.textCells.has(rowIndex + ":" + columnIndex);
@@ -1689,10 +1967,35 @@ TableTab.keepText = function (edits, name, isKept) {
     TableTab.keptTexts.set(edits, names);
 };
 
-TableTab.discardChanges = function (view) {
-    TableTab.finishEdit(view, 0);
-    view.added.forEach(function (rowIndex) { view.dataTable.removeRow(rowIndex); });
+// The changes and their steps (table-undo.js) go: the rows are read again, or were just read
+TableTab.forgetChanges = function (view) {
+    view.changes.clear();
+    view.added.clear();
+    view.deleted.clear();
+    view.isInDoubt = false;
+    view.isWritten = false;
+    TableUndo.clear(view);
+};
+
+// The button Discard: one step, so ⌘Z brings the changes back
+TableTab.discardChanges = async function (view) {
+    if (view.isInDoubt) {
+        // (only the table knows what is written: its rows are read again)
+        if (await TableTab.confirmLetGo(view)) await TableTab.forgetChangesAndLoad(view);
+        return;
+    }
+    if (TableTab.refuseWhileBusy(view)) return;
+    // WHY kept: the text of an open field is a change too, and the undo of Discard must bring it back
+    TableTab.finishEdit(view, 1);
+    if (!view.hasChanges()) return;
+    TableUndo.asStep(view, function () { TableTab.dropChanges(view); });
+    setStatus("Discarded: " + UNDO_KEY_NAME + " brings the changes back", "", EDIT_WARNING_MS);
+};
+
+TableTab.dropChanges = function (view) {
     const rowIndexes = Array.from(view.changes.keys()).concat(Array.from(view.deleted));
+    rowIndexes.concat(Array.from(view.added)).forEach(function (rowIndex) { TableUndo.rememberRow(view, rowIndex); });
+    view.added.forEach(function (rowIndex) { view.dataTable.removeRow(rowIndex); });
     view.changes.clear();
     view.added.clear();
     view.deleted.clear();
@@ -1712,7 +2015,10 @@ TableTab.addRow = function (view) {
     TableTab.finishEdit(view, 1);
     const rowIndex = view.rows.length;
     view.rows.push(view.info.columns.map(function () { return undefined; }));
-    view.added.add(rowIndex);
+    TableUndo.asStep(view, function () {
+        TableUndo.rememberRow(view, rowIndex);
+        view.added.add(rowIndex);
+    });
     view.dataTable.addRow(TableTab.makeShownRow(view, rowIndex));
     const columnIndex = TableTab.findFirstCellToWrite(view);
     view.dataTable.selectCell(rowIndex, view.info.columns[columnIndex].name, 1);
@@ -1742,6 +2048,11 @@ TableTab.findFirstCellToWrite = function (view) {
 TableTab.toggleDelete = function (view, rowIndex) {
     if (!view.info || !view.info.canEdit || TableTab.refuseWhileBusy(view)) return;
     TableTab.finishEdit(view, 1);
+    TableUndo.asStep(view, function () { TableTab.markRow(view, rowIndex); });
+};
+
+TableTab.markRow = function (view, rowIndex) {
+    TableUndo.rememberRow(view, rowIndex);
     // WHY the changed cells of a row marked deleted stay: Keep brings them back (Save leaves them out meanwhile)
     if (view.added.has(rowIndex)) {
         view.changes.delete(rowIndex);
@@ -1796,10 +2107,13 @@ TableTab.findOwnColumn = function (view) {
 // The selected rows are deleted at Save, or kept again when all of them are marked already; a new row goes at once
 TableTab.toggleDeleteRows = function (view, rowIndexes) {
     if (!view.info || !view.info.canEdit || !rowIndexes.length || TableTab.refuseWhileBusy(view)) return;
+    TableTab.finishEdit(view, 1);
     const isAllDeleted = rowIndexes.every(function (rowIndex) { return view.added.has(rowIndex) || view.deleted.has(rowIndex); });
-    rowIndexes.forEach(function (rowIndex) {
-        const isMarked = view.deleted.has(rowIndex);
-        if (view.added.has(rowIndex) || isMarked == isAllDeleted) TableTab.toggleDelete(view, rowIndex);
+    TableUndo.asStep(view, function () {
+        rowIndexes.forEach(function (rowIndex) {
+            const isMarked = view.deleted.has(rowIndex);
+            if (view.added.has(rowIndex) || isMarked == isAllDeleted) TableTab.toggleDelete(view, rowIndex);
+        });
     });
 };
 
@@ -1855,7 +2169,8 @@ TableTab.makeEdits = function (view) {
             return { column: column.name, value: value };
         });
     };
-    const edits = { updates: [], inserts: [], deletes: [], deletedOld: [] };
+    // WHY the names: the values of a key of two columns would be read in another order when the key changed meanwhile
+    const edits = { keyColumns: view.info.key, updates: [], inserts: [], deletes: [], deletedOld: [] };
     view.changes.forEach(function (cells, rowIndex) {
         if (view.added.has(rowIndex) || view.deleted.has(rowIndex)) return;
         edits.updates.push({ key: keyOf(rowIndex), values: valuesOf(rowIndex), old: readValuesOf(rowIndex) });
@@ -1872,6 +2187,9 @@ TableTab.saveChanges = async function (view) {
     // WHY: a second ⌘S while a Save waits (for its questions or for the server) would send the same changes again, a
     // new row twice; the Save button is off then, the key is not
     if (view.isSaving) return;
+    // WHY: while the rows are read again the changes were let go, or the Save before wrote them
+    if (view.waitedLoad) return TableTab.sayBusy(view);
+    if (!TableTab.canCloseField(view)) return;
     TableTab.finishEdit(view, 1);
     if (!view.hasChanges()) return;
     view.isSaving = true;
@@ -1882,20 +2200,32 @@ TableTab.saveChanges = async function (view) {
     }
 };
 
+// false: the open field holds a text its column does not take. WHY Save stops: the text would go, and "Saved" would
+// stand over the word that says it
+TableTab.canCloseField = function (view) {
+    if (!view.editor || TableTab.canKeepEdit(view, view.editor)) return true;
+    view.editor.textElem.focus({ preventScroll: true });
+    return false;
+};
+
 // Show SQL: the statements a Save would run, with their values written in (written by Rust: save_sql), to be read or
 // copied before they run; its Save button saves
 TableTab.showSaveSql = async function (view) {
+    if (!TableTab.canCloseField(view)) return;
     TableTab.finishEdit(view, 1);
     if (!view.hasChanges()) return;
     const handle = App.open.handle;
+    const edits = TableTab.makeEdits(view);
     let sql = "";
     try {
-        sql = await Backend.saveSql(handle, view.database, view.table, TableTab.makeEdits(view));
+        sql = await Backend.saveSql(handle, view.database, view.table, edits);
     } catch (error) {
         showError(error);
         return;
     }
-    if (!isOpenHandle(handle)) return;
+    if (!isOpenHandle(handle) || view.isClosed || TableTab.isBusy(view)) return;
+    // WHY: its Save button writes the changes there are now, so the text must be theirs
+    if (JSON.stringify(TableTab.makeEdits(view)) != JSON.stringify(edits)) return TableTab.showSaveSql(view);
     ValueDialog.open({
         titleText: "What Save runs on " + view.table,
         value: sql,
@@ -1906,31 +2236,55 @@ TableTab.showSaveSql = async function (view) {
 };
 
 TableTab.writeChanges = async function (view) {
+    const handle = App.open.handle;
     const edits = TableTab.makeEdits(view);
     const isOneByOne = !view.info.isTransactional;
+    // (nothing is changed on the page since the Save whose answer was lost: refuseWhileBusy)
+    edits.isAgain = view.isInDoubt;
     if (!(await TableTab.confirmLinkedChanges(view, edits))) return;
     if (isOneByOne && !(await TableTab.confirmOneByOne(view, edits))) return;
     view.btnSave.setWaiting(1);
     try {
-        const count = await Backend.saveChanges(App.open.handle, view.database, view.table, edits);
+        const count = await Backend.saveChanges(handle, view.database, view.table, edits);
         setStatus("Saved: " + count + (count == 1 ? " row" : " rows") + " of " + view.table, "success", 4000);
         await TableTab.forgetChangesAndLoad(view);
     } catch (error) {
-        showError(error);
-        // WHY: on such a table the changes before the failed one are written: the rows must show what is there now
-        if (isOneByOne) await TableTab.forgetChangesAndLoad(view);
+        const text = String(error);
+        const isPartWritten = text.startsWith(SAVE_PART_WRITTEN);
+        view.isInDoubt = text.startsWith(SAVE_IN_DOUBT);
+        showError(text.replace(SAVE_IN_DOUBT, "").replace(SAVE_PART_WRITTEN, ""));
+        // WHY: the changes before the failed one are written: the rows must show what is there now. (When none is, the
+        // changes stay, to be put right and saved again.)
+        if (isPartWritten) await TableTab.forgetChangesAndLoad(view);
     } finally {
         view.btnSave.setWaiting(0);
     }
 };
 
-// After a Save or an import: the rows are counted again
+// After a Save or an import: the rows are counted again. WHY the changes stay until the rows come: the grid shows them,
+// and without them a copied cell would give its old value
 TableTab.forgetChangesAndLoad = async function (view) {
+    if (view.isClosed) return;
     view.knownTotal = null;
-    view.changes.clear();
-    view.added.clear();
-    view.deleted.clear();
+    view.isInDoubt = false;
+    view.isWritten = true;
+    TableTab.paintFooter(view);
     await TableTab.loadPage(view);
+};
+
+// The rows are in the table as they were saved, and the page could not read them (an error, Stop). WHY they go from the
+// grid: the page knows them with the values and the keys from before the Save, so the next change would look for a row
+// that is another one now
+TableTab.dropWrittenRows = function (view, why) {
+    TableTab.forgetChanges(view);
+    view.rows = [];
+    view.rowsNumber++;
+    view.serverRowCount = 0;
+    view.textCells = new Set();
+    view.dataTable.setRows([]);
+    view.menu.close();
+    TableTab.paintFooter(view);
+    TableTab.showError(view, "The rows were not read again after the Save: Refresh (F5) shows what is in the table." + (why ? "\n" + why : ""));
 };
 
 // WHY: the server deletes or changes the rows of other tables that point at a deleted row or at a changed key (ON
@@ -2056,6 +2410,10 @@ TableTab.makeMenuItems = function (view, rowIndex, columnIndex) {
         "-",
         { key: "filterByValue", text: "Filter by this value", enabled: TableTab.canFilterByValue(view, rowIndex, columnIndex) }
     );
+    // (what the window offers for the kind of the column: filter-dialog.js)
+    const isSaved = (rowIndex < view.serverRowCount);
+    if (ASKS_OF_KIND[column.kind].includes("between")) items.push({ key: "filterBetween", text: "Filter between…", enabled: isSaved && view.rows[rowIndex][columnIndex] !== null });
+    if (ASKS_OF_KIND[column.kind].includes("inList")) items.push({ key: "filterByList", text: "Filter by a list…", enabled: isSaved });
     if (view.menuLinks.length) items.push("-");
     view.menuLinks.forEach(function (link, index) {
         items.push({ key: "link" + index, text: link.text, enabled: link.canOpen });
@@ -2074,17 +2432,32 @@ TableTab.findRowLinks = function (view, rowIndex) {
         const columnIndex = view.info.columns.findIndex(function (column) { return column.name == name; });
         return (columnIndex == -1) ? null : view.rows[rowIndex][columnIndex];
     };
+    const typeOf = function (name) { return TableTab.findLinkType(view, rowIndex, name); };
     const links = [];
     (view.info.foreignKeys || []).forEach(function (key) {
-        links.push(TableTab.makeLink(key.referencedDatabase, key.referencedTable, key.referencedColumns, key.columns.map(valueOf)));
+        const link = TableTab.makeLink(key.referencedDatabase, key.referencedTable, key.referencedColumns, key.columns.map(valueOf));
+        link.types = key.columns.map(typeOf);
+        links.push(link);
     });
     (view.info.referencedBy || []).forEach(function (key) {
-        links.push(TableTab.makeLink(key.database, key.table, key.columns, key.referencedColumns.map(valueOf)));
+        const link = TableTab.makeLink(key.database, key.table, key.columns, key.referencedColumns.map(valueOf));
+        link.types = key.referencedColumns.map(typeOf);
+        link.key = key;
+        links.push(link);
     });
     return links;
 };
 
-// A link: the table, its columns and the values they must have (a NULL value points at no row)
+// The type of the saved value of a cell: the one of its column, and "TEXT" for a text in a column of SQLite without a type
+// ('5' beside 5)
+TableTab.findLinkType = function (view, rowIndex, name) {
+    const columnIndex = view.info.columns.findIndex(function (column) { return column.name == name; });
+    if (columnIndex == -1) return "";
+    return view.textCells.has(rowIndex + ":" + columnIndex) ? "TEXT" : view.info.columns[columnIndex].typeName;
+};
+
+// A link: the table, its columns and the values they must have (a NULL value points at no row). key: the foreign key
+// that points at this row (Rust compares the values as the key does)
 TableTab.makeLink = function (database, table, columns, values) {
     const pairs = columns.map(function (name, index) {
         return name + " = " + TableTab.shortenValue(values[index]);
@@ -2094,6 +2467,8 @@ TableTab.makeLink = function (database, table, columns, values) {
         table: table,
         columns: columns,
         values: values,
+        types: [],
+        key: null,
         canOpen: !values.includes(null),
         text: "Open " + table + " where " + pairs.join(" and "),
     };
@@ -2110,7 +2485,7 @@ TableTab.openLink = async function (link) {
     const handle = App.open.handle;
     let filter = "";
     try {
-        filter = await Backend.rowFilter(handle, link.columns, link.values);
+        filter = await Backend.rowFilter(handle, link.columns, link.values, link.types, link.key);
     } catch (error) {
         showError(error);
         return;
@@ -2140,6 +2515,9 @@ TableTab.onMenuClick = function (view, key) {
     if (key == "addRow") TableTab.addRow(view);
     if (key == "deleteRow") TableTab.toggleDeleteRows(view, TableTab.findMenuRows(view, cell.rowIndex));
     if (key == "filterByValue") TableTab.filterByValue(view, cell);
+    const column = view.info.columns[cell.columnIndex];
+    if (key == "filterBetween") FilterDialog.open(view, FilterDialog.makeRange(column, view.rows[cell.rowIndex][cell.columnIndex]));
+    if (key == "filterByList") FilterDialog.open(view, FilterDialog.makeList(column, view.rows[cell.rowIndex][cell.columnIndex]));
     if (key.startsWith("link")) TableTab.openLink(view.menuLinks[Number(key.slice(4))]);
 };
 
@@ -2158,12 +2536,16 @@ TableTab.filterByValue = async function (view, cell) {
     const value = view.rows[cell.rowIndex][cell.columnIndex];
     let filter = "";
     try {
-        filter = await Backend.valueFilter(handle, view.filter, column.name, column.typeName, value);
+        filter = await Backend.valueFilter(handle, view.filter, column.name, column.baseType || column.typeName, value);
     } catch (error) {
         showError(error);
         return;
     }
     if (!isOpenHandle(handle)) return;
+    if (filter == view.filter) {
+        setStatus("The rows are already filtered by this value.", "info", BUSY_NOTE_MS);
+        return;
+    }
     view.txtWhere.value = filter;
     TableTab.applyFilter(view, filter);
 };
@@ -2180,15 +2562,20 @@ TableTab.copyValue = function (view, cell) {
     });
 };
 
-// The text of one cell went to the clipboard (Cmd / Ctrl + C on a grid): its value is kept for Paste; rows are not
-// (valueAt(rowIndex, columnIndex): the value of a cell of that grid; isTextAt: setCell's isText, undefined: not known)
-TableTab.rememberCopy = function (text, dataTable, valueAt, isTextAt) {
-    const selected = dataTable.getSelectedIds();
-    const columnIndex = dataTable.columns.indexOf(dataTable.selectedColumn);
-    const isOneCell = (selected.length == 1 && columnIndex != -1);
-    const value = isOneCell ? valueAt(selected[0], columnIndex) : undefined;
-    const isText = (isOneCell && isTextAt) ? isTextAt(selected[0], columnIndex) : undefined;
-    TableTab.copied = isOneCell ? { text: text, value: (value === undefined) ? null : value, isText: isText } : null;
+// The text of one cell went to the clipboard (Cmd / Ctrl + C on a grid): its value is kept for Paste; rows are not.
+// copied: { ids, column }, the cell of the press (WHY not the selected one: an arrow pressed at once selected another
+// one before the clipboard answered). grid: { columns, textAt, valueAt, isTextAt }, its cells by (rowIndex,
+// columnIndex); isTextAt: setCell's isText
+TableTab.rememberCopy = function (text, copied, grid) {
+    const rowIndex = copied.ids[0];
+    const columnIndex = grid.columns.indexOf(copied.column);
+    // WHY the text too: the rows may have been read again before the clipboard answered, and the cell is another one
+    const isKept = (columnIndex != -1 && grid.textAt(rowIndex, columnIndex) === text);
+    TableTab.copied = null;
+    if (isKept) {
+        const value = grid.valueAt(rowIndex, columnIndex);
+        TableTab.copied = { text: text, value: (value === undefined) ? null : value, isText: grid.isTextAt(rowIndex, columnIndex) };
+    }
     TableTab.sayCopied();
 };
 
@@ -2231,10 +2618,10 @@ TableTab.mayBeTheWordNull = function (view, rowIndex, columnIndex) {
 };
 
 TableTab.askWhichNull = function (view, rowIndex, columnIndex) {
-    const loadNumber = view.loadNumber;
+    const rowsNumber = view.rowsNumber;
     const paste = function (pasted) {
         // WHY: the rows may have been read again while the question was open
-        if (view.loadNumber == loadNumber) TableTab.pasteInto(view, rowIndex, columnIndex, pasted);
+        if (view.rowsNumber == rowsNumber) TableTab.pasteInto(view, rowIndex, columnIndex, pasted);
     };
     Dialog({
         styleName: STYLE_NAME,
