@@ -62,7 +62,9 @@ const readTyped = function (column, text, kindName) {
     const clean = text.trim();
     if (clean == "") return column.isNullable ? { value: null } : { isRefused: true };
     if (column.form == "date" && kindName == "sqlite" && NUMBER.test(clean)) return { value: clean };
-    const patterns = { decimal: /^-?\d{1,6}(\.\d{1,2})?(e\d)?$/, integer: /^-?\d{1,6}$/, date: /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|1\d|2[0-8])$/ };
+    // (1e5 is a number of any column of SQLite; a DECIMAL of a server wants its digits)
+    if (column.form == "decimal" && kindName == "sqlite" && /^-?\d{1,6}e\d$/.test(clean)) return { value: clean };
+    const patterns = { decimal: /^-?\d{1,6}(\.\d{1,2})?$/, integer: /^-?\d{1,6}$/, date: /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|1\d|2[0-8])$/ };
     return patterns[column.form].test(clean) ? { value: clean } : { isRefused: true };
 };
 

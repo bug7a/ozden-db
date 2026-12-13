@@ -688,6 +688,15 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       kez yazılıyordu; MySQL'de FLOAT varsayılanı 6 basamağa iniyordu; Stop'tan sonra trigger'ların yazdıkları
       söylenmiyordu.
 
+    - Codex'in 13. turu (12 bulgu): önizlemeden sonra sütunlarının yeri değişen bir CSV dosyası değerleri **yanlış sütunlara**
+      yazıyordu (`CsvImport.first_row`); PostgreSQL'de silinen bir sütun, başka sütunların da olduğu anahtarı, `CHECK`'i ya da
+      indeksi sessizce götürüyordu; MySQL'de bir view'un ya da trigger'ın kullandığı sütunun (tablonun da) adı değişince view
+      bozuluyor, trigger'lı tabloya hiç satır eklenemiyordu (`core/src/uses.rs`); satırlı bir açıklama, varsayılan ya da `ENUM`,
+      yalnız sütunun adı değişince tek satıra iniyordu; koşullu bir SQL dosyası MySQL'de ekrandakinden **başka satırlar**
+      yazıyordu (`core/src/mysql_moments.rs`); SQLite'ta bir satırı gösteren satırlar eksik görünüyordu (`link_filter`); hatalı
+      bir koşuldan sonra ekrandaki satırlar yeni koşulun altında kalıyordu (dışa aktarma onu yazıyordu); koşul penceresi değişiklik
+      yokken başka satır bulabiliyordu (`code = 0012`), bir domain'i metin olarak karşılaştırıyordu.
+
     Üçüncü yol **rastgele veritabanı testi** (`core/tests/random_database/`): her tür sütun, anahtar, indeks, view ve trigger'la
     rastgele bir veritabanı kurar; dosyaya yazıp geri alır, hücre kaydeder, yapıyı değiştirir; başka hiçbir şeyin
     değişmediğini uygulamanın dışından okuyarak denetler. Bilinen sınır: MySQL, içinde 6 basamaktan uzun bir `FLOAT`
