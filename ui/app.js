@@ -1334,33 +1334,57 @@ const getChangedTabs = function () {
     return App.tabs.filter(function (tab) { return tab.view.hasChanges(); });
 };
 
-// The question before tabs with something not saved are let go: their changed cells are discarded, their open
-// transactions taken back. WHY the ones the server has not answered apart: nobody knows yet what is lost of them, and
-// what the others lose is told by its name
-const confirmLeave = function (tabs) {
-    const waitingTabs = tabs.filter(function (tab) { return tab.view.isSaving || tab.view.ending; });
-    const lostTabs = tabs.filter(function (tab) { return !waitingTabs.includes(tab); });
-    if (!lostTabs.length) return confirmLeaveSave();
-    const queryTabs = lostTabs.filter(function (tab) { return tab.kind == "query"; });
-    const cellCount = countChanges(lostTabs);
-    if (!queryTabs.length && !waitingTabs.length) return confirmDiscard(cellCount);
-    const transactions = (queryTabs.length == 1) ? "the open transaction" : queryTabs.length + " open transactions";
+// What tabs with something not saved lose when they are let go, each tab in one of the lists. waiting: the server has not
+// answered its Save or its COMMIT; inDoubt: the answer of its Save was lost (nobody here knows what these two lose)
+const sortLostTabs = function (tabs) {
+    const lost = { waiting: [], inDoubt: [], running: [], transactions: [], cells: [] };
+    const listOf = function (view) {
+        if (view.isSaving || view.ending) return lost.waiting;
+        if (view.isInDoubt) return lost.inDoubt;
+        if (view.isRunning) return lost.running;
+        return view.inTransaction ? lost.transactions : lost.cells;
+    };
+    tabs.forEach(function (tab) { listOf(tab.view).push(tab); });
+    return lost;
+};
+
+// What is done to the tabs whose loss is known, for the title and the button of the question: [{ name, what }]
+const describeLoss = function (lost, cellCount) {
+    const countOf = function (list, one, many) { return (list.length == 1) ? "the " + one : list.length + " " + many; };
     const acts = [];
-    const messages = [];
     if (cellCount) acts.push({ name: "discard", what: (cellCount == 1) ? "1 changed cell" : cellCount + " changed cells" });
-    if (queryTabs.length) {
-        acts.push({ name: "roll back", what: transactions });
-        messages.push("The changes of an open transaction are not saved until COMMIT in its SQL tab.");
-    }
-    if (cellCount) messages.push("The changed cells are not saved to the database" + (queryTabs.length ? " either." : "."));
-    if (queryTabs.some(function (tab) { return tab.view.isRunning; })) messages.push("What a script that still runs has committed stays saved.");
-    if (waitingTabs.length) messages.push("And the server has not answered a Save or a COMMIT of another tab yet: its changes may be written or not.");
-    const capitalize = function (text) { return text.charAt(0).toUpperCase() + text.slice(1); };
+    if (lost.running.length) acts.push({ name: "stop", what: countOf(lost.running, "running query", "running queries") });
+    if (lost.transactions.length) acts.push({ name: "roll back", what: countOf(lost.transactions, "open transaction", "open transactions") });
+    return acts;
+};
+
+// "Discard, stop and roll back"
+const joinActs = function (texts) {
+    const text = [texts.slice(0, -1).join(", "), texts[texts.length - 1]].filter(Boolean).join(" and ");
+    return text.charAt(0).toUpperCase() + text.slice(1);
+};
+
+// The question before tabs with something not saved are let go: their changed cells are discarded, their queries stopped,
+// their open transactions taken back. WHY the ones nobody knows of apart: what the others lose is told by its name
+const confirmLeave = function (tabs) {
+    const lost = sortLostTabs(tabs);
+    const cellCount = countChanges(lost.cells);
+    const acts = describeLoss(lost, cellCount);
+    const isNotKnown = Boolean(lost.waiting.length || lost.inDoubt.length);
+    if (!isNotKnown && acts.length == 1 && cellCount) return confirmDiscard(cellCount);
+    if (!acts.length && !lost.inDoubt.length) return confirmLeaveSave();
+    if (!acts.length && !lost.waiting.length) return TableTab.confirmLetGo(lost.inDoubt[0].view);
+    const messages = [];
+    if (lost.running.length) messages.push("A query that still runs is stopped: what it has committed stays saved, its other changes are taken back.");
+    if (lost.transactions.length) messages.push("The changes of an open transaction are not saved until COMMIT in its SQL tab.");
+    if (cellCount) messages.push("The changed cells are not saved to the database" + (messages.length ? " either." : "."));
+    if (lost.waiting.length) messages.push("The server has not answered a Save or a COMMIT of " + (acts.length ? "another tab" : "a tab") + " yet: its changes may be written or not.");
+    if (lost.inDoubt.length) messages.push("The answer of a Save in " + (acts.length ? "another tab" : "a tab") + " was lost: its changes may be written or not, and Save there asks the server again.");
     return Dialog.confirm({
         styleName: STYLE_NAME,
-        titleText: capitalize(acts.map(function (act) { return act.name + " " + act.what; }).join(" and ")) + "?",
+        titleText: acts.length ? joinActs(acts.map(function (act) { return act.name + " " + act.what; })) + "?" : "Leave without the answer of a Save?",
         messageText: messages.join(" "),
-        confirmText: capitalize(acts.map(function (act) { return act.name; }).join(" and ")),
+        confirmText: acts.length ? joinActs(acts.map(function (act) { return act.name; })) : "Leave",
         danger: 1,
     });
 };

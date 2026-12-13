@@ -278,6 +278,19 @@ const DOUBT_ACTS = {
 
     async another(user) { return ACTS.another(user); },
 
+    // Nobody knows whether the Save is written, so the question does not say that it is not
+    async closeWindow(user) {
+        user.note("(in doubt) the window is asked to close");
+        await user.page.evaluate(function () { RandomUser.closeWindow(); });
+        const seen = await user.screen();
+        const others = user.tabs.filter(function (model) { return model != user.model; });
+        const lostCount = others.reduce(function (sum, model) { return sum + model.countChanges(); }, 0);
+        const start = lostCount ? "Discard " + lostCount + " changed cell" : "Let the changes go?";
+        const isTold = seen.dialog.startsWith(start) && seen.dialog.includes("answer of");
+        user.expect(isTold, "the window closes with a Save in doubt, the other tabs lose " + lostCount + ": " + JSON.stringify(seen.dialog));
+        await user.answer("Cancel");
+    },
+
     // The question whether the changes may go
     async letGo(user) {
         const model = user.model;

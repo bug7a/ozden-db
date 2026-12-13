@@ -1486,20 +1486,56 @@ WindowCheck.run = async function () {
     letCommitGo();
     await commitOnItsWay;
     WindowCheck.expect(leaveText.includes("Roll back the open transaction?") && leaveText.includes("may be written or not"), "Session: the question of the window names the transaction that is lost beside a COMMIT on its way: " + leaveText);
-    // A SCRIPT THAT ENDS THE TRANSACTION ITSELF, its tab closed under it: no question that would roll back what is saved
+    // A SCRIPT THAT ENDS THE TRANSACTION ITSELF, its tab closed under it: the question does not roll back what is saved
     openedTab.view.editor.setValue("COMMIT;");
     const scriptRun = openedTab.view.run();
     await WindowCheck.until(function () { return openedTab.view.isRunning; }, "the script that commits");
     askToCloseTab(openedTab.key);
-    await new Promise(function (resolve) { setTimeout(resolve, 50); });
-    const runningCloseText = (Dialog.getTop() ? "a question, " : "") + App.statusBar.elem.textContent;
+    const runningCloseText = WindowCheck.dialogText();
     letCommitGo();
     await scriptRun;
+    WindowCheck.pressDialogButton("Stop and close");
+    await WindowCheck.until(function () { return !App.tabs.includes(openedTab); }, "the tab of a script that has ended closes");
+    WindowCheck.expect(runningCloseText.includes("Stop the running query?") && runningCloseText.includes("what it has committed stays saved") && Dialog.getTop() == null, "Session: a tab with a script that runs asks before it stops it, and nothing more when the script ended the transaction: " + runningCloseText);
+    // A SCRIPT THAT OPENED ITS OWN TRANSACTION (the app knows it with its answer only): the tab and the window ask before it
+    // is stopped, and the transaction it leaves open is asked about then
+    const scriptTab = openQueryTab(query.database);
+    scriptTab.view.editor.setValue("START TRANSACTION;");
+    const openingRun = scriptTab.view.run();
+    await WindowCheck.until(function () { return scriptTab.view.isRunning; }, "the script that opens a transaction");
+    const leavingRun = confirmLeave(getChangedTabs());
+    const leaveRunText = WindowCheck.dialogText();
+    WindowCheck.pressDialogButton("Cancel");
+    const isLeftAtOnce = await leavingRun;
+    const isScriptClosed = askToCloseTab(scriptTab.key);
+    letCommitGo();
+    await openingRun;
     Backend.runQuery = runQueryOfRust;
-    const isTabKept = App.tabs.includes(openedTab);
-    const isClosedAfterRun = askToCloseTab(openedTab.key);
-    WindowCheck.expect(runningCloseText.startsWith("The tab is running") && isTabKept && isClosedAfterRun, "Session: a tab with a script that runs is closed after it, without a question when the script ended the transaction: " + runningCloseText);
-    App.tabBar.removeTab(openedTab.key);
+    WindowCheck.pressDialogButton("Stop and close");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Commit the open transaction?"); }, "the question of the transaction the script left open");
+    WindowCheck.pressDialogButton("Roll back");
+    await WindowCheck.until(function () { return !App.tabs.includes(scriptTab); }, "the tab of the script closes");
+    WindowCheck.expect(leaveRunText.includes("Stop the running query?") && !isLeftAtOnce && !isScriptClosed, "Session: a script that runs is not stopped without a question: " + leaveRunText);
+    // A SAVE IN DOUBT BESIDE A TRANSACTION: the question of the window says that its changes may be written
+    const doubtTab = openLinkedRows("shop", "customers", "id = 7");
+    await WindowCheck.until(function () { return Boolean(doubtTab.view.info) && !doubtTab.view.isLoading(); }, "the rows of customers for a Save in doubt");
+    TableTab.setCell(doubtTab.view, 0, 1, "In doubt");
+    doubtTab.view.isInDoubt = true;
+    const askOfTabs = async function () {
+        const asked = confirmLeave(getChangedTabs());
+        const text = WindowCheck.dialogText();
+        WindowCheck.pressDialogButton("Cancel");
+        await asked;
+        return text;
+    };
+    QueryTab.setTransaction(committingTab.view, true);
+    const doubtBesideText = await askOfTabs();
+    QueryTab.setTransaction(committingTab.view, false);
+    const doubtAloneText = await askOfTabs();
+    doubtTab.view.isInDoubt = false;
+    await TableTab.discardChanges(doubtTab.view);
+    WindowCheck.expect(doubtBesideText.includes("Roll back the open transaction?") && doubtBesideText.includes("may be written or not") && !doubtBesideText.includes("changed cell") && doubtAloneText.includes("Let the changes go?"), "Save: a lost answer is not called lost changes by the window: " + doubtBesideText + " | " + doubtAloneText);
+    closeTab(doubtTab);
     closeTab(committingTab);
     await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET city = '" + cityBefore.replace(/'/g, "''") + "' WHERE id = 7;");
 

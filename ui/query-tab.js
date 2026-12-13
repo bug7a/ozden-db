@@ -71,6 +71,7 @@ const JOIN_ITEMS_MAX = 20;
 const TRANSACTION_DONE_MS = 5000;
 const ENDING_TEXT = "The transaction is ending: wait for the answer of the server.";
 const STILL_RUNNING_TEXT = "The tab is running a query: stop it or wait for it first.";
+const STOP_AND_CLOSE_TEXT = "The query is stopped: what it has committed stays saved, its other changes are taken back.";
 const NOT_SAVED_TEXT = "Not saved: the transaction was taken back";
 const ANSWER_LOST_TEXT = "The connection was lost: the changes may be saved or not";
 const COMMIT_NOT_KNOWN_TEXT = "The answer of the COMMIT was lost: it may be saved or not. Look at the data before you run it again";
@@ -134,9 +135,10 @@ const QueryTab = function (database) {
     view.refresh = function () {
         QueryTab.loadCompletion(view);
     };
-    // WHY an open transaction counts: its changes are lost when the tab, the connection or the window closes
+    // WHY an open transaction counts: its changes are lost when the tab, the connection or the window closes. WHY a run too:
+    // its script may have opened one, and that is told only with its answer (a read-only connection changes nothing)
     view.hasChanges = function () {
-        return view.inTransaction;
+        return view.inTransaction || (view.isRunning && !isReadOnlyConnection());
     };
     view.getUnsavedCount = function () {
         return 0;
@@ -145,7 +147,7 @@ const QueryTab = function (database) {
         // (the × pressed twice while a COMMIT is on its way: one question comes after it)
         if (view.isClosing) return false;
         view.isClosing = true;
-        const mayClose = await QueryTab.askToEndTransaction(view);
+        const mayClose = await QueryTab.askToClose(view);
         view.isClosing = false;
         return mayClose;
     };
@@ -500,14 +502,30 @@ QueryTab.sendEnd = async function (view, sql) {
     return true;
 };
 
-// A tab is closed with its transaction open: Commit, Roll back, or keep the tab. Returns true when it may close
-QueryTab.askToEndTransaction = async function (view) {
-    // WHY no question under a run: its script may end the transaction itself, and an answer given before that would be
-    // said of changes that are saved already
+// A tab is closed while it runs a query, or with its transaction open. Returns true when it may close
+QueryTab.askToClose = async function (view) {
     if (view.isRunning) {
-        showError(STILL_RUNNING_TEXT);
-        return false;
+        const isLeft = await QueryTab.askToStop();
+        if (!isLeft || view.isRunning) return isLeft;
     }
+    // (the run that ended under the question may have left a transaction open)
+    return !view.inTransaction || QueryTab.askToEndTransaction(view);
+};
+
+// WHY not Commit or Roll back under a run: its script may end the transaction itself, and an answer given before that would
+// be said of changes that are saved already
+QueryTab.askToStop = function () {
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Stop the running query?",
+        messageText: STOP_AND_CLOSE_TEXT,
+        confirmText: "Stop and close",
+        danger: 1,
+    });
+};
+
+// Commit, Roll back, or keep the tab
+QueryTab.askToEndTransaction = async function (view) {
     // WHY first: a Roll back chosen after the COMMIT was done would say that it took back what is saved
     if (view.ending) {
         setStatus(ENDING_TEXT, "warn", EXPORT_BUSY_MS);

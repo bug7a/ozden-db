@@ -451,8 +451,9 @@ closed or unknown gives the error "The connection is closed: open it again."
   `START TRANSACTION` and `COMMIT` can be in two runs; a `SET` or a temporary table stays too. Its changes are seen
   only in that session until `COMMIT`. The page shows it, offers Commit and Roll back (one at a time: a second press would
   commit what the next run began; Stop reaches a COMMIT that waits for another session, and a tab closed meanwhile waits for
-  its answer), and asks before the tab, the connection or the window closes (a tab that runs is stopped or waited for
-  first: its script may end the transaction itself; beside a COMMIT on its way the window names what the other tabs lose);
+  its answer), and asks before the tab, the connection or the window closes, also while a script runs: it may have opened a
+  transaction, which is told only with its answer. What nobody knows yet (a COMMIT on its way, a Save whose answer was lost)
+  is said apart from what the other tabs lose (`confirmLeave` of `app.js`);
   whatever ends a session takes a transaction still open back, never commits it
   (on a lost connection the server does the same). A session the server closed (`wait_timeout`, a `KILL`, the network)
   is opened again by the next run, and that is always said once. When no transaction was open the run goes on in the
