@@ -57,6 +57,7 @@ async fn check_long_rows() {
             has_header: false,
         },
         columns: vec![Some("id".to_string()), Some("note".to_string())],
+        first_row: None,
     };
     let file: String = (1..=ROW_COUNT)
         .map(|id| format!("{id},{}\n", "x".repeat(TEXT_LENGTH)))

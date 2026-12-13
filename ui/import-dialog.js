@@ -33,6 +33,9 @@ const SKIP_COLUMN = "\u0000";
 // What is shown of a file that could not be read
 const NO_PREVIEW = { delimiter: ",", header: [], rows: [] };
 const UNREAD_TEXT = "The file can not be read this way. Choose its delimiter above.";
+const IMPORT_WAIT_TEXT = "The file is read again. Look at its columns, then import.";
+// The start of the error of a file that changed after its preview (core/src/import.rs)
+const FILE_CHANGED_MARK = "CSV_CHANGED ";
 
 const ImportDialog = {};
 
@@ -63,6 +66,7 @@ ImportDialog.open = function (view, path, preview, error = "") {
         hasHeader: true,
         delimiter: (preview || NO_PREVIEW).delimiter,
         readNumber: 0,
+        isReading: false,
         dialog: null,
         holder: null,
         shown: null,
@@ -117,6 +121,7 @@ ImportDialog.createContent = function (state) {
 
 ImportDialog.readAgain = async function (state) {
     const number = ++state.readNumber;
+    state.isReading = true;
     let preview = NO_PREVIEW;
     let error = "";
     try {
@@ -127,6 +132,7 @@ ImportDialog.readAgain = async function (state) {
     // WHY the number: the answer of an older choice that comes late must not cover the newer one; the dialog may be
     // closed by then
     if (number != state.readNumber || !state.dialog.isOpen()) return;
+    state.isReading = false;
     state.preview = preview;
     state.error = error;
     ImportDialog.fill(state);
@@ -219,6 +225,11 @@ ImportDialog.run = async function (dialog, state) {
         ImportDialog.showError(state);
         return false;
     }
+    // WHY: the columns shown are the ones of the last choice of the delimiter and the first row
+    if (state.isReading) {
+        dialog.setStatus(IMPORT_WAIT_TEXT, "info");
+        return false;
+    }
     const view = state.view;
     const handle = App.open.handle;
     const columns = state.mapBoxes.map(function (select) { return (select.value == SKIP_COLUMN) ? null : select.value; });
@@ -227,11 +238,13 @@ ImportDialog.run = async function (dialog, state) {
         table: view.table,
         options: { delimiter: state.delimiter, hasHeader: state.hasHeader },
         columns: columns,
+        firstRow: state.hasHeader ? state.preview.header : (state.preview.rows[0] || null),
     };
     let count = 0;
     try {
         count = await Backend.importCsv(handle, request, state.path);
     } catch (error) {
+        if (String(error).startsWith(FILE_CHANGED_MARK)) return ImportDialog.showChangedFile(state, String(error));
         dialog.setStatus(String(error), "error");
         // WHY loaded again: a table that can not take changes back may hold the rows before the bad one
         if (!view.info.isTransactional && isOpenHandle(handle)) TableTab.forgetChangesAndLoad(view);
@@ -241,4 +254,11 @@ ImportDialog.run = async function (dialog, state) {
     setStatus("Imported " + formatCount(count) + (count == 1 ? " row" : " rows") + " into " + view.table, "success", IMPORT.doneMs);
     TableTab.forgetChangesAndLoad(view);
     return true;
+};
+
+// The file is not the one of the preview any more (its columns moved): its first rows now, and why nothing was imported
+ImportDialog.showChangedFile = async function (state, error) {
+    await ImportDialog.readAgain(state);
+    if (!state.error && state.dialog.isOpen()) state.dialog.setStatus(error.slice(FILE_CHANGED_MARK.length), "error");
+    return false;
 };

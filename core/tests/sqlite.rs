@@ -209,6 +209,7 @@ fn import_of(table: &str, columns: &[&str]) -> CsvImport {
             has_header: true,
         },
         columns: columns.iter().map(|name| Some(name.to_string())).collect(),
+        first_row: None,
     }
 }
 
@@ -1934,6 +1935,7 @@ async fn an_import_writes_every_row_or_none() {
             Some("code".to_string()),
             Some("score".to_string()),
         ],
+        first_row: None,
     };
     let mut good =
         std::io::Cursor::new("name,code,score\nDeniz,007,2.5\n\"Ece, E.\",,10\n".as_bytes());

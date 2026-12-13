@@ -158,6 +158,7 @@ async fn check_the_writers(locked: &dyn Driver, database: &str) {
             has_header: true,
         },
         columns: vec![Some("id".to_string()), Some("n".to_string())],
+        first_row: None,
     };
     let mut input: &[u8] = b"id,n\n3,30\n";
     assert!(locked.import_csv(&import, &mut input).await.is_err());

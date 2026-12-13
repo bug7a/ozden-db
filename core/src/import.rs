@@ -72,6 +72,44 @@ pub struct CsvImport {
     pub table: String,
     pub options: CsvOptions,
     pub columns: Vec<Option<String>>,
+    /// The first row of the file as the preview gave it (None: not checked). WHY: the file is read again, and the person
+    /// may have changed the order of its columns since the columns were chosen
+    #[serde(default)]
+    pub first_row: Option<Vec<Option<String>>>,
+}
+
+/// The start of the error of a file that is not the one of the preview (the page reads the preview again)
+pub const FILE_CHANGED_MARK: &str = "CSV_CHANGED ";
+
+impl CsvImport {
+    /// The reader at the first row to import; Err: the first row of the file is not the one the columns were chosen from
+    pub(crate) fn start_reading<'a>(
+        &self,
+        input: &'a mut (dyn BufRead + Send),
+    ) -> DbResult<CsvReader<'a>> {
+        let has_header = self.options.has_header;
+        let mut reader = CsvReader::new(input, self.options.delimiter_byte()?, has_header);
+        let first = reader.next_record()?;
+        if let Some(expected) = &self.first_row {
+            let read = first.as_ref().map(|record| record.values.as_slice());
+            if !is_same_row(expected, read.unwrap_or_default()) {
+                return Err(format!(
+                    "{FILE_CHANGED_MARK}The first line of the file is not the one of the preview: the file changed, so its \
+                     values could go into other columns. Nothing is imported. Look at the columns again, then import."
+                ));
+            }
+        }
+        if let (Some(record), false) = (first, has_header) {
+            reader.waiting.push_front(record);
+        }
+        Ok(reader)
+    }
+}
+
+/// WHY "" and NULL as one: the preview gives the names of the header as texts
+fn is_same_row(one: &[Option<String>], other: &[Option<String>]) -> bool {
+    let text = |value: &Option<String>| value.clone().unwrap_or_default();
+    one.len() == other.len() && one.iter().zip(other).all(|(a, b)| text(a) == text(b))
 }
 
 /// A row of a file: the line it starts on (from 1) and its values (None: NULL)

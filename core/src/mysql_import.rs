@@ -181,14 +181,7 @@ pub(crate) async fn import_rows(
         .map_err(describe)?
         .unwrap_or_default();
     let target = make_target(info, import, keeper, max_allowed_packet as usize)?;
-    let mut reader = CsvReader::new(
-        input,
-        import.options.delimiter_byte()?,
-        import.options.has_header,
-    );
-    if import.options.has_header {
-        reader.next_record()?;
-    }
+    let mut reader = import.start_reading(input)?;
     conn.query_drop("START TRANSACTION")
         .await
         .map_err(describe)?;

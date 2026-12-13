@@ -2111,6 +2111,7 @@ async fn an_import_writes_every_row_or_none() {
             Some("born".to_string()),
             Some("photo".to_string()),
         ],
+        first_row: None,
     };
     let wrong = "name,born,photo\nAyşe,2000-01-02,0x0aff\nCan,not a date,\n";
     let error = driver
@@ -2192,6 +2193,7 @@ async fn an_import_stops_at_a_row_the_table_does_not_take() {
             has_header: true,
         },
         columns: vec![Some("code".to_string())],
+        first_row: None,
     };
     let error = driver
         .import_csv(&import, &mut "code\nA\nB\n".as_bytes())
@@ -2583,6 +2585,7 @@ async fn a_value_its_column_would_round_stops_the_import() {
             .iter()
             .map(|name| Some(name.to_string()))
             .collect(),
+        first_row: None,
     };
     for (file, rounded) in [
         ("id,amount,seen\n1,12.500,\n2,12.345,\n", "12.345"),
@@ -2800,6 +2803,7 @@ async fn a_jsonb_loses_no_value_of_a_key_written_twice() {
             has_header: false,
         },
         columns: vec![Some("id".to_string()), Some("b".to_string())],
+        first_row: None,
     };
     let file = "2;{}\n3;\"{\"\"a\"\": 1, \"\"a\"\": 2}\"\n";
     let error = driver

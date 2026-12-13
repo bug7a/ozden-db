@@ -1608,6 +1608,25 @@ WindowCheck.run = async function () {
     closeTab(findTableTab("shop", "check_import"));
     await Backend.runQuery(App.open.handle, "shop", "DROP TABLE check_import;");
 
+    // A FILE WHOSE COLUMNS MOVED after its preview (saved again in a spreadsheet): nothing is written into the columns
+    // chosen before, the dialog shows the file as it is now, and the next Import takes it
+    const movedPath = WindowCheck.exportPath("moved.csv");
+    const writeMoved = function (columns) { return Backend.exportQuery(App.open.handle, "shop", "SELECT " + columns + " FROM customers WHERE id < 4 ORDER BY id", "csv", movedPath); };
+    await Backend.runQuery(App.open.handle, "shop", "DROP TABLE IF EXISTS check_moved; CREATE TABLE check_moved (id INT PRIMARY KEY, name VARCHAR(80), city VARCHAR(80));");
+    await writeMoved("id, name, city");
+    const movedView = await WindowCheck.openTable("check_moved");
+    ImportDialog.open(movedView, movedPath, await Backend.previewCsv(movedPath, "", true));
+    await writeMoved("id, city, name");
+    WindowCheck.pressDialogButton("Import");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("is not the one of the preview") && !Dialog.getTop().isBusy(); }, "the import of a file that changed after its preview");
+    const writtenByMoved = await WindowCheck.firstValue("SELECT COUNT(*) FROM check_moved");
+    WindowCheck.pressDialogButton("Import");
+    await WindowCheck.until(function () { return Dialog.getTop() == null && movedView.total == 3 && !movedView.isLoading(); }, "the import after the file was shown again");
+    const rightMoved = await WindowCheck.firstValue("SELECT COUNT(*) FROM check_moved m JOIN customers c ON c.id = m.id AND c.name = m.name AND c.city = m.city");
+    WindowCheck.expect(writtenByMoved == "0" && rightMoved == "3", "Import: a file whose columns moved after the preview writes nothing, then each value into its own column: " + writtenByMoved + ", " + rightMoved);
+    closeTab(findTableTab("shop", "check_moved"));
+    await Backend.runQuery(App.open.handle, "shop", "DROP TABLE check_moved;");
+
     // FOREIGN KEYS: a row of orders opens its customer in a tab of its own (the condition Rust wrote), the customer
     // the orders that point at it; the structure lists the keys. A delete that cascades asks first: Cancel writes
     // nothing, Save deletes the rows that point at it too.

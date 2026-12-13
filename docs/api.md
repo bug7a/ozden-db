@@ -141,8 +141,10 @@ SchemaChange    { action: "addColumn", column: ColumnDefinition, after }   after
                                               (none: [] or no key); none named id, no two with one name
 CsvPreview      { delimiter, header: [names], rows: [[text or null]] }   header: [] when the first row is not names;
                   rows: the first 10 after it
-CsvImport       { database, table, options: { delimiter, hasHeader }, columns: [column name or null] }
+CsvImport       { database, table, options: { delimiter, hasHeader }, columns: [column name or null], firstRow }
                   columns[i]: the column of the table value i of a row goes into (null: it is not imported)
+                  firstRow: the first row of the file as the preview gave it (its header, or its first row; null: not
+                  checked): a file whose first row is another one now is not imported (the error begins with CSV_CHANGED)
 HistoryItem     { connectionId, database, sql, ranAt }       ranAt: milliseconds since 1970
 QueryResult     { hasRows, columns: [Column], rows: [[Cell]], rowCount, affectedRows, lastInsertId, warnings }
                   rows: the first 1000; rowCount: all the rows the server sent; warnings: their count

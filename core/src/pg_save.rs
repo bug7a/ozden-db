@@ -613,14 +613,7 @@ pub(crate) async fn import_rows(
         )));
     }
     let target = make_target(info, import)?;
-    let mut reader = CsvReader::new(
-        input,
-        import.options.delimiter_byte()?,
-        import.options.has_header,
-    );
-    if import.options.has_header {
-        reader.next_record()?;
-    }
+    let mut reader = import.start_reading(input)?;
     let transaction = begin(client).await?;
     let written = write_rows(&transaction, &target, import, &mut reader).await;
     finish_known(transaction, written).await

@@ -16,7 +16,7 @@ use crate::grid::{
     cell_sql, changed_text, check_editable, checked_cell, deleted_changed_text, describe_row,
     fill_marks, row_gone_text, save_sql_text, shown_bytes, NOT_ADDED_TEXT,
 };
-use crate::import::{hex_bytes, not_taken_text, CsvImport, CsvReader, CsvRecord};
+use crate::import::{hex_bytes, not_taken_text, CsvImport, CsvRecord};
 use crate::sqlite::{
     column_value, describe, held_values, is_text_column, quote, real_text, table_name, text_value,
     ROWID_TYPE,
@@ -506,14 +506,7 @@ pub(crate) fn import_rows(
         .iter()
         .filter_map(|target| Some((target.place, ColumnRule::of(target.column, Keeper::Sqlite)?)))
         .collect();
-    let mut reader = CsvReader::new(
-        input,
-        import.options.delimiter_byte()?,
-        import.options.has_header,
-    );
-    if import.options.has_header {
-        reader.next_record()?;
-    }
+    let mut reader = import.start_reading(input)?;
     let transaction = Transaction::new(conn, TransactionBehavior::Immediate).map_err(describe)?;
     let mut count: u64 = 0;
     {
