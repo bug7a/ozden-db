@@ -34,7 +34,7 @@ use crate::mysql_links::{
     literal_of, read_database_foreign_keys, read_foreign_keys, row_filter, value_condition,
     MySqlDialect,
 };
-use crate::mysql_moments::{file_term, query_in_utc, InUtc};
+use crate::mysql_moments::{check_moments, check_no_moment, file_term, query_in_utc, InUtc};
 use crate::mysql_restore;
 use crate::mysql_schema::{
     definition_of, is_mariadb_json, read_mariadb_check, statement_of, ColumnRow, SchemaContext,
@@ -1096,6 +1096,7 @@ pub(crate) async fn write_rows<P: Protocol>(
             })
             .collect();
         let cells: Vec<Option<&[u8]>> = values.iter().map(|value| value.as_deref()).collect();
+        check_moments(&cells)?;
         writer.write_row(&cells)?;
     }
     Ok(())
@@ -1168,9 +1169,11 @@ async fn write_result<P: Protocol>(
     format: ExportFormat,
     out: &mut (dyn Write + Send),
 ) -> DbResult<Exported> {
-    let columns = columns
-        .or_else(|| result.columns().map(|columns| columns.to_vec()))
-        .unwrap_or_default();
+    let given = result.columns().map(|columns| columns.to_vec());
+    if !matches!(format, ExportFormat::Csv) {
+        check_no_moment(given.as_deref().unwrap_or_default())?;
+    }
+    let columns = columns.or(given).unwrap_or_default();
     if columns.is_empty() {
         return Err("The statement gives no rows to export.".to_string());
     }

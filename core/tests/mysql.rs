@@ -942,6 +942,135 @@ async fn an_sql_file_keeps_its_moments_in_another_time_zone() {
     opened.close().await;
 }
 
+/// A statement run again after a change of its table: the library keeps a statement with the types its columns had
+#[tokio::test]
+async fn an_sql_file_of_a_query_has_the_columns_of_now() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    let made = "DROP TABLE IF EXISTS moved_columns, moved_copy; \
+                CREATE TABLE moved_columns (id INT PRIMARY KEY, buy INT, sell INT, seen DATETIME(6), made TIMESTAMP NULL); \
+                SET time_zone = '+03:00'; \
+                INSERT INTO moved_columns VALUES (1, 12, 23, '2026-12-13 03:30:00.123456', '2026-12-13 04:00:00')";
+    assert_eq!(run_safely(driver, made).await.error, None);
+    let query = "SELECT * FROM moved_columns";
+    let in_tab = async |sql: &str| {
+        let run = driver
+            .run_in_session("moved", SAFETY_DATABASE, sql, true)
+            .await
+            .unwrap();
+        assert_eq!(run.error, None, "{sql}");
+        run
+    };
+    in_tab("SET time_zone = '+03:00'").await;
+    let export = async |query: &str| {
+        let mut out: Vec<u8> = Vec::new();
+        driver
+            .export_query("moved", SAFETY_DATABASE, query, ExportFormat::Sql, &mut out)
+            .await
+            .map(|_| String::from_utf8(out).unwrap())
+    };
+    in_tab(query).await;
+    export(query).await.unwrap();
+    for change in ["MODIFY buy INT AFTER sell", "MODIFY seen TIMESTAMP(6) NULL"] {
+        in_tab(&format!("ALTER TABLE moved_columns {change}")).await;
+        in_tab(query).await;
+        let file = export(query).await.unwrap();
+        in_tab("DROP TABLE IF EXISTS moved_copy; CREATE TABLE moved_copy LIKE moved_columns").await;
+        in_tab(&file.replace("`moved_columns`", "`moved_copy`")).await;
+        let read = |table: &str| {
+            format!(
+                "SELECT buy, sell, seen, UNIX_TIMESTAMP(seen), UNIX_TIMESTAMP(made) FROM {table}"
+            )
+        };
+        let copied = in_tab(&read("moved_copy")).await.results[0].rows.clone();
+        let there = in_tab(&read("moved_columns")).await.results[0].rows.clone();
+        assert_eq!(copied, there, "{change}: {file}");
+    }
+    // What can not be turned into UTC is refused, not written as it is shown
+    let error = export("SHOW TABLE STATUS LIKE 'moved_columns'").await;
+    let is_moment = in_tab("SHOW TABLE STATUS LIKE 'moved_columns'")
+        .await
+        .results[0]
+        .columns
+        .iter()
+        .any(|column| column.type_name.to_lowercase().starts_with("timestamp"));
+    assert_eq!(error.is_err(), is_moment, "{error:?}");
+    driver.close_session("moved").await;
+    run_safely(driver, "DROP TABLE moved_columns, moved_copy").await;
+    opened.close().await;
+}
+
+/// The hour the summer time ends with comes twice. A table gives the moments of both; a query does not tell them apart,
+/// so its SQL file is refused
+#[tokio::test]
+async fn an_hour_that_comes_twice_is_not_written_as_one() {
+    let opened = open().await;
+    let driver = opened.as_ref();
+    let made = "DROP TABLE IF EXISTS twice, twice_copy; CREATE TABLE twice (id INT PRIMARY KEY, at TIMESTAMP(6) NULL); \
+                SET time_zone = '+00:00'; \
+                INSERT INTO twice VALUES (1, '2015-11-08 00:30:00.123456'), (2, '2015-11-08 01:30:00.123456'), \
+                                         (3, '2015-11-08 05:00:00'), (4, NULL)";
+    assert_eq!(run_safely(driver, made).await.error, None);
+    // (a server knows the zones by their names only when they are loaded into it; the zone of the author's computer is one)
+    let mut zone = "";
+    for name in ["Europe/Istanbul", "SYSTEM"] {
+        let sql =
+            format!("SET time_zone = '{name}'; SELECT COUNT(DISTINCT CAST(at AS CHAR)) FROM twice");
+        let run = driver.run_query(SAFETY_DATABASE, &sql, true).await.unwrap();
+        let count = run.results.last().map(|result| result.rows.clone());
+        if run.error.is_none() && count == Some(vec![vec![CellValue::Text("2".to_string())]]) {
+            zone = name;
+            break;
+        }
+    }
+    if zone.is_empty() {
+        eprintln!("SKIPPED: the server knows no zone with a summer time");
+        run_safely(driver, "DROP TABLE twice").await;
+        opened.close().await;
+        return;
+    }
+    let in_tab = async |sql: &str| {
+        let run = driver
+            .run_in_session("twice", SAFETY_DATABASE, sql, true)
+            .await
+            .unwrap();
+        assert_eq!(run.error, None, "{sql}");
+    };
+    in_tab(&format!("SET time_zone = '{zone}'")).await;
+    let export = async |query: &str, format: ExportFormat| {
+        let mut out: Vec<u8> = Vec::new();
+        driver
+            .export_query("twice", SAFETY_DATABASE, query, format, &mut out)
+            .await
+            .map(|_| String::from_utf8(out).unwrap())
+    };
+    let error = export("SELECT * FROM twice ORDER BY at", ExportFormat::Sql)
+        .await
+        .unwrap_err();
+    assert!(
+        error.contains("2015-11-08 03:30:00.123456 twice"),
+        "{error}"
+    );
+    let csv = export("SELECT * FROM twice", ExportFormat::Csv).await;
+    assert_eq!(csv.unwrap().matches("03:30:00.123456").count(), 2);
+    let rest = export("SELECT * FROM twice WHERE id > 2", ExportFormat::Sql).await;
+    assert!(rest.unwrap().contains("(3, '2015-11-08 05:00:00.000000'"));
+    let mut request = page("twice", "", 0, 10);
+    request.database = SAFETY_DATABASE.to_string();
+    let mut out: Vec<u8> = Vec::new();
+    driver
+        .export_table(&request, ExportFormat::Sql, &mut out)
+        .await
+        .unwrap();
+    let file = String::from_utf8(out).unwrap();
+    for moment in ["00:30:00.123456", "01:30:00.123456"] {
+        assert!(file.contains(moment), "{file}");
+    }
+    driver.close_session("twice").await;
+    run_safely(driver, "DROP TABLE twice").await;
+    opened.close().await;
+}
+
 /// An SQL file run in a session of NO_BACKSLASH_ESCAPES gives the same texts back (its escapes are read as escapes),
 /// keeps a 0 of an AUTO_INCREMENT column, and leaves the session its own sql_mode
 #[tokio::test]

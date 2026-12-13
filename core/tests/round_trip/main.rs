@@ -98,6 +98,13 @@ const MAY_BE_REFUSED: &[(Kind, &[&str], &str, &str, &str)] = &[
     ),
     (
         Kind::MySql,
+        &["query_file"],
+        "timestamp",
+        "Sql: The clocks show the time 2015-11-08 03:30:00 twice",
+        "the result of a query does not say which of the two it is: no file rather than another moment in it",
+    ),
+    (
+        Kind::MySql,
         &["filter"],
         "",
         "-00",

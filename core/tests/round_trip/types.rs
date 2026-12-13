@@ -190,10 +190,14 @@ pub fn mysql_types(is_mariadb: bool) -> Vec<TypeCase> {
                 "'1970-01-02 00:00:01'",
                 "'2038-01-18 03:14:07'",
                 "'0000-00-00 00:00:00'",
-                // The same hour twice, where Turkey left the summer time in 2015 (08:30 and 09:30 UTC are not)
-                "FROM_UNIXTIME(1446942600)",
-                "FROM_UNIXTIME(1446946200)",
             ],
+        ),
+        // The same hour twice, where Turkey left the summer time in 2015 (00:30 and 01:30 UTC are not). WHY apart: the
+        // file of a query refuses them, and the values above must still be judged in it
+        case(
+            "timestamp",
+            DateTime,
+            &["FROM_UNIXTIME(1446942600)", "FROM_UNIXTIME(1446946200)"],
         ),
         case("timestamp(6)", DateTime, &["'2026-12-11 23:59:59.999999'"]),
         case("time", Time, &["'-838:59:59'", "'838:59:59'", "'00:00:00'"]),

@@ -38,7 +38,27 @@ pub(crate) async fn prepare_exact(conn: &mut Conn, sql: &str) -> Option<Statemen
     let has_float = statement.columns().iter().any(|column| {
         column.column_type() == ColumnType::MYSQL_TYPE_FLOAT && column.decimals() >= NO_DECIMALS
     });
-    (has_float && statement.num_params() == 0).then_some(statement)
+    if has_float && statement.num_params() == 0 {
+        return Some(statement);
+    }
+    forget(conn, statement).await;
+    None
+}
+
+/// The columns the statement gives now (None: the server does not prepare it). WHY prepared twice: the library keeps the
+/// statements of a connection by their text, with the types their columns had then
+pub(crate) async fn columns_of(conn: &mut Conn, sql: &str) -> Option<Vec<Column>> {
+    let kept = conn.prep(sql).await.ok()?;
+    forget(conn, kept).await;
+    let statement = conn.prep(sql).await.ok()?;
+    let columns = statement.columns().to_vec();
+    forget(conn, statement).await;
+    Some(columns)
+}
+
+/// WHY its error is not looked at: a lost connection is found by the next statement
+async fn forget(conn: &mut Conn, statement: Statement) {
+    let _ = conn.close(statement).await;
 }
 
 /// true: the statement only gives rows, and the server can prepare it
