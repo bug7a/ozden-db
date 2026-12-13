@@ -705,8 +705,16 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       sınır tek bir aralığa iniyor, NULL satırları kayboluyordu; SQLite'ta `'5'` ile `5`'in bağlantıları birbirinin satırını
       açıyordu, eklenen bir sütun eski bir view'un çift tırnaklı metninin yerine geçiyordu; COMMIT'ten sonra kendi kapanan
       bir oturum (`completion_type = 2`) "geri alındı" diye anlatılıyordu.
-    - Bilinen sınırlar: cevabı kaybolan Save **tek bir** yeni satır yazdıysa ve o satırı, bağlantı yokken, başka bir oturum
-      sildiyse "yazılmadı"dan ayırt edilemez. Saatlerin geri alındığı gecenin iki kez yaşanan saatindeki bir `TIMESTAMP`,
+    - Codex'in 15. turu (13 bulgu) yine yalnız düzeltmelere baktı: cevabı kaybolan Save'in bakılan birkaç satırını başka bir
+      oturum silmişse ötekiler iki kez yazılıyordu (artık "yazılmadı" demeden önce bütün yeni satırlar aranır); **okunurken**
+      değişen bir CSV dosyasının yarısı eski, yarısı yeni yazılıyordu (`SteadyFile`); MySQL'de `USE`'dan sonra aynı metinli
+      sorgu önceki veritabanının satırlarını gösteriyordu (hazırlanmış ifade saklanıyordu); Commit'e iki kez basınca ikincisi
+      sonraki çalıştırmanın transaction'ını kapatabiliyordu; SQLite'ta `5` ile `'5'` bir anahtar listesinde birbirinin adını
+      alıyordu. Yedisi trigger'ların anlatımıydı: `SELECT *` / `NEW.*` ile bütün satırı alan, tabloyu başka adla ya da `INTO`
+      olmadan yazan, bir partition'ı kendi adıyla anan trigger'lar tanınmıyor, silinen bir **tablo** hiç sorulmuyor, başka
+      oturumun tuttuğu bir tablo yüzünden ilgisiz bir değişiklik duruyordu (`core/src/trigger_text.rs`; `uses.rs` onunla küçüldü).
+    - Bilinen sınırlar: cevabı kaybolan Save'in yazdığı yeni satırların **hepsini**, bağlantı yokken, başka bir oturum
+      sildiyse "yazılmadı"dan ayırt edilemez. Bir trigger'ın çağırdığı prosedürün ya da fonksiyonun içi okunmaz. Saatlerin geri alındığı gecenin iki kez yaşanan saatindeki bir `TIMESTAMP`,
       bir **sorgunun** SQL dosyasına yazılmaz (hata söylenir; tablonun kendi dışa aktarması ya da CSV yazar).
 
     Üçüncü yol **rastgele veritabanı testi** (`core/tests/random_database/`): her tür sütun, anahtar, indeks, view ve trigger'la
@@ -715,7 +723,8 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
     satır, değişiklikten sonra da yazılabiliyor mu? Trigger'ları artık sütunları adıyla anar (`triggers.rs`). Bu ilk çalışmada üç
     hata buldu: MySQL trigger'ın metnini `information_schema`'da bozuk veriyor (`'it''s'` yerine `'it's'`), sonrasındaki adlar
     okunmuyordu (artık `SHOW CREATE TRIGGER`); satırları sütun adı vermeden yazan bir trigger'ın tablosuna sütun eklemek onu
-    bozuyordu; SQLite, bir trigger'ın doldurduğu sütunu sessizce siliyordu. Bilinen sınır: MySQL, içinde 6 basamaktan uzun bir `FLOAT`
+    bozuyordu; SQLite, bir trigger'ın doldurduğu sütunu sessizce siliyordu. 15. turdan sonra tablo da siler ve 15. turun
+    trigger biçimlerini kendisi kurar (`copy_of`). Bilinen sınır: MySQL, içinde 6 basamaktan uzun bir `FLOAT`
     varsayılanı olan tabloyu her `ALTER TABLE`'da kendisi 6 basamağa indirir (uygulamadan bağımsız).
 
     Dördüncü yol **rastgele SQL sekmesi** (`core/tests/random_session/`): rastgele betikler hem sekmede hem sunucunun kendi
