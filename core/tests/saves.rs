@@ -4,7 +4,7 @@
 // WHAT A SAVE MUST NOT DO, on the three kinds: a deleted row takes the change of another session with it; the values of
 // a key find another row after the key changed; a COMMIT whose answer was lost (common/cable.rs cuts the network at it)
 // is called failed though it is written, or written twice when the person saves again; a Save that stopped at its first
-// row on a table without transactions says a part of it is written.
+// row on a table without transactions says a part of it is written; a script writes on after its Stop.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -20,6 +20,8 @@ use ozden_db_core::{
     connect, create_sqlite_file, CellEdit, CellValue, ConnectionSettings, Driver, RowChange,
     Secrets, SshTrust, TableEdits,
 };
+use std::sync::Arc;
+use std::time::Duration;
 
 const IN_DOUBT: &str = "SAVE_IN_DOUBT ";
 const PART_WRITTEN: &str = "SAVE_PART_WRITTEN ";
@@ -864,4 +866,58 @@ async fn a_commit_of_an_sql_tab_without_an_answer_is_not_called_lost() {
         driver.close().await;
         place.close().await;
     }
+}
+
+/// The rows of a script of small statements: more than one can write before its Stop
+const SCRIPT_ROWS: usize = 20_000;
+
+/// A script of INSERTs, each saved by itself, ends where it is stopped: by its Stop, by its closed tab, and by its closed
+/// connection
+#[tokio::test]
+async fn a_stopped_script_writes_no_more() {
+    let mut wrong = Vec::new();
+    for kind in KINDS {
+        let place = make_place(kind, "stopped").await;
+        place.run("CREATE TABLE notes (id INT)").await;
+        for way in ["a Stop", "a closed tab", "a closed connection"] {
+            place.run("DELETE FROM notes").await;
+            let driver: Arc<dyn Driver> = Arc::from(open(&place.settings).await);
+            let (runner, name) = (driver.clone(), place.name.clone());
+            let table = match *kind {
+                "postgres" => format!("{name}.notes"),
+                _ => "notes".to_string(),
+            };
+            let script = format!("INSERT INTO {table} VALUES (1);").repeat(SCRIPT_ROWS);
+            let script =
+                tokio::spawn(
+                    async move { runner.run_in_session("tab", &name, &script, true).await },
+                );
+            while count_notes(&place).await == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            match way {
+                "a Stop" => assert_eq!(driver.cancel_query("tab").await, Ok(true), "{kind}"),
+                "a closed tab" => driver.close_session("tab").await,
+                _ => driver.close().await,
+            }
+            let at_once = count_notes(&place).await;
+            let run = script.await.unwrap().unwrap();
+            let written = count_notes(&place).await;
+            // (the statement that ran when the Stop came may still be written)
+            if written > at_once + 1 || written >= SCRIPT_ROWS || run.error.is_none() {
+                wrong.push(format!(
+                    "{kind}, {way}: {at_once} rows, then {written}, {:?}",
+                    run.error
+                ));
+            }
+            driver.close().await;
+        }
+        place.close().await;
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+async fn count_notes(place: &Place) -> usize {
+    let rows = place.rows("SELECT count(*) FROM notes").await;
+    rows[0].parse().unwrap()
 }

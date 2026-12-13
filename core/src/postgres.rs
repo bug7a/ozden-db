@@ -2011,11 +2011,9 @@ impl Driver for PostgresDriver {
     }
 
     async fn close(&self) {
-        for token in self.running.stoppers() {
-            let _ = match self.cancel_tls() {
-                Some(tls) => token.cancel_query(tls).await,
-                None => token.cancel_query(NoTls).await,
-            };
+        // WHY cancel_query(): one cancel may come between two statements of a script, which would be written to its end
+        for session in self.running.keys() {
+            let _ = self.cancel_query(&session).await;
         }
         let slots: Vec<Slot> = lock(&self.sessions).drain().map(|(_, slot)| slot).collect();
         for slot in slots {

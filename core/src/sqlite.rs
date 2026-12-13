@@ -97,7 +97,7 @@ type Slot = Arc<Mutex<Option<Connection>>>;
 struct Watch {
     /// Stops the statement that runs now
     handle: InterruptHandle,
-    /// Stops the statements after it too (the progress handler of the connection reads it)
+    /// Stops the statements after it too (the progress handler of the connection and run_statements read it)
     stop: Arc<AtomicBool>,
 }
 type Running = Arc<Mutex<HashMap<String, Watch>>>;
@@ -871,11 +871,11 @@ fn failed(error: rusqlite::Error) -> Stop {
 
 /// The statements of sql on conn, one after the other: run_query and run_in_session run them. An error keeps the
 /// results before it (an INSERT before a failed SELECT was done).
-fn run_on(conn: &Connection, sql: &str, allow_every_row: bool) -> QueryRun {
+fn run_on(conn: &Connection, sql: &str, allow_every_row: bool, stop: &AtomicBool) -> QueryRun {
     let mut run = QueryRun::default();
     let started = Instant::now();
     let mut results = Vec::new();
-    let stopped = run_statements(conn, sql, allow_every_row, &mut results);
+    let stopped = run_statements(conn, sql, allow_every_row, stop, &mut results);
     run.millis = started.elapsed().as_millis() as u64;
     match stopped {
         Ok(()) => {}
@@ -899,6 +899,7 @@ fn run_statements(
     conn: &Connection,
     sql: &str,
     allow_every_row: bool,
+    stop: &AtomicBool,
     results: &mut Vec<QueryResult>,
 ) -> Result<(), Stop> {
     // WHY nothing is asked then: a statement that writes fails, whatever the answer
@@ -906,6 +907,11 @@ fn run_statements(
     let names = QuotedNames::of(conn);
     let mut batch = Batch::new(conn, sql);
     while let Some(mut statement) = names.next(|| batch.next()).map_err(failed)? {
+        // WHY here too: a small statement ends before the progress handler looks, so a script of INSERTs would be written
+        // to its end
+        if stop.load(Ordering::Relaxed) {
+            return Err(Stop::Failed(STOPPED_TEXT.to_string()));
+        }
         // WHY: SQLite gives the empty statements before a statement as a part of it (";; DELETE FROM orders")
         let text = without_empty(&statement.expanded_sql().unwrap_or_default());
         if is_asked && may_change_every_row(conn, &statement, &text) {
@@ -1021,14 +1027,28 @@ fn column_of_result(
 // WHY the progress handler: an interrupt that comes between two statements stops nothing, and the next one (the
 // COUNT of a page) would run on, holding the connection
 fn watched<T>(running: &Running, session: &str, conn: &Connection, work: impl FnOnce() -> T) -> T {
+    watched_script(running, session, conn, |_| work())
+}
+
+/// watched, for a work of many small statements: it looks at the stop itself, before each one
+fn watched_script<T>(
+    running: &Running,
+    session: &str,
+    conn: &Connection,
+    work: impl FnOnce(&AtomicBool) -> T,
+) -> T {
     let stop = Arc::new(AtomicBool::new(false));
     let watch = Watch {
         handle: conn.get_interrupt_handle(),
         stop: stop.clone(),
     };
     lock(running).insert(session.to_string(), watch);
-    conn.progress_handler(STOP_LOOK_STEPS, Some(move || stop.load(Ordering::Relaxed)));
-    let done = work();
+    let looked_at = stop.clone();
+    conn.progress_handler(
+        STOP_LOOK_STEPS,
+        Some(move || looked_at.load(Ordering::Relaxed)),
+    );
+    let done = work(&stop);
     conn.progress_handler(0, None::<fn() -> bool>);
     lock(running).remove(session);
     done
@@ -1053,8 +1073,8 @@ fn run_watched(
     sql: &str,
     allow_every_row: bool,
 ) -> QueryRun {
-    watched(running, session, conn, || {
-        run_on(conn, sql, allow_every_row)
+    watched_script(running, session, conn, |stop| {
+        run_on(conn, sql, allow_every_row, stop)
     })
 }
 

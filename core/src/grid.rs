@@ -113,13 +113,6 @@ impl<T: Clone> Running<T> {
     pub(crate) fn keys(&self) -> Vec<String> {
         self.map().keys().cloned().collect()
     }
-
-    pub(crate) fn stoppers(&self) -> Vec<T> {
-        self.map()
-            .values()
-            .filter_map(|query| query.stopper.clone())
-            .collect()
-    }
 }
 
 /// The key an export of a session runs under. WHY not the key of the session: a tab that closes stops its run, and
@@ -768,7 +761,7 @@ mod running_tests {
         assert_eq!(running.check("page-1"), Ok(()));
         running.start("page-1", 8);
         assert_eq!(running.check("page-1"), Ok(()));
-        assert_eq!(running.stoppers(), vec![8]);
+        assert_eq!(running.keys(), ["page-1"]);
     }
 
     #[test]
