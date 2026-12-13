@@ -194,6 +194,9 @@ core/tests/random_database/  A RANDOM DATABASE of each kind (a seed): into a fil
                          table changed: nothing else may change, and what could be written before can be written after (alive.rs).
                          mysql.rs, postgres.rs, sqlite.rs: what it is made of (a new type or a new thing of a table gets its line
                          there), triggers.rs: the triggers that name columns, seen.rs: the database read past the app
+core/tests/trigger_judge.rs  THE SERVER AS THE JUDGE of a refused change: every trigger of its list meets every change of the structure;
+                         a change that is made must not stop the trigger, one that is refused must (made past the app then). A new
+                         way of writing a trigger gets its line in BODIES; OZDEN_DB_JUDGE=<words>: only the ones with them
 core/tests/random_session/  A RANDOM SQL TAB of each kind: scripts nobody chose run in the session of a tab and, one statement at a
                          time, through the library of the server (twin.rs): the same results, the same rows seen from outside, and
                          the tab knows when a transaction is open. script.rs: a new sort of statement gets its line there

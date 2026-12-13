@@ -39,7 +39,7 @@ use crate::sqlite_schema::{
     read_structure, row_filter, statement_of, try_default, value_condition, SqliteDialect,
 };
 use crate::tunnel::expand_home;
-use crate::uses::{check_sqlite, stopped_writes};
+use crate::uses::{check_sqlite, check_sqlite_names, stopped_writes};
 use crate::{
     check_condition, one_statement, CellRequest, CellValue, ColumnInfo, ColumnValues,
     ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter, Exported,
@@ -1458,6 +1458,7 @@ impl Driver for SqliteDriver {
                 .map_err(describe)?;
             let after = stopped_writes(conn, &database)?;
             check_sqlite(&before, &after, &table, &change)?;
+            check_sqlite_names(conn, &database, &table, &change)?;
             tried.commit().map_err(describe)
         })
         .await

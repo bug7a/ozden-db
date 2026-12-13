@@ -179,7 +179,9 @@ async fn triggers_that_use(
             column_place: None,
             language: Language::MySql,
         };
-        if let Some(used) = target.use_in(body_of(&parts_of(&made, Language::MySql))) {
+        if let Some(used) =
+            target.use_in(body_of(&parts_of(&made, Language::MySql), Language::MySql))
+        {
             let user = format!("the trigger {shown_name} of {}", quote(&of_table));
             users.push((user, used));
         }
@@ -337,10 +339,20 @@ pub(crate) fn stopped_writes(conn: &Connection, database: &str) -> DbResult<Stop
         let target = format!("{}.{}", sqlite::quote(database), sqlite::quote(&table));
         // (hidden: a generated column, which no one writes)
         let columns = "SELECT name FROM pragma_table_xinfo(?1, ?2) WHERE hidden = 0";
-        let sets: Vec<String> = read_names(conn, columns, [&table, database])?
-            .iter()
-            .map(|name| format!("{0} = {0}", sqlite::quote(name)))
-            .collect();
+        let sets: Vec<String> = match read_names(conn, columns, [&table, database]) {
+            Ok(names) => names
+                .iter()
+                .map(|name| format!("{0} = {0}", sqlite::quote(name)))
+                .collect(),
+            // WHY not an error: a virtual table of a module this SQLite does not have, or a view of a table that is gone.
+            // It could not be written before the change either
+            Err(error) => {
+                for act in ["added", "changed", "deleted"] {
+                    stopped.insert((table.clone(), act), error.clone());
+                }
+                continue;
+            }
+        };
         for (act, sql) in [
             ("added", format!("INSERT INTO {target} DEFAULT VALUES")),
             (
@@ -393,6 +405,50 @@ pub(crate) fn check_sqlite(
     }
 }
 
+/// Err: a trigger names the column that went, and finds another one in its place. WHY read too: in "UPDATE a SET size =
+/// (SELECT size FROM b)" the size of a answers when b has none any more, with no error
+pub(crate) fn check_sqlite_names(
+    conn: &Connection,
+    database: &str,
+    table: &str,
+    change: &SchemaChange,
+) -> DbResult<()> {
+    let SchemaChange::DropColumn { name } = change else {
+        return Ok(());
+    };
+    let column = name.to_lowercase();
+    let schema = database.to_lowercase();
+    let tables = [(schema.clone(), table.to_lowercase())];
+    let of = format!(
+        "{}.sqlite_schema WHERE type = 'trigger' ORDER BY name",
+        sqlite::quote(database)
+    );
+    let read = |what: &str| read_names(conn, &format!("SELECT {what} FROM {of}"), []);
+    let (names, owners) = (read("name")?, read("lower(tbl_name)")?);
+    let texts = read("sql")?;
+    let mut users = Vec::new();
+    for ((trigger, owner), text) in names.into_iter().zip(owners).zip(texts) {
+        let target = Target {
+            tables: &tables,
+            near: &[&schema],
+            lost: Lost::Column(&column),
+            is_own: owner == tables[0].1,
+            row_tables: &[],
+            column_place: None,
+            language: Language::Sqlite,
+        };
+        let parts = parts_of(&text, Language::Sqlite);
+        // (one that takes whole rows is found by stopped_writes)
+        if target.use_in(body_of(&parts, Language::Sqlite)) == Some(Use::Named) {
+            users.push((
+                format!("the trigger {}", sqlite::quote(&trigger)),
+                Use::Named,
+            ));
+        }
+    }
+    refuse_used(users, table, Lost::Column(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,7 +485,7 @@ mod tests {
             names.contains(&"cli`ents") && names.contains(&"na`me`"),
             "{names:?}"
         );
-        let body = body_of(&parts);
+        let body = body_of(&parts, Language::MySql);
         assert_eq!(name_at(body, 0), Some("set"));
         assert!((0..body.len()).all(|at| name_at(body, at) != Some("cli`ents")));
         // (as information_schema gives it)

@@ -547,6 +547,10 @@ async fn take_back(place: &Place, change: &Change, before: &Seen) -> Vec<String>
         _ => return Vec::new(),
     };
     if let Err(error) = driver.change_schema(&place.name, table, &back).await {
+        // WHY: while a view reads a table that was dropped, SQLite drops no column of any table, and names the view
+        if error.starts_with("error in view ") && error.contains("no such table") {
+            return Vec::new();
+        }
         return vec![format!("{}: not taken back: {error}", change.said)];
     }
     let now = look(place.kind, driver, &place.name).await;

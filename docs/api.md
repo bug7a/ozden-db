@@ -354,12 +354,17 @@ closed or unknown gives the error "The connection is closed: open it again."
   the triggers of every table are read, word by word (`core/src/trigger_text.rs`: a table under another name, `INTO` left
   out, a partition by its own name, the transition tables of PostgreSQL). A new column or the drop of one too, when a trigger
   takes or writes whole rows of the table (`INSERT INTO log VALUES (...)`, `SELECT *`, `NEW.*`), and the drop of a table the
-  trigger of another one needs (a view of it stays, broken: no data is lost, and MySQL and SQLite let it). MySQL shows no
+  trigger of another one needs (a view of it stays, broken: no data is lost, and MySQL and SQLite let it). A name is looked
+  up in its place: the list of an INSERT is of its table, `status` may be a table here and a column there, `to_jsonb(NEW.*)`
+  is one value, and `to_jsonb(NEW)->>'size'` names a column. `core/tests/trigger_judge.rs` asks the server whether each
+  answer was right. MySQL shows no
   trigger of a table another session holds: one that can not name the table is not waited for, one that may is, for 5 s.
   SQLite writes a new name into its triggers, but lets a column go that one of them fills, and a table a trigger or a foreign
   key of another table needs: there the change is made, a write into every table is tried, and the change is taken back when
-  one stopped that worked before. Not read: a routine a trigger calls. PostgreSQL drops a key, a `CHECK` or an index with any one of its columns, so a column of one that has other
-  columns too is not dropped before it.
+  one stopped that worked before (a virtual table of a module this SQLite does not have is left out); a column a trigger
+  names is not dropped either when another table's column would answer in its place. Not read: a routine a trigger calls.
+  PostgreSQL drops a key, a `CHECK` or an index with any one of its columns, so a column of one that has other columns too
+  is not dropped before it.
 - **A new database, and the drop of one** (`core/src/databases.rs`; PostgreSQL: a schema of the database of the
   connection; SQLite refuses both: its database is a file, which Ozden DB never deletes). A new database of MySQL is
   `utf8mb4` whatever the default of the server is. `change_database` refuses to drop a database of the server itself,

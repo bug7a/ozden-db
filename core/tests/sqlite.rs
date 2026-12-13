@@ -2509,6 +2509,50 @@ async fn a_table_another_one_needs_is_not_dropped() {
     driver.close().await;
 }
 
+/// A file of another program may have a virtual table of a module this SQLite does not know, and a view whose table is gone:
+/// they stop no change of another table, and what would stop a trigger is still found
+#[tokio::test]
+async fn a_table_that_can_not_be_read_stops_no_other_change() {
+    let file = new_file();
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "CREATE TABLE books (id INTEGER PRIMARY KEY, name TEXT);
+         CREATE TABLE log (id INTEGER PRIMARY KEY, what TEXT);
+         CREATE TRIGGER noted AFTER INSERT ON books BEGIN INSERT INTO log (what) VALUES (NEW.name); END;
+         CREATE TABLE gone (a);
+         CREATE VIEW broken AS SELECT a FROM gone;
+         CREATE TRIGGER through INSTEAD OF INSERT ON broken BEGIN INSERT INTO log (what) VALUES (NEW.a); END;
+         DROP TABLE gone;
+         PRAGMA writable_schema = ON;
+         INSERT INTO sqlite_schema VALUES ('table', 'catalog', 'catalog', 0,
+                                           'CREATE VIRTUAL TABLE catalog USING no_such_module(''books.zip'')');",
+    )
+    .unwrap();
+    drop(db);
+    let driver = open(&file).await;
+    let driver = driver.as_ref();
+    let added = driver
+        .change_schema("main", "books", &add_column("more"))
+        .await;
+    assert_eq!(added, Ok(()));
+    let drop = SchemaChange::DropTable;
+    let error = driver
+        .change_schema("main", "log", &drop)
+        .await
+        .unwrap_err();
+    assert!(error.contains("\"books\""), "{error}");
+    let kept = driver
+        .run_query(
+            "",
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'catalog'",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept.results[0].rows[0][0], text("1"));
+    driver.close().await;
+}
+
 /// A column without a type keeps 5 and '5' apart, and the page shows 5 of both: the list of a condition has it once
 #[tokio::test]
 async fn a_value_that_shows_twice_is_listed_once() {
