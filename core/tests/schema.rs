@@ -326,6 +326,46 @@ async fn a_table_is_made_changed_and_dropped() {
     opened.close().await;
 }
 
+/// A trigger of another table, in another database too, writes into a column: its drop stops every new row of that table.
+/// A name that is only the one of the row of the trigger (NEW.name) says nothing of the table it writes into
+#[tokio::test]
+async fn a_column_a_trigger_of_another_table_writes_is_not_dropped() {
+    let driver = open().await;
+    let driver = driver.as_ref();
+    let made = format!(
+        "DROP DATABASE IF EXISTS ozden_safety_uses; CREATE DATABASE ozden_safety_uses; \
+         DROP TABLE IF EXISTS used_clients, used_audit; \
+         CREATE TABLE used_clients (id INT PRIMARY KEY, name VARCHAR(20)); \
+         CREATE TABLE used_audit (customer VARCHAR(20), name VARCHAR(20), noted INT); \
+         CREATE TRIGGER used_by_name AFTER INSERT ON used_clients FOR EACH ROW \
+             INSERT INTO used_audit (customer) VALUES (NEW.name); \
+         CREATE TABLE ozden_safety_uses.sales (id INT PRIMARY KEY, name VARCHAR(20)); \
+         CREATE TRIGGER ozden_safety_uses.used_from_afar AFTER INSERT ON ozden_safety_uses.sales FOR EACH ROW \
+             INSERT INTO {SAFETY_DATABASE}.used_audit (noted) VALUES (NEW.id); \
+         INSERT INTO used_clients VALUES (1, 'Ada')"
+    );
+    assert_eq!(run_safely(driver, &made).await.error, None);
+    let drop = async |table: &str, name: &str| {
+        let change = SchemaChange::DropColumn {
+            name: name.to_string(),
+        };
+        driver.change_schema(SAFETY_DATABASE, table, &change).await
+    };
+    for (table, column, user) in [
+        ("used_audit", "customer", "used_by_name"),
+        ("used_audit", "noted", "used_from_afar"),
+        ("used_clients", "name", "used_by_name"),
+    ] {
+        let error = drop(table, column).await.unwrap_err();
+        assert!(error.contains(user), "{table}.{column}: {error}");
+    }
+    assert_eq!(drop("used_audit", "name").await, Ok(()));
+    let read = "INSERT INTO used_clients VALUES (2, 'Ela'); INSERT INTO ozden_safety_uses.sales VALUES (1, 'b')";
+    assert_eq!(run_safely(driver, read).await.error, None);
+    let gone = "DROP DATABASE ozden_safety_uses; DROP TABLE used_clients, used_audit";
+    run_safely(driver, gone).await;
+}
+
 /// MySQL leaves the views and the triggers that name a renamed or dropped column as they are: the view fails (or shows
 /// another column that gets the name later), and no row can be added to a table with such a trigger
 #[tokio::test]

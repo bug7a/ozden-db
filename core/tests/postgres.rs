@@ -712,6 +712,65 @@ async fn a_dropped_column_takes_no_key_of_others_with_it() {
     driver.close().await;
 }
 
+/// A partition has an index of its own, with a column of its table in it: the column is dropped in the partition too
+#[tokio::test]
+async fn a_dropped_column_takes_no_key_of_a_partition_with_it() {
+    let driver = test_schema(
+        "t_drop_part",
+        "CREATE TABLE stock (region integer, sku text, retired boolean, free text) PARTITION BY LIST (region); \
+         CREATE TABLE stock_one PARTITION OF stock FOR VALUES IN (1) PARTITION BY LIST (region); \
+         CREATE TABLE stock_deep PARTITION OF stock_one FOR VALUES IN (1); \
+         CREATE INDEX of_all ON stock (region, free); DROP INDEX of_all; \
+         CREATE UNIQUE INDEX only_live ON stock_deep (sku) WHERE NOT retired; \
+         INSERT INTO stock VALUES (1, 'abc', false, 'x')",
+    )
+    .await;
+    let drop = async |name: &str| {
+        let change = SchemaChange::DropColumn {
+            name: name.to_string(),
+        };
+        driver.change_schema("t_drop_part", "stock", &change).await
+    };
+    let error = drop("retired").await.unwrap_err();
+    assert!(error.contains("only_live"), "{error}");
+    assert_eq!(drop("free").await, Ok(()));
+    let again = "INSERT INTO stock VALUES (1, 'abc', false)";
+    let run = driver.run_query("t_drop_part", again, false).await.unwrap();
+    assert!(run.error.unwrap().contains("only_live"));
+    driver.close().await;
+}
+
+/// The trigger of one table writes into another: a new name of that one, or of its column, stops every new row of the
+/// first
+#[tokio::test]
+async fn a_table_the_function_of_a_trigger_writes_keeps_its_names() {
+    let driver = test_schema(
+        "t_trigger_log",
+        "CREATE TABLE goods (id integer PRIMARY KEY, name text); CREATE TABLE log (what text, name text, at integer); \
+         CREATE FUNCTION keep_log() RETURNS trigger LANGUAGE plpgsql AS \
+            $$ BEGIN INSERT INTO t_trigger_log.log (what, at) VALUES (NEW.name, NEW.id); RETURN NEW; END $$; \
+         CREATE TRIGGER logged BEFORE INSERT ON goods FOR EACH ROW EXECUTE FUNCTION keep_log()",
+    )
+    .await;
+    let change =
+        async |change: SchemaChange| driver.change_schema("t_trigger_log", "log", &change).await;
+    let drop = |name: &str| SchemaChange::DropColumn {
+        name: name.to_string(),
+    };
+    let rename = SchemaChange::RenameTable {
+        new_name: "notes".to_string(),
+    };
+    for refused in [drop("what"), drop("at"), rename] {
+        let error = change(refused).await.unwrap_err();
+        assert!(error.contains("keep_log"), "{error}");
+    }
+    assert_eq!(change(drop("name")).await, Ok(()));
+    let add = "INSERT INTO goods VALUES (1, 'a')";
+    let run = driver.run_query("t_trigger_log", add, false).await.unwrap();
+    assert_eq!(run.error, None);
+    driver.close().await;
+}
+
 /// The function of a trigger reads a column of its row by its name: PostgreSQL gives the column a new name without a word,
 /// and every row added after it fails
 #[tokio::test]

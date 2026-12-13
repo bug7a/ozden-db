@@ -114,7 +114,8 @@ core/src/mysql_witness.rs  the row that tells whether a Save without an answer w
                          is before its COMMIT, as it is now
 core/src/mysql_moments.rs  the TIMESTAMPs of an SQL file in UTC, value by value (the session keeps its zone: its condition too)
 core/src/uses.rs         what names a column or a table in a text of its own (a view or a trigger of MySQL, the function of a
-                         trigger of PostgreSQL): a change that takes the name away is refused
+                         trigger of PostgreSQL; of another table and another database too), read word by word: a change that
+                         takes the name away is refused
 core/src/mysql_import.rs its rows into a table: INSERTs of 500 rows in one transaction, a strict sql_mode (fewer rows
                          when they are long: a statement stays under max_allowed_packet)
 core/src/mysql_sql.rs    the statements of a run, one by one as the mysql client sends them (DELIMITER, the body of a routine)

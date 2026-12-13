@@ -1610,26 +1610,46 @@ async fn check_not_computed_from(
     ))
 }
 
+/// The table, then its partitions and the tables that inherit from it: a change of a column is done in all of them
+async fn with_partitions(client: &Client, relation: &Relation) -> DbResult<Vec<u32>> {
+    let rows = client
+        .query(
+            "WITH RECURSIVE parts AS (SELECT i.inhrelid FROM pg_inherits i WHERE i.inhparent = $1 \
+             UNION SELECT i.inhrelid FROM pg_inherits i JOIN parts ON parts.inhrelid = i.inhparent) \
+             SELECT inhrelid FROM parts",
+            &[&relation.oid],
+        )
+        .await
+        .map_err(describe)?;
+    let parts = rows.iter().map(|row| row.get(0));
+    Ok(std::iter::once(relation.oid).chain(parts).collect())
+}
+
 /// WHY: PostgreSQL drops a key, a CHECK or an index with any one of its columns, without a word: the other columns lose
 /// their rule (a primary key with INCLUDE, the UNIQUE of two columns), and the same row can be added twice. What is only
 /// of the column goes with it.
-async fn check_no_shared_key(client: &Client, relation: &Relation, column: &str) -> DbResult<()> {
+/// tables: the table and its partitions, which may have keys of their own (what a partition has from its table is told
+/// once, as the one of the table).
+async fn check_no_shared_key(client: &Client, tables: &[u32], column: &str) -> DbResult<()> {
     let rows = client
         .query(
-            "SELECT DISTINCT COALESCE(quote_ident(c.conname) || ' ' || pg_get_constraintdef(c.oid), \
+            "SELECT DISTINCT COALESCE(quote_ident(c.conname) || ' ' || pg_get_constraintdef(c.oid) \
+                                          || CASE WHEN d.refobjid <> $3 THEN ' of ' || d.refobjid::regclass ELSE '' END, \
                                       pg_get_indexdef(i.indexrelid)) \
              FROM pg_depend d \
              JOIN pg_attribute used ON used.attrelid = d.refobjid AND used.attnum = d.refobjsubid \
              LEFT JOIN pg_constraint c ON d.classid = 'pg_constraint'::regclass AND c.oid = d.objid \
              LEFT JOIN pg_index i ON d.classid = 'pg_class'::regclass AND i.indexrelid = d.objid \
               AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.conrelid = i.indrelid) \
-             WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = $1 AND used.attname = $2 AND d.deptype = 'a' \
+             WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = ANY($1) AND used.attname = $2 AND d.deptype = 'a' \
               AND (c.oid IS NOT NULL OR i.indexrelid IS NOT NULL) \
+              AND (d.refobjid = $3 OR COALESCE(c.conislocal, true) \
+                   AND NOT EXISTS (SELECT 1 FROM pg_inherits h WHERE h.inhrelid = i.indexrelid)) \
               AND EXISTS (SELECT 1 FROM pg_depend o WHERE o.classid = d.classid AND o.objid = d.objid \
                           AND o.refclassid = d.refclassid AND o.refobjid = d.refobjid \
                           AND o.refobjsubid > 0 AND o.refobjsubid <> d.refobjsubid) \
              ORDER BY 1",
-            &[&relation.oid, &column],
+            &[&tables, &column, &tables[0]],
         )
         .await
         .map_err(describe)?;
@@ -1692,9 +1712,11 @@ async fn plan_of(
     }
     let relation = find_relation(client, schema, table).await?;
     let word = relation_word(&relation);
+    let tables = with_partitions(client, &relation).await?;
     match change {
         SchemaChange::RenameTable { new_name } => {
             check_name(new_name.trim(), "table")?;
+            check_postgres(client, &tables, schema, table, change).await?;
             return Ok(ChangePlan::of(vec![format!(
                 "ALTER {word} {target} RENAME TO {}",
                 quote(new_name.trim())
@@ -1708,7 +1730,7 @@ async fn plan_of(
     if relation.kind != "table" {
         return Err(VIEW_TEXT.to_string());
     }
-    check_postgres(client, relation.oid, table, change).await?;
+    check_postgres(client, &tables, schema, table, change).await?;
     match change {
         SchemaChange::AddColumn { column, after } => add_column_plan(&target, column, after),
         SchemaChange::ChangeColumn { name, column } => {
@@ -1720,7 +1742,7 @@ async fn plan_of(
         }
         SchemaChange::DropColumn { name } => {
             check_not_computed_from(client, &relation, name).await?;
-            check_no_shared_key(client, &relation, name).await?;
+            check_no_shared_key(client, &tables, name).await?;
             Ok(ChangePlan::of(vec![format!(
                 "ALTER TABLE {target} DROP COLUMN {}",
                 quote(name)
