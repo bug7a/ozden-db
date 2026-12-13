@@ -505,6 +505,13 @@ mod tests {
         Some(value.to_string())
     }
 
+    /// Written a minute ago. WHY: two writes one after the other may have the same time (15 ms in Windows)
+    fn set_back(path: &std::path::Path) {
+        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        let file = File::options().write(true).open(path);
+        file.and_then(|file| file.set_modified(earlier)).unwrap();
+    }
+
     #[test]
     fn a_file_changed_after_its_preview_is_told() {
         let name = format!("ozden-db-test-stamp-{}.csv", std::process::id());
@@ -514,12 +521,7 @@ mod tests {
         std::fs::write(&path, "A,0,0\nB,12,3\n").unwrap();
         let stamp = open().preview(",", false).unwrap().stamp;
         assert_eq!(open().check_stamp(&stamp), Ok(()));
-        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_modified(earlier))
-            .unwrap();
+        set_back(&path);
         let stamp = open().stamp;
         std::fs::write(&path, "A,0,0\nB,3,12\n").unwrap();
         let error = open().check_stamp(&stamp).unwrap_err();
@@ -534,6 +536,7 @@ mod tests {
         let rows = 5_000;
         let read_rest = |changed: Option<&str>| {
             std::fs::write(&path, "003,120\n".repeat(rows)).unwrap();
+            set_back(&path);
             let mut file = CsvFile::open(path.to_str().unwrap()).unwrap();
             let mut reader = CsvReader::new(&mut file.input, b',', false);
             reader.next_record().unwrap();
