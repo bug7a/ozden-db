@@ -391,6 +391,11 @@ async fn make(driver: &dyn Driver, kind: &str, place: &str, body: &str) {
     assert_eq!(run.error, None, "{triggers}");
 }
 
+fn is_mariadb_10(driver: &dyn Driver) -> bool {
+    let version = driver.server_version();
+    version.starts_with("10.") && version.contains("MariaDB")
+}
+
 /// What is wrong with the answer of the app to this change ("": nothing)
 async fn judge(driver: &dyn Driver, place: &str, body: &str, change: &Change) -> String {
     let before = fire(driver, place, None).await;
@@ -405,12 +410,20 @@ async fn judge(driver: &dyn Driver, place: &str, body: &str, change: &Change) ->
             return String::new();
         }
     }
-    let after = fire(driver, place, Some(change)).await;
-    let goes_on = after.as_ref().is_ok_and(|after| {
-        after
-            .iter()
-            .all(|(column, rows)| before.get(column) == Some(rows))
-    });
+    let is_same = |after: &Result<Written, String>| {
+        after.as_ref().is_ok_and(|after| {
+            after
+                .iter()
+                .all(|(column, rows)| before.get(column) == Some(rows))
+        })
+    };
+    let mut after = fire(driver, place, Some(change)).await;
+    // WHY: there a trigger that ran goes on with the columns its tables had, until the server reads them again
+    if answer.is_err() && is_same(&after) && is_mariadb_10(driver) {
+        driver.run_query(place, "FLUSH TABLES", true).await.unwrap();
+        after = fire(driver, place, Some(change)).await;
+    }
+    let goes_on = is_same(&after);
     let is_careful = CAREFUL
         .iter()
         .any(|(words, sql, _)| body.contains(words) && change.sql.contains(sql));
@@ -433,11 +446,10 @@ async fn check(kind: &str) {
     };
     let driver = open(kind).await;
     let words = std::env::var("OZDEN_DB_JUDGE").unwrap_or_default();
-    let is_mariadb_10 = kind == MYSQL && driver.server_version().starts_with("10.");
     let mut faults = Vec::new();
     let mut count = 0;
     for (kinds, body) in BODIES {
-        let stops_server = is_mariadb_10 && body.contains(STOPS_MARIADB_10);
+        let stops_server = is_mariadb_10(driver.as_ref()) && body.contains(STOPS_MARIADB_10);
         if !kinds.contains(&kind) || !body.contains(&words) || stops_server {
             continue;
         }
