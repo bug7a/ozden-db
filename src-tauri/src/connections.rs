@@ -17,7 +17,7 @@ use crate::settings;
 use ozden_db_core::{
     CellValue, ColumnValues, ConnectionSettings, CsvFile, CsvImport, CsvPreview, DatabaseChange,
     DatabaseContent, DbResult, Driver, ExportFormat, Exported, FilterColumn, FilterRow, FilterText,
-    ForeignKey, PageRequest, QueryRun, SchemaChange, Secrets, SshSettings, SshTrust,
+    ForeignKey, LinkAsk, PageRequest, QueryRun, SchemaChange, Secrets, SshSettings, SshTrust,
     TableColumn, TableEdits, TablePage, TableStructure, TreeNode, ValuesRequest,
 };
 use serde::Serialize;
@@ -247,21 +247,14 @@ pub async fn page_sql(
     open.get(handle)?.page_sql(&request).await
 }
 
-/// The condition of the rows a foreign key links to: the columns of the other table and the values of this row. key: the
-/// foreign key of the other table that points at this row (its values are compared as the key does)
+/// The condition of the rows the link of a row opens (a foreign key, in both directions)
 #[tauri::command]
 pub fn row_filter(
     open: State<'_, OpenConnections>,
     handle: u32,
-    columns: Vec<String>,
-    values: Vec<CellValue>,
-    key: Option<ForeignKey>,
+    link: LinkAsk,
 ) -> Result<String, String> {
-    let driver = open.get(handle)?;
-    match key {
-        Some(key) => driver.link_filter(&key, &values),
-        None => driver.row_filter(&columns, &values),
-    }
+    open.get(handle)?.link_filter(&link)
 }
 
 /// The condition of the rows whose columns hold a text: the list of the rows a foreign key can point at

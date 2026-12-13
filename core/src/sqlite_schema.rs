@@ -25,7 +25,7 @@ use crate::sqlite::{
 use crate::written::{check_default, Keeper};
 use crate::{
     CellValue, ColumnDefault, ColumnDefinition, ColumnDetail, DbResult, FilterColumn, ForeignKey,
-    IndexInfo, SchemaChange, TableStructure,
+    IndexInfo, LinkAsk, SchemaChange, TableStructure,
 };
 use rusqlite::types::Value;
 use rusqlite::Connection;
@@ -437,20 +437,29 @@ fn compares_alike(conn: &Connection, key: &ForeignKey) -> bool {
 /// the columns compare otherwise: SQLite compares a key as the referenced column does ("abc" points at "ABC" of a
 /// NOCASE column), so "Pid" = 'ABC' shows fewer rows than a deleted row takes with it. WHY the +: the value of the key
 /// is taken as it is, and the referenced column says how it is compared.
-pub(crate) fn link_filter(key: &ForeignKey, values: &[CellValue]) -> DbResult<String> {
-    if !key.compares_as_referenced || key.columns.len() != key.referenced_columns.len() {
-        return row_filter(&key.columns, values);
-    }
-    if key.referenced_columns.len() != values.len() {
+pub(crate) fn link_filter(link: &LinkAsk) -> DbResult<String> {
+    let columns = link.asked_columns();
+    if columns.is_empty() || columns.len() != link.values.len() {
         return Err("A link needs a value for each of its columns.".to_string());
     }
+    let through = link.key.as_ref().filter(|key| {
+        key.compares_as_referenced && key.columns.len() == key.referenced_columns.len()
+    });
+    let Some(key) = through else {
+        let parts: DbResult<Vec<String>> = columns
+            .iter()
+            .enumerate()
+            .map(|(place, column)| link_value(link, place, &quote(column)))
+            .collect();
+        return Ok(parts?.join(" AND "));
+    };
     let row = if key.table.eq_ignore_ascii_case("referenced") {
         quote("referenced row")
     } else {
         quote("referenced")
     };
     let mut parts = Vec::new();
-    for ((column, referenced), value) in key.columns.iter().zip(&key.referenced_columns).zip(values)
+    for (place, (column, referenced)) in key.columns.iter().zip(&key.referenced_columns).enumerate()
     {
         let referenced = format!("{row}.{}", quote(referenced));
         parts.push(format!(
@@ -458,7 +467,7 @@ pub(crate) fn link_filter(key: &ForeignKey, values: &[CellValue]) -> DbResult<St
             quote(&key.table),
             quote(column)
         ));
-        parts.push(equals(&referenced, value)?);
+        parts.push(link_value(link, place, &referenced)?);
     }
     Ok(format!(
         "EXISTS (SELECT 1 FROM {}.{} AS {row} WHERE {})",
@@ -466,6 +475,17 @@ pub(crate) fn link_filter(key: &ForeignKey, values: &[CellValue]) -> DbResult<St
         quote(&key.referenced_table),
         parts.join(" AND ")
     ))
+}
+
+/// name = a value of the link. WHY the text itself of a column of texts: a column without a type keeps 5 and '5' apart, and
+/// the key points at the '5'
+fn link_value(link: &LinkAsk, place: usize, name: &str) -> DbResult<String> {
+    match (&link.values[place], link.types.get(place)) {
+        (CellValue::Text(text), Some(type_name)) if is_text_column(type_name) => {
+            Ok(format!("{name} = {}", text_literal(text)))
+        }
+        (value, _) => equals(name, value),
+    }
 }
 
 /// The condition of the rows whose columns have these values (Ex: "id" = 5 AND "code" = 'a''b')

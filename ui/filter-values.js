@@ -34,11 +34,14 @@ FilterValues.toggle = function (filter, condition) {
 FilterValues.open = function (filter, condition) {
     const view = filter.view;
     const columnIndex = view.info.columns.findIndex(function (column) { return column.name == condition.column; });
+    const link = TableTab.findLinkOfColumn(view, columnIndex);
     const values = {
         filter: filter,
         condition: condition,
         column: view.info.columns[columnIndex],
-        link: TableTab.findLinkOfColumn(view, columnIndex),
+        // WHY not a key that compares its values another way (SQLite, NOCASE): "abc" points at the row of "ABC", and the
+        // condition would look for "ABC" only. The list has the values of the column itself then
+        link: (link && link.comparesAsReferenced) ? null : link,
         labelColumn: "", // the column that names a row of the other table
         labels: new Map(), // a key of the other table -> the name of its row
         found: [], // the values the server sent last

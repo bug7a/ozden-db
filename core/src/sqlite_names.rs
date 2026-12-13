@@ -84,16 +84,19 @@ impl<'a> QuotedNames<'a> {
 
     /// work runs a statement that is made. WHY more for an ALTER TABLE: it reads the views and the triggers while it
     /// runs, and stops at a text of one. With the rule of texts it would go on, but a column another view uses would go
-    /// with no error, and its name would be a text there for ever. So their texts are written as texts first
+    /// with no error, and its name would be a text there for ever. So their texts are written as texts first; before a
+    /// new name that one of them has as a text too ("active" of a view would be the new column, without a word)
     pub(crate) fn run<T>(
         &self,
         sql: &str,
         mut work: impl FnMut() -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        let done = work();
         let is_alter = first_word(sql).eq_ignore_ascii_case("ALTER");
-        if !is_alter || !done.as_ref().is_err_and(is_about_text) {
-            return done;
+        if !is_alter || !self.has_text_named_in(sql)? {
+            let done = work();
+            if !is_alter || !done.as_ref().is_err_and(is_about_text) {
+                return done;
+            }
         }
         self.conn.execute_batch("SAVEPOINT texts")?;
         self.read_as_texts(true);
@@ -105,6 +108,23 @@ impl<'a> QuotedNames<'a> {
         }
         self.conn.execute_batch("RELEASE texts")?;
         done
+    }
+
+    /// true: a view or a trigger has a name in double quotes that is in sql too (a column of it, or a text)
+    fn has_text_named_in(&self, sql: &str) -> rusqlite::Result<bool> {
+        let sql = sql.to_lowercase();
+        let mut read = self.conn.prepare(
+            "SELECT sql FROM main.sqlite_schema WHERE type IN ('view', 'trigger') AND sql LIKE '%\"%'",
+        )?;
+        let mut rows = read.query([])?;
+        while let Some(row) = rows.next()? {
+            let made: String = row.get(0)?;
+            let names = names_in_double_quotes(&made.to_lowercase());
+            if names.iter().any(|name| has_name(&sql, name)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn read_as_texts(&self, is_on: bool) {
@@ -156,6 +176,42 @@ fn as_written(error: Error, sql: &str) -> Error {
 /// The statement with each name in double quotes written in back quotes
 fn in_back_quotes(sql: &str) -> String {
     let mut written = String::with_capacity(sql.len());
+    for part in parts_of(sql) {
+        match name_of(part) {
+            Some(name) => written.push_str(&format!("`{}`", name.replace('`', "``"))),
+            None => written.push_str(part),
+        }
+    }
+    written
+}
+
+fn names_in_double_quotes(sql: &str) -> Vec<String> {
+    parts_of(sql).into_iter().filter_map(name_of).collect()
+}
+
+/// true: the name is a word of sql (one with another letter in it, as a space: it is there)
+fn has_name(sql: &str, name: &str) -> bool {
+    let is_of_word = |letter: char| letter.is_alphanumeric() || letter == '_';
+    match name.chars().all(is_of_word) {
+        true => {
+            !name.is_empty()
+                && sql
+                    .split(|letter| !is_of_word(letter))
+                    .any(|word| word == name)
+        }
+        false => sql.contains(name),
+    }
+}
+
+/// a"b of "a""b"
+fn name_of(part: &str) -> Option<String> {
+    let name = part.strip_prefix('"')?.strip_suffix('"')?;
+    Some(name.replace("\"\"", "\""))
+}
+
+/// Each text, name in quotes and comment as one part; any other letter alone
+fn parts_of(sql: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
     let mut rest = sql;
     while let Some(first) = rest.chars().next() {
         let length = match first {
@@ -166,15 +222,10 @@ fn in_back_quotes(sql: &str) -> String {
             _ => first.len_utf8(),
         };
         let (part, after) = rest.split_at(length);
-        if first == '"' && part.len() > 1 && part.ends_with('"') {
-            let name = part[1..part.len() - 1].replace("\"\"", "\"");
-            written.push_str(&format!("`{}`", name.replace('`', "``")));
-        } else {
-            written.push_str(part);
-        }
+        parts.push(part);
         rest = after;
     }
-    written
+    parts
 }
 
 /// The length of a text or a name in quotes at the start of sql (a quote in it is written twice)

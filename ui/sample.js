@@ -895,9 +895,10 @@ Sample.commands = {
 
     // The sample writes a value in quotes only (Rust writes a backslash or a control character as hex)
     row_filter: function (args) {
-        if (args.values.some(function (value) { return value === null; })) return Sample.fail("The value is NULL: it points at no row.");
-        const parts = args.columns.map(function (column, index) {
-            return Sample.quote(column) + " = '" + String(args.values[index]).replace(/'/g, "''") + "'";
+        const link = args.link;
+        if (link.values.some(function (value) { return value === null; })) return Sample.fail("The value is NULL: it points at no row.");
+        const parts = link.columns.map(function (column, index) {
+            return Sample.quote(column) + " = '" + String(link.values[index]).replace(/'/g, "''") + "'";
         });
         return Sample.later(parts.join(" AND "));
     },

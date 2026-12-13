@@ -2400,16 +2400,28 @@ TableTab.findRowLinks = function (view, rowIndex) {
         const columnIndex = view.info.columns.findIndex(function (column) { return column.name == name; });
         return (columnIndex == -1) ? null : view.rows[rowIndex][columnIndex];
     };
+    const typeOf = function (name) { return TableTab.findLinkType(view, rowIndex, name); };
     const links = [];
     (view.info.foreignKeys || []).forEach(function (key) {
-        links.push(TableTab.makeLink(key.referencedDatabase, key.referencedTable, key.referencedColumns, key.columns.map(valueOf)));
+        const link = TableTab.makeLink(key.referencedDatabase, key.referencedTable, key.referencedColumns, key.columns.map(valueOf));
+        link.types = key.columns.map(typeOf);
+        links.push(link);
     });
     (view.info.referencedBy || []).forEach(function (key) {
         const link = TableTab.makeLink(key.database, key.table, key.columns, key.referencedColumns.map(valueOf));
+        link.types = key.referencedColumns.map(typeOf);
         link.key = key;
         links.push(link);
     });
     return links;
+};
+
+// The type of the saved value of a cell: the one of its column, and "TEXT" for a text in a column of SQLite without a type
+// ('5' beside 5)
+TableTab.findLinkType = function (view, rowIndex, name) {
+    const columnIndex = view.info.columns.findIndex(function (column) { return column.name == name; });
+    if (columnIndex == -1) return "";
+    return view.textCells.has(rowIndex + ":" + columnIndex) ? "TEXT" : view.info.columns[columnIndex].typeName;
 };
 
 // A link: the table, its columns and the values they must have (a NULL value points at no row). key: the foreign key
@@ -2423,6 +2435,7 @@ TableTab.makeLink = function (database, table, columns, values) {
         table: table,
         columns: columns,
         values: values,
+        types: [],
         key: null,
         canOpen: !values.includes(null),
         text: "Open " + table + " where " + pairs.join(" and "),
@@ -2440,7 +2453,7 @@ TableTab.openLink = async function (link) {
     const handle = App.open.handle;
     let filter = "";
     try {
-        filter = await Backend.rowFilter(handle, link.columns, link.values, link.key);
+        filter = await Backend.rowFilter(handle, link.columns, link.values, link.types, link.key);
     } catch (error) {
         showError(error);
         return;

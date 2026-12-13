@@ -268,6 +268,28 @@ pub struct ForeignKey {
     pub compares_as_referenced: bool,
 }
 
+/// The link of a row: the rows of another table that have its values, in both directions of a foreign key
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkAsk {
+    /// The columns of the other table
+    pub columns: Vec<String>,
+    pub values: Vec<CellValue>,
+    /// The type of the column each value is of ([]: not known). SQLite: "TEXT" for a text in a column without a type,
+    /// where 5 and '5' are two values the page shows the same
+    #[serde(default)]
+    pub types: Vec<String>,
+    /// The foreign key of the other table, when its rows point at this one (None: this row points at it)
+    #[serde(default)]
+    pub key: Option<ForeignKey>,
+}
+
+impl LinkAsk {
+    pub(crate) fn asked_columns(&self) -> &[String] {
+        self.key.as_ref().map_or(&self.columns, |key| &key.columns)
+    }
+}
+
 /// A column as the structure of its table shows it
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -751,9 +773,9 @@ pub trait Driver: Send + Sync {
     /// The condition (the text after WHERE) of the rows whose columns have these values: the rows a foreign key
     /// links. It means the same in every sql_mode of the server.
     fn row_filter(&self, columns: &[String], values: &[CellValue]) -> DbResult<String>;
-    /// The condition of the rows of key.table that point at the row with these values in its referenced columns
-    fn link_filter(&self, key: &ForeignKey, values: &[CellValue]) -> DbResult<String> {
-        self.row_filter(&key.columns, values)
+    /// The condition of the rows a link opens (LinkAsk)
+    fn link_filter(&self, link: &LinkAsk) -> DbResult<String> {
+        self.row_filter(link.asked_columns(), &link.values)
     }
     /// The condition of the rows whose column has this value (NULL: IS NULL), after filter (the condition of the rows
     /// shown) when it has one, and not a second time: "Filter by this value" of the menu of a cell. type_name: of the column, as its

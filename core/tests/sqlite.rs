@@ -19,9 +19,10 @@ mod conditions;
 mod locked;
 
 use ozden_db_core::{
-    connect, create_sqlite_file, BytesStart, CellEdit, CellRequest, CellValue, ConnectionSettings,
-    CsvImport, CsvOptions, DatabaseChange, Driver, ExportFormat, ForeignKey, PageRequest, QueryRun,
-    RowChange, SchemaChange, Secrets, SshTrust, TableEdits, TablePage,
+    connect, create_sqlite_file, BytesStart, CellEdit, CellRequest, CellValue, ColumnDefault,
+    ColumnDefinition, ConnectionSettings, CsvImport, CsvOptions, DatabaseChange, Driver,
+    ExportFormat, ForeignKey, LinkAsk, PageRequest, QueryRun, RowChange, SchemaChange, Secrets,
+    SshTrust, TableEdits, TablePage,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -2327,7 +2328,12 @@ async fn a_link_finds_the_rows_the_foreign_key_holds() {
             .iter()
             .find(|key| key.columns == [column])
             .unwrap();
-        let filter = driver.link_filter(key, &[text(value)]).unwrap();
+        let link = LinkAsk {
+            values: vec![text(value)],
+            key: Some(key.clone()),
+            ..Default::default()
+        };
+        let filter = driver.link_filter(&link).unwrap();
         let found = rows(driver, "child", &filter).await;
         let ids: Vec<String> = found.iter().map(|row| format!("{:?}", row[0])).collect();
         let wanted: Vec<String> = expected
@@ -2337,6 +2343,102 @@ async fn a_link_finds_the_rows_the_foreign_key_holds() {
         assert_eq!(ids, wanted, "{filter}");
     }
     driver.close().await;
+}
+
+/// A column without a type keeps the text '5' and the number 5 apart, and the page shows 5 of both: the link of each opens
+/// the rows of its own key, in both directions
+#[tokio::test]
+async fn a_link_of_a_text_that_reads_as_a_number_opens_its_own_row() {
+    let driver = file_of(
+        "CREATE TABLE teams (id INTEGER PRIMARY KEY, code UNIQUE);
+         CREATE TABLE kids (id INTEGER PRIMARY KEY, code TEXT REFERENCES teams (code), raw REFERENCES teams (code));
+         INSERT INTO teams VALUES (1, '5'), (2, 5);
+         INSERT INTO kids VALUES (1, '5', 5), (2, NULL, '5');",
+    )
+    .await;
+    let driver = driver.as_ref();
+    let teams = driver.table_page(&request("teams", "")).await.unwrap();
+    assert_eq!(teams.number_texts, [(0, 1)]);
+    let found = async |table: &str, link: LinkAsk| {
+        let filter = driver.link_filter(&link).unwrap();
+        let found = rows(driver, table, &filter).await;
+        assert_eq!(found.len(), 1, "{filter}");
+        found[0][0].clone()
+    };
+    for (type_name, team, by_text, by_raw) in [("TEXT", "1", "1", "2"), ("", "2", "", "1")] {
+        let to_team = LinkAsk {
+            columns: vec!["code".to_string()],
+            values: vec![text("5")],
+            types: vec![type_name.to_string()],
+            key: None,
+        };
+        assert_eq!(found("teams", to_team.clone()).await, text(team));
+        for (column, kid) in [("code", by_text), ("raw", by_raw)] {
+            let mut keys = teams.info.referenced_by.iter();
+            let key = keys.find(|key| key.columns == [column]).cloned();
+            // (no text of a column of texts is the number 5)
+            if !kid.is_empty() {
+                let to_kid = LinkAsk {
+                    key,
+                    ..to_team.clone()
+                };
+                assert_eq!(found("kids", to_kid).await, text(kid), "{column}");
+            }
+        }
+    }
+    driver.close().await;
+}
+
+/// A view of an old file has a text in double quotes: a new column of that name would take its place, without a word
+#[tokio::test]
+async fn a_new_column_is_not_what_a_view_means_by_its_text() {
+    let file = new_file();
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "CREATE TABLE clients (id INTEGER PRIMARY KEY, state TEXT);
+         INSERT INTO clients VALUES (1, 'active'), (2, 'closed');
+         CREATE TABLE log (what TEXT);
+         CREATE VIEW present AS SELECT \"id\" FROM clients WHERE state = \"active\";
+         CREATE TRIGGER noted AFTER INSERT ON clients WHEN NEW.state = \"closed\"
+            BEGIN INSERT INTO log VALUES (\"it is closed\"); END;",
+    )
+    .unwrap();
+    let driver = open(&file).await;
+    let driver = driver.as_ref();
+    let added = SchemaChange::AddColumn {
+        column: ColumnDefinition {
+            name: "Active".to_string(),
+            type_name: "INTEGER".to_string(),
+            is_nullable: true,
+            default: ColumnDefault::None,
+            is_auto: false,
+            on_update: String::new(),
+            comment: String::new(),
+            charset: String::new(),
+            collation: String::new(),
+        },
+        after: None,
+    };
+    let changed = driver.change_schema("main", "clients", &added).await;
+    assert_eq!(changed, Ok(()));
+    let by_hand = "ALTER TABLE clients ADD COLUMN closed INTEGER; \
+                   INSERT INTO clients (id, state) VALUES (3, 'closed'), (4, 'active')";
+    let run = driver
+        .run_in_session("tab", "main", by_hand, false)
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    let present: Vec<i64> = read_numbers(&db, "SELECT id FROM present ORDER BY id");
+    assert_eq!(present, [1, 4]);
+    let noted: Vec<i64> = read_numbers(&db, "SELECT count(*) FROM log");
+    assert_eq!(noted, [1]);
+    driver.close().await;
+}
+
+fn read_numbers(db: &rusqlite::Connection, sql: &str) -> Vec<i64> {
+    let mut statement = db.prepare(sql).unwrap();
+    let rows = statement.query_map([], |row| row.get(0)).unwrap();
+    rows.map(Result::unwrap).collect()
 }
 
 /// A view or a trigger with a text in double quotes makes SQLite read its texts; the names of the person stay names

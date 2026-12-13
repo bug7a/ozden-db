@@ -42,7 +42,7 @@ use crate::tunnel::expand_home;
 use crate::{
     check_condition, one_statement, CellRequest, CellValue, ColumnInfo, ColumnValues,
     ConnectionSettings, CsvImport, DbResult, Driver, ExportFormat, ExportWriter, Exported,
-    FilterColumn, FilterRow, FilterText, ForeignKey, PageRequest, QueryResult, QueryRun,
+    FilterColumn, FilterRow, FilterText, ForeignKey, LinkAsk, PageRequest, QueryResult, QueryRun,
     SchemaChange, SqlDialect, SqlNames, TableColumn, TableEdits, TableInfo, TablePage,
     TableStructure, TreeNode, ValuesRequest, COLUMN_NAMES_MAX, PAGE_LIMIT_MAX, QUERY_ROW_LIMIT,
 };
@@ -1217,8 +1217,8 @@ impl Driver for SqliteDriver {
         row_filter(columns, values)
     }
 
-    fn link_filter(&self, key: &ForeignKey, values: &[CellValue]) -> DbResult<String> {
-        link_filter(key, values)
+    fn link_filter(&self, link: &LinkAsk) -> DbResult<String> {
+        link_filter(link)
     }
 
     fn search_filter(&self, columns: &[String], text: &str) -> DbResult<String> {

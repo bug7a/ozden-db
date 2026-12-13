@@ -62,6 +62,9 @@ ForeignKey      { name, database, table, columns, referencedDatabase, referenced
                   "SET NULL", "SET DEFAULT", "RESTRICT" or "NO ACTION" (what a delete or a change of a key does
                   to the rows that point at it); comparesAsReferenced: SQLite, left out when false: the two columns
                   compare a text otherwise (NOCASE, a number and a text), and the key compares as the referenced one
+LinkAsk         { columns: [name], values: [Cell], types: [typeName], key: ForeignKey or null }   the columns of the other
+                  table and the values its rows must have; types: of the column each value is of ([]: not known; "TEXT" for
+                  one of numberTexts); key: one of referencedBy when its rows point at this one (null: this row points at it)
 PageRequest     { database, table, filter, orderBy, descending, offset, limit, knownTotal, cancelKey, skipCount }
                   filter: the text after WHERE ("" = all rows); orderBy: "" = the order of the key; limit <= 1000
                   (a column of orderBy is followed by the key: rows of the same value keep one order across pages)
@@ -215,7 +218,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `database_columns` | `handle`, `database` | `[{ table, name, typeName }]`: every column of its tables and views (at most 20 000), the names the SQL editor offers |
 | `database_foreign_keys` | `handle`, `database` | `[ForeignKey]`: the foreign keys of its tables (at most 5 000), the `JOIN ... ON` the SQL editor offers |
 | `page_sql` | `handle`, `request` (as `table_page`) | the `SELECT` of the rows of that page (its condition, its order with the key, its `LIMIT` / `OFFSET`), a text for a new SQL tab: Open as SQL |
-| `row_filter` | `handle`, `columns`, `values: [Cell]`, `key: ForeignKey or null` | the condition of the rows whose columns have these values (a text); `key` (one of `referencedBy`): of the rows that point by it at the row with these values |
+| `row_filter` | `handle`, `link: LinkAsk` | the condition (a text) of the rows a link opens |
 | `search_filter` | `handle`, `columns`, `text` | the condition of the rows whose columns hold the text (a part of a value, as a text, the case not counted where the server can: `ILIKE` of PostgreSQL); `""` for an empty text: the list of the rows a foreign key can point at |
 | `value_filter` | `handle`, `filter`, `column`, `typeName`, `value: Cell` | "Filter by this value": the condition of the rows whose column (of the type `baseType`, else `typeName`, of its `Column`) has the value (`IS NULL` for null), as `filter AND ...` when filter is not "": in parentheses when it is not a plain list joined with `AND`, and as it is when it has the condition already (its line comments, `--` and `#` of MySQL, go first: the WHERE field is one line, a comment would hide the rest) |
 | `filter_text` | `handle`, `columns: [FilterColumn]`, `rows: [FilterRow]` | `FilterText`: the conditions of the window of the WHERE written in the SQL of the kind |
@@ -260,11 +263,13 @@ closed or unknown gives the error "The connection is closed: open it again."
   bytes (`_utf8mb4 X'...'`), bytes as their hex (`X'...'`), so it means the same in every `sql_mode`. A NULL value,
   and bytes the page has only the first of (more than 16), point at no row it can find: an error. With a `key` that
   `comparesAsReferenced` the rows are looked for through the referenced table (`EXISTS (...)`): SQLite compares a key as
-  the referenced column does, so `"kind" = 'ABC'` would show fewer rows than a deleted row takes with it.
+  the referenced column does, so `"kind" = 'ABC'` would show fewer rows than a deleted row takes with it. SQLite asks
+  for the text '5' when the value is of a column of texts (`types`): a column without a type keeps 5 and '5' apart.
 - **SQLite reads a name in double quotes that is no column as a text**; a statement or a condition the person writes does not
   (`core/src/sqlite_names.rs`, as the `sqlite3` program since 3.41): `WHERE "stauts" <> 'done'` is an error, not every
   row, and a column a view or a trigger uses is not dropped. A view or a trigger of the file with such a text works;
-  the names of the statement that reads it stay names, and before an ALTER TABLE such texts are written in single quotes.
+  the names of the statement that reads it stay names, and before an ALTER TABLE such texts are written in single quotes
+  (a new column `active` would be what the view means by `"active"`).
 - `save_changes` writes **all the edits or none** (one transaction): the changed cells, then the deleted rows, then
   the new rows. A row is found by the values of its primary key; when one is not found (changed or deleted since it
   was read), or a new row is refused (a value it needs), nothing is saved and the error says so. Each changed cell is

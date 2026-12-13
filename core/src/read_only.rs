@@ -21,9 +21,9 @@
 use crate::{
     CellRequest, CellValue, ColumnValues, CsvImport, DatabaseChange, DatabaseContent,
     DatabaseExport, DatabaseExported, DatabaseImport, DatabaseImported, DbResult, Driver,
-    ExportFormat, Exported, FilterColumn, FilterRow, FilterText, ForeignKey, PageRequest, Progress,
-    QueryRun, SchemaChange, TableColumn, TableEdits, TableInfo, TablePage, TableStructure,
-    TreeNode, ValuesRequest,
+    ExportFormat, Exported, FilterColumn, FilterRow, FilterText, ForeignKey, LinkAsk, PageRequest,
+    Progress, QueryRun, SchemaChange, TableColumn, TableEdits, TableInfo, TablePage,
+    TableStructure, TreeNode, ValuesRequest,
 };
 use async_trait::async_trait;
 use std::io::{BufRead, Write};
@@ -132,8 +132,8 @@ impl Driver for ReadOnlyDriver {
         self.inner.row_filter(columns, values)
     }
 
-    fn link_filter(&self, key: &ForeignKey, values: &[CellValue]) -> DbResult<String> {
-        self.inner.link_filter(key, values)
+    fn link_filter(&self, link: &LinkAsk) -> DbResult<String> {
+        self.inner.link_filter(link)
     }
 
     fn value_filter(

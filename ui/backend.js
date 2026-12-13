@@ -159,11 +159,11 @@ Backend.pageSql = function (handle, request) {
     return Backend.call("page_sql", { handle: handle, request: request });
 };
 
-// The condition of the rows a foreign key links to: the columns of the other table, the values of this row (a text,
-// or { binary, hex }); Rust writes it, so it means the same in every sql_mode of the server. key: a foreign key of
-// referencedBy: the rows that point at the row with these values (null: columns is enough)
-Backend.rowFilter = function (handle, columns, values, key = null) {
-    return Backend.call("row_filter", { handle: handle, columns: columns, values: values, key: key });
+// The condition of the rows the link of a row opens: the columns of the other table and the values of this row (a text, null
+// or { binary, hex }); Rust writes it, so it means the same in every sql_mode of the server. types: the type of the column
+// each value is of (TableTab.findLinkType); key: a foreign key of the other table whose rows point at this one
+Backend.rowFilter = function (handle, columns, values, types = [], key = null) {
+    return Backend.call("row_filter", { handle: handle, link: { columns: columns, values: values, types: types, key: key } });
 };
 
 // "Filter by this value": the condition of the rows whose column has the value of a cell (null: IS NULL), after
