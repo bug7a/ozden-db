@@ -27,7 +27,9 @@ use crate::grid::{
 };
 use crate::mysql_databases::{self, read_content};
 use crate::mysql_dump;
-use crate::mysql_exact::{as_sent_text, float_as_double, float_text, is_float_type, prepare_exact};
+use crate::mysql_exact::{
+    as_sent_text, float_as_double, float_text, forget, is_float_type, prepare_exact,
+};
 use crate::mysql_import::import_rows;
 use crate::mysql_kept::made_text;
 use crate::mysql_links::{
@@ -669,7 +671,9 @@ async fn read_results(
     sql: &str,
 ) -> (Vec<QueryResult>, Option<mysql_async::Error>) {
     if let Some(statement) = prepare_exact(conn, sql).await {
-        return match read_exact_rows(conn, statement).await {
+        let read = read_exact_rows(conn, statement.clone()).await;
+        forget(conn, statement).await;
+        return match read {
             Ok(result) => (vec![result], None),
             Err(error) => (Vec::new(), Some(error)),
         };
@@ -1155,8 +1159,12 @@ async fn export_result(
         None => (sql.to_string(), None),
     };
     if let Some(statement) = prepare_exact(conn, &sql).await {
-        let mut result = conn.exec_iter(statement, ()).await.map_err(describe)?;
-        return write_result(&mut result, columns, format, out).await;
+        let exported = match conn.exec_iter(statement.clone(), ()).await {
+            Ok(mut result) => write_result(&mut result, columns, format, out).await,
+            Err(error) => Err(describe(error)),
+        };
+        forget(conn, statement).await;
+        return exported;
     }
     let mut result = conn.query_iter(sql).await.map_err(describe)?;
     write_result(&mut result, columns, format, out).await

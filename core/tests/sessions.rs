@@ -439,6 +439,49 @@ async fn an_export_has_the_rows_its_tab_shows() {
     driver.close().await;
 }
 
+/// WHY these types: a FLOAT is read with a statement the library prepares, a TIMESTAMP of an SQL file with another one
+#[tokio::test]
+async fn the_same_text_after_a_use_reads_the_other_database() {
+    let driver = open().await;
+    let driver = driver.as_ref();
+    for (name, row) in [("a", "1, 12.5"), ("b", "9, 7.89")] {
+        let made = format!(
+            "DROP DATABASE IF EXISTS ozden_safety_use_{name}; CREATE DATABASE ozden_safety_use_{name}; \
+             CREATE TABLE ozden_safety_use_{name}.events (id INT, cost FLOAT, seen TIMESTAMP NULL); \
+             INSERT INTO ozden_safety_use_{name}.events VALUES ({row}, '2026-01-02 03:04:05')"
+        );
+        run_safely(driver, &made).await;
+    }
+    let sql = "SELECT * FROM events";
+    for (name, id, cost) in [("a", "1", "12.5"), ("b", "9", "7.89"), ("a", "1", "12.5")] {
+        let run = driver
+            .run_in_session("tab-use", "", &format!("USE ozden_safety_use_{name}"), true)
+            .await
+            .unwrap();
+        assert_eq!(run.error, None);
+        let seen = driver
+            .run_in_session("tab-use", "", sql, true)
+            .await
+            .unwrap();
+        assert_eq!(first_text(&seen), id, "the run in {name}");
+        for format in [ExportFormat::Csv, ExportFormat::Sql] {
+            let mut out: Vec<u8> = Vec::new();
+            driver
+                .export_query("tab-use", "", sql, format, &mut out)
+                .await
+                .unwrap();
+            let file = String::from_utf8(out).unwrap();
+            assert!(file.contains(cost), "the file of {name}: {file}");
+        }
+    }
+    driver.close_session("tab-use").await;
+    run_safely(
+        driver,
+        "DROP DATABASE ozden_safety_use_a; DROP DATABASE ozden_safety_use_b",
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn a_stop_ends_the_statement_not_the_transaction() {
     let opened = open().await;

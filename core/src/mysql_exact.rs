@@ -28,8 +28,8 @@ const NO_DECIMALS: u8 = 31;
 const PLAIN_FROM: f64 = 1e-15;
 const PLAIN_BELOW: f64 = 1e15;
 
-/// The statement, ready to run in the binary protocol, when a column of its result is a FLOAT. None: the text protocol
-/// loses nothing of it, or the server does not prepare it (its run says the error)
+/// The statement, ready to run in the binary protocol, when a column of its result is a FLOAT (forget() it after its
+/// run). None: the text protocol loses nothing of it, or the server does not prepare it (its run says the error)
 pub(crate) async fn prepare_exact(conn: &mut Conn, sql: &str) -> Option<Statement> {
     if !is_reading(sql) {
         return None;
@@ -45,19 +45,18 @@ pub(crate) async fn prepare_exact(conn: &mut Conn, sql: &str) -> Option<Statemen
     None
 }
 
-/// The columns the statement gives now (None: the server does not prepare it). WHY prepared twice: the library keeps the
-/// statements of a connection by their text, with the types their columns had then
+/// The columns the statement gives now (None: the server does not prepare it)
 pub(crate) async fn columns_of(conn: &mut Conn, sql: &str) -> Option<Vec<Column>> {
-    let kept = conn.prep(sql).await.ok()?;
-    forget(conn, kept).await;
     let statement = conn.prep(sql).await.ok()?;
     let columns = statement.columns().to_vec();
     forget(conn, statement).await;
     Some(columns)
 }
 
-/// WHY its error is not looked at: a lost connection is found by the next statement
-async fn forget(conn: &mut Conn, statement: Statement) {
+/// Every statement of a person ends in it. WHY: the library keeps the statements of a connection by their text, and the
+/// server ties the names of one to the database it was prepared in: the same text after a USE would read the tables of
+/// the earlier database. WHY its error is not looked at: a lost connection is found by the next statement
+pub(crate) async fn forget(conn: &mut Conn, statement: Statement) {
     let _ = conn.close(statement).await;
 }
 

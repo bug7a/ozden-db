@@ -13,7 +13,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::mysql::{describe, quote, read_term};
-use crate::mysql_exact::{columns_of, is_reading};
+use crate::mysql_exact::{columns_of, forget, is_reading};
 use crate::{ColumnInfo, DbResult};
 use mysql_async::consts::ColumnType;
 use mysql_async::prelude::Queryable;
@@ -57,7 +57,10 @@ pub(crate) async fn query_in_utc(conn: &mut Conn, sql: &str) -> DbResult<Option<
     }
     let sql = wrapped(sql, &columns);
     match conn.prep(&sql).await {
-        Ok(_) => Ok(Some(InUtc { sql, columns })),
+        Ok(tried) => {
+            forget(conn, tried).await;
+            Ok(Some(InUtc { sql, columns }))
+        }
         Err(error) => Err(not_in_utc(&format!(": {}", describe(error)))),
     }
 }
