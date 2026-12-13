@@ -156,7 +156,8 @@ src-tauri/src/           main.rs (the commands in generate_handler!), connection
                          and a Stop), check.rs (the window check)
 src-tauri/tests/project.rs   the page and the app together: every command the page calls exists, and is called
 core/tests/mysql.rs      the driver on the test server (common/: what the test files share; common/conditions.rs: the
-                         conditions of the window of the WHERE, on every kind)
+                         conditions of the window of the WHERE, on every kind: also each condition a person may write by hand, opened and
+                         applied with nothing changed)
 core/tests/schema.rs     the changes of the structure; a column written again changes nothing
 core/tests/databases.rs  a new database and the drop of one, in databases of their own (ozden_safety_...)
 core/tests/dump/         a database written into a file, run into a new one and written again: the same file (three kinds);

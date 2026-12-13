@@ -2427,6 +2427,16 @@ WindowCheck.run = async function () {
     const pgImport = await WindowCheck.importDatabase(pgExport.path, function () { WindowCheck.typeInDialog(0, "ozden_window_import"); });
     const pgThere = await WindowCheck.firstValueIn("ozden_window_import", "SELECT count(*) FROM customers;");
     WindowCheck.expect(pgImport.includes("Into ozden_window_import") && Number(pgThere) == WindowCheck.CUSTOMER_COUNT && getChosenDatabase() == "ozden_window_import", "PostgreSQL: the file in a new schema: " + pgImport.slice(0, 90) + ", " + pgThere);
+    // A TYPE OF THE PERSON over a number: the window of the conditions compares it as the number it is ('10' < '9' as a text)
+    await Backend.runQuery(App.open.handle, "ozden_window_import", "CREATE DOMAIN amount AS numeric(8,2); CREATE TABLE sums (id integer PRIMARY KEY, paid amount); INSERT INTO sums VALUES (1, 2), (2, 10), (3, 100);", true);
+    const sums = openTableTab("ozden_window_import", "sums").view;
+    await WindowCheck.until(function () { return Boolean(sums.info) && !sums.isLoading(); }, "the table with a type of the person");
+    FilterDialog.open(sums, FilterDialog.makeCondition({ column: "paid", ask: "greater", values: ["9"] }));
+    await WindowCheck.until(function () { return FilterDialog.opened != null && FilterDialog.opened.dialog.getButton("apply").enabled == 1; }, "the condition on a type of the person");
+    WindowCheck.pressDialogButton("Apply");
+    await WindowCheck.until(function () { return Dialog.getTop() == null && sums.filter != "" && !sums.isLoading(); }, "the rows of the condition on a type of the person");
+    WindowCheck.expect(sums.total == 2, "PostgreSQL: a condition on a domain compares numbers: " + sums.total + " rows, " + sums.filter);
+    closeAllTabs();
     await Backend.changeDatabase(App.open.handle, "ozden_window_import", "drop");
     await openPostgres(pgSaved);
     const pgViaSsh = Object.assign({}, pgSettings, { host: "127.0.0.1", ssh: { host: "127.0.0.1", port: CHECK.ssh.port, user: CHECK.ssh.user, keyFile: "" } });

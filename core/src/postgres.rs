@@ -758,7 +758,7 @@ pub(crate) async fn read_table_info(
             name: column.name.clone(),
             kind: column.kind.clone(),
             type_name: column.type_name.clone(),
-            base_type: Some(column.base_type.clone()),
+            base_type: (column.base_type != column.type_name).then(|| column.base_type.clone()),
             is_key: key.contains(&column.name),
             is_nullable: column.is_nullable,
             // WHY not of a generated column: its expression is kept where a default is

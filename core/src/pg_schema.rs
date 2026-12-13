@@ -1103,6 +1103,11 @@ impl Dialect for PostgresDialect {
             || text.trim().parse::<f64>().is_ok_and(f64::is_finite)
     }
 
+    // WHY: real_column = 0.1 finds no row with 0.1 and = '0.1' finds it; a whole number takes 1e1 and not '1e1'
+    fn is_quoted_number_same(&self) -> bool {
+        false
+    }
+
     // WHY: a name with no quotes is read in small letters
     fn is_same_name(&self, word: &str, name: &str) -> bool {
         word.to_lowercase() == name

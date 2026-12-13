@@ -1438,7 +1438,7 @@ async fn a_backslash_is_read_in_the_mode_the_session_has_then() {
 async fn the_conditions_of_the_window_find_their_rows() {
     let driver = open().await;
     let sql = format!(
-        "DROP TABLE IF EXISTS asked; {}",
+        "DROP TABLE IF EXISTS asked, codes; {}",
         conditions::make_sql("DATETIME")
     );
     let made = run_safely(driver.as_ref(), &sql).await;

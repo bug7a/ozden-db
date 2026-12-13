@@ -2494,7 +2494,7 @@ TableTab.filterByValue = async function (view, cell) {
     const value = view.rows[cell.rowIndex][cell.columnIndex];
     let filter = "";
     try {
-        filter = await Backend.valueFilter(handle, view.filter, column.name, column.typeName, value);
+        filter = await Backend.valueFilter(handle, view.filter, column.name, column.baseType || column.typeName, value);
     } catch (error) {
         showError(error);
         return;

@@ -966,6 +966,7 @@ async fn conditions(bench: &Bench, case: &TypeCase, table: String) -> Outcome {
         name: "v".to_string(),
         kind: page.info.columns[1].kind.clone(),
         type_name: page.info.columns[1].type_name.clone(),
+        base_type: page.info.columns[1].base_type.clone(),
     }];
     for row in &page.rows {
         let CellValue::Text(value) = &row[1] else {

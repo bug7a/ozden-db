@@ -45,6 +45,10 @@ pub(crate) trait Dialect {
     fn values_of(&self, _type_name: &str, literals: Vec<String>) -> Vec<String> {
         literals
     }
+    /// true: 0.1 and '0.1' are one value to a column of numbers (PostgreSQL takes the second as the type of the column)
+    fn is_quoted_number_same(&self) -> bool {
+        true
+    }
     /// The name a bare word names (PostgreSQL reads City as city)
     fn is_same_name(&self, word: &str, name: &str) -> bool {
         word.eq_ignore_ascii_case(name)
@@ -107,12 +111,25 @@ fn alone(sql: String) -> Written {
     }
 }
 
+/// The columns by the type that keeps their values. WHY: a domain of PostgreSQL is compared as its base, not as a text
+/// ('10' < '9'), and ANY of SQLite is what its table makes of it
+fn by_base_type(columns: &[FilterColumn]) -> Vec<FilterColumn> {
+    let mut columns = columns.to_vec();
+    for column in &mut columns {
+        if let Some(base) = column.base_type.take() {
+            column.type_name = base;
+        }
+    }
+    columns
+}
+
 /// The rows as the text after WHERE; the error of each row ("" when it is right: no text while one is not)
 pub(crate) fn write_filter(
     dialect: &dyn Dialect,
     columns: &[FilterColumn],
     rows: &[FilterRow],
 ) -> FilterText {
+    let columns = &by_base_type(columns);
     let mut errors = Vec::new();
     let mut groups: Vec<Vec<Written>> = Vec::new();
     for (place, row) in rows.iter().enumerate() {
@@ -178,7 +195,17 @@ fn write_row(
     if !asks_of(&column.kind).contains(&row.ask) {
         return Err(format!("This is not asked of \"{}\".", column.name));
     }
-    let values: Vec<&str> = row.values.iter().map(String::as_str).collect();
+    // WHY without the spaces around it: a pasted '2026-11-30 ' is no day to day_after(), and the rest of the last day was
+    // left out. Not in a list: its values were read from the column
+    let is_list = matches!(row.ask, FilterAsk::InList | FilterAsk::NotInList);
+    let values: Vec<&str> = row
+        .values
+        .iter()
+        .map(|value| match is_list {
+            true => value,
+            false => without_spaces(column, value),
+        })
+        .collect();
     check_values(dialect, column, row, &values)?;
     let mut written = write_condition(dialect, column, row.ask, &values)?;
     if row.with_null {
@@ -189,6 +216,17 @@ fn write_row(
         };
     }
     Ok(written)
+}
+
+/// WHY only a number and a day: a column of dates of SQLite may hold any text, and 'a ' is another one than 'a'
+fn without_spaces<'a>(column: &FilterColumn, value: &'a str) -> &'a str {
+    let trimmed = value.trim();
+    let is_day = trimmed.get(..DAY_SIZE).and_then(parse_day).is_some();
+    match column.kind.as_str() {
+        "number" if !trimmed.is_empty() => trimmed,
+        "date" if is_day => trimmed,
+        _ => value,
+    }
 }
 
 fn check_values(
@@ -310,6 +348,8 @@ fn write_between(
     })
 }
 
+/// The letters of "2026-11-30"
+const DAY_SIZE: usize = 10;
 const LIKE_ESCAPE: char = '!';
 
 /// WHY an escape of its own only when it is needed: a % or a _ of the text is a letter, not a wildcard, and a backslash
@@ -403,6 +443,7 @@ pub(crate) fn read_filter(
     columns: &[FilterColumn],
     filter: &str,
 ) -> Vec<FilterRow> {
+    let columns = &by_base_type(columns);
     let filter = filter.trim();
     if filter.is_empty() {
         return Vec::new();
@@ -526,7 +567,7 @@ fn read_row(dialect: &dyn Dialect, columns: &[FilterColumn], part: &str) -> Opti
                 continue;
             };
             let again = tokens_of(&written.sql, dialect.name_mark());
-            if again.is_some_and(|again| are_same(dialect, &tokens, &again)) {
+            if again.is_some_and(|again| are_same(dialect, column, &tokens, &again)) {
                 return Some(row);
             }
         }
@@ -614,23 +655,26 @@ fn text_of_hex(hex: &str) -> Option<String> {
     String::from_utf8(bytes?).ok()
 }
 
-fn are_same(dialect: &dyn Dialect, one: &[Token], other: &[Token]) -> bool {
+fn are_same(dialect: &dyn Dialect, column: &FilterColumn, one: &[Token], other: &[Token]) -> bool {
     one.len() == other.len()
         && one
             .iter()
             .zip(other)
-            .all(|(one, other)| is_same(dialect, one, other))
+            .all(|(one, other)| is_same(dialect, column, one, other))
 }
 
-fn is_same(dialect: &dyn Dialect, one: &Token, other: &Token) -> bool {
+/// one: of the person; other: of write_row
+fn is_same(dialect: &dyn Dialect, column: &FilterColumn, one: &Token, other: &Token) -> bool {
     match (one, other) {
         (Token::Word(word), Token::Name(name)) | (Token::Name(name), Token::Word(word)) => {
             dialect.is_same_name(word, name)
         }
         (Token::Word(one), Token::Word(other)) => one.eq_ignore_ascii_case(other),
-        // (a number in quotes is the same number to a column of numbers: balance > '100')
-        (Token::Text(one), Token::Number(other)) | (Token::Number(one), Token::Text(other)) => {
-            one == other
+        // (a number in quotes is the same number to a column of numbers: balance > '100'. Not to one of texts: code = 12
+        // finds '0012' too in MySQL, code = '12' does not)
+        (Token::Text(one), Token::Number(other)) => column.kind == "number" && one == other,
+        (Token::Number(one), Token::Text(other)) => {
+            column.kind == "number" && dialect.is_quoted_number_same() && one == other
         }
         _ => one == other,
     }
@@ -812,6 +856,7 @@ mod tests {
                     name: name.to_string(),
                     kind: column_kind.to_string(),
                     type_name: types[kind].to_string(),
+                    base_type: None,
                 })
                 .collect()
         };

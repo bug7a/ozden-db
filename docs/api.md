@@ -41,11 +41,13 @@ Ssh             { host, port, user, keyFile, useAgent }
 Settings        { kind, host, port, user, file, database, useTls, ssh, readOnly }     (a Connection without id, name, keepPassword)
 TreeNode        { name, kind: "database" | "table" | "view", hasChildren }
 Column          { name, kind: "number" | "text" | "date" | "json" | "binary", typeName, isKey, isNullable,
-                  defaultValue, isAuto, choices }
+                  defaultValue, isAuto, choices, baseType }
                   typeName: as the server names it ("int unsigned", "decimal(12,2)"); defaultValue: null = none
                   (a column of a query result has none); isAuto: the server gives the value (AUTO_INCREMENT)
                   choices: the values of an ENUM in their order (MySQL: its type, PostgreSQL: pg_enum); left
                   out for the other columns
+                  baseType: the type that keeps the values when typeName only names it (the base of a domain of
+                  PostgreSQL, ANY of SQLite); left out for the others
 Cell            null | "text" | { binary: <count of bytes>, hex: "<the first bytes>" }
 TableInfo       { database, table, kind: "table" | "view", columns: [Column], key: [column names],
                   canEdit, readOnlyReason, engine, isTransactional, keptByTriggers: [text],
@@ -77,7 +79,7 @@ TablePage       { info: TableInfo, rows: [[Cell]], total, offset, orderBy, milli
                   then a hash of the others); the rows of a page without an order come as they are stored
                   numberTexts: only SQLite, left out when empty: [[row, column]] the texts that read as a number
                   in a column without a type ('5' beside 5; the grid shows both as 5)
-FilterColumn    { name, kind, typeName }                     a column of the table, as ColumnInfo has them
+FilterColumn    { name, kind, typeName, baseType }           a column of the table, as its Column has them
 FilterRow       { isOr, column, ask, values: [text], withNull }   a condition of the window of the WHERE
                   isOr: an OR joins it to the ones before it, else an AND (not read in the first one). Conditions
                   joined with AND go together: beside an OR they stand in parentheses
@@ -216,7 +218,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `page_sql` | `handle`, `request` (as `table_page`) | the `SELECT` of the rows of that page (its condition, its order with the key, its `LIMIT` / `OFFSET`), a text for a new SQL tab: Open as SQL |
 | `row_filter` | `handle`, `columns`, `values: [Cell]`, `key: ForeignKey or null` | the condition of the rows whose columns have these values (a text); `key` (one of `referencedBy`): of the rows that point by it at the row with these values |
 | `search_filter` | `handle`, `columns`, `text` | the condition of the rows whose columns hold the text (a part of a value, as a text, the case not counted where the server can: `ILIKE` of PostgreSQL); `""` for an empty text: the list of the rows a foreign key can point at |
-| `value_filter` | `handle`, `filter`, `column`, `typeName`, `value: Cell` | "Filter by this value": the condition of the rows whose column (of the type `typeName` of its `ColumnInfo`) has the value (`IS NULL` for null), as `filter AND ...` when filter is not "": in parentheses when it is not a plain list joined with `AND`, and as it is when it has the condition already (its line comments, `--` and `#` of MySQL, go first: the WHERE field is one line, a comment would hide the rest) |
+| `value_filter` | `handle`, `filter`, `column`, `typeName`, `value: Cell` | "Filter by this value": the condition of the rows whose column (of the type `baseType`, else `typeName`, of its `Column`) has the value (`IS NULL` for null), as `filter AND ...` when filter is not "": in parentheses when it is not a plain list joined with `AND`, and as it is when it has the condition already (its line comments, `--` and `#` of MySQL, go first: the WHERE field is one line, a comment would hide the rest) |
 | `filter_text` | `handle`, `columns: [FilterColumn]`, `rows: [FilterRow]` | `FilterText`: the conditions of the window of the WHERE written in the SQL of the kind |
 | `filter_rows` | `handle`, `columns: [FilterColumn]`, `filter` | `[FilterRow]`: the text after `WHERE` read back as the conditions of the window; a part that is none of them stays as it was written, in a row of SQL (`ask: "sql"`) |
 | `column_values` | `handle`, `request: ValuesRequest` | `ColumnValues`: the values of a column, each once, in their order, for a list of a condition (not of a column of bytes or of JSON; MySQL: no text over 64 KB) |

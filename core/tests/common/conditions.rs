@@ -2,7 +2,8 @@
 //
 // common/conditions.rs - Ozden DB v0.4
 // What the window of the WHERE must do on every kind of database: the rows its conditions find, the same conditions
-// read back from their text, and the values of a column its list offers.
+// read back from their text, and the values of a column its list offers. A condition written by hand finds the same rows
+// after the window was opened and closed with Apply.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -15,6 +16,8 @@ use ozden_db_core::{
 };
 
 const TABLE: &str = "asked";
+/// The table of the conditions written by hand: texts that read as numbers, numbers, a day with its hours
+const CODES: &str = "codes";
 
 /// The table of the test. moment: the type of a day with its hours in this kind
 pub fn make_sql(moment: &str) -> String {
@@ -25,7 +28,16 @@ pub fn make_sql(moment: &str) -> String {
          (2, 'bo%b', 20, '2026-11-30 00:00:00'), \
          (3, NULL, 30, '2026-11-30 23:59:59'), \
          (4, 'a_da', NULL, '2026-12-01 00:00:00'), \
-         (5, '', 50, NULL);"
+         (5, '', 50, NULL); \
+         CREATE TABLE {CODES} (id INT PRIMARY KEY, code VARCHAR(10), n INT, price DECIMAL(8,2), made {moment}); \
+         INSERT INTO {CODES} VALUES \
+         (1, '0012', 12, 9.50, '2026-11-29 23:59:59'), \
+         (2, '12', -3, 10.00, '2026-11-30 00:00:00'), \
+         (3, '12X', 0, 100.00, '2026-11-30 14:00:00'), \
+         (4, '0012', 5, NULL, '2026-12-01 00:00:00'), \
+         (5, '-3', NULL, -1.00, NULL), \
+         (6, '', 10, 1.50, '2026-12-01 00:00:01'), \
+         (7, NULL, 1, 12.00, '2026-12-31 00:00:00');"
     )
 }
 
@@ -33,21 +45,12 @@ pub fn make_sql(moment: &str) -> String {
 pub async fn check(driver: &dyn Driver, database: &str) {
     check_rows(driver, database).await;
     check_values(driver, database).await;
+    check_by_hand(driver, database).await;
 }
 
 async fn check_rows(driver: &dyn Driver, database: &str) {
     use FilterAsk::*;
-    let first = driver.table_page(&request(database, "")).await.unwrap();
-    let columns: Vec<FilterColumn> = first
-        .info
-        .columns
-        .iter()
-        .map(|column| FilterColumn {
-            name: column.name.clone(),
-            kind: column.kind.clone(),
-            type_name: column.type_name.clone(),
-        })
-        .collect();
+    let columns = columns_of(driver, database, TABLE).await;
     let cases: Vec<(Vec<FilterRow>, &str)> = vec![
         (vec![], "1 2 3 4 5"),
         (vec![row("n", Equals, &["20"])], "2"),
@@ -127,6 +130,113 @@ async fn check_rows(driver: &dyn Driver, database: &str) {
             assert_eq!(read, rows, "{}", written.filter);
         }
     }
+    // a space around a day or a number (a paste) changes nothing
+    for (column, from, to, expected) in [
+        ("made", "2026-11-30", "2026-11-30 ", "2 3"),
+        ("made", " 2026-11-30\t", "2026-11-30", "2 3"),
+        ("n", "10 ", " 20", "1 2"),
+    ] {
+        let written = driver.filter_text(&columns, &[row(column, Between, &[from, to])]);
+        let page = driver
+            .table_page(&request(database, &written.filter))
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", written.filter));
+        let ids: Vec<&str> = page.rows.iter().map(|row| text_of(&row[0])).collect();
+        assert_eq!(
+            ids.join(" "),
+            expected,
+            "{from:?} {to:?}: {}",
+            written.filter
+        );
+    }
+}
+
+/// The columns of a table as the page gives them to the window
+async fn columns_of(driver: &dyn Driver, database: &str, table: &str) -> Vec<FilterColumn> {
+    let mut asked = request(database, "");
+    asked.table = table.to_string();
+    let page = driver.table_page(&asked).await.unwrap();
+    page.info
+        .columns
+        .iter()
+        .map(|column| FilterColumn {
+            name: column.name.clone(),
+            kind: column.kind.clone(),
+            type_name: column.type_name.clone(),
+            base_type: column.base_type.clone(),
+        })
+        .collect()
+}
+
+/// The window opened on a condition of the person, and Apply pressed with nothing changed
+async fn check_by_hand(driver: &dyn Driver, database: &str) {
+    const SIGNS: &[&str] = &["=", "<>", "!=", "<", "<=", ">", ">=", "LIKE", "NOT LIKE"];
+    const VALUES: &[&str] = &[
+        "12",
+        "0012",
+        "-3",
+        "10.0",
+        "1e1",
+        "'12'",
+        "'0012'",
+        "'-3'",
+        "'10.00'",
+        "' 12'",
+        "'12X'",
+        "''",
+        "'2026-11-30'",
+        "'2026-11-30 '",
+        "'2026-12-01 00:00:00'",
+        "20261130",
+    ];
+    let columns = columns_of(driver, database, CODES).await;
+    let mut conditions = Vec::new();
+    for column in ["code", "n", "price", "made"] {
+        for value in VALUES {
+            for sign in SIGNS {
+                conditions.push(format!("{column} {sign} {value}"));
+            }
+            conditions.push(format!("{column} IN ({value}, 5)"));
+            conditions.push(format!("{column} NOT IN ({value})"));
+            conditions.push(format!("{column} BETWEEN {value} AND 12"));
+            conditions.push(format!("({column} = {value} OR {column} IS NULL)"));
+            conditions.push(format!("{column} >= {value} AND {column} < '2026-12-01'"));
+        }
+    }
+    let mut found_by = 0;
+    let mut wrong = Vec::new();
+    for condition in &conditions {
+        // (an error of the server: PostgreSQL compares no text with a number)
+        let Some(before) = ids_of(driver, database, condition).await else {
+            continue;
+        };
+        found_by += 1;
+        let written = driver.filter_text(&columns, &driver.filter_rows(&columns, condition));
+        if written.filter == *condition {
+            continue;
+        }
+        let after = ids_of(driver, database, &written.filter).await;
+        if after.as_ref() != Some(&before) {
+            let text = &written.filter;
+            wrong.push(format!("{condition}: {before}; {text}: {after:?}"));
+        }
+    }
+    assert!(found_by > 100, "{found_by}");
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+async fn ids_of(driver: &dyn Driver, database: &str, condition: &str) -> Option<String> {
+    let sql = format!("SELECT id FROM {CODES} WHERE {condition} ORDER BY id");
+    let run = driver.run_query(database, &sql, false).await.unwrap();
+    if run.error.is_some() {
+        return None;
+    }
+    let ids: Vec<&str> = run.results[0]
+        .rows
+        .iter()
+        .map(|row| text_of(&row[0]))
+        .collect();
+    Some(ids.join(" "))
 }
 
 async fn check_values(driver: &dyn Driver, database: &str) {

@@ -66,7 +66,7 @@ FilterDialog.open = async function (view, newCondition = null) {
         return;
     }
     const handle = App.open.handle;
-    const columns = view.info.columns.map(function (column) { return { name: column.name, kind: column.kind, typeName: column.typeName }; });
+    const columns = view.info.columns.map(function (column) { return { name: column.name, kind: column.kind, typeName: column.typeName, baseType: column.baseType }; });
     let conditions = [];
     try {
         conditions = await Backend.filterRows(handle, columns, view.txtWhere.value);

@@ -182,8 +182,8 @@ pub struct ColumnInfo {
     /// The type as the server names it (Ex: "int unsigned", "decimal(12,2)")
     pub type_name: String,
     /// The type that keeps its values when type_name only names it: the base of a domain of PostgreSQL, what ANY is in a
-    /// table of SQLite that is STRICT or not
-    #[serde(skip)]
+    /// table of SQLite that is STRICT or not (None: type_name keeps them)
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base_type: Option<String>,
     pub is_key: bool,
     pub is_nullable: bool,
@@ -656,6 +656,9 @@ pub struct FilterColumn {
     pub name: String,
     pub kind: String,
     pub type_name: String,
+    /// The type under a type of the person (ColumnInfo::base_type)
+    #[serde(default)]
+    pub base_type: Option<String>,
 }
 
 /// What a condition asks of its column (filter.rs: which kinds of column take which)

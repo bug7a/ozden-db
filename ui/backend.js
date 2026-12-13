@@ -178,7 +178,7 @@ Backend.searchFilter = function (handle, columns, text) {
     return Backend.call("search_filter", { handle: handle, columns: columns, text: text });
 };
 
-// The window of the WHERE (filter-dialog.js). columns: [{ name, kind, typeName }] of the table; rows: its conditions
+// The window of the WHERE (filter-dialog.js). columns: [{ name, kind, typeName, baseType }] of the table; rows: its conditions
 // [{ isOr, column, ask, values: [text], withNull }]. The answer: { filter, errors: ["" or why, for each row] }; filter is
 // "" while a row is wrong
 Backend.filterText = function (handle, columns, rows) {
