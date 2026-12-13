@@ -182,7 +182,7 @@ core/tests/sessions.rs   the session of an SQL tab: a transaction over two runs,
                          lost session, a Stop (common/cable.rs: a network the test cuts and mends, also right before or
                          after a COMMIT)
 core/tests/saves.rs      a Save that meets another session or a cut network: nothing twice, nothing lost without a word (a new
-                         way a lost answer may be told wrong gets its case there)
+                         way a lost answer may be told wrong gets its case there); a script that is stopped writes no more
 core/examples/bridge.rs  the page without its window: ui/ and the commands over HTTP, for checks/random-user/
 core/tests/sqlite.rs     the SQLite driver on a file of its own (no server): values, Save, rowid, conflicts, every
                          row, sessions, Stop, structure, export and import
@@ -198,6 +198,7 @@ core/tests/random_database/  A RANDOM DATABASE of each kind (a seed): into a fil
 core/tests/trigger_judge.rs  THE SERVER AS THE JUDGE of a refused change: every trigger of its list meets every change of the structure;
                          a change that is made must not stop the trigger, one that is refused must (made past the app then). A new
                          way of writing a trigger gets its line in BODIES; OZDEN_DB_JUDGE=<words>: only the ones with them
+checks/random-triggers.py  triggers nobody wrote by hand, for the judge (OZDEN_DB_JUDGE_FILE): after a change of trigger_text.rs
 core/tests/random_session/  A RANDOM SQL TAB of each kind: scripts nobody chose run in the session of a tab and, one statement at a
                          time, through the library of the server (twin.rs): the same results, the same rows seen from outside, and
                          the tab knows when a transaction is open. script.rs: a new sort of statement gets its line there
@@ -309,7 +310,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   read (`RowChange.old`: another session's change is not written over); the SQL tab runs with `sql_safe_updates` (the page
   asks before a statement of every row) in a session of its own: a transaction stays open there only while the
   page shows it, and is asked about before the tab, the connection or the window closes; whatever ends a session
-  takes it back, never commits it, and a lost one is said (`mysql_sessions.rs`); a table that can
+  takes it back, never commits it, and a lost one is said (`mysql_sessions.rs`); what is stopped (Stop, a closed tab, a closed
+  connection, the end of the app: `OpenConnections.close_all`) writes no more, also between two statements of a script; a table that can
   not take changes back (MyISAM) is asked about. SQLite keeps the same rules its own way (`sqlite_save.rs`: `BEGIN
   IMMEDIATE`, exactly one row a statement, the old value compared as a value and as a text, a value bound by the type of its
   column (`column_value`: a text column keeps `1e20` letter by letter); the every-row ask from

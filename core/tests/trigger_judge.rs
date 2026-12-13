@@ -5,6 +5,9 @@
 // structure. When the app makes the change, the trigger must write what it wrote before it; when the app refuses it, the
 // same change is made past the app, and the trigger must fail or write something else: a change refused for nothing stops
 // the work of a person, one that goes through loses their rows. A trigger written in a new way gets its line in BODIES.
+// OZDEN_DB_JUDGE=<words> takes only the triggers with these words, OZDEN_DB_JUDGE_FILE=<file> the triggers of a file in
+// their place: the statements of one on each line (checks/random-triggers.py writes them); one the server does not take,
+// or that fails before the change, is left out.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -359,7 +362,8 @@ async fn fire(
     Ok(asked.into_iter().zip(rows.map(Iterator::collect)).collect())
 }
 
-async fn make(driver: &dyn Driver, kind: &str, place: &str, body: &str) {
+/// Err: the server does not take the trigger
+async fn make(driver: &dyn Driver, kind: &str, place: &str, body: &str) -> Result<(), String> {
     let clear = match kind {
         MYSQL => format!("DROP DATABASE IF EXISTS {place}; CREATE DATABASE {place};"),
         POSTGRES => format!("DROP SCHEMA IF EXISTS {place} CASCADE; CREATE SCHEMA {place};"),
@@ -411,7 +415,7 @@ async fn make(driver: &dyn Driver, kind: &str, place: &str, body: &str) {
         _ => format!("CREATE TRIGGER noted AFTER INSERT ON orders BEGIN {body} END;"),
     };
     let run = driver.run_query(place, &triggers, true).await.unwrap();
-    assert_eq!(run.error, None, "{triggers}");
+    run.error.map_or(Ok(()), Err)
 }
 
 fn is_mariadb_10(driver: &dyn Driver) -> bool {
@@ -462,6 +466,12 @@ async fn judge(driver: &dyn Driver, place: &str, body: &str, change: &Change) ->
     }
 }
 
+/// Is it a trigger the server takes, which works before any change?
+async fn try_body(driver: &dyn Driver, kind: &str, place: &str, body: &str) -> Result<(), String> {
+    make(driver, kind, place, body).await?;
+    fire(driver, place, None).await.map(|_| ())
+}
+
 async fn check(kind: &str) {
     let place = match kind {
         SQLITE => "main",
@@ -470,14 +480,28 @@ async fn check(kind: &str) {
     let driver = open(kind).await;
     let words = std::env::var("OZDEN_DB_JUDGE").unwrap_or_default();
     let mut faults = Vec::new();
-    let mut count = 0;
-    for (kinds, body) in BODIES {
+    let (mut count, mut left_out) = (0, 0);
+    let file = std::env::var("OZDEN_DB_JUDGE_FILE").ok();
+    let of_file = file.map(|file| std::fs::read_to_string(file).expect("the file of the triggers"));
+    let bodies: Vec<&str> = match &of_file {
+        Some(text) => text.lines().collect(),
+        None => {
+            let of_kind = BODIES.iter().filter(|(kinds, _)| kinds.contains(&kind));
+            of_kind.map(|(_, body)| *body).collect()
+        }
+    };
+    for body in bodies {
         let stops_server = is_mariadb_10(driver.as_ref()) && body.contains(STOPS_MARIADB_10);
-        if !kinds.contains(&kind) || !body.contains(&words) || stops_server {
+        if !body.contains(&words) || stops_server {
+            continue;
+        }
+        if let Err(error) = try_body(driver.as_ref(), kind, place, body).await {
+            assert!(of_file.is_some(), "{body}: {error}");
+            left_out += 1;
             continue;
         }
         for change in changes() {
-            make(driver.as_ref(), kind, place, body).await;
+            make(driver.as_ref(), kind, place, body).await.unwrap();
             let fault = judge(driver.as_ref(), place, body, &change).await;
             count += 1;
             if !fault.is_empty() {
@@ -486,7 +510,7 @@ async fn check(kind: &str) {
         }
     }
     driver.close().await;
-    println!("{kind}: {count} changes judged");
+    println!("{kind}: {count} changes judged, {left_out} triggers left out");
     assert!(
         faults.is_empty(),
         "{} wrong answers of {count}\n{}",
