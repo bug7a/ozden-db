@@ -83,6 +83,12 @@ pub(crate) fn find_unreached(
     };
     let (own_database, database) = (&key.database, &key.referenced_database);
     let pointing = Declared::read(conn, own_database, &key.table, column)?;
+    // WHY without its collation: a key is compared by the one of the column it points at, and an app may have its own
+    // (LOCALIZED of Android), which no other database can make a column with
+    let pointing = Declared {
+        collation: String::new(),
+        ..pointing
+    };
     let referenced = Declared::read(conn, database, &key.referenced_table, referenced_column)?;
     let trial = Connection::open_in_memory().map_err(describe)?;
     let tables = referenced.table_like("referenced") + &pointing.table_like("pointing");

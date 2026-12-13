@@ -2885,3 +2885,33 @@ async fn a_key_is_offered_only_the_rows_it_can_point_at() {
     );
     driver.close().await;
 }
+
+/// A collation of another app (Android writes COLLATE LOCALIZED), which SQLite does not know here: a Save works, since a
+/// key is compared by the column it points at, and so does the list it is chosen from
+#[tokio::test]
+async fn a_key_with_an_unknown_collation_has_its_list() {
+    let file = new_file();
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "CREATE TABLE teams (code TEXT PRIMARY KEY); INSERT INTO teams VALUES ('a'), ('05'); \
+         CREATE TABLE kids (id INTEGER PRIMARY KEY, team INT REFERENCES teams (code)); \
+         PRAGMA writable_schema = ON; \
+         UPDATE sqlite_schema SET sql = replace(sql, 'team INT', 'team INT COLLATE LOCALIZED') WHERE name = 'kids'",
+    )
+    .unwrap();
+    drop(db);
+    let driver = open(&file).await;
+    let info = driver.table_info("main", "kids").await.unwrap();
+    let mut asked = request("teams", "");
+    asked.listed_for = info.foreign_keys.first().cloned();
+    let page = driver.table_page(&asked).await.unwrap();
+    assert_eq!(page.rows, [[text("05")], [text("a")]]);
+    assert_eq!(page.unreached, [0]);
+    let edits = TableEdits {
+        inserts: vec![vec![edit("team", Some("a"))]],
+        ..Default::default()
+    };
+    let saved = driver.save_changes("main", "kids", &edits).await;
+    assert!(saved.is_ok(), "{saved:?}");
+    driver.close().await;
+}
