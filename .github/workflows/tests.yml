@@ -108,6 +108,10 @@ jobs:
           WEBKIT_DISABLE_DMABUF_RENDERER: 1
           LIBGL_ALWAYS_SOFTWARE: 1
 
+      # The window check ended its app while an UPDATE ran on each server: not a row of them may be changed
+      - name: What ran when the app ended
+        run: cargo test -p ozden-db-core --test saves -- --ignored what_ran_when_the_app_ended_was_stopped
+
   macos:
     name: macOS
     runs-on: macos-latest
@@ -143,6 +147,10 @@ jobs:
       - name: The window check
         working-directory: src-tauri
         run: cargo run --features window-check
+
+      # The window check ended its app while an UPDATE ran on each server: not a row of them may be changed
+      - name: What ran when the app ended
+        run: cargo test -p ozden-db-core --test saves -- --ignored what_ran_when_the_app_ended_was_stopped
 
   windows:
     name: Windows

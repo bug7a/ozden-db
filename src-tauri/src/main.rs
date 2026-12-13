@@ -30,6 +30,8 @@ mod settings;
 mod tabs;
 mod whole_database;
 
+use tauri::{Manager, RunEvent};
+
 fn main() {
     let builder = tauri::Builder::default();
 
@@ -129,5 +131,11 @@ fn main() {
     builder
         .build(tauri::generate_context!())
         .expect("the app could not start")
-        .run(opened_files::on_run_event);
+        .run(|app, event| {
+            // (every end comes here: the window, the Quit of the menu and of the Dock, a log out, a restart)
+            if let RunEvent::Exit = event {
+                app.state::<connections::OpenConnections>().close_all();
+            }
+            opened_files::on_run_event(app, event);
+        });
 }

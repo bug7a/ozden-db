@@ -921,3 +921,32 @@ async fn count_notes(place: &Place) -> usize {
     let rows = place.rows("SELECT count(*) FROM notes").await;
     rows[0].parse().unwrap()
 }
+
+/// What the window check leaves running on each server when the app ends (leave_runs_behind of src-tauri/src/check.rs):
+/// tests.yml asks it after the check, so it is no test by itself
+#[tokio::test]
+#[ignore = "it needs the window check before it"]
+async fn what_ran_when_the_app_ended_was_stopped() {
+    for (kind, asked) in [
+        (
+            "mysql",
+            "SELECT count(*) FROM information_schema.processlist WHERE info LIKE 'UPDATE ozden_safety_end%'",
+        ),
+        (
+            "postgres",
+            "SELECT count(*) FROM pg_stat_activity WHERE query LIKE 'UPDATE ozden_safety_end%' AND state = 'active'",
+        ),
+    ] {
+        let place = make_place(kind, "after_end").await;
+        let mut waited = 0;
+        while place.rows(asked).await != ["0"] && waited < 60 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            waited += 1;
+        }
+        let rows = place
+            .rows("SELECT count(*), sum(n) FROM ozden_safety_end.log")
+            .await;
+        assert_eq!(rows, ["100 0"], "{kind}: the rows, and the changed ones");
+        place.close().await;
+    }
+}

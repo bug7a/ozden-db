@@ -19,16 +19,18 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::connections::OpenConnections;
 use ozden_db_core::ssh_test_server::{TestSshServer, PASSWORD, USER};
+use ozden_db_core::{CellValue, Driver, Secrets, SshTrust};
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::menu::{MenuEvent, MenuId, MenuItemKind};
 use tauri::webview::PageLoadEvent;
-use tauri::{Emitter, Listener};
+use tauri::{Emitter, Listener, Manager};
 
 const SCRIPT: &str = include_str!("../../checks/window-check.js");
 const DEFAULT_SERVER: &str = "127.0.0.1:3307";
@@ -43,6 +45,8 @@ static SSH_AGENT: OnceLock<ozden_db_core::ssh_test_server::TestSshAgent> = OnceL
 const TIME_LIMIT: Duration = Duration::from_secs(120);
 // How long the page has to say what it waits for, after the time limit (a slow runner answers late too)
 const WAIT_ANSWER: Duration = Duration::from_secs(5);
+// How long a statement that is left behind has to begin (leave_runs_behind)
+const LEFT_RUN_WAIT: Duration = Duration::from_millis(700);
 // The lines the page sent so far ("check-line"): printed at the time limit, when its report never comes
 static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 // WHY these times: a hang on a runner of macOS left no line for its last 40 s and no answer to "check-time-limit". They
@@ -372,7 +376,75 @@ fn end_check(app: &tauri::AppHandle, payload: &str) {
     } else {
         println!("WINDOW CHECK: {} FAILED", report.failed);
     }
-    app.exit(if report.failed == 0 { 0 } else { 1 });
+    let app = app.clone();
+    // WHY a thread: the event of the page comes on one of the runtime, which can not wait for the servers
+    std::thread::spawn(move || {
+        let left = tauri::async_runtime::block_on(leave_runs_behind(&app));
+        match &left {
+            Ok(()) => println!("PASS an UPDATE runs on each server while the app ends"),
+            Err(error) => {
+                println!("FAIL an UPDATE runs on each server while the app ends: {error}")
+            }
+        }
+        let is_passed = report.failed == 0 && left.is_ok();
+        app.exit(if is_passed { 0 } else { 1 });
+    });
+}
+
+/// An UPDATE of 10 seconds that runs on each server when the app ends (main.rs closes the connections then). tests.yml
+/// asks afterwards whether a row was changed: what_ran_when_the_app_ended_was_stopped of core/tests/saves.rs
+async fn leave_runs_behind(app: &tauri::AppHandle) -> Result<(), String> {
+    let servers = [
+        (
+            "mysql",
+            std::env::var("OZDEN_DB_TEST_MYSQL").unwrap_or_else(|_| DEFAULT_SERVER.to_string()),
+            "DROP DATABASE IF EXISTS ozden_safety_end; CREATE DATABASE ozden_safety_end; \
+             CREATE TABLE ozden_safety_end.log (n INT)",
+            "UPDATE ozden_safety_end.log SET n = 1 WHERE SLEEP(0.1) = 0",
+            "SELECT count(*) FROM information_schema.processlist WHERE info LIKE 'UPDATE ozden_safety_end%'",
+        ),
+        (
+            "postgres",
+            std::env::var("OZDEN_DB_TEST_POSTGRES").unwrap_or_else(|_| DEFAULT_POSTGRES.to_string()),
+            "DROP SCHEMA IF EXISTS ozden_safety_end CASCADE; CREATE SCHEMA ozden_safety_end; \
+             CREATE TABLE ozden_safety_end.log (n INT)",
+            "UPDATE ozden_safety_end.log SET n = 1 WHERE pg_sleep(0.1) IS NOT NULL",
+            "SELECT count(*) FROM pg_stat_activity WHERE query LIKE 'UPDATE ozden_safety_end%' AND state = 'active'",
+        ),
+    ];
+    for (kind, server, made, update, asked) in servers {
+        let (host, port) = server.split_once(':').ok_or("host:port")?;
+        let user = if kind == "mysql" { "root" } else { "postgres" };
+        let database = if kind == "mysql" { "" } else { "ozden_test" };
+        let settings = serde_json::json!({
+            "kind": kind, "host": host, "port": port.parse::<u16>().unwrap_or_default(), "user": user,
+            "file": "", "database": database, "useTls": false, "ssh": null, "readOnly": false,
+        });
+        let settings = serde_json::from_value(settings).map_err(|error| error.to_string())?;
+        let (secrets, trust) = (Secrets::default(), SshTrust::default());
+        let opened = ozden_db_core::connect(&settings, &secrets, &trust).await?;
+        let driver: Arc<dyn Driver> = Arc::from(opened);
+        let rows = vec!["(0)"; 100].join(", ");
+        let made = format!("{made}; INSERT INTO ozden_safety_end.log VALUES {rows}");
+        if let Some(error) = driver.run_query("", &made, true).await?.error {
+            return Err(error);
+        }
+        app.state::<OpenConnections>().add(driver.clone())?;
+        let runner = driver.clone();
+        tauri::async_runtime::spawn(
+            async move { runner.run_in_session("tab", "", update, true).await },
+        );
+        std::thread::sleep(LEFT_RUN_WAIT);
+        let running = driver.run_query("", asked, true).await?;
+        let count = running
+            .results
+            .first()
+            .map(|result| result.rows[0][0].clone());
+        if count != Some(CellValue::Text("1".to_string())) {
+            return Err(format!("{kind}: {count:?} of them run"));
+        }
+    }
+    Ok(())
 }
 
 // The Quit of the menu pressed (menu.rs): the page must ask before the window closes. The page is told first if the

@@ -26,8 +26,12 @@ use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, State};
+
+/// How long the end of the app waits for its servers. WHY a limit: one that does not answer must not keep the app open
+const END_LIMIT: Duration = Duration::from_secs(3);
 
 /// The drivers of the open connections, by their handle (main.rs gives it to .manage())
 #[derive(Default)]
@@ -48,7 +52,7 @@ impl OpenConnections {
             .ok_or_else(|| "The connection is closed: open it again.".to_string())
     }
 
-    fn add(&self, driver: Arc<dyn Driver>) -> Result<u32, String> {
+    pub(crate) fn add(&self, driver: Arc<dyn Driver>) -> Result<u32, String> {
         let handle = self.last_handle.fetch_add(1, Ordering::SeqCst) + 1;
         let mut drivers = self
             .drivers
@@ -63,6 +67,27 @@ impl OpenConnections {
             .lock()
             .ok()
             .and_then(|mut drivers| drivers.remove(&handle))
+    }
+
+    /// The app ends (RunEvent::Exit of main.rs): what still runs is stopped, and an open transaction is taken back. WHY: a
+    /// server whose client is gone runs a statement to its end, so the rows of an UPDATE the person was told is stopped
+    /// would be changed
+    pub fn close_all(&self) {
+        let drivers: Vec<Arc<dyn Driver>> = match self.drivers.lock() {
+            Ok(mut drivers) => drivers.drain().map(|(_, driver)| driver).collect(),
+            Err(_) => return,
+        };
+        let (closing, all_closed) = mpsc::channel::<()>();
+        for driver in drivers {
+            let closing = closing.clone();
+            tauri::async_runtime::spawn(async move {
+                driver.close().await;
+                drop(closing);
+            });
+        }
+        drop(closing);
+        // (nothing is sent: the wait ends when every connection has dropped its end of the channel)
+        let _ = all_closed.recv_timeout(END_LIMIT);
     }
 }
 
@@ -567,5 +592,64 @@ impl ExportFile {
             let _ = fs::remove_file(&self.part_path);
         }
         moved
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    // Long, but it ends: the test fails, it does not wait for ever
+    const LONG_INSERT: &str =
+        "INSERT INTO log WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000000) \
+         SELECT i FROM n";
+
+    #[test]
+    fn the_end_of_the_app_stops_what_runs() {
+        let file = std::env::temp_dir().join(format!("ozden-db-end-{}.sqlite", std::process::id()));
+        let _ = fs::remove_file(&file);
+        let path = file.to_string_lossy().to_string();
+        ozden_db_core::create_sqlite_file(&path).unwrap();
+        let settings = ConnectionSettings {
+            kind: "sqlite".to_string(),
+            host: String::new(),
+            port: 0,
+            user: String::new(),
+            file: path,
+            database: String::new(),
+            use_tls: false,
+            ssh: None,
+            read_only: false,
+        };
+        let (secrets, trust) = (Secrets::default(), SshTrust::default());
+        let connect = || ozden_db_core::connect(&settings, &secrets, &trust);
+        let driver = tauri::async_runtime::block_on(connect()).unwrap();
+        let driver: Arc<dyn Driver> = Arc::from(driver);
+        let made = driver.run_query("", "CREATE TABLE log (n)", true);
+        tauri::async_runtime::block_on(made).unwrap();
+        let open = OpenConnections::default();
+        open.add(driver.clone()).unwrap();
+
+        let runner = driver.clone();
+        let run = tauri::async_runtime::spawn(async move {
+            runner.run_in_session("tab", "", LONG_INSERT, true).await
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        open.close_all();
+        assert!(started.elapsed() < END_LIMIT, "the limit was not needed");
+        let run = tauri::async_runtime::block_on(run).unwrap().unwrap();
+        assert!(run.error.is_some(), "the INSERT ran to its end");
+
+        let driver = tauri::async_runtime::block_on(connect()).unwrap();
+        let count = driver.run_query("", "SELECT count(*) FROM log", true);
+        let count = tauri::async_runtime::block_on(count).unwrap();
+        assert_eq!(
+            count.results[0].rows[0][0],
+            CellValue::Text("0".to_string())
+        );
+        tauri::async_runtime::block_on(driver.close());
+        let _ = fs::remove_file(&file);
     }
 }
