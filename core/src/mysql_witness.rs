@@ -199,7 +199,7 @@ impl BeforeSave {
             .filter(|key| !had.contains(key))
             .collect();
         let mut others = questions(info, &others);
-        others.extend(questions_by_number(info, new_ids));
+        others.extend(questions_by_number(info, edits, new_ids));
         Ok((!seen.is_empty()).then_some(Witness {
             seen,
             others,
@@ -259,26 +259,48 @@ fn questions(info: &TableInfo, keys: &[Key]) -> Vec<Question> {
         .collect()
 }
 
-/// How many rows have a number the server gave to a new row. WHY when the key is more than the number, or another column: a
-/// job taken from a queue while the Save waits has another key (its state), and the same number
-fn questions_by_number(info: &TableInfo, new_ids: &[Option<u64>]) -> Vec<Question> {
+/// How many rows have the number of a new row. WHY when the key is more than the number, or another column: a job taken
+/// from a queue while the Save waits has another key (its state), and the same number
+fn questions_by_number(
+    info: &TableInfo,
+    edits: &TableEdits,
+    new_ids: &[Option<u64>],
+) -> Vec<Question> {
     let number = info.columns.iter().find(|column| column.is_auto);
     let Some(number) = number.filter(|number| info.key != [number.name.as_str()]) else {
         return Vec::new();
     };
-    let ids: Vec<u64> = new_ids.iter().copied().flatten().collect();
-    ids.chunks(NEW_KEYS_IN_ASK)
-        .map(|ids| {
+    // WHY the written ones too: the server tells nothing of a 0 or a negative one
+    let written = edits.inserts.iter().flatten();
+    let written = written
+        .filter(|edit| edit.column == number.name)
+        .filter_map(|edit| whole_number(edit.value.as_deref()?));
+    let given = new_ids.iter().copied().flatten().map(Value::from);
+    let numbers: Vec<Value> = given.chain(written.map(Value::from)).collect();
+    numbers
+        .chunks(NEW_KEYS_IN_ASK)
+        .map(|numbers| {
             let sql = format!(
                 "SELECT COUNT(*) FROM {}.{} WHERE {} IN ({})",
                 quote(&info.database),
                 quote(&info.table),
                 quote(&number.name),
-                vec!["?"; ids.len()].join(", ")
+                vec!["?"; numbers.len()].join(", ")
             );
-            (sql, ids.iter().map(|id| Value::from(*id)).collect())
+            (sql, numbers.to_vec())
         })
         .collect()
+}
+
+/// A number the person wrote: "-5", "0", and "0.0" or "-5e0", which a column of whole numbers takes too. None: one past the
+/// 64 bits with a sign (the server gives it back: new_ids)
+fn whole_number(text: &str) -> Option<i64> {
+    let text = text.trim();
+    text.parse().ok().or_else(|| {
+        let number: f64 = text.parse().ok()?;
+        let is_whole = number.fract() == 0.0 && number.abs() < i64::MAX as f64;
+        is_whole.then_some(number as i64)
+    })
 }
 
 async fn count_rows(conn: &mut impl Queryable, questions: &[Question]) -> mysql_async::Result<u64> {

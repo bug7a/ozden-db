@@ -672,7 +672,8 @@ async fn a_new_row_with_a_key_no_one_knows_is_not_written_twice() {
 }
 
 /// A queue whose key holds the state of the job: when another session takes every job before the answer, none is there
-/// under the key it was saved with, and all of them by their numbers (in the key or beside it)
+/// under the key it was saved with, and all of them by their numbers (in the key or beside it), also by one the person
+/// wrote: the server tells nothing of a 0 or a negative one
 #[tokio::test]
 async fn a_new_row_that_gets_another_key_is_not_written_twice() {
     let in_key = (["id", "state"], "PRIMARY KEY (id, state)");
@@ -680,7 +681,16 @@ async fn a_new_row_that_gets_another_key_is_not_written_twice() {
         ["title", "state"],
         "PRIMARY KEY (title, state), UNIQUE (id)",
     );
-    for (count, (key, rule)) in [(1, in_key), (6, in_key), (1, beside), (6, beside)] {
+    for (count, (key, rule), first_id) in [
+        (1, in_key, ""),
+        (6, in_key, ""),
+        (1, beside, ""),
+        (6, beside, ""),
+        (1, in_key, "0"),
+        (1, in_key, "-5"),
+        (1, in_key, "52"),
+        (1, beside, "0"),
+    ] {
         let place = make_place("mysql", "taken").await;
         let made = format!(
             "CREATE TABLE jobs (id INT NOT NULL AUTO_INCREMENT, state VARCHAR(10) NOT NULL, \
@@ -689,7 +699,11 @@ async fn a_new_row_that_gets_another_key_is_not_written_twice() {
         place.run(&made).await;
         let job = |number: usize| {
             let title = cell("title", &format!("job {number}"));
-            vec![cell("state", "ready"), title]
+            let mut cells = vec![cell("state", "ready"), title];
+            if number == 0 && !first_id.is_empty() {
+                cells.push(cell("id", first_id));
+            }
+            cells
         };
         let edits = TableEdits {
             key_columns: names(&key),
@@ -709,8 +723,8 @@ async fn a_new_row_that_gets_another_key_is_not_written_twice() {
         let saved = driver.save_changes(&place.name, "jobs", &again).await;
         let held = place.rows("SELECT title FROM jobs ORDER BY id").await;
         let expected: Vec<String> = (0..count).map(|number| format!("job {number}")).collect();
-        assert_eq!(held, expected, "{saved:?}");
-        assert!(saved.is_err(), "{count}: {saved:?}");
+        assert_eq!(held, expected, "{first_id}: {saved:?}");
+        assert!(saved.is_err(), "{count}, {first_id}: {saved:?}");
         driver.close().await;
         place.close().await;
     }
