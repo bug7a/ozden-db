@@ -10,6 +10,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::maker::{text, Kind, MadeColumn, MadeTable, Maker};
+use crate::triggers;
 
 const TEXTS: &[&str] = &[
     "Ada",
@@ -243,6 +244,7 @@ pub async fn make(maker: &mut Maker<'_>) {
         make_table(maker).await;
     }
     make_others(maker).await;
+    triggers::make(maker, KINDS).await;
 }
 
 /// The words after the type of a column; what it can not have at once is refused by the server
@@ -385,6 +387,7 @@ async fn make_table(maker: &mut Maker<'_>) {
         key,
         key_type,
         has_trigger: false,
+        can_roll_back: !options.contains("MyISAM"),
     };
     maker.fill(&table).await;
     maker.tables.push(table);
@@ -481,6 +484,7 @@ async fn make_others(maker: &mut Maker<'_>) {
         let name = maker.name();
         let log = maker.quote("the log");
         let made = maker.run(&format!("CREATE TABLE IF NOT EXISTS {log} (id INT AUTO_INCREMENT PRIMARY KEY, what VARCHAR(80))")).await;
+        maker.has_log |= made;
         let when = *maker
             .rng
             .pick(&["AFTER INSERT", "AFTER UPDATE", "BEFORE DELETE"]);

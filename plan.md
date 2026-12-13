@@ -711,7 +711,11 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
 
     Üçüncü yol **rastgele veritabanı testi** (`core/tests/random_database/`): her tür sütun, anahtar, indeks, view ve trigger'la
     rastgele bir veritabanı kurar; dosyaya yazıp geri alır, hücre kaydeder, yapıyı değiştirir; başka hiçbir şeyin
-    değişmediğini uygulamanın dışından okuyarak denetler. Bilinen sınır: MySQL, içinde 6 basamaktan uzun bir `FLOAT`
+    değişmediğini uygulamanın dışından okuyarak denetler. 14. turdan sonra bir soru daha sorar (`alive.rs`): önce yazılabilen
+    satır, değişiklikten sonra da yazılabiliyor mu? Trigger'ları artık sütunları adıyla anar (`triggers.rs`). Bu ilk çalışmada üç
+    hata buldu: MySQL trigger'ın metnini `information_schema`'da bozuk veriyor (`'it''s'` yerine `'it's'`), sonrasındaki adlar
+    okunmuyordu (artık `SHOW CREATE TRIGGER`); satırları sütun adı vermeden yazan bir trigger'ın tablosuna sütun eklemek onu
+    bozuyordu; SQLite, bir trigger'ın doldurduğu sütunu sessizce siliyordu. Bilinen sınır: MySQL, içinde 6 basamaktan uzun bir `FLOAT`
     varsayılanı olan tabloyu her `ALTER TABLE`'da kendisi 6 basamağa indirir (uygulamadan bağımsız).
 
     Dördüncü yol **rastgele SQL sekmesi** (`core/tests/random_session/`): rastgele betikler hem sekmede hem sunucunun kendi

@@ -255,7 +255,7 @@ async fn look_postgres(driver: &dyn Driver, place: &str) -> Seen {
     }
     let tables = format!(
         "SELECT c.relname, (SELECT json_agg(a.attname ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) \
-         FROM pg_class c WHERE c.relnamespace = {of_place} AND (c.relkind = 'r' OR c.relkind = 'm' AND c.relispopulated)"
+         FROM pg_class c WHERE c.relnamespace = {of_place} AND (c.relkind IN ('r', 'p') OR c.relkind = 'm' AND c.relispopulated)"
     );
     for row in ask(driver, place, &tables).await {
         let names: Vec<String> = serde_json::from_str(&row[1]).unwrap_or_default();

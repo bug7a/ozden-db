@@ -10,6 +10,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::maker::{Kind, MadeColumn, MadeTable, Maker};
+use crate::triggers;
 
 const MIXED: &[&str] = &[
     "=1",
@@ -136,6 +137,7 @@ pub async fn make(maker: &mut Maker<'_>) {
         make_table(maker).await;
     }
     make_others(maker).await;
+    triggers::make(maker, KINDS).await;
 }
 
 async fn make_table(maker: &mut Maker<'_>) {
@@ -293,6 +295,7 @@ async fn make_table(maker: &mut Maker<'_>) {
         key,
         key_type,
         has_trigger: false,
+        can_roll_back: true,
     };
     maker.fill(&table).await;
     maker.tables.push(table);
@@ -323,9 +326,10 @@ async fn make_others(maker: &mut Maker<'_>) {
             3 => format!("CREATE VIEW {name} (\"the value\") AS SELECT {column} FROM {table} -- a view"),
             4 => format!("CREATE VIEW {name} AS SELECT a.{column} AS x, count(*) AS n FROM {table} a GROUP BY 1"),
             _ => {
-                if !maker.run("CREATE TABLE IF NOT EXISTS \"the log\" (id INTEGER PRIMARY KEY, what TEXT)").await {
+                if !maker.run("CREATE TABLE IF NOT EXISTS \"the log\" (\nid INTEGER PRIMARY KEY,\nwhat TEXT\n)").await {
                     continue;
                 }
+                maker.has_log = true;
                 let when = *maker.rng.pick(&["AFTER INSERT", "AFTER UPDATE", "BEFORE DELETE"]);
                 maker.tables[place].has_trigger = true;
                 format!("CREATE TRIGGER {name} {when} ON {table} BEGIN INSERT INTO \"the log\" (what) VALUES ('it''s; done'); END")

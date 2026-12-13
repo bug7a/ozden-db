@@ -10,6 +10,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::maker::{text, Kind, MadeColumn, MadeTable, Maker};
+use crate::triggers;
 
 const TEXTS: &[&str] = &[
     "Ada",
@@ -267,6 +268,7 @@ pub async fn make(maker: &mut Maker<'_>) {
         make_table(maker).await;
     }
     make_others(maker).await;
+    triggers::make(maker, KINDS).await;
 }
 
 async fn make_table(maker: &mut Maker<'_>) {
@@ -413,6 +415,7 @@ async fn make_table(maker: &mut Maker<'_>) {
         key,
         key_type,
         has_trigger: false,
+        can_roll_back: true,
     };
     maker.fill(&table).await;
     if maker.rng.chance(25) {
@@ -463,6 +466,7 @@ async fn make_others(maker: &mut Maker<'_>) {
                 if !make_log(maker).await {
                     continue;
                 }
+                maker.has_log = true;
                 let when = *maker.rng.pick(&["AFTER INSERT", "AFTER UPDATE", "BEFORE DELETE"]);
                 maker.tables[place].has_trigger = true;
                 format!("CREATE TRIGGER {name} {when} ON {table} FOR EACH ROW EXECUTE FUNCTION \"write log\"('it''s')")
@@ -470,7 +474,7 @@ async fn make_others(maker: &mut Maker<'_>) {
         };
         maker.run(&sql).await;
     }
-    if maker.rng.chance(25) {
+    if maker.rng.chance(40) {
         make_partitions(maker).await;
     }
 }
@@ -489,23 +493,46 @@ async fn make_partitions(maker: &mut Maker<'_>) {
     let (low, high, rest) = (part("low"), part("high"), part("rest"));
     let way = maker.rng.below(2);
     let statements = [
-        format!("CREATE TABLE {quoted} (id integer NOT NULL, \"the day\" date DEFAULT '2026-01-01', note text) PARTITION BY RANGE (id)"),
+        format!("CREATE TABLE {quoted} (\"part id\" integer NOT NULL, \"the day\" date DEFAULT '2026-01-01', \"part note\" text) PARTITION BY RANGE (\"part id\")"),
         format!("CREATE TABLE {low} PARTITION OF {quoted} FOR VALUES FROM (MINVALUE) TO (10)"),
         if way == 0 {
-            format!("CREATE TABLE {high} PARTITION OF {quoted} FOR VALUES FROM (10) TO (20) PARTITION BY LIST (note)")
+            format!("CREATE TABLE {high} PARTITION OF {quoted} FOR VALUES FROM (10) TO (20) PARTITION BY LIST (\"part note\")")
         } else {
-            format!("CREATE TABLE {high} (note text DEFAULT 'own', id integer NOT NULL, \"the day\" date)")
+            format!("CREATE TABLE {high} (\"part note\" text DEFAULT 'own', \"part id\" integer NOT NULL, \"the day\" date)")
         },
         if way == 0 {
             format!("CREATE TABLE {rest} PARTITION OF {high} DEFAULT")
         } else {
             format!("ALTER TABLE {quoted} ATTACH PARTITION {high} FOR VALUES FROM (10) TO (20)")
         },
-        format!("ALTER TABLE {quoted} ADD PRIMARY KEY (id)"),
+        format!("ALTER TABLE {quoted} ADD PRIMARY KEY (\"part id\")"),
         format!("CREATE INDEX ON {quoted} (\"the day\")"),
-        format!("INSERT INTO {quoted} (id, note) VALUES (1, 'it''s'), (11, NULL), (12, 'x')"),
+        // (a partition may have keys of its own)
+        format!("CREATE UNIQUE INDEX ON {low} (\"part id\", \"part note\")"),
+        format!("ALTER TABLE {low} ADD CHECK (\"part id\" > -100 OR \"the day\" IS NULL)"),
+        format!("INSERT INTO {quoted} (\"part id\", \"part note\") VALUES (1, 'it''s'), (11, NULL), (12, 'x')"),
     ];
     for sql in statements {
         maker.run(&sql).await;
     }
+    // (a key holds every column the partitions are made by: the one by its note gets none)
+    let key = if way == 0 { "" } else { "part id" };
+    let column = |name: &str, kind_name: &str, is_nullable| MadeColumn {
+        name: name.to_string(),
+        kind: KINDS.iter().find(|kind| kind.sql == kind_name).unwrap(),
+        is_nullable,
+        is_given: false,
+    };
+    maker.tables.push(MadeTable {
+        name,
+        columns: vec![
+            column("part id", "integer", false),
+            column("the day", "date", true),
+            column("part note", "text", true),
+        ],
+        key: key.to_string(),
+        key_type: "integer",
+        has_trigger: false,
+        can_roll_back: true,
+    });
 }

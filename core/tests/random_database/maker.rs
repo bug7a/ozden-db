@@ -77,6 +77,8 @@ pub struct MadeTable {
     pub key_type: &'static str,
     /// A trigger of it writes somewhere, so a change in it changes other things too
     pub has_trigger: bool,
+    /// false: MyISAM, where a try leaves its rows
+    pub can_roll_back: bool,
 }
 
 /// Names with something in them that a careless statement breaks on
@@ -115,6 +117,8 @@ pub struct Maker<'a> {
     pub tables: Vec<MadeTable>,
     pub done: usize,
     pub refused: usize,
+    /// The table "the log" is there (the first trigger makes it)
+    pub has_log: bool,
     count: usize,
 }
 
@@ -133,6 +137,7 @@ impl<'a> Maker<'a> {
             tables: Vec::new(),
             done: 0,
             refused: 0,
+            has_log: false,
             count: 0,
         }
     }

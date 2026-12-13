@@ -9,8 +9,9 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::alive::{self, Act};
 use crate::file::{differences, first_difference, without_counter};
-use crate::maker::{MadeColumn, MadeTable, Rng};
+use crate::maker::{quote, MadeColumn, MadeTable, Rng};
 use crate::seen::{look, Rows, Seen};
 use crate::Place;
 use ozden_db_core::{
@@ -51,7 +52,7 @@ pub async fn check(
         let table = rng.pick(tables);
         let found = match rng.below(2) {
             0 => save_a_cell(place, table, rng).await,
-            _ => change_structure(place, table, rng).await,
+            _ => change_structure(place, tables, table, rng).await,
         };
         failures.extend(found);
         if !failures.is_empty() {
@@ -183,6 +184,8 @@ fn check_one_cell(
     };
     // (a key that other tables point at takes their rows with it)
     let is_key = column.name == table.key;
+    left.rows.retain(|name, _| !is_part_of(name, &table.name));
+    right.rows.retain(|name, _| !is_part_of(name, &table.name));
     if is_key {
         left.rows.clear();
         right.rows.clear();
@@ -223,6 +226,12 @@ fn check_one_cell(
     found
 }
 
+/// A partition of the table (make_partitions: "people 3 low" of "people 3"): it changes with it
+fn is_part_of(name: &str, table: &str) -> bool {
+    name.strip_prefix(table)
+        .is_some_and(|rest| rest.starts_with(' '))
+}
+
 fn without(rows: &Rows, is_out: impl Fn(&String) -> bool) -> Rows {
     let keep: Vec<usize> = (0..rows.columns.len())
         .filter(|place| !is_out(&rows.columns[*place]))
@@ -238,7 +247,12 @@ fn without(rows: &Rows, is_out: impl Fn(&String) -> bool) -> Rows {
 
 // *** THE STRUCTURE
 
-async fn change_structure(place: &Place, table: &MadeTable, rng: &mut Rng) -> Vec<String> {
+async fn change_structure(
+    place: &Place,
+    tables: &[MadeTable],
+    table: &MadeTable,
+    rng: &mut Rng,
+) -> Vec<String> {
     let driver = place.driver.as_ref();
     let Ok(structure) = driver.table_structure(&place.name, &table.name).await else {
         return Vec::new();
@@ -267,7 +281,7 @@ async fn change_structure(place: &Place, table: &MadeTable, rng: &mut Rng) -> Ve
         words: Vec::new(),
         is_free_text: place.kind == "sqlite",
     };
-    match rng.below(8) {
+    match rng.below(9) {
         0 | 1 if !definitions.is_empty() => {
             let column = rng.pick(&definitions);
             change.column = column.name.clone();
@@ -306,13 +320,13 @@ async fn change_structure(place: &Place, table: &MadeTable, rng: &mut Rng) -> Ve
                 new_name: NEW_NAME.to_string(),
             };
         }
-        5 => {
+        5 | 6 => {
             let column = rng.pick(&names).clone();
             change.words = vec![column.clone()];
             change.column = column.clone();
             change.change = SchemaChange::DropColumn { name: column };
         }
-        6 => {
+        7 => {
             let is_number = rng.chance(50);
             change.words = vec![NEW_NAME.to_string()];
             change.column = NEW_NAME.to_string();
@@ -354,11 +368,21 @@ async fn change_structure(place: &Place, table: &MadeTable, rng: &mut Rng) -> Ve
             }
         }
     }
+    let is_index = matches!(
+        change.change,
+        SchemaChange::AddIndex { .. } | SchemaChange::DropIndex { .. }
+    );
+    if is_index {
+        // (each partition has its own of it)
+        change.words.push(format!("index {} ", change.table));
+    }
     change.said = format!("{:?} on {:?}", change.change, change.table);
-    run_change(place, &change).await
+    // (a try moves the counters of the tables: before the first look)
+    let acts = alive::acts(place, tables, rng).await;
+    run_change(place, &change, &acts).await
 }
 
-async fn run_change(place: &Place, change: &Change) -> Vec<String> {
+async fn run_change(place: &Place, change: &Change, acts: &[Act]) -> Vec<String> {
     let driver = place.driver.as_ref();
     let before = look(place.kind, driver, &place.name).await;
     let done = driver
@@ -389,14 +413,53 @@ async fn run_change(place: &Place, change: &Change) -> Vec<String> {
             differences(&left, &right, &[])
         }
     };
+    let mut found = found;
+    if done.is_ok() && place.kind == "postgres" {
+        found.extend(shared_keys_gone(change, &before, &after));
+    }
     let mut found: Vec<String> = found
         .into_iter()
         .map(|one| format!("{} ({done:?}): {one}", change.said))
         .collect();
     if done.is_ok() && found.is_empty() {
+        let broken = alive::broken(place, acts, &change.table, &change.change).await;
+        found = broken
+            .into_iter()
+            .map(|one| format!("{}: {one}", change.said))
+            .collect();
+    }
+    if done.is_ok() && found.is_empty() {
         found = take_back(place, change, &before).await;
     }
     found
+}
+
+/// The keys, checks and indexes of PostgreSQL that went with a column and held others too. WHY asked: what names the column
+/// may differ, so their loss is seen nowhere else
+fn shared_keys_gone(change: &Change, before: &Seen, after: &Seen) -> Vec<String> {
+    let SchemaChange::DropColumn { name } = &change.change else {
+        return Vec::new();
+    };
+    let names: Vec<&String> = before
+        .rows
+        .values()
+        .flat_map(|rows| &rows.columns)
+        .collect();
+    // (no name of the maker is a part of another one: each has its number)
+    let holds_another = |text: &str| {
+        // (the column a foreign key points at is of another table)
+        let text = text.split(" REFERENCES ").next().unwrap_or(text);
+        let mut others = names.iter().filter(|one| **one != name);
+        others.any(|one| text.contains(quote("postgres", one).as_str()))
+    };
+    let is_key = |thing: &str| thing.starts_with("constraint ") || thing.starts_with("index ");
+    let gone = before
+        .things
+        .iter()
+        .filter(|(thing, _)| is_key(thing) && !after.things.contains_key(*thing));
+    gone.filter(|(_, text)| text.contains(quote("postgres", name).as_str()) && holds_another(text))
+        .map(|(thing, text)| format!("{thing} went with the column: {text}"))
+        .collect()
 }
 
 /// A key of MySQL loses the column that goes and keeps its others: its line may differ too. The key MySQL made for a
@@ -463,7 +526,18 @@ async fn take_back(place: &Place, change: &Change, before: &Seen) -> Vec<String>
         return vec![format!("{}: not taken back: {error}", change.said)];
     }
     let now = look(place.kind, driver, &place.name).await;
-    let (left, right) = (plain(before, change), plain(&now, change));
+    let without_counters = |seen: &Seen| {
+        let mut seen = plain(seen, change);
+        // (the tries of alive.rs moved them; a sequence is "the number it is at | what it is")
+        for (name, text) in &mut seen.things {
+            *text = match text.split_once(" | ") {
+                Some((_, words)) if name.starts_with("sequence ") => words.to_string(),
+                _ => without_counter(text),
+            };
+        }
+        seen
+    };
+    let (left, right) = (without_counters(before), without_counters(&now));
     differences(&left, &right, &[])
         .into_iter()
         .map(|one| format!("{}, there and back: {one}", change.said))
@@ -554,7 +628,8 @@ fn plain(seen: &Seen, change: &Change) -> Seen {
             continue;
         }
         let mut rows = rows.clone();
-        if *table == change.table || *table == change.new_table {
+        let is_changed = *table == change.table || is_part_of(table, &change.table);
+        if is_changed || *table == change.new_table {
             if change.new_column.is_empty() {
                 rows = without(&rows, |name| {
                     *name == change.column && !change.column.is_empty()

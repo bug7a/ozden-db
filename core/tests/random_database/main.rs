@@ -17,6 +17,7 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
+mod alive;
 mod changes;
 #[path = "../common/mod.rs"]
 #[allow(dead_code)]
@@ -30,6 +31,7 @@ mod postgres;
 mod samples;
 mod seen;
 mod sqlite;
+mod triggers;
 
 use maker::{Maker, Rng};
 use ozden_db_core::Driver;

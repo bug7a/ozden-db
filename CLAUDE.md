@@ -188,8 +188,9 @@ core/tests/round_trip/   every type, through every way a value is written, on th
                          refused with an error (types.rs: the types and their values, judge.rs: what is the same, bench.rs:
                          the tables read past the app); OZDEN_DB_MATRIX=<words>: only the types with one of them
 core/tests/random_database/  A RANDOM DATABASE of each kind (a seed): into a file and back, a cell saved, a column, an index or a
-                         table changed: nothing else may change. mysql.rs, postgres.rs, sqlite.rs: what it is made of (a new
-                         type or a new thing of a table gets its line there), seen.rs: the database read past the app
+                         table changed: nothing else may change, and what could be written before can be written after (alive.rs).
+                         mysql.rs, postgres.rs, sqlite.rs: what it is made of (a new type or a new thing of a table gets its line
+                         there), triggers.rs: the triggers that name columns, seen.rs: the database read past the app
 core/tests/random_session/  A RANDOM SQL TAB of each kind: scripts nobody chose run in the session of a tab and, one statement at a
                          time, through the library of the server (twin.rs): the same results, the same rows seen from outside, and
                          the tab knows when a transaction is open. script.rs: a new sort of statement gets its line there
