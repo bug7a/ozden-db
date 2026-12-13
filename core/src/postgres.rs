@@ -1091,6 +1091,7 @@ async fn read_page_rows(
         order_by,
         millis: started.elapsed().as_millis() as u64,
         number_texts: Vec::new(),
+        unreached: Vec::new(),
     })
 }
 

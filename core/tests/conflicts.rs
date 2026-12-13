@@ -84,6 +84,7 @@ async fn first_page(driver: &dyn Driver, table: &str) -> ozden_db_core::TablePag
         known_total: None,
         cancel_key: String::new(),
         skip_count: false,
+        listed_for: None,
     };
     driver.table_page(&request).await.unwrap()
 }

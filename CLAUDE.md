@@ -134,6 +134,7 @@ core/src/sqlite_names.rs a name in double quotes that is no column is an error, 
                          person, a dropped column a view uses); the texts of an old view or trigger still work, and the
                          names of the statement that reads it stay names
 core/src/sqlite_plan.rs  the every-row ask of a run: does its plan find the table it changes by a key
+core/src/sqlite_reach.rs  which rows the list of a foreign key may offer: SQLite says it, in a database in the memory
 core/src/sqlite_save.rs  a Save (BEGIN IMMEDIATE, each statement exactly one row, the old-value check) and an import
 core/src/sqlite_schema.rs  the structure, the indexes, the foreign keys, row_filter and the changes of the structure
 core/src/postgres.rs     the PostgreSQL driver (tokio-postgres, TLS with rustls): one database a connection, its

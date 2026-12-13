@@ -80,6 +80,7 @@ async fn save_a_cell(place: &Place, table: &MadeTable, rng: &mut Rng) -> Vec<Str
         known_total: None,
         cancel_key: String::new(),
         skip_count: false,
+        listed_for: None,
     };
     // (a table with a new name is not there under its old one)
     let Ok(page) = driver.table_page(&request).await else {

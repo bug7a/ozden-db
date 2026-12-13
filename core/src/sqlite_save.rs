@@ -18,8 +18,8 @@ use crate::grid::{
 };
 use crate::import::{hex_bytes, not_taken_text, CsvImport, CsvRecord};
 use crate::sqlite::{
-    column_value, describe, held_values, is_text_column, quote, real_text, table_name, text_value,
-    ROWID_TYPE,
+    column_value, describe, held_values, is_text_column, quote, real_text, saved_value, table_name,
+    text_value, ROWID_TYPE,
 };
 use crate::sqlite_schema::text_literal;
 use crate::written::{check_record, ColumnRule, Keeper};
@@ -103,8 +103,10 @@ fn read_value_condition(
 fn edit_value(info: &TableInfo, edit: &CellEdit) -> Value {
     match &edit.bytes {
         Some(bytes) => Value::Blob(bytes.to_vec()),
-        None if edit.is_text => text_value(&edit.value),
-        None => column_value(type_of(info, &edit.column), &edit.value),
+        None => match &edit.value {
+            Some(text) => saved_value(type_of(info, &edit.column), text, edit.is_text),
+            None => Value::Null,
+        },
     }
 }
 

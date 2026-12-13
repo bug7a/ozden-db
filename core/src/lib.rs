@@ -51,6 +51,7 @@ mod sqlite;
 mod sqlite_dump;
 mod sqlite_names;
 mod sqlite_plan;
+mod sqlite_reach;
 mod sqlite_restore;
 mod sqlite_save;
 mod sqlite_schema;
@@ -462,6 +463,10 @@ pub struct PageRequest {
     /// read. WHY: COUNT(*) reads every row of the condition a second time
     #[serde(default)]
     pub skip_count: bool,
+    /// The foreign key whose value is chosen from these rows: SQLite says which of them it can not point at
+    /// (TablePage::unreached); the other servers keep the two columns of a key alike
+    #[serde(default)]
+    pub listed_for: Option<ForeignKey>,
 }
 
 impl PageRequest {
@@ -478,6 +483,7 @@ impl PageRequest {
             known_total: None,
             cancel_key: String::new(),
             skip_count: true,
+            listed_for: None,
         }
     }
 }
@@ -498,6 +504,10 @@ pub struct TablePage {
     /// without a type: the page has the same "5" for 5. A copy of one of them keeps it a text (CellEdit::is_text)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub number_texts: Vec<(usize, usize)>,
+    /// SQLite, with PageRequest::listed_for: the rows (from 0) whose key the column of that foreign key would keep as
+    /// another one ('05' in a column of numbers is 5), so it can not point at them
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreached: Vec<usize>,
 }
 
 /// The changed cells of one row, found by the values of its primary key

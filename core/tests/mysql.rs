@@ -36,6 +36,7 @@ fn page(table: &str, filter: &str, offset: u64, limit: u64) -> PageRequest {
         known_total: None,
         cancel_key: String::new(),
         skip_count: false,
+        listed_for: None,
     }
 }
 

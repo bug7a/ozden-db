@@ -111,6 +111,7 @@ fn request(schema: &str, table: &str, filter: &str) -> PageRequest {
         known_total: None,
         cancel_key: String::new(),
         skip_count: false,
+        listed_for: None,
     }
 }
 

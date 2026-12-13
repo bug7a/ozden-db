@@ -328,6 +328,7 @@ impl Bench {
             known_total: None,
             cancel_key: String::new(),
             skip_count: false,
+            listed_for: None,
         }
     }
 

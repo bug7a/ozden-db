@@ -2306,8 +2306,8 @@ WindowCheck.run = async function () {
     await Backend.runQuery(App.open.handle, "main", "DROP TABLE twin_kids; DROP TABLE twin_teams;", true, "");
 
     // EVERY KEY THE LIST OFFERS, SAVED, IS STILL THE KEY OF ITS ROW: SQLite says which row it finds, for each pair of types
-    const keyTypes = ["", "TEXT", "INTEGER", "REAL", "NUMERIC"];
-    const writtenKeys = ["5", "'5'", "'05'", "'5.0'", "7.0", "5.5", "'5.5'", "'5.50'", "'-0'", "0", "'1e3'", "1000", "'+5'", "1e16", "0.00001", "'0.00001'", "'abc'", "123456789012345678"];
+    const keyTypes = ["", "TEXT", "INTEGER", "REAL", "NUMERIC", "ANY", "TEXT COLLATE RTRIM"];
+    const writtenKeys = ["5", "'5'", "'05'", "'5.0'", "7.0", "5.5", "'5.5'", "'5.50'", "'-0'", "0", "'1e3'", "1000", "'+5'", "1e16", "0.00001", "'0.00001'", "'abc'", "'5 '", "12345678912345678", "123456789012345678"];
     const strayKeys = [];
     let offeredCount = 0;
     for (const teamType of keyTypes) {
@@ -2318,7 +2318,7 @@ WindowCheck.run = async function () {
             await Backend.runQuery(App.open.handle, "main", makeKeys, true, "");
             const keyLink = (await Backend.tableStructure(App.open.handle, "main", "key_kids")).foreignKeys[0];
             const keyPage = await TableTab.askLinkedPage(App.open.handle, { link: keyLink, labelColumn: "" }, "", 50);
-            const keyRows = TableTab.keepReachedRows(TableTab.readLinkedRows(keyPage, "code", "name"), keyLink, kidType, teamType);
+            const keyRows = TableTab.readLinkedRows(keyPage, "code", "name");
             const newKids = keyRows.map(function (row) { return [{ column: "team", value: row.key, isText: row.isText }, { column: "name", value: row.label }]; });
             await Backend.saveChanges(App.open.handle, "main", "key_kids", { keyColumns: ["id"], updates: [], deletes: [], inserts: newKids }).catch(function (error) { strayKeys.push(String(error)); });
             offeredCount += newKids.length;
@@ -2326,7 +2326,7 @@ WindowCheck.run = async function () {
             if (stray !== null) strayKeys.push((kidType || "no type") + " to " + (teamType || "no type") + ": " + stray);
         }
     }
-    WindowCheck.expect(strayKeys.length == 0 && offeredCount > 200, "SQLite: every key the list offers finds its own row after a Save (" + offeredCount + " keys): " + strayKeys.join("; "));
+    WindowCheck.expect(strayKeys.length == 0 && offeredCount > 500, "SQLite: every key the list offers finds its own row after a Save (" + offeredCount + " keys): " + strayKeys.join("; "));
     await Backend.runQuery(App.open.handle, "main", "DROP TABLE key_kids; DROP TABLE key_teams;", true, "");
 
     // the file of the connection as SQL, and copied as it is

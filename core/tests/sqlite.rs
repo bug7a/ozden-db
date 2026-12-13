@@ -125,6 +125,7 @@ fn request(table: &str, filter: &str) -> PageRequest {
         known_total: None,
         cancel_key: String::new(),
         skip_count: false,
+        listed_for: None,
     }
 }
 
@@ -2757,5 +2758,130 @@ async fn a_schema_with_texts_in_double_quotes_still_works() {
     assert_eq!(run.error, None);
     assert_eq!(rows(driver, "places", "").await[0], [text("x")]);
     assert_eq!(rows(driver, "old", "").await, [[text("a text")]]);
+    driver.close().await;
+}
+
+/// The types of the two columns of a key, each with the end of its table
+const KEY_TYPES: &[(&str, &str)] = &[
+    ("", ""),
+    ("TEXT", ""),
+    ("INTEGER", ""),
+    ("REAL", ""),
+    ("NUMERIC", ""),
+    ("BLOB", ""),
+    ("ANY", ""),
+    ("DECIMAL(10,2)", ""),
+    ("TEXT COLLATE NOCASE", ""),
+    ("VARCHAR(20) COLLATE RTRIM", ""),
+    ("TEXT", "STRICT"),
+    ("INT", "STRICT"),
+    ("REAL", "STRICT"),
+    ("ANY", "STRICT"),
+];
+const KEYS: &[&str] = &[
+    "5",
+    "'5'",
+    "'05'",
+    "'5 '",
+    "'5.0'",
+    "7.0",
+    "5.5",
+    "'5.5'",
+    "'5.50'",
+    "'-0'",
+    "0",
+    "'1e3'",
+    "1000",
+    "'+6'",
+    "' 8'",
+    "1e16",
+    "0.00001",
+    "'0.00001'",
+    "'abc'",
+    "'ABC'",
+    "'abd '",
+    "''",
+    "12345678912345678",
+    "123456789012345678",
+    "9223372036854775807",
+];
+
+/// The row a saved key points at, as SQLite says it ("": none)
+const POINTED: &str = "SELECT group_concat(k.word || ' ' || coalesce(t.name, '')) FROM kids k \
+                       LEFT JOIN teams t ON t.code = +k.team";
+
+/// Every key the list of a foreign key offers finds its own row after a Save, and one it does not offer could not: for each
+/// pair of types, SQLite says both
+#[tokio::test]
+async fn a_key_is_offered_only_the_rows_it_can_point_at() {
+    let file = new_file();
+    create_sqlite_file(&file.to_string_lossy()).expect("a new file");
+    let driver = open(&file).await;
+    let mut wrong = Vec::new();
+    let (mut offered_count, mut left_out_count) = (0, 0);
+    for (team_type, team_end) in KEY_TYPES {
+        // (a cell of bytes takes a file, so it has no list)
+        for (kid_type, kid_end) in KEY_TYPES.iter().filter(|(name, _)| *name != "BLOB") {
+            let pair = format!("{kid_type} {kid_end} to {team_type} {team_end}");
+            let made = format!(
+                "DROP TABLE IF EXISTS kids; DROP TABLE IF EXISTS teams; \
+                 CREATE TABLE teams (code {team_type} UNIQUE, name TEXT) {team_end}; \
+                 CREATE TABLE kids (id INTEGER PRIMARY KEY, team {kid_type} REFERENCES teams (code), word TEXT) \
+                 {kid_end}"
+            );
+            let run = driver.run_query("", &made, true).await.unwrap();
+            assert_eq!(run.error, None, "{pair}");
+            for (number, key) in KEYS.iter().enumerate() {
+                // (a STRICT table does not take every key)
+                let sql = format!("INSERT OR IGNORE INTO teams VALUES ({key}, 'r{number}')");
+                driver.run_query("", &sql, true).await.unwrap();
+            }
+            let info = driver.table_info("main", "kids").await.unwrap();
+            let mut asked = request("teams", "");
+            asked.listed_for = info.foreign_keys.first().cloned();
+            let page = driver.table_page(&asked).await.unwrap();
+            for (place, row) in page.rows.iter().enumerate() {
+                let [CellValue::Text(key), CellValue::Text(name)] = &row[row.len() - 2..] else {
+                    panic!("{pair}: {row:?}");
+                };
+                let is_offered = !page.unreached.contains(&place);
+                let key_place = row.len() - 2;
+                let team = CellEdit {
+                    is_text: page.number_texts.contains(&(place, key_place)),
+                    ..edit("team", Some(key))
+                };
+                let edits = TableEdits {
+                    inserts: vec![vec![team, edit("word", Some(name))]],
+                    ..Default::default()
+                };
+                let saved = driver.save_changes("main", "kids", &edits).await;
+                let pointed = driver
+                    .run_query("", &format!("{POINTED}; DELETE FROM kids"), true)
+                    .await
+                    .unwrap();
+                let pointed = pointed.results[0].rows[0][0].clone();
+                let is_found = saved.is_ok() && pointed == text(&format!("{name} {name}"));
+                if is_offered != is_found {
+                    wrong.push(format!(
+                        "{pair}: {key} offered {is_offered}, {pointed:?}, {saved:?}"
+                    ));
+                }
+                match is_offered {
+                    true => offered_count += 1,
+                    false => left_out_count += 1,
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    assert!(
+        offered_count > 2500 && left_out_count > 500,
+        "{offered_count}, {left_out_count}"
+    );
     driver.close().await;
 }

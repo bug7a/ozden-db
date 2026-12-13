@@ -65,7 +65,7 @@ ForeignKey      { name, database, table, columns, referencedDatabase, referenced
 LinkAsk         { columns: [name], values: [Cell], types: [typeName], key: ForeignKey or null }   the columns of the other
                   table and the values its rows must have; types: of the column each value is of ([]: not known; "TEXT" for
                   one of numberTexts); key: one of referencedBy when its rows point at this one (null: this row points at it)
-PageRequest     { database, table, filter, orderBy, descending, offset, limit, knownTotal, cancelKey, skipCount }
+PageRequest     { database, table, filter, orderBy, descending, offset, limit, knownTotal, cancelKey, skipCount, listedFor }
                   filter: the text after WHERE ("" = all rows); orderBy: "" = the order of the key; limit <= 1000
                   (a column of orderBy is followed by the key: rows of the same value keep one order across pages)
                   knownTotal: the count of the rows of this condition the page got before (a page turn, a sort;
@@ -73,7 +73,8 @@ PageRequest     { database, table, filter, orderBy, descending, offset, limit, k
                   cancelKey: the key cancel_query stops the page by while it is read (a key of its own for each
                   page: a Stop that comes late never stops the next one; "": none)
                   skipCount: true: no COUNT (a short list to choose from), total is the rows read
-TablePage       { info: TableInfo, rows: [[Cell]], total, offset, orderBy, millis, numberTexts }
+                  listedFor: the ForeignKey whose value is chosen from these rows (null: none), for unreached
+TablePage       { info: TableInfo, rows: [[Cell]], total, offset, orderBy, millis, numberTexts, unreached }
                   orderBy: the column of the order: the one of the request, or "" when the table has it no more (a
                   tab keeps the name of a column renamed or dropped since: the key, ascending); json, xml and the
                   geometric types of PostgreSQL are ordered by their text
@@ -82,6 +83,8 @@ TablePage       { info: TableInfo, rows: [[Cell]], total, offset, orderBy, milli
                   then a hash of the others); the rows of a page without an order come as they are stored
                   numberTexts: only SQLite, left out when empty: [[row, column]] the texts that read as a number
                   in a column without a type ('5' beside 5; the grid shows both as 5)
+                  unreached: only SQLite, left out when empty: [row] the rows the column of listedFor can not point at
+                  (it would keep their key as the key of another row, or as none)
 FilterColumn    { name, kind, typeName, baseType }           a column of the table, as its Column has them
 FilterRow       { isOr, column, ask, values: [text], withNull }   a condition of the window of the WHERE
                   isOr: an OR joins it to the ones before it, else an AND (not read in the first one). Conditions
@@ -265,8 +268,9 @@ closed or unknown gives the error "The connection is closed: open it again."
   `comparesAsReferenced` the rows are looked for through the referenced table (`EXISTS (...)`): SQLite compares a key as
   the referenced column does, so `"kind" = 'ABC'` would show fewer rows than a deleted row takes with it. SQLite asks
   for the text '5' when the value is of a column of texts (`types`): a column without a type keeps 5 and '5' apart. The
-  list of a key offers only the rows its column can point at (`TableTab.keepReachedRows`): a column of numbers makes 5 of
-  '05', and that is the key of another row.
+  list of a key offers only the rows its column can point at (`listedFor`, `unreached`): a column of numbers makes 5 of
+  '05', and that is the key of another row. SQLite says it itself: both columns are made again in a database in the
+  memory, and each key is saved there (`core/src/sqlite_reach.rs`).
 - **SQLite reads a name in double quotes that is no column as a text**; a statement or a condition the person writes does not
   (`core/src/sqlite_names.rs`, as the `sqlite3` program since 3.41): `WHERE "stauts" <> 'done'` is an error, not every
   row, and a column a view or a trigger uses is not dropped. A view or a trigger of the file with such a text works;

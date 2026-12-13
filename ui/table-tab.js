@@ -55,13 +55,8 @@ const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8, narrowGap: 4 }; // 
 const BUTTON_ICONS_WIDTH = 860;
 const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
 const NULL_CHOICE = "\u0000NULL"; // the value of NULL in the list of a cell (no value of a column has it)
-// SQLite: a whole number as the app shows it, and a text a column of numbers makes a number of
-const WHOLE_NUMBER = /^(0|-?[1-9]\d{0,18})$/;
+// SQLite: a key that may be a number
 const READS_AS_NUMBER = /^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i;
-const ENDLESS_NUMBER = /^-?1e999$/;
-const REAL_E_FROM = 1e16; // a REAL is shown with an e from here (1e16), and under REAL_E_UNDER (1e-5)
-const REAL_E_UNDER = 1e-4;
-const REAL_TEXT_DIGITS = 15; // SQLite rounds a REAL to so many digits when it compares it with a text
 const TEXT_CHOICE = "\u0000TEXT"; // before a key that is a text and reads as a number ('5' beside 5: another row)
 const CALENDAR_GAP = 4; // px between the field of a date and its calendar
 const SCREEN_EDGE = 8; // px: the calendar keeps this far from the edge of the window
@@ -1687,10 +1682,7 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
         TableTab.searchLinkedRows(view, editor, text);
         return;
     }
-    const column = view.info.columns[editor.columnIndex];
-    const rows = TableTab.readLinkedRows(page, keyColumn, search.labelColumn);
-    const referenced = page.info.columns.find(function (item) { return item.name == keyColumn; });
-    search.rows = TableTab.keepReachedRows(rows, search.link, column.typeName, referenced.typeName);
+    search.rows = TableTab.readLinkedRows(page, keyColumn, search.labelColumn);
     search.text = text;
     editor.field.setOptions(TableTab.makeLinkOptions(view, editor));
     TableTab.readValueLabel(view, editor, handle);
@@ -1709,6 +1701,7 @@ TableTab.askLinkedPage = function (handle, search, filter, limit, cancelKey = ""
         knownTotal: null,
         cancelKey: cancelKey,
         skipCount: true,
+        listedFor: search.link,
     });
 };
 
@@ -1745,76 +1738,25 @@ TableTab.findLabelColumn = function (info, keyColumn) {
 };
 
 // [{ key, isText, label }] of the rows of a page (a key of bytes can not be chosen). isText: SQLite, the key is a text that
-// reads as a number, and the page shows it as the number (TableTab.isTextCell)
+// reads as a number, and the page shows it as the number (TableTab.isTextCell). WHY not the rows of unreached: a column of
+// SQLite with a type makes 5 of a '05', so the key of one row would be saved as the key of another one
 TableTab.readLinkedRows = function (page, keyColumn, labelColumn) {
     const keyIndex = page.info.columns.findIndex(function (column) { return column.name == keyColumn; });
     const labelIndex = page.info.columns.findIndex(function (column) { return column.name == labelColumn; });
     const textRows = new Set((page.numberTexts || []).filter(function (cell) { return cell[1] == keyIndex; }).map(function (cell) { return cell[0]; }));
+    const unreached = new Set(page.unreached || []);
     return page.rows.map(function (row, rowIndex) {
         const label = (labelIndex == -1) ? "" : TableTab.shortenLabel(row[labelIndex]);
         return { key: row[keyIndex], isText: textRows.has(rowIndex), label: label };
-    }).filter(function (row) {
-        return typeof row.key == "string";
+    }).filter(function (row, rowIndex) {
+        return typeof row.key == "string" && !unreached.has(rowIndex);
     });
 };
 
-// What a column of SQLite makes of a value, by its type ("INT" is looked for first): "whole" (a number), "real" (a number
-// with a point), "text", or "none" (5 and '5' are kept apart)
-TableTab.affinityOf = function (typeName) {
-    if (/int/i.test(typeName)) return "whole";
-    if (/char|clob|text/i.test(typeName)) return "text";
-    if (/^\s*$|^any$|blob/i.test(typeName)) return "none";
-    return /real|floa|doub/i.test(typeName) ? "real" : "whole";
-};
-
-TableTab.keepsBoth = function (typeName) {
-    return TableTab.affinityOf(typeName) == "none";
-};
-
-// Is it a number the way the app shows one (value_of and real_text of core/src/sqlite.rs)? "05", "5.50" and "1e3" are
-// texts. WHY a number of JavaScript here: it is only compared with the text, and never kept
-TableTab.isShownNumber = function (text) {
-    if (WHOLE_NUMBER.test(text)) return BigInt.asIntN(64, BigInt(text)) == BigInt(text);
-    if (!READS_AS_NUMBER.test(text)) return false;
-    const number = Number(text);
-    if (!Number.isFinite(number)) return ENDLESS_NUMBER.test(text);
-    const size = Math.abs(number);
-    if (size >= REAL_E_FROM || (size > 0 && size < REAL_E_UNDER)) return text == number.toExponential().replace("e+", "e");
-    const shown = Object.is(number, -0) ? "-0" : String(number);
-    return text == (Number.isInteger(number) ? shown + ".0" : shown);
-};
-
-// The rows a column of one type can point at. WHY not all of them: a column of SQLite with a type makes 5 of a '5' or a
-// '05' (or '5' of a 5), so the key of one row would be saved as the key of another one
-TableTab.keepReachedRows = function (rows, link, typeName, referencedTypeName) {
-    const own = TableTab.affinityOf(typeName);
-    const referenced = TableTab.affinityOf(referencedTypeName);
-    const comparesAlike = !link.comparesAsReferenced || own == referenced;
-    return rows.filter(function (row) {
-        const isRounded = own == "real" && WHOLE_NUMBER.test(row.key) && !Number.isSafeInteger(Number(row.key));
-        if (isRounded) return false;
-        if (comparesAlike) return true;
-        if (referenced == "text") return TableTab.reachesText(row.key, own);
-        return referenced != "none" || TableTab.reachesUntyped(row, own);
-    });
-};
-
-// Is the key of a column without a type still itself in a column of the type?
-TableTab.reachesUntyped = function (row, affinity) {
-    const isNumber = !row.isText && TableTab.isShownNumber(row.key);
-    return (affinity == "text") ? !isNumber : (isNumber || !READS_AS_NUMBER.test(row.key));
-};
-
-// Does a column of the type, which makes a number of the key, still find it in a column of texts? SQLite compares the
-// text of the number there ('05' is 5, and then '5')
-TableTab.reachesText = function (key, affinity) {
-    const isShown = TableTab.isShownNumber(key);
-    const staysText = (affinity == "none") ? !isShown : !READS_AS_NUMBER.test(key);
-    if (staysText) return true;
-    if (!isShown) return false;
-    if (WHOLE_NUMBER.test(key)) return affinity != "real";
-    const hasSameText = !key.includes("e") && key.replace(/\D/g, "").length <= REAL_TEXT_DIGITS;
-    return hasSameText && (affinity != "whole" || !key.endsWith(".0"));
+// SQLite: a column that keeps 5 and '5' apart (it has no type; an ANY says what it is in baseType)
+TableTab.keepsBoth = function (column) {
+    const typeName = column.baseType || column.typeName;
+    return !/int|char|clob|text/i.test(typeName) && /^\s*$|blob/i.test(typeName);
 };
 
 // A value of a cell as the value of an option (isText: as in readLinkedRows), and back: { value, isText }

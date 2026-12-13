@@ -30,6 +30,7 @@ use crate::restore::{DatabaseImport, DatabaseImported};
 use crate::sqlite_dump::{self, export_columns_of};
 use crate::sqlite_names::QuotedNames;
 use crate::sqlite_plan::{may_change_every_row, without_empty};
+use crate::sqlite_reach::{find_unreached, OfferedKey};
 use crate::sqlite_restore;
 use crate::sqlite_save::{
     import_rows, imported_value, make_statements, read_cell, save_sql, write_statements,
@@ -450,6 +451,15 @@ pub(crate) fn column_value(type_name: &str, text: &Option<String>) -> Value {
     }
 }
 
+/// A text of the page as a Save gives it to a column of a type. is_text: it stays a text though it reads as a number
+pub(crate) fn saved_value(type_name: &str, text: &str, is_text: bool) -> Value {
+    let text = Some(text.to_string());
+    match is_text {
+        true => text_value(&text),
+        false => column_value(type_name, &text),
+    }
+}
+
 /// The values a column of a type may hold where the page shows text: the page has only "5" for 5 and for '5'
 pub(crate) fn held_values(type_name: &str, text: &Option<String>) -> Vec<Value> {
     let value = column_value(type_name, text);
@@ -550,6 +560,10 @@ struct TableKind {
     has_rowid: bool,
     /// Its columns take only the values of their types (STRICT)
     is_strict: bool,
+}
+
+pub(crate) fn is_strict_table(conn: &Connection, database: &str, table: &str) -> DbResult<bool> {
+    Ok(read_table_kind(conn, database, table)?.is_some_and(|kind| kind.is_strict))
 }
 
 /// None: there is no such table
@@ -732,14 +746,30 @@ fn read_page(conn: &Connection, request: &PageRequest) -> DbResult<TablePage> {
     let mut found = statement.raw_query();
     let mut rows = Vec::new();
     let mut number_texts = Vec::new();
+    let key_place = listed_key_place(request, &info);
+    let mut offered = Vec::new();
     while let Some(row) = found.next().map_err(describe)? {
         for (place, column) in info.columns.iter().enumerate() {
             if is_number_text(column, row.get_ref(place).map_err(describe)?) {
                 number_texts.push((rows.len(), place));
             }
         }
-        rows.push(read_cells(row, count).map_err(describe)?);
+        let cells = read_cells(row, count).map_err(describe)?;
+        if let Some((place, CellValue::Text(shown))) = key_place.map(|place| (place, &cells[place]))
+        {
+            offered.push(OfferedKey {
+                row: rows.len(),
+                held: row.get(place).map_err(describe)?,
+                shown: shown.clone(),
+                is_text: number_texts.contains(&(rows.len(), place)),
+            });
+        }
+        rows.push(cells);
     }
+    let unreached = match &request.listed_for {
+        Some(key) => find_unreached(conn, key, &offered)?,
+        None => Vec::new(),
+    };
     let total = match known_total(request, rows.len(), limit) {
         Some(total) => total,
         None => {
@@ -764,7 +794,14 @@ fn read_page(conn: &Connection, request: &PageRequest) -> DbResult<TablePage> {
         order_by,
         millis: started.elapsed().as_millis() as u64,
         number_texts,
+        unreached,
     })
+}
+
+/// The place of the column the foreign key of the request points at
+fn listed_key_place(request: &PageRequest, info: &TableInfo) -> Option<usize> {
+    let name = request.listed_for.as_ref()?.referenced_columns.first()?;
+    info.columns.iter().position(|column| &column.name == name)
 }
 
 /// The values of a column for the list of a condition; search: the condition of search_filter

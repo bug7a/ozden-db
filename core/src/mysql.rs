@@ -2195,6 +2195,7 @@ impl Driver for MySqlDriver {
             order_by,
             millis: started.elapsed().as_millis() as u64,
             number_texts: Vec::new(),
+            unreached: Vec::new(),
         })
     }
 
@@ -2564,6 +2565,7 @@ mod tests {
             known_total: None,
             cancel_key: String::new(),
             skip_count: false,
+            listed_for: None,
         }
     }
 

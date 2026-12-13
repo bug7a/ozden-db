@@ -273,8 +273,8 @@ FilterValues.askLinked = async function (values, text, key) {
     const rows = TableTab.readLinkedRows(page, keyColumn, values.labelColumn);
     if (!text.trim() && page.rows.length < FILTER_VALUES.limit) values.isWholeRead = true;
     const referenced = page.info.columns.find(function (column) { return column.name == keyColumn; });
-    const mayHaveTwins = !values.isWholeRead && TableTab.keepsBoth(referenced.typeName);
-    if (rows.some(function (row) { return row.isText || (mayHaveTwins && TableTab.isShownNumber(row.key)); })) {
+    const mayHaveTwins = !values.isWholeRead && TableTab.keepsBoth(referenced);
+    if (rows.some(function (row) { return row.isText || (mayHaveTwins && READS_AS_NUMBER.test(row.key)); })) {
         values.link = null;
         values.hasTwins = true;
         values.txtSearch.setPlaceholder(SEARCH_VALUES_TEXT);

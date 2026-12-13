@@ -295,6 +295,7 @@ fn request(database: &str, filter: &str) -> PageRequest {
         offset: 0,
         limit: 10,
         skip_count: false,
+        listed_for: None,
         known_total: None,
         cancel_key: String::new(),
     }
