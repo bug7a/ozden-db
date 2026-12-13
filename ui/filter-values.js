@@ -46,6 +46,7 @@ FilterValues.open = function (filter, condition) {
         labelColumn: "", // the column that names a row of the other table
         labels: new Map(), // a key of the other table -> the name of its row
         hasTwins: false, // SQLite: two rows of the other table may show one key (5 and '5'), so no name is shown
+        isWholeRead: false, // every key of the other table was in one answer
         found: [], // the values the server sent last
         hasMore: false,
         text: "", // what they were searched with
@@ -214,7 +215,7 @@ FilterValues.paintFoot = function (values) {
     const count = values.condition.values.length + (values.condition.withNull && values.condition.ask == "inList" ? 1 : 0);
     const parts = [count ? formatCount(count) + " chosen" : "None chosen"];
     if (values.hasMore) parts.push("the first " + FILTER_VALUES.limit + " values");
-    if (values.hasTwins) parts.push("no names: 5 and '5' are two rows");
+    if (values.hasTwins) parts.push("no names: 5 and '5' may be two rows");
     set(parts.join(" · "), COLORS.softText, count ? "Clear" : "", function () { FilterValues.clear(values); });
 };
 
@@ -260,8 +261,8 @@ FilterValues.askValues = function (values, text, key) {
 };
 
 // The rows of the other table a foreign key can point at (as the list of its cell: TableTab.searchLinkedRows). WHY no names
-// when a key of them is a text that reads as a number: the condition finds both 5 and '5', so a name would stand for the
-// rows of another one too
+// when a key of them may be there as a number and as a text: the condition finds both 5 and '5', so a name would stand for
+// the rows of another one too
 FilterValues.askLinked = async function (values, text, key) {
     const handle = values.filter.handle;
     const keyColumn = values.link.referencedColumns[0];
@@ -270,7 +271,10 @@ FilterValues.askLinked = async function (values, text, key) {
     const page = await TableTab.askLinkedPage(handle, values, filter, FILTER_VALUES.limit, key);
     if (!values.labelColumn) values.labelColumn = TableTab.findLabelColumn(page.info, keyColumn);
     const rows = TableTab.readLinkedRows(page, keyColumn, values.labelColumn);
-    if (rows.some(function (row) { return row.isText; })) {
+    if (!text.trim() && page.rows.length < FILTER_VALUES.limit) values.isWholeRead = true;
+    const referenced = page.info.columns.find(function (column) { return column.name == keyColumn; });
+    const mayHaveTwins = !values.isWholeRead && TableTab.keepsBoth(referenced.typeName);
+    if (rows.some(function (row) { return row.isText || (mayHaveTwins && SHOWN_NUMBER.test(row.key)); })) {
         values.link = null;
         values.hasTwins = true;
         values.txtSearch.setPlaceholder(SEARCH_VALUES_TEXT);

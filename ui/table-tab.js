@@ -55,7 +55,9 @@ const TABLE_FOOTER = { height: 40, padding: [10, 0], gap: 8, narrowGap: 4 }; // 
 const BUTTON_ICONS_WIDTH = 860;
 const CELL_EDITOR_MIN_WIDTH = 260; // px: a long value is seen while it is written (the cell may be narrower)
 const NULL_CHOICE = "\u0000NULL"; // the value of NULL in the list of a cell (no value of a column has it)
-const SHOWN_NUMBER = /^-?(\d+(\.\d+)?(e[+-]?\d+)?|inf)$/i; // a number as SQLite shows it
+// SQLite: a number as the app shows it ("05" and "5.00" are texts), and a text a column of numbers makes a number of
+const SHOWN_NUMBER = /^-?((0|[1-9]\d{0,18})(\.(0|\d*[1-9]))?|[1-9](\.\d*[1-9])?e-?[1-9]\d*|inf)$/;
+const READS_AS_NUMBER = /^\s*[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?\s*$/i;
 const TEXT_CHOICE = "\u0000TEXT"; // before a key that is a text and reads as a number ('5' beside 5: another row)
 const CALENDAR_GAP = 4; // px between the field of a date and its calendar
 const SCREEN_EDGE = 8; // px: the calendar keeps this far from the edge of the window
@@ -1683,7 +1685,8 @@ TableTab.searchLinkedRows = async function (view, editor, text) {
     }
     const column = view.info.columns[editor.columnIndex];
     const rows = TableTab.readLinkedRows(page, keyColumn, search.labelColumn);
-    search.rows = TableTab.keepReachedRows(rows, search.link, column);
+    const referenced = page.info.columns.find(function (item) { return item.name == keyColumn; });
+    search.rows = TableTab.keepReachedRows(rows, search.link, column.typeName, referenced.typeName);
     search.text = text;
     editor.field.setOptions(TableTab.makeLinkOptions(view, editor));
     TableTab.readValueLabel(view, editor, handle);
@@ -1751,13 +1754,21 @@ TableTab.readLinkedRows = function (page, keyColumn, labelColumn) {
     });
 };
 
-// The rows the column can point at. WHY not all of them: a column of SQLite with a type makes 5 of a '5' (or '5' of a 5), so
-// the key of one row would be saved as the key of another one
-TableTab.keepReachedRows = function (rows, link, column) {
-    const keepsBoth = !link.comparesAsReferenced || /^$|^any$|blob/i.test(column.typeName);
-    if (keepsBoth || !rows.some(function (row) { return row.isText; })) return rows;
-    const takesTexts = (column.kind != "number");
-    return rows.filter(function (row) { return row.isText == takesTexts || !SHOWN_NUMBER.test(row.key); });
+// SQLite: a column without a type keeps 5 and '5' apart
+TableTab.keepsBoth = function (typeName) {
+    return /^\s*$|^any$|blob/i.test(typeName) && !/int|char|clob|text/i.test(typeName);
+};
+
+// The rows a column of one type can point at. WHY not all of them: a column of SQLite with a type makes 5 of a '5' (or '5'
+// of a 5), so the key of one row would be saved as the key of another one
+TableTab.keepReachedRows = function (rows, link, typeName, referencedTypeName) {
+    const reachesAll = !link.comparesAsReferenced || TableTab.keepsBoth(typeName) || !TableTab.keepsBoth(referencedTypeName);
+    if (reachesAll) return rows;
+    const takesTexts = /char|clob|text/i.test(typeName) && !/int/i.test(typeName);
+    return rows.filter(function (row) {
+        const isNumber = !row.isText && SHOWN_NUMBER.test(row.key);
+        return takesTexts ? !isNumber : (isNumber || !READS_AS_NUMBER.test(row.key));
+    });
 };
 
 // A value of a cell as the value of an option (isText: as in readLinkedRows), and back: { value, isText }

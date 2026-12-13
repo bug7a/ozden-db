@@ -82,7 +82,7 @@ const QueryTab = function (database) {
         sessionId: "query-" + (++QueryTab.sessionCount),
         inTransaction: false,
         isRunning: false,
-        isEnding: false, // its COMMIT or ROLLBACK has no answer yet
+        ending: null, // its COMMIT or ROLLBACK that has no answer yet (a Promise of endTransaction's answer)
         isExporting: false, // its rows are being written to a file, in its session
         isClosed: false,
         runNumber: 0,
@@ -360,7 +360,7 @@ QueryTab.createResultArea = function (view) {
 QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
 
     if (view.isRunning || !App.open) return;
-    if (view.isEnding) {
+    if (view.ending) {
         setStatus(ENDING_TEXT, "warn", EXPORT_BUSY_MS);
         return;
     }
@@ -416,11 +416,12 @@ QueryTab.askEveryRow = async function (view, sql) {
     QueryTab.run(view, true, sql);
 };
 
-// WHY again, until the run ends: a Stop that comes before the run began in Rust finds nothing to stop (cancel_query:
+// The run of the tab, or its COMMIT (one that waits for a row of another session may wait without end).
+// WHY again, until it ends: a Stop that comes before the run began in Rust finds nothing to stop (cancel_query:
 // false), and the run must not go on after it
 QueryTab.stop = async function (view) {
     const runNumber = view.runNumber;
-    while (view.isRunning && view.runNumber == runNumber && App.open) {
+    while ((view.isRunning || view.ending) && view.runNumber == runNumber && App.open) {
         let isStopped = false;
         try {
             isStopped = await Backend.cancelQuery(App.open.handle, view.sessionId);
@@ -443,39 +444,40 @@ QueryTab.setTransaction = function (view, isOpen) {
 };
 
 // sql: "COMMIT" or "ROLLBACK", run in the session of the tab. Returns true when it is done. An error that leaves the
-// transaction open is said in dialog (the question of a closing tab), else in the status bar; when the server took the
-// transaction back instead, the result of the tab says it.
-QueryTab.endTransaction = async function (view, sql, dialog = null) {
-    const say = function (error) {
-        if (dialog) dialog.setStatus(String(error), "error");
-        else showError(error);
-    };
+// transaction open is said in the status bar; when the server took the transaction back instead, the result of the tab
+// says it.
+QueryTab.endTransaction = async function (view, sql) {
     if (!App.open) return false;
     if (view.isRunning) {
-        say("The tab is running a query: stop it or wait for it first.");
+        showError("The tab is running a query: stop it or wait for it first.");
         return false;
     }
     // WHY one at a time: when the first one is lost, the second one ends nothing in a new session, and would say it is done
-    if (view.isEnding) {
-        if (dialog) dialog.setStatus(ENDING_TEXT, "warn");
-        else setStatus(ENDING_TEXT, "warn", EXPORT_BUSY_MS);
+    if (view.ending) {
+        setStatus(ENDING_TEXT, "warn", EXPORT_BUSY_MS);
         return false;
     }
+    view.ending = QueryTab.sendEnd(view, sql);
+    paintRunButton();
+    const isDone = await view.ending;
+    view.ending = null;
+    paintRunButton();
+    return isDone;
+};
+
+QueryTab.sendEnd = async function (view, sql) {
     const handle = App.open.handle;
     let run = null;
-    view.isEnding = true;
     try {
         run = await Backend.runQuery(handle, view.database, sql, false, view.sessionId);
     } catch (error) {
-        say(error);
+        showError(error);
         return false;
-    } finally {
-        view.isEnding = false;
     }
     if (!isOpenHandle(handle)) return false;
     QueryTab.setTransaction(view, run.inTransaction);
     if (run.error && view.inTransaction) {
-        say(run.error);
+        showError(run.error);
         return false;
     }
     // WHY the notice too: PostgreSQL answers the COMMIT of a failed transaction with no error, and saves nothing
@@ -484,8 +486,6 @@ QueryTab.endTransaction = async function (view, sql, dialog = null) {
         // WHY: the server may have done the COMMIT, and a person who reads "Not saved" runs the changes a second time
         const isNotKnown = (run.answerLost && sql == "COMMIT");
         setStatus(isNotKnown ? COMMIT_NOT_KNOWN_TEXT : NOT_SAVED_TEXT, "error");
-        // WHY: the tab may be closed from behind another one
-        if (dialog) bringTab(App.tabs.find(function (tab) { return tab.view == view; }));
         return false;
     }
     const doneText = (sql == "COMMIT") ? "Committed: the changes of the transaction are saved" : "Rolled back: the changes of the transaction are taken back";
@@ -493,27 +493,35 @@ QueryTab.endTransaction = async function (view, sql, dialog = null) {
     return true;
 };
 
-// The question of a tab closed with its transaction open: Commit, Roll back, or keep the tab (a Promise of true when it
-// may close)
-QueryTab.askToEndTransaction = function (view) {
+// A tab is closed with its transaction open: Commit, Roll back, or keep the tab. Returns true when it may close
+QueryTab.askToEndTransaction = async function (view) {
+    // WHY first: a Roll back chosen after the COMMIT was done would say that it took back what is saved
+    if (view.ending) {
+        setStatus(ENDING_TEXT, "warn", EXPORT_BUSY_MS);
+        const isEnded = await view.ending;
+        if (isEnded || !view.inTransaction) return isEnded;
+    }
+    const sql = await QueryTab.askHowToEnd();
+    if (!sql) return false;
+    // WHY the dialog does not wait for the answer: Stop is in the window under it, and an error is said in the tab
+    bringTab(App.tabs.find(function (tab) { return tab.view == view; }));
+    return QueryTab.endTransaction(view, sql);
+};
+
+// A Promise of "COMMIT", "ROLLBACK" or "" (the tab stays)
+QueryTab.askHowToEnd = function () {
     return new Promise(function (resolve) {
-        let isEnded = false;
-        const end = async function (dialog, sql) {
-            isEnded = await QueryTab.endTransaction(view, sql, dialog);
-            // WHY closed too when no transaction is left: a second Commit would find nothing to save and say it did.
-            // The tab stays open, and its result says what happened.
-            return isEnded || !view.inTransaction;
-        };
+        let sql = "";
         Dialog({
             styleName: STYLE_NAME,
             titleText: "Commit the open transaction?",
             messageText: "This tab has a transaction open: its changes are not saved until COMMIT, and closing the tab takes them back.",
             buttons: [
                 { key: "cancel", text: "Cancel", type: "secondary" },
-                { key: "rollback", text: "Roll back", type: "secondary", onClick: function (dialog) { return end(dialog, "ROLLBACK"); } },
-                { key: "commit", text: "Commit", type: "primary", onClick: function (dialog) { return end(dialog, "COMMIT"); } },
+                { key: "rollback", text: "Roll back", type: "secondary", onClick: function () { sql = "ROLLBACK"; } },
+                { key: "commit", text: "Commit", type: "primary", onClick: function () { sql = "COMMIT"; } },
             ],
-            onClose: function () { resolve(isEnded); },
+            onClose: function () { resolve(sql); },
         });
     });
 };

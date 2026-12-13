@@ -1442,6 +1442,31 @@ WindowCheck.run = async function () {
     Backend.runQuery = runQueryOfRust;
     const twiceText = App.statusBar.elem.textContent;
     WindowCheck.expect(sentEnds.length == 1 && !bothEnds[0] && !bothEnds[1] && twiceText.includes("may be saved or not"), "Session: Commit pressed twice is sent once: " + sentEnds.length + ", " + twiceText);
+    // THE TAB CLOSED WHILE ITS COMMIT IS ON ITS WAY: the answer is waited for (a question then, with a Roll back in it, would
+    // say that it took back what is saved), and Stop reaches a COMMIT that waits for another session
+    const cancelQueryOfRust = Backend.cancelQuery;
+    const endingTab = openQueryTab(query.database);
+    const runToEnd = await runQueryOfRust(App.open.handle, query.database, "START TRANSACTION;", false, endingTab.view.sessionId);
+    QueryTab.setTransaction(endingTab.view, runToEnd.inTransaction);
+    sentEnds.length = 0;
+    let stopCount = 0;
+    let letCommitGo = null;
+    Backend.runQuery = async function (...params) {
+        sentEnds.push(params[2]);
+        await new Promise(function (resolve) { letCommitGo = resolve; });
+        return runQueryOfRust(...params);
+    };
+    Backend.cancelQuery = async function () { stopCount++; return true; };
+    QueryTab.endTransaction(endingTab.view, "COMMIT");
+    const isClosedAtOnce = askToCloseTab(endingTab.key);
+    askToCloseTab(endingTab.key);
+    const isStopShown = (App.btnStop.visible == 1);
+    endingTab.view.stop();
+    letCommitGo();
+    await WindowCheck.until(function () { return !App.tabs.includes(endingTab); }, "the tab closes after its COMMIT");
+    Backend.runQuery = runQueryOfRust;
+    Backend.cancelQuery = cancelQueryOfRust;
+    WindowCheck.expect(!isClosedAtOnce && isStopShown && stopCount == 1 && sentEnds.join() == "COMMIT" && Dialog.getTop() == null && App.btnRun.visible == 1, "Session: a tab closed while its COMMIT is on its way waits for it, and Stop reaches it: " + sentEnds.join() + ", " + stopCount);
     await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET city = '" + cityBefore.replace(/'/g, "''") + "' WHERE id = 7;");
 
     // A TAB, THE CONNECTION, THE WINDOW closed with a transaction open: asked first; Cancel keeps it, Roll back ends it
@@ -2145,7 +2170,7 @@ WindowCheck.run = async function () {
 
     // TWO KEYS THAT SHOW THE SAME: in a column without a type 5 and '5' are two rows. The list of a foreign key keeps the
     // one that was chosen, and the list of a condition, which would find both, shows no names
-    await Backend.runQuery(App.open.handle, "main", "CREATE TABLE twin_teams (code UNIQUE, name TEXT); INSERT INTO twin_teams VALUES ('5', 'North'), (5, 'South'), (7, 'West'); CREATE TABLE twin_kids (id INTEGER PRIMARY KEY, team REFERENCES twin_teams (code)); INSERT INTO twin_kids VALUES (1, NULL), (2, NULL), (3, '5');", true, "");
+    await Backend.runQuery(App.open.handle, "main", "CREATE TABLE twin_teams (code UNIQUE, name TEXT); INSERT INTO twin_teams VALUES (5, 'South'), ('5', 'North'), (7, 'West'), ('05', 'Central'); CREATE TABLE twin_kids (id INTEGER PRIMARY KEY, team REFERENCES twin_teams (code)); INSERT INTO twin_kids VALUES (1, NULL), (2, NULL), (3, '5');", true, "");
     const twins = openTableTab("main", "twin_kids").view;
     await WindowCheck.until(function () { return Boolean(twins.info) && !twins.isLoading(); }, "the rows of twin_kids");
     const linkOptions = async function (rowIndex, text) {
@@ -2164,7 +2189,7 @@ WindowCheck.run = async function () {
     const thirdValue = twins.editor.field.getValue();
     const thirdShown = thirdOptions.find(function (item) { return item.value == thirdValue; });
     TableTab.finishEdit(twins, 0);
-    WindowCheck.expect(thirdShown.description == "North" && thirdOptions.length == 4, "SQLite: the list of a key shows the row of the text '5', not the one of the number: " + thirdShown.description + ", " + thirdOptions.length + " options");
+    WindowCheck.expect(thirdShown.description == "North" && thirdOptions.length == 5, "SQLite: the list of a key shows the row of the text '5', not the one of the number: " + thirdShown.description + ", " + thirdOptions.length + " options");
     await chooseLink(0, "North");
     await chooseLink(1, "South");
     await WindowCheck.reload(twins, function () { return twins.save(); });
@@ -2177,6 +2202,36 @@ WindowCheck.run = async function () {
     Tooltip.closePopover();
     WindowCheck.pressDialogButton("Cancel");
     await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the window of the conditions closed");
+    // (the second row may be out of the first page)
+    const valuesLimit = FILTER_VALUES.limit;
+    FILTER_VALUES.limit = 1;
+    FilterDialog.open(twins, FilterDialog.makeList(twins.info.columns[1], "5"));
+    await WindowCheck.until(function () { return Tooltip.openedPopover != null && Tooltip.openedPopover.bubble.elem.querySelector("[role='option']"); }, "the first value of the teams");
+    const firstTwinText = Tooltip.openedPopover.bubble.elem.textContent;
+    FILTER_VALUES.limit = valuesLimit;
+    WindowCheck.expect(!firstTwinText.includes("South") && firstTwinText.includes("no names"), "SQLite: nor when the second row is not in the list: " + firstTwinText);
+    Tooltip.closePopover();
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the window of the conditions closed again");
+    closeTab(findTableTabs("main", "twin_kids")[0]);
+    // A column with a type makes a text of 5, or a number of '5' and '05': the rows it can not point at are not offered
+    await Backend.runQuery(App.open.handle, "main", "DROP TABLE twin_kids; CREATE TABLE twin_kids (id INTEGER PRIMARY KEY, word TEXT REFERENCES twin_teams (code), number INTEGER REFERENCES twin_teams (code)); INSERT INTO twin_kids (id) VALUES (1);", true, "");
+    const typedKids = openTableTab("main", "twin_kids").view;
+    await WindowCheck.until(function () { return Boolean(typedKids.info) && !typedKids.isLoading(); }, "the rows of twin_kids with types");
+    const findReached = async function (columnIndex) {
+        TableTab.startEdit(typedKids, 0, columnIndex);
+        const editor = typedKids.editor;
+        await WindowCheck.until(function () { return editor.search.rows.length > 0; }, "the rows a column with a type can point at");
+        const names = [];
+        for (const name of ["Central", "North", "South", "West"]) {
+            await TableTab.searchLinkedRows(typedKids, editor, name);
+            editor.search.rows.forEach(function (row) { names.push(row.label); });
+        }
+        TableTab.finishEdit(typedKids, 0);
+        return names.join(" ");
+    };
+    const reached = await findReached(1) + ", " + await findReached(2);
+    WindowCheck.expect(reached == "Central North, South West", "SQLite: a key is chosen only from the rows the type of its column can point at: " + reached);
     closeTab(findTableTabs("main", "twin_kids")[0]);
     await Backend.runQuery(App.open.handle, "main", "DROP TABLE twin_kids; DROP TABLE twin_teams;", true, "");
 

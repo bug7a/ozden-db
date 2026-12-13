@@ -165,7 +165,7 @@ const User = class {
         const kind = KINDS[this.kindName];
         const settings = { name: "Random", ...kind.settings };
         this.place = (this.kindName == "sqlite") ? "main" : PLACE;
-        if (this.kindName == "sqlite") settings.file = await post(this.port, "bridge_new_file", { name: "ozden-db-test-random-" + process.pid + ".sqlite" });
+        if (this.kindName == "sqlite") settings.file = await post(this.port, "bridge_new_file", { name: "ozden-db-random-user-" + process.pid + ".sqlite" });
         this.handle = (await post(this.port, "bridge_open", { settings: settings })).handle;
         if (kind.makePlace) await this.runOnServer(kind.dropPlace + "; " + kind.makePlace);
         for (const name of Object.keys(TABLES)) {
@@ -364,11 +364,16 @@ const User = class {
         const isDescending = Boolean(model.sort && model.sort.isDescending);
         if (column.form == "text" && column.name != "code") return;
         const values = rows.map(function (row) { return row[column.name]; }).filter(function (value) { return value !== null; });
-        const sorted = values.slice().sort(function (a, b) {
-            const isNumber = (column.form == "decimal" || column.form == "integer");
-            const order = isNumber ? Number(a) - Number(b) : (a < b ? -1 : (a > b ? 1 : 0));
-            return isDescending ? -order : order;
-        });
+        // (a 5 written into a date of SQLite is a number there, and its numbers come before its texts)
+        const isNumber = function (value) {
+            return column.form == "decimal" || column.form == "integer" || (column.form == "date" && /^-?\d+(\.\d+)?$/.test(value));
+        };
+        const compare = function (a, b) {
+            if (isNumber(a) != isNumber(b)) return isNumber(a) ? -1 : 1;
+            if (isNumber(a)) return Number(a) - Number(b);
+            return a < b ? -1 : (a > b ? 1 : 0);
+        };
+        const sorted = values.slice().sort(function (a, b) { return isDescending ? compare(b, a) : compare(a, b); });
         this.expect(values.join() == sorted.join(), "the rows are not in the order of " + column.name + ": " + values.join(" "));
     }
 

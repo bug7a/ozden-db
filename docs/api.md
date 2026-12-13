@@ -446,7 +446,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   a run leaves open (`START TRANSACTION`, or `autocommit = 0`) stays open for the next run (`inTransaction`), so
   `START TRANSACTION` and `COMMIT` can be in two runs; a `SET` or a temporary table stays too. Its changes are seen
   only in that session until `COMMIT`. The page shows it, offers Commit and Roll back (one at a time: a second press would
-  commit what the next run began), and asks before the tab, the
+  commit what the next run began; Stop reaches a COMMIT that waits for another session, and a tab closed meanwhile waits for
+  its answer), and asks before the tab, the
   connection or the window closes; whatever ends a session takes a transaction still open back, never commits it
   (on a lost connection the server does the same). A session the server closed (`wait_timeout`, a `KILL`, the network)
   is opened again by the next run, and that is always said once. When no transaction was open the run goes on in the

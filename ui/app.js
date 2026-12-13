@@ -1115,7 +1115,8 @@ const askToCloseTab = function (key) {
         return true;
     }
     tab.view.confirmClose().then(function (isDiscarded) {
-        if (!isDiscarded) return;
+        // (the × pressed twice while a COMMIT is on its way)
+        if (!isDiscarded || !findTab(key)) return;
         removeTabView(tab);
         App.tabBar.removeTab(key);
     });
@@ -1324,7 +1325,7 @@ const paintViews = function () {
 
 const paintRunButton = function () {
     const isQuery = Boolean(App.activeTab && App.activeTab.kind == "query");
-    const isRunning = isQuery && App.activeTab.view.isRunning;
+    const isRunning = isQuery && Boolean(App.activeTab.view.isRunning || App.activeTab.view.ending);
     App.btnRun.visible = (isQuery && !isRunning) ? 1 : 0;
     App.btnStop.visible = isRunning ? 1 : 0;
 };
@@ -1336,7 +1337,7 @@ const getChangedTabs = function () {
 // The question before tabs with something not saved are let go: their changed cells are discarded, their open
 // transactions taken back
 const confirmLeave = function (tabs) {
-    if (tabs.some(function (tab) { return tab.view.isSaving; })) return confirmLeaveSave();
+    if (tabs.some(function (tab) { return tab.view.isSaving || tab.view.ending; })) return confirmLeaveSave();
     const transactionCount = tabs.filter(function (tab) { return tab.kind == "query"; }).length;
     const cellCount = countChanges(tabs);
     if (!transactionCount) return confirmDiscard(cellCount);
