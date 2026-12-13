@@ -183,14 +183,19 @@ pub(crate) async fn read_state(conn: &mut Conn) -> Option<SessionState> {
         answer = conn.query_drop("DO 0").await;
     }
     answer.ok()?;
+    Some(told_state(conn))
+}
+
+/// The state the last OK of the server told
+pub(crate) fn told_state(conn: &Conn) -> SessionState {
     let flags = conn
         .last_ok_packet()
         .map(|ok| ok.status_flags())
         .unwrap_or(StatusFlags::SERVER_STATUS_AUTOCOMMIT);
-    Some(SessionState {
+    SessionState {
         in_transaction: flags.contains(StatusFlags::SERVER_STATUS_IN_TRANS),
         has_autocommit: flags.contains(StatusFlags::SERVER_STATUS_AUTOCOMMIT),
-    })
+    }
 }
 
 /// Ends a session: a transaction still open is taken back (never committed without the person), then it disconnects

@@ -70,6 +70,7 @@ const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const JOIN_ITEMS_MAX = 20;
 const TRANSACTION_DONE_MS = 5000;
 const NOT_SAVED_TEXT = "Not saved: the transaction was taken back";
+const ANSWER_LOST_TEXT = "The connection was lost: the changes may be saved or not";
 const COMMIT_NOT_KNOWN_TEXT = "The answer of the COMMIT was lost: it may be saved or not. Look at the data before you run it again";
 
 const QueryTab = function (database) {
@@ -546,8 +547,9 @@ QueryTab.showRun = function (view, run) {
         view.lblError.plainText = [parts.message, notes].filter(Boolean).join("\n\n");
         view.numbersText = parts.title;
     } else if (run.notice) {
-        QueryTab.showSummary(view, "alert", NOT_SAVED_TEXT, QueryTab.countText(run.results.length, "statement") + " ran", 1);
-        view.numbersText = "Not saved";
+        const title = run.answerLost ? ANSWER_LOST_TEXT : NOT_SAVED_TEXT;
+        QueryTab.showSummary(view, "alert", title, QueryTab.countText(run.results.length, "statement") + " ran", 1);
+        view.numbersText = run.answerLost ? "Saved or not" : "Not saved";
     } else if (rowResults.length) {
         QueryTab.showRowsSummary(view, run, view.shownResult);
     } else {

@@ -542,6 +542,70 @@ async fn a_row_that_can_not_tell_does_not_settle_a_lost_answer() {
     }
 }
 
+/// Two new rows are written, the answer is lost, and another session deletes one of them before the person saves again:
+/// the other one is not added a second time, and the deleted one does not come back
+#[tokio::test]
+async fn a_new_row_deleted_since_does_not_bring_the_others_again() {
+    for kind in SERVERS {
+        for gone in ["first", "last"] {
+            let place = make_place(kind, &format!("deleted_{gone}")).await;
+            make_notes(&place).await;
+            let edits = TableEdits {
+                key_columns: names(&["id"]),
+                inserts: vec![vec![cell("title", "first")], vec![cell("title", "last")]],
+                ..Default::default()
+            };
+            let (cable, driver) = place.open_by_cable().await;
+            cable.cut_at_commit(CutAt::AfterCommit, true);
+            let error = driver
+                .save_changes(&place.name, "notes", &edits)
+                .await
+                .unwrap_err();
+            assert!(error.starts_with(IN_DOUBT), "{kind}: {error}");
+            place
+                .run(&format!("DELETE FROM notes WHERE title = '{gone}'"))
+                .await;
+            cable.mend();
+            let again = TableEdits {
+                is_again: true,
+                ..edits
+            };
+            let saved = driver.save_changes(&place.name, "notes", &again).await;
+            let stays = if gone == "first" { "last" } else { "first" };
+            let mut expected = vec!["one", "two", stays];
+            expected.sort_unstable();
+            let held = place.rows(TITLES).await;
+            assert_eq!(held, expected, "{kind}, the {gone} one is gone: {saved:?}");
+            driver.close().await;
+            place.close().await;
+        }
+    }
+}
+
+/// A server may close the session right after its COMMIT (completion_type): the changes are saved, and no run says they
+/// may not be
+#[tokio::test]
+async fn a_session_that_ends_after_its_commit_is_not_called_lost() {
+    let place = make_place("mysql", "ended").await;
+    place.run("CREATE TABLE place (id int PRIMARY KEY)").await;
+    let run = async |sql: &str| {
+        let run = place.driver.run_in_session("tab", &place.name, sql, false);
+        run.await.unwrap()
+    };
+    let begun = run("SET SESSION completion_type = 2; BEGIN; INSERT INTO place VALUES (1)").await;
+    assert!(begun.error.is_none() && begun.in_transaction, "{begun:?}");
+    let ended = run("COMMIT").await;
+    assert_eq!((&ended.error, &ended.notice), (&None, &None));
+    assert!(!ended.answer_lost && !ended.in_transaction);
+    assert_eq!(place.rows("SELECT id FROM place").await, ["1"]);
+    let next = run("SELECT 1").await;
+    assert!(
+        next.error.is_none() && next.session_note.is_some(),
+        "{next:?}"
+    );
+    place.close().await;
+}
+
 /// A table without transactions keeps the changes before the failed one: the page reads its rows again only then, else
 /// the changes of the person would be lost for an error in the first one
 #[tokio::test]

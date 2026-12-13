@@ -40,7 +40,8 @@ use crate::mysql_schema::{
     definition_of, is_mariadb_json, read_mariadb_check, statement_of, ColumnRow, SchemaContext,
 };
 use crate::mysql_sessions::{
-    answers, end_session, make_ready, read_state, say_new_session, QuerySessions, LOST_IN_RUN_TEXT,
+    answers, end_session, make_ready, read_state, say_new_session, told_state, QuerySessions,
+    LOST_IN_RUN_TEXT,
 };
 use crate::mysql_sql::Script;
 use crate::mysql_type::TypeCheck;
@@ -1449,7 +1450,7 @@ async fn write_statements(
         .start_transaction(TxOpts::default())
         .await
         .map_err(describe)?;
-    let mut new_id = None;
+    let mut ids = Vec::with_capacity(count);
     for (done, statement) in statements.into_iter().enumerate() {
         let written = transaction.exec_drop(statement.sql, statement.values).await;
         let error = match written {
@@ -1470,10 +1471,12 @@ async fn write_statements(
             let _ = transaction.rollback().await;
             return Err(SaveError::Failed(with_written_part(info, error, done)));
         }
-        new_id = transaction.last_insert_id();
+        ids.push(transaction.last_insert_id());
     }
+    // (the statements of the new rows are the last ones: make_statements)
+    let new_ids = &ids[count - edits.inserts.len()..];
     let witness = before
-        .find_witness(&mut transaction, info, edits, new_id)
+        .find_witness(&mut transaction, info, edits, new_ids)
         .await
         .map_err(|error| SaveError::Failed(with_written_part(info, describe(error), count)))?;
     match transaction.commit().await {
@@ -2305,10 +2308,20 @@ impl Driver for MySqlDriver {
         if held.lost.is_some() && say_new_session(&mut run) {
             held.lost = None;
         }
+        // (a statement that gives rows may end with no OK of its own)
+        let is_told =
+            run.error.is_none() && run.results.last().is_some_and(|result| !result.has_rows);
+        let told = is_told.then(|| told_state(&open.conn));
         match read_state(&mut open.conn).await {
             Some(state) => {
                 open.state = state;
                 run.in_transaction = state.in_transaction;
+            }
+            // WHY nothing is said of the run: every statement of it was answered, and no transaction was left open (a
+            // server may close the session right after a COMMIT: completion_type). The next run says it is a new session
+            None if told.is_some_and(|state| !state.in_transaction) => {
+                held.open = None;
+                held.lost = told;
             }
             None => {
                 run.notice = Some(open.state.lost_text(LOST_IN_RUN_TEXT));

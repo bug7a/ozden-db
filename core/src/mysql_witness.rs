@@ -2,9 +2,10 @@
 //
 // mysql_witness.rs - Ozden DB v0.4
 // WAS THE SAVE WRITTEN? (doubt.rs asks it when the answer of the COMMIT was lost.) MySQL keeps no list of its ended
-// transactions, so a row of the Save tells it: the row is read right before the Save and once more before its COMMIT,
-// and after the loss it is either the one from before, or the one from after. WHY both: a trigger may give a new row
-// another key, and a Save may delete a row and add one with the same key: a row that is there says nothing then.
+// transactions, so the rows of the Save tell it: they are read right before the Save and once more before its COMMIT,
+// and after the loss each is either the one from before, or the one from after. WHY both: a trigger may give a new row
+// another key, and a Save may delete a row and add one with the same key: a row that is there says nothing then. WHY more
+// than one row: another session may have deleted a new one since, and it alone would say "not written".
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -16,11 +17,13 @@ use crate::doubt::Answer;
 use crate::mysql::{is_of_server, key_conditions, key_values, quote, read_term};
 use crate::{CellEdit, TableEdits, TableInfo};
 use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, Value};
+use mysql_async::{Conn, Row, Value};
 use std::time::Duration;
 
 /// How long the question waits for the server to end the transaction of the Save
 const WAIT: Duration = Duration::from_secs(4);
+/// How many rows of each kind (new, deleted, changed) are watched: as many of the first as of the last
+const WATCHED_MAX: usize = 4;
 
 /// What a row of the Save holds: None, it is not there
 type State = Option<String>;
@@ -53,99 +56,142 @@ impl WatchedRow {
         }
     }
 
-    async fn read(&self, conn: &mut impl Queryable) -> mysql_async::Result<State> {
-        conn.exec_first(&self.sql, self.key.clone()).await
+    /// The row of the key only when no other session holds it. WHY: while the server still ends the transaction of the Save
+    /// its rows are locked, so the answer waits for the end of it (a plain SELECT would say what was there before)
+    async fn read_locked(&self, conn: &mut Conn) -> mysql_async::Result<State> {
+        let sql = format!("{} LOCK IN SHARE MODE", self.sql);
+        conn.exec_first(sql, self.key.clone()).await
     }
 }
 
-/// The last new, deleted and changed row of a Save as they were before it
-pub(crate) struct BeforeSave(Vec<(WatchedRow, State)>);
+/// What each row holds, in one question to the server
+async fn read_all(
+    conn: &mut impl Queryable,
+    rows: &[WatchedRow],
+) -> mysql_async::Result<Vec<State>> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parts: Vec<String> = rows.iter().map(|row| format!("({})", row.sql)).collect();
+    let keys: Vec<Value> = rows.iter().flat_map(|row| row.key.clone()).collect();
+    let read: Option<Row> = conn
+        .exec_first(format!("SELECT {}", parts.join(", ")), keys)
+        .await?;
+    Ok((0..rows.len())
+        .map(|place| read.as_ref().and_then(|row| row.get(place)).flatten())
+        .collect())
+}
+
+/// The places of the items to watch in a list of so many
+fn watched_places(count: usize) -> impl Iterator<Item = usize> {
+    let half = WATCHED_MAX / 2;
+    (0..count).filter(move |place| *place < half || *place + half >= count)
+}
+
+/// The rows of a Save whose keys are known before it, and what they held then
+pub(crate) struct BeforeSave {
+    rows: Vec<WatchedRow>,
+    states: Vec<State>,
+}
 
 impl BeforeSave {
     // WHY an error is not looked at: a row that can not be read tells nothing, and a lost connection is found by the
     // first statement of the Save
     pub(crate) async fn read(conn: &mut Conn, info: &TableInfo, edits: &TableEdits) -> Self {
         let mut rows = Vec::new();
-        if let Some(key) = edits
-            .inserts
-            .last()
-            .and_then(|values| given_key(info, values, None))
-        {
-            rows.push(WatchedRow::new(
-                info,
-                &key,
-                &edits.inserts[edits.inserts.len() - 1],
-            ));
-        }
-        if let Some(key) = edits.deletes.last() {
-            rows.push(WatchedRow::new(info, key, &[]));
-        }
-        if let Some(change) = edits.updates.last() {
-            rows.push(WatchedRow::new(info, &change.key, &change.values));
-        }
-        let mut read = Vec::new();
-        for row in rows {
-            if let Ok(state) = row.read(conn).await {
-                read.push((row, state));
+        for place in watched_places(edits.inserts.len()) {
+            let values = &edits.inserts[place];
+            if let Some(key) = given_key(info, values, None) {
+                rows.push(WatchedRow::new(info, &key, values));
             }
         }
-        Self(read)
+        for place in watched_places(edits.deletes.len()) {
+            rows.push(WatchedRow::new(info, &edits.deletes[place], &[]));
+        }
+        for place in watched_places(edits.updates.len()) {
+            let change = &edits.updates[place];
+            rows.push(WatchedRow::new(info, &change.key, &change.values));
+        }
+        match read_all(conn, &rows).await {
+            Ok(states) => Self { rows, states },
+            Err(_) => Self {
+                rows: Vec::new(),
+                states: Vec::new(),
+            },
+        }
     }
 
-    /// The witness of the Save whose statements ran on conn, before its COMMIT. new_id: the number the server gave its
-    /// last new row. Ok(None): no row can tell. Err: the connection was lost
+    /// The witness of the Save whose statements ran on conn, before its COMMIT. new_ids: the numbers the server gave its
+    /// new rows, in their order. Ok(None): no row can tell. Err: the connection was lost
     pub(crate) async fn find_witness(
         self,
         conn: &mut impl Queryable,
         info: &TableInfo,
         edits: &TableEdits,
-        new_id: Option<u64>,
+        new_ids: &[Option<u64>],
     ) -> mysql_async::Result<Option<Witness>> {
-        let mut rows = self.0;
-        if let Some(values) = edits.inserts.last() {
-            if given_key(info, values, None).is_none() {
-                if let Some(key) = given_key(info, values, new_id) {
-                    // (its number is new: no row had it)
-                    rows.insert(0, (WatchedRow::new(info, &key, values), None));
-                }
+        let Self {
+            mut rows,
+            mut states,
+        } = self;
+        for place in watched_places(edits.inserts.len()) {
+            let values = &edits.inserts[place];
+            if given_key(info, values, None).is_some() {
+                continue;
+            }
+            let new_id = new_ids.get(place).copied().flatten();
+            if let Some(key) = given_key(info, values, new_id) {
+                // (its number is new: no row had it)
+                rows.push(WatchedRow::new(info, &key, values));
+                states.push(None);
             }
         }
-        for (row, before) in rows {
-            match row.read(conn).await {
-                Ok(after) if after != before => return Ok(Some(Witness { row, before, after })),
-                Ok(_) => {}
-                Err(error) if is_of_server(&error) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(None)
+        let after = match read_all(conn, &rows).await {
+            Ok(after) => after,
+            Err(error) if is_of_server(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let seen: Vec<SeenRow> = rows
+            .into_iter()
+            .zip(states.into_iter().zip(after))
+            .filter(|(_, (before, after))| before != after)
+            .map(|(row, (before, after))| SeenRow { row, before, after })
+            .collect();
+        Ok((!seen.is_empty()).then_some(Witness(seen)))
     }
 }
 
 /// A row that is another one after the Save than before it
 #[derive(Clone, Debug)]
-pub(crate) struct Witness {
+struct SeenRow {
     row: WatchedRow,
     before: State,
     after: State,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct Witness(Vec<SeenRow>);
+
 impl Witness {
-    /// What the row says now, on another connection. None: the server does not say
+    /// What the rows say now, on another connection. None: the server does not say
     pub(crate) async fn ask(&self, conn: &mut Conn) -> Option<Answer> {
         let wait = format!("SET SESSION innodb_lock_wait_timeout = {}", WAIT.as_secs());
         conn.query_drop(wait).await.ok()?;
-        // WHY LOCK IN SHARE MODE: while the server still ends the transaction its row is locked, so the answer waits for
-        // the end of it (a plain SELECT would say what was there before)
-        let locking = WatchedRow {
-            sql: format!("{} LOCK IN SHARE MODE", self.row.sql),
-            key: self.row.key.clone(),
-        };
-        let now = locking.read(conn).await.ok()?;
-        Some(if now == self.after {
-            Answer::Written
-        } else if now == self.before {
+        let (mut as_before, mut as_after) = (0, 0);
+        for seen in &self.0 {
+            let now = seen.row.read_locked(conn).await.ok()?;
+            if now == seen.after {
+                as_after += 1;
+            } else if now == seen.before {
+                as_before += 1;
+            }
+        }
+        // WHY every row for "not written": one that is there, or is another one since, may be of this Save, and it would
+        // be added a second time
+        Some(if as_before == self.0.len() {
             Answer::NotWritten
+        } else if as_after > 0 && as_before == 0 {
+            Answer::Written
         } else {
             Answer::NotKnown
         })

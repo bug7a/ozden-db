@@ -110,9 +110,10 @@ core/src/written.rs      THE ONE GATE OF A WRITTEN VALUE: what each type of the 
 core/src/mysql_exact.rs  a result with a FLOAT read in the binary protocol (the text one gives 6 digits)
 core/src/mysql_type.rs   a new type of a column tried on its values before the change (ALTER TABLE can not be taken back): the
                          same ALTER on a temporary copy, there and back
-core/src/mysql_witness.rs  the row that tells whether a Save without an answer was written: as it was before the Save, as it
-                         is before its COMMIT, as it is now
-core/src/mysql_moments.rs  the TIMESTAMPs of an SQL file in UTC, value by value (the session keeps its zone: its condition too)
+core/src/mysql_witness.rs  the rows that tell whether a Save without an answer was written: as they were before the Save, as they
+                         are before its COMMIT, as they are now (some of each kind: another session may have deleted one)
+core/src/mysql_moments.rs  the TIMESTAMPs of an SQL file in UTC, value by value (the session keeps its zone: its condition too); a
+                         moment a query can not tell (the hour that comes twice) is refused
 core/src/uses.rs         what names a column or a table in a text of its own (a view or a trigger of MySQL, the function of a
                          trigger of PostgreSQL; of another table and another database too), read word by word: a change that
                          takes the name away is refused
