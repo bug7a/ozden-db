@@ -16,7 +16,9 @@
 use crate::DbResult;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::io::{BufRead, Read};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::time::UNIX_EPOCH;
 
 /// The rows a preview shows under the names of the columns
 pub const PREVIEW_ROWS: usize = 10;
@@ -61,6 +63,8 @@ pub struct CsvPreview {
     pub header: Vec<String>,
     /// The first PREVIEW_ROWS rows after it
     pub rows: Vec<Vec<Option<String>>>,
+    /// CsvFile::stamp of the file these rows are of
+    pub stamp: String,
 }
 
 /// What an import writes: the file is read with options, and its value i goes into the column columns[i] of the table
@@ -72,44 +76,69 @@ pub struct CsvImport {
     pub table: String,
     pub options: CsvOptions,
     pub columns: Vec<Option<String>>,
-    /// The first row of the file as the preview gave it (None: not checked). WHY: the file is read again, and the person
-    /// may have changed the order of its columns since the columns were chosen
-    #[serde(default)]
-    pub first_row: Option<Vec<Option<String>>>,
 }
 
 /// The start of the error of a file that is not the one of the preview (the page reads the preview again)
-pub const FILE_CHANGED_MARK: &str = "CSV_CHANGED ";
+const FILE_CHANGED_MARK: &str = "CSV_CHANGED ";
+
+/// A CSV file of the person, read from its first byte
+pub struct CsvFile {
+    pub input: BufReader<File>,
+    /// What tells the file from the same one changed later: its size and the time of its last change
+    pub stamp: String,
+}
+
+impl CsvFile {
+    pub fn open(path: &str) -> DbResult<Self> {
+        let cannot_open = |error| format!("The file could not be opened: {error}");
+        let file = File::open(path).map_err(cannot_open)?;
+        let about = file.metadata().map_err(cannot_open)?;
+        // (a disk that keeps no time: its size)
+        let changed = about
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        Ok(Self {
+            input: BufReader::new(file),
+            stamp: format!("{} {changed}", about.len()),
+        })
+    }
+
+    pub fn preview(&mut self, delimiter: &str, has_header: bool) -> DbResult<CsvPreview> {
+        let read = preview(&mut self.input, delimiter, has_header)?;
+        Ok(CsvPreview {
+            stamp: self.stamp.clone(),
+            ..read
+        })
+    }
+
+    /// Err: the file changed since it had this stamp. WHY: it is read again for the import, and a column moved in a
+    /// spreadsheet since the preview would go into the column chosen for another one
+    pub fn check_stamp(&self, stamp: &str) -> DbResult<()> {
+        if self.stamp == stamp {
+            return Ok(());
+        }
+        Err(format!(
+            "{FILE_CHANGED_MARK}The file changed after its first rows were shown here, so nothing is imported. These are \
+             its rows now: look at the columns, then import."
+        ))
+    }
+}
 
 impl CsvImport {
-    /// The reader at the first row to import; Err: the first row of the file is not the one the columns were chosen from
+    /// The reader at the first row to import
     pub(crate) fn start_reading<'a>(
         &self,
         input: &'a mut (dyn BufRead + Send),
     ) -> DbResult<CsvReader<'a>> {
         let has_header = self.options.has_header;
         let mut reader = CsvReader::new(input, self.options.delimiter_byte()?, has_header);
-        let first = reader.next_record()?;
-        if let Some(expected) = &self.first_row {
-            let read = first.as_ref().map(|record| record.values.as_slice());
-            if !is_same_row(expected, read.unwrap_or_default()) {
-                return Err(format!(
-                    "{FILE_CHANGED_MARK}The first line of the file is not the one of the preview: the file changed, so its \
-                     values could go into other columns. Nothing is imported. Look at the columns again, then import."
-                ));
-            }
-        }
-        if let (Some(record), false) = (first, has_header) {
-            reader.waiting.push_front(record);
+        if has_header {
+            reader.next_record()?;
         }
         Ok(reader)
     }
-}
-
-/// WHY "" and NULL as one: the preview gives the names of the header as texts
-fn is_same_row(one: &[Option<String>], other: &[Option<String>]) -> bool {
-    let text = |value: &Option<String>| value.clone().unwrap_or_default();
-    one.len() == other.len() && one.iter().zip(other).all(|(a, b)| text(a) == text(b))
 }
 
 /// A row of a file: the line it starts on (from 1) and its values (None: NULL)
@@ -394,6 +423,7 @@ fn preview_rows(
         delimiter: (delimiter as char).to_string(),
         header,
         rows,
+        stamp: String::new(),
     })
 }
 
@@ -439,6 +469,28 @@ mod tests {
 
     fn text(value: &str) -> Option<String> {
         Some(value.to_string())
+    }
+
+    #[test]
+    fn a_file_changed_after_its_preview_is_told() {
+        let name = format!("ozden-db-test-stamp-{}.csv", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let open = || CsvFile::open(path.to_str().unwrap()).unwrap();
+        // (the same size, the same first row and no header: only the columns moved)
+        std::fs::write(&path, "A,0,0\nB,12,3\n").unwrap();
+        let stamp = open().preview(",", false).unwrap().stamp;
+        assert_eq!(open().check_stamp(&stamp), Ok(()));
+        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(earlier))
+            .unwrap();
+        let stamp = open().stamp;
+        std::fs::write(&path, "A,0,0\nB,3,12\n").unwrap();
+        let error = open().check_stamp(&stamp).unwrap_err();
+        assert!(error.starts_with(FILE_CHANGED_MARK), "{error}");
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

@@ -418,7 +418,6 @@ impl Bench {
                 has_header: true,
             },
             columns: vec![Some("id".to_string()), Some("v".to_string())],
-            first_row: None,
         };
         let mut input = file;
         self.driver.import_csv(&import, &mut input).await

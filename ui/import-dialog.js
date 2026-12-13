@@ -31,7 +31,7 @@ const DELIMITER_OPTIONS = [
 const SKIP_COLUMN = "\u0000";
 
 // What is shown of a file that could not be read
-const NO_PREVIEW = { delimiter: ",", header: [], rows: [] };
+const NO_PREVIEW = { delimiter: ",", header: [], rows: [], stamp: "" };
 const UNREAD_TEXT = "The file can not be read this way. Choose its delimiter above.";
 const IMPORT_WAIT_TEXT = "The file is read again. Look at its columns, then import.";
 // The start of the error of a file that changed after its preview (core/src/import.rs)
@@ -238,11 +238,10 @@ ImportDialog.run = async function (dialog, state) {
         table: view.table,
         options: { delimiter: state.delimiter, hasHeader: state.hasHeader },
         columns: columns,
-        firstRow: state.hasHeader ? state.preview.header : (state.preview.rows[0] || null),
     };
     let count = 0;
     try {
-        count = await Backend.importCsv(handle, request, state.path);
+        count = await Backend.importCsv(handle, request, state.path, state.preview.stamp);
     } catch (error) {
         if (String(error).startsWith(FILE_CHANGED_MARK)) return ImportDialog.showChangedFile(state, String(error));
         dialog.setStatus(String(error), "error");
@@ -256,7 +255,7 @@ ImportDialog.run = async function (dialog, state) {
     return true;
 };
 
-// The file is not the one of the preview any more (its columns moved): its first rows now, and why nothing was imported
+// The file changed after its preview (its columns may have moved): its first rows now, and why nothing was imported
 ImportDialog.showChangedFile = async function (state, error) {
     await ImportDialog.readAgain(state);
     if (!state.error && state.dialog.isOpen()) state.dialog.setStatus(error.slice(FILE_CHANGED_MARK.length), "error");

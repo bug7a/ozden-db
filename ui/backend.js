@@ -360,16 +360,17 @@ Backend.chooseCsvFile = function () {
 
 // *** IMPORT (path: a file the person chose with Backend.chooseCsvFile)
 
-// The first rows of the file: { delimiter, header: [names] ([] when hasHeader is false), rows: [[text or null]] }.
+// The first rows of the file: { delimiter, header: [names] ([] when hasHeader is false), rows: [[text or null]], stamp }.
 // delimiter: "" finds it from the first line
 Backend.previewCsv = function (path, delimiter, hasHeader) {
     return Backend.call("preview_csv", { path: path, delimiter: delimiter, hasHeader: hasHeader });
 };
 
 // request: { database, table, options: { delimiter, hasHeader }, columns: [the column of each value of a row, or
-// null] }. All the rows or none; the answer: their count
-Backend.importCsv = function (handle, request, path) {
-    return Backend.call("import_csv", { handle: handle, import: request, path: path });
+// null] }. All the rows or none; the answer: their count. stamp: of the preview the columns were chosen from: a file that
+// changed since is refused (the error begins with CSV_CHANGED)
+Backend.importCsv = function (handle, request, path, stamp) {
+    return Backend.call("import_csv", { handle: handle, import: request, path: path, stamp: stamp });
 };
 
 // The open dialog of the system, in ~/.ssh. The answer: the path of the key file, null when they closed the dialog

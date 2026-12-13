@@ -71,7 +71,9 @@ pub use dump::{
     Progress, ProgressState,
 };
 pub use export::{structure_text, ExportFormat, ExportWriter, SqlDialect, SqlNames};
-pub use import::{preview as csv_preview, CsvImport, CsvOptions, CsvPreview, PREVIEW_ROWS};
+pub use import::{
+    preview as csv_preview, CsvFile, CsvImport, CsvOptions, CsvPreview, PREVIEW_ROWS,
+};
 pub use new_file::{check_no_log, create_part_file, write_to_disk};
 pub use restore::{read_dump_file, DatabaseImport, DatabaseImported, DumpFile};
 pub use sql::{check_condition, is_one_statement, one_statement};

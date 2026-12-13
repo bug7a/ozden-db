@@ -1642,7 +1642,7 @@ WindowCheck.run = async function () {
     ImportDialog.open(movedView, movedPath, await Backend.previewCsv(movedPath, "", true));
     await writeMoved("id, city, name");
     WindowCheck.pressDialogButton("Import");
-    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("is not the one of the preview") && !Dialog.getTop().isBusy(); }, "the import of a file that changed after its preview");
+    await WindowCheck.until(function () { return WindowCheck.dialogText().includes("changed after its first rows") && !Dialog.getTop().isBusy(); }, "the import of a file that changed after its preview");
     const writtenByMoved = await WindowCheck.firstValue("SELECT COUNT(*) FROM check_moved");
     WindowCheck.pressDialogButton("Import");
     await WindowCheck.until(function () { return Dialog.getTop() == null && movedView.total == 3 && !movedView.isLoading(); }, "the import after the file was shown again");

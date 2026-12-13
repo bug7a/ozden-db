@@ -91,7 +91,6 @@ async fn check_an_import() {
             has_header: false,
         },
         columns: vec![Some("id".to_string()), Some("n".to_string())],
-        first_row: None,
     };
     for file in ["3,30\n4,abc\n", "3,99999999999\n"] {
         let mut input: &[u8] = file.as_bytes();

@@ -15,15 +15,15 @@
 use crate::cell_files::ChosenFiles;
 use crate::settings;
 use ozden_db_core::{
-    csv_preview, CellValue, ColumnValues, ConnectionSettings, CsvImport, CsvPreview,
-    DatabaseChange, DatabaseContent, DbResult, Driver, ExportFormat, Exported, FilterColumn,
-    FilterRow, FilterText, ForeignKey, PageRequest, QueryRun, SchemaChange, Secrets, SshSettings,
-    SshTrust, TableColumn, TableEdits, TablePage, TableStructure, TreeNode, ValuesRequest,
+    CellValue, ColumnValues, ConnectionSettings, CsvFile, CsvImport, CsvPreview, DatabaseChange,
+    DatabaseContent, DbResult, Driver, ExportFormat, Exported, FilterColumn, FilterRow, FilterText,
+    ForeignKey, PageRequest, QueryRun, SchemaChange, Secrets, SshSettings, SshTrust,
+    TableColumn, TableEdits, TablePage, TableStructure, TreeNode, ValuesRequest,
 };
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -482,27 +482,23 @@ pub fn preview_csv(
     delimiter: String,
     has_header: bool,
 ) -> Result<CsvPreview, String> {
-    let mut input = open_csv(&path)?;
-    csv_preview(&mut input, &delimiter, has_header)
+    CsvFile::open(&path)?.preview(&delimiter, has_header)
 }
 
-/// Writes the rows of a CSV file into a table, all or none; the count of the rows
+/// Writes the rows of a CSV file into a table, all or none; the count of the rows. stamp: of the preview the columns
+/// were chosen from (a file that changed since is refused)
 #[tauri::command]
 pub async fn import_csv(
     open: State<'_, OpenConnections>,
     handle: u32,
     import: CsvImport,
     path: String,
+    stamp: String,
 ) -> Result<u64, String> {
     let driver = open.get(handle)?;
-    let mut input = open_csv(&path)?;
-    driver.import_csv(&import, &mut input).await
-}
-
-fn open_csv(path: &str) -> Result<BufReader<File>, String> {
-    let file =
-        File::open(path).map_err(|error| format!("The file could not be opened: {error}"))?;
-    Ok(BufReader::new(file))
+    let mut file = CsvFile::open(&path)?;
+    file.check_stamp(&stamp)?;
+    driver.import_csv(&import, &mut file.input).await
 }
 
 /// Runs again one statement that reads rows (it can not change data) and writes all its rows to the file at path.

@@ -4,8 +4,7 @@
 // WHAT A SAVE MUST NOT DO, on the three kinds: a deleted row takes the change of another session with it; the values of
 // a key find another row after the key changed; a COMMIT whose answer was lost (common/cable.rs cuts the network at it)
 // is called failed though it is written, or written twice when the person saves again; a Save that stopped at its first
-// row on a table without transactions says a part of it is written. An import of a file whose columns moved after the
-// person chose where each goes writes them into each other's place.
+// row on a table without transactions says a part of it is written.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -18,8 +17,8 @@ mod cable;
 
 use cable::{Cable, CutAt};
 use ozden_db_core::{
-    connect, create_sqlite_file, csv_preview, CellEdit, CellValue, ConnectionSettings, CsvImport,
-    CsvOptions, Driver, RowChange, Secrets, SshTrust, TableEdits,
+    connect, create_sqlite_file, CellEdit, CellValue, ConnectionSettings, Driver, RowChange,
+    Secrets, SshTrust, TableEdits,
 };
 
 const IN_DOUBT: &str = "SAVE_IN_DOUBT ";
@@ -408,55 +407,6 @@ async fn a_save_in_doubt_is_asked_about_before_it_is_written_again() {
         }
     }
     futures::future::join_all(checks).await;
-}
-
-#[tokio::test]
-async fn an_import_of_a_file_whose_columns_moved_writes_nothing() {
-    for kind in KINDS {
-        let place = make_place(kind, "moved_columns").await;
-        place
-            .run("CREATE TABLE goods (sku VARCHAR(10), sale INT, cost INT)")
-            .await;
-        let read = b"sku;sale;cost\r\n0007;30;20\r\n";
-        for has_header in [true, false] {
-            let options = CsvOptions {
-                delimiter: ";".to_string(),
-                has_header,
-            };
-            let preview =
-                csv_preview(&mut &read[..], &options.delimiter, options.has_header).unwrap();
-            let first_row = match has_header {
-                true => preview.header.iter().cloned().map(Some).collect(),
-                false => preview.rows[0].clone(),
-            };
-            let import = CsvImport {
-                database: place.name.clone(),
-                table: "goods".to_string(),
-                options,
-                columns: texts(&["sku", "sale", "cost"]),
-                first_row: Some(first_row),
-            };
-            let moved = b"sku;cost;sale\n0007;20;30\n";
-            let error = place
-                .driver
-                .import_csv(&import, &mut &moved[..])
-                .await
-                .unwrap_err();
-            assert!(error.starts_with("CSV_CHANGED "), "{kind}: {error}");
-            assert!(place.rows("SELECT * FROM goods").await.is_empty(), "{kind}");
-            if !has_header {
-                continue;
-            }
-            // (a value put right below the first row is what the person wants)
-            let righted = b"sku;sale;cost\n0007;31;20\n";
-            let written = place.driver.import_csv(&import, &mut &righted[..]).await;
-            assert_eq!(written, Ok(1), "{kind}");
-            let held = place.rows("SELECT sku, sale, cost FROM goods").await;
-            assert_eq!(held, ["0007 31 20"], "{kind}");
-            place.run("DELETE FROM goods").await;
-        }
-        place.close().await;
-    }
 }
 
 /// A table open in two tabs (a link of a foreign key opens the second): what one saves must not end the doubt of the

@@ -972,7 +972,7 @@ Sample.commands = {
         ];
         const delimiter = args.delimiter || ",";
         if (!args.hasHeader) rows.unshift(header);
-        return Sample.later({ delimiter: delimiter, header: args.hasHeader ? header : [], rows: rows });
+        return Sample.later({ delimiter: delimiter, header: args.hasHeader ? header : [], rows: rows, stamp: "1" });
     },
 
     import_csv: function (args) {

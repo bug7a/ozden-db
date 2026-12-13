@@ -142,12 +142,11 @@ SchemaChange    { action: "addColumn", column: ColumnDefinition, after }   after
                 | { action: "createTable", columns: [ColumnDefinition] }   table is the new name: its key id
                                               (INT UNSIGNED AUTO_INCREMENT, the primary key), then the columns
                                               (none: [] or no key); none named id, no two with one name
-CsvPreview      { delimiter, header: [names], rows: [[text or null]] }   header: [] when the first row is not names;
-                  rows: the first 10 after it
-CsvImport       { database, table, options: { delimiter, hasHeader }, columns: [column name or null], firstRow }
+CsvPreview      { delimiter, header: [names], rows: [[text or null]], stamp }   header: [] when the first row is not
+                  names; rows: the first 10 after it; stamp: what tells the file from the same one changed later (its size
+                  and the time of its last change), for import_csv
+CsvImport       { database, table, options: { delimiter, hasHeader }, columns: [column name or null] }
                   columns[i]: the column of the table value i of a row goes into (null: it is not imported)
-                  firstRow: the first row of the file as the preview gave it (its header, or its first row; null: not
-                  checked): a file whose first row is another one now is not imported (the error begins with CSV_CHANGED)
 HistoryItem     { connectionId, database, sql, ranAt }       ranAt: milliseconds since 1970
 QueryResult     { hasRows, columns: [Column], rows: [[Cell]], rowCount, affectedRows, lastInsertId, warnings }
                   rows: the first 1000; rowCount: all the rows the server sent; warnings: their count
@@ -242,7 +241,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `work_progress` | `work` | `{ step, rows, percent }`: how far a work is (`percent` `null`: how much there is in all is not known); `null`: it does not run |
 | `stop_work` | `handle` (`null`: a work without a connection), `work` | `true`: it was asked to stop, its command fails with `It was stopped.`; `false`: it does not run |
 | `preview_csv` | `path`, `delimiter` (`""`: found from the first row that has a value, quotes counted), `hasHeader` | `CsvPreview` (an error: the dialog opens all the same, to choose another delimiter) |
-| `import_csv` | `handle`, `import: CsvImport`, `path` | the count of the rows written |
+| `import_csv` | `handle`, `import: CsvImport`, `path`, `stamp` (of the `CsvPreview` the columns were chosen from) | the count of the rows written; a file that changed since is refused: the error begins with `CSV_CHANGED ` |
 | `keep_cell_file` | `path` | `{ token, name, binary, hex }`: the app reads the file (at most 64 MB) and keeps it until a Save writes it into a cell (`CellEdit.file`); the page gets its name, its size and the hex of its first 16 bytes, never its bytes |
 | `save_cell_file` | `handle`, `database`, `table`, `cell: CellRequest`, `path` | the size written: the whole value of the cell into the file (a `.part` file first, then its name) |
 | `cell_picture` | `handle`, `database`, `table`, `cell: CellRequest` | the whole value of the cell (at most 16 MB) as an `ArrayBuffer` of the page (`tauri::ipc::Response`): the picture of the value window |

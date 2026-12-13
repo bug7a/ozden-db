@@ -26,7 +26,6 @@ fn import_of(table: &str, columns: &[&str]) -> CsvImport {
             has_header: true,
         },
         columns: columns.iter().map(|name| Some(name.to_string())).collect(),
-        first_row: None,
     }
 }
 
