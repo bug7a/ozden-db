@@ -19,7 +19,7 @@ use ozden_db_core::{
 use std::collections::BTreeMap;
 
 /// The tables, each with its columns and its row. WHY texts: a value that moves into the column beside it is no error there.
-/// "status" is a table and a column of others; "date" and "day" are words of the language too
+/// "status" is a table and a column of others; "date", "day" and "hour" are words of the language too
 const TABLES: &[(&str, &[&str], &str)] = &[
     ("orders", &["id", "status", "note", "amount"], ""),
     (
@@ -31,6 +31,7 @@ const TABLES: &[(&str, &[&str], &str)] = &[
     ("buyers", &["id", "status", "note"], "7, 'bs', 'bn'"),
     ("status", &["id", "code"], "1, 'sc'"),
     ("days", &["id", "date", "day"], "1, '2026-01-31', 'dd'"),
+    ("shifts", &["id", "start", "hour"], "1, '2026-01-31', '9'"),
 ];
 const MYSQL: &str = "mysql";
 const POSTGRES: &str = "postgres";
@@ -98,6 +99,9 @@ const BODIES: &[(&[&str], &str)] = &[
     (&[POSTGRES], "EXECUTE 'INSERT INTO log (note) VALUES ($1)' USING NEW.status;"),
     (&[POSTGRES], "EXECUTE format('INSERT INTO %I (note) VALUES ($1)', 'log') USING NEW.note;"),
     (&[POSTGRES], "EXECUTE 'INSERT INTO kept SELECT ($1).*' USING NEW;"),
+    (&[POSTGRES], "EXECUTE format('INSERT INTO kept (note) SELECT note FROM log');"),
+    (&[POSTGRES], "EXECUTE format('INSERT INTO kept (note) SELECT note FROM %I', 'log');"),
+    (&[POSTGRES], "EXECUTE concat('DELETE FROM log WHERE status = ', quote_literal('ls'));"),
     (
         &[POSTGRES],
         "CREATE TEMP TABLE status AS SELECT NEW.note AS word; \
@@ -145,6 +149,25 @@ const BODIES: &[(&[&str], &str)] = &[
     (&[POSTGRES], "UPDATE days SET day = date::date + 1;"),
     (&[POSTGRES], "DECLARE d date := '2026-01-02'; BEGIN UPDATE days SET day = d; END;"),
     (&[SQLITE], "UPDATE days SET day = strftime('%d', date);"),
+    (&[MYSQL, POSTGRES], "UPDATE days SET day = EXTRACT(MONTH FROM CAST(date AS date));"),
+    (&[MYSQL], "UPDATE days SET day = EXTRACT(MONTH FROM date);"),
+    (&[MYSQL, POSTGRES], "UPDATE days SET date = 'x' WHERE SUBSTRING(day FROM 1 FOR 1) = 'd';"),
+    (&[MYSQL, POSTGRES], "UPDATE days SET date = TRIM(LEADING 'd' FROM day);"),
+    (&[POSTGRES, SQLITE], "UPDATE days SET date = 'x' WHERE date IS DISTINCT FROM day;"),
+    (&[MYSQL], "INSERT INTO kept (note) SELECT DATE_ADD(start, INTERVAL hour HOUR) FROM shifts;"),
+    (&[MYSQL], "INSERT INTO kept (note) SELECT DATE_ADD(s.start, INTERVAL s.hour HOUR) FROM shifts s;"),
+    (&[MYSQL], "INSERT INTO kept (note) SELECT start + INTERVAL hour * 2 DAY FROM shifts;"),
+    (&[MYSQL], "INSERT INTO kept (note) SELECT start + INTERVAL 2 * hour MINUTE FROM shifts;"),
+    (&[MYSQL], "UPDATE shifts SET start = start + INTERVAL '5' MINUTE WHERE hour = '9';"),
+    (&[MYSQL], "UPDATE shifts SET start = start + INTERVAL '5' HOUR WHERE id = 1;"),
+    (&[MYSQL], "UPDATE shifts SET start = INTERVAL '5' HOUR + start;"),
+    (&[POSTGRES], "INSERT INTO kept (note) SELECT start::date + INTERVAL '1 hour' * hour::int FROM shifts;"),
+    (&[POSTGRES], "INSERT INTO kept (note) SELECT start::date + INTERVAL '1' HOUR * s.hour::int FROM shifts s;"),
+    (&[POSTGRES], "UPDATE shifts SET start = '2026-01-02'::date + INTERVAL '3 hours' WHERE hour = '9';"),
+    (&[POSTGRES], "UPDATE shifts SET start = '2026-01-02'::date + INTERVAL '5' HOUR WHERE id = 1;"),
+    (&[POSTGRES], "UPDATE shifts SET start = '2026-01-02'::date + INTERVAL '1 5' DAY TO HOUR;"),
+    (&[POSTGRES], "EXECUTE 'UPDATE shifts SET start = ''2026-01-02''::date + INTERVAL ''5'' HOUR WHERE id = 1';"),
+    (&[POSTGRES], "EXECUTE 'UPDATE shifts SET start = ''2026-01-02''::date + INTERVAL ''3 hours'' WHERE hour = ''9''';"),
     (&[SQLITE], "INSERT OR REPLACE INTO buyers (id, note) VALUES (NEW.id, NEW.status);"),
     (&[SQLITE], "INSERT INTO kept ([note]) SELECT [note] FROM [log];"),
     (&[SQLITE], "INSERT INTO kept (note) SELECT \"log\".\"note\" FROM \"log\";"),

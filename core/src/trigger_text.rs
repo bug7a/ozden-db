@@ -171,6 +171,27 @@ const UNITS: &[&str] = &[
 ];
 /// The functions whose first word is one
 const UNIT_FUNCTIONS: &[&str] = &["extract", "timestampadd", "timestampdiff"];
+/// The words a value follows, beside the ones of NOT_NAMES
+const OPERATOR_WORDS: &[&str] = &[
+    "between",
+    "binary",
+    "collate",
+    "distinct",
+    "div",
+    "escape",
+    "interval",
+    "like",
+    "mod",
+    "regexp",
+    "rlike",
+    "separator",
+    "update",
+    "xor",
+];
+/// The words that begin a statement with tables in parentheses
+const STATEMENT_WORDS: &[&str] = &[
+    "select", "with", "values", "table", "delete", "update", "insert", "merge",
+];
 /// The words that are no table and no alias of one
 const NOT_NAMES: &[&str] = &[
     "and",
@@ -305,7 +326,7 @@ impl Target<'_> {
         place: usize,
         is_in_records: bool,
     ) -> bool {
-        if is_function_or_unit(parts, place) {
+        if is_function_or_unit(parts, place, self.language) {
             return false;
         }
         if let Some(row) = qualifier(parts, place) {
@@ -634,35 +655,105 @@ fn is_type_or_text(parts: &[Part], first: usize, place: usize) -> bool {
 
 /// Is the name at place a word of the language, not a column with the same name: date('now'), INTERVAL 1 DAY,
 /// EXTRACT(DAY FROM a), TIMESTAMPDIFF(DAY, a, b)?
-fn is_function_or_unit(parts: &[Part], place: usize) -> bool {
+fn is_function_or_unit(parts: &[Part], place: usize, language: Language) -> bool {
     if parts.get(place + 1) == Some(&Part::Sign('(')) {
         return true;
     }
     if place == 0 || !is_word(parts, place, UNITS) {
         return false;
     }
-    let before = place - 1;
-    if parts[before] == Part::Sign('(') {
-        return before > 0 && is_word(parts, before - 1, UNIT_FUNCTIONS);
+    if parts[place - 1] == Part::Sign('(') {
+        return place > 1 && is_word(parts, place - 2, UNIT_FUNCTIONS);
     }
-    // (the number of an interval in quotes is left out of the parts)
-    if is_word(parts, before, &["interval"]) {
-        return !is_word(parts, place + 1, UNITS);
+    match language {
+        Language::MySql => is_unit_of_mysql(parts, place),
+        Language::Postgres => is_unit_of_postgres(parts, place),
+        Language::Sqlite => false,
     }
-    // (INTERVAL a + 1 DAY: nothing but its number stands between them)
+}
+
+/// MySQL: INTERVAL, a number that may be worked out (INTERVAL NEW.hour * 2 HOUR), and its unit: a word right after a value
+fn is_unit_of_mysql(parts: &[Part], place: usize) -> bool {
+    if is_word(parts, place - 1, &["interval"]) {
+        // WHY what comes after it: INTERVAL '1' DAY (a text is left out of the parts), or INTERVAL day * 2 HOUR
+        return !has_unit_after(parts, place);
+    }
+    if !is_own_unit(parts, place) {
+        return false;
+    }
     let mut depth = 0;
     for at in (statement_of(parts, place).start..place).rev() {
         match parts[at] {
             Part::Sign(')') => depth += 1,
             Part::Sign('(') if depth == 0 => return false,
             Part::Sign('(') => depth -= 1,
-            Part::Sign(',') if depth == 0 => return false,
-            Part::Word(_) if depth == 0 && is_word(parts, at, UNITS) => return false,
-            Part::Word(_) if depth == 0 && is_word(parts, at, &["interval"]) => return true,
+            _ if depth > 0 => {}
+            Part::Sign(',') => return false,
+            Part::Word(_) if is_word(parts, at, &["interval"]) => return true,
+            // (the interval before it has its unit)
+            Part::Word(_) if at > 0 && is_own_unit(parts, at) => return false,
             _ => {}
         }
     }
     false
+}
+
+/// Does the INTERVAL whose first word stands at place have its unit after it?
+fn has_unit_after(parts: &[Part], place: usize) -> bool {
+    let mut depth = 0;
+    for at in place + 1..statement_of(parts, place).end {
+        match parts[at] {
+            Part::Sign('(') => depth += 1,
+            Part::Sign(')') if depth == 0 => return false,
+            Part::Sign(')') => depth -= 1,
+            _ if depth > 0 => {}
+            Part::Sign(',') => return false,
+            Part::Word(_) if is_word(parts, at, &["interval"]) => return false,
+            Part::Word(_) if is_own_unit(parts, at) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A unit right after a value (place is not the first one)
+fn is_own_unit(parts: &[Part], place: usize) -> bool {
+    is_word(parts, place, UNITS) && is_end_of_value(&parts[place - 1])
+}
+
+/// Does a value end with this part (a number, a column, a parenthesis)? A word right after it is no column
+fn is_end_of_value(part: &Part) -> bool {
+    match part {
+        Part::Word(word) => {
+            word == "end"
+                || !(NOT_NAMES.contains(&word.as_str()) || OPERATOR_WORDS.contains(&word.as_str()))
+        }
+        Part::Quoted(_) | Part::Sign(')') => true,
+        _ => false,
+    }
+}
+
+/// PostgreSQL: INTERVAL '1' DAY, INTERVAL '1 5' DAY TO HOUR: the number is always a text, and the unit stands right after it
+fn is_unit_of_postgres(parts: &[Part], place: usize) -> bool {
+    if is_word(parts, place - 1, &["to"]) {
+        return place > 1 && is_word(parts, place - 2, UNITS);
+    }
+    let is_quote = |at: usize| parts[at] == Part::Sign('\'');
+    let mut first = place;
+    let mut step_back = |is_of_text: &dyn Fn(usize) -> bool| {
+        while first > 0 && is_of_text(first - 1) {
+            first -= 1;
+        }
+    };
+    // (a text is left out of the parts, or is one of them, or, in a text of an EXECUTE, comes word by word in its quotes)
+    if is_quote(place - 1) {
+        step_back(&is_quote);
+        step_back(&|at| !is_quote(at));
+        step_back(&is_quote);
+    } else if matches!(parts[place - 1], Part::Text(_)) {
+        first -= 1;
+    }
+    first > 0 && is_word(parts, first - 1, &["interval"])
 }
 
 /// Is what stands at place the argument of a function: to_jsonb(NEW.*)?
@@ -789,7 +880,7 @@ fn table_refs(parts: &[Part]) -> Vec<TableRef<'_>> {
     for start in 0..parts.len() {
         // (ON DUPLICATE KEY UPDATE size = 1: a column comes)
         let is_of_key = start > 0 && is_word(parts, start - 1, &["key"]);
-        if !is_word(parts, start, TABLE_WORDS) || is_of_key {
+        if !is_word(parts, start, TABLE_WORDS) || is_of_key || is_from_of_value(parts, start) {
             continue;
         }
         let mut next = start + 1;
@@ -820,6 +911,21 @@ fn table_refs(parts: &[Part]) -> Vec<TableRef<'_>> {
         }
     }
     refs
+}
+
+/// Is the FROM at place no list of tables: EXTRACT(DAY FROM a), TRIM('x' FROM a), a IS DISTINCT FROM b?
+fn is_from_of_value(parts: &[Part], place: usize) -> bool {
+    if place == 0 || !is_word(parts, place, &["from"]) {
+        return false;
+    }
+    let is_in_function = || {
+        parenthesis_around(parts, place).is_some_and(|at| {
+            // (a statement in parentheses, or in the text of a format() PostgreSQL executes, has its own tables)
+            let has_statement = (at + 1..place).any(|at| is_word(parts, at, STATEMENT_WORDS));
+            name_at(parts, at - 1).is_some() && !has_statement
+        })
+    };
+    is_word(parts, place - 1, &["distinct"]) || is_in_function()
 }
 
 /// The name at place, in quotes or not
@@ -1239,9 +1345,100 @@ mod tests {
             ("UPDATE log SET note = EXTRACT(YEAR FROM a)", "year", false),
             ("UPDATE log SET note = COALESCE(year, a)", "year", true),
             ("INSERT INTO log (day, note) VALUES (1, 2)", "day", true),
+            (
+                "UPDATE log SET note = a + INTERVAL hour * 2 DAY",
+                "hour",
+                true,
+            ),
+            (
+                "UPDATE log SET note = a + INTERVAL hour * 2 DAY",
+                "day",
+                false,
+            ),
+            (
+                "UPDATE log SET note = a + INTERVAL (2) * hour DAY",
+                "hour",
+                true,
+            ),
+            (
+                "UPDATE log SET note = INTERVAL '1' DAY + (a - INTERVAL 2 HOUR)",
+                "day",
+                false,
+            ),
+            (
+                "UPDATE log SET note = a + INTERVAL '1' DAY WHERE hour = 1",
+                "hour",
+                true,
+            ),
+            ("UPDATE log SET note = EXTRACT(DAY FROM hour)", "hour", true),
+            ("UPDATE log SET note = TRIM('0' FROM hour)", "hour", true),
         ] {
             let found = is_named(statement, Language::MySql, "log", Some(column));
             assert_eq!(found, is_column, "{statement}");
+        }
+        for (statement, column, is_column) in [
+            (
+                "UPDATE log SET note = a + INTERVAL '1 hour' * hour",
+                "hour",
+                true,
+            ),
+            (
+                "UPDATE log SET note = a + INTERVAL '3 hours' WHERE day = b",
+                "day",
+                true,
+            ),
+            (
+                "UPDATE log SET note = a + INTERVAL '1' DAY * 2",
+                "day",
+                false,
+            ),
+            (
+                "UPDATE log SET note = a + INTERVAL '1 5' DAY TO HOUR",
+                "hour",
+                false,
+            ),
+            (
+                "UPDATE log SET note = to_json(a) || INTERVAL '1' DAY",
+                "day",
+                false,
+            ),
+            (
+                "EXECUTE 'UPDATE log SET note = a + INTERVAL ''1 5'' DAY'",
+                "day",
+                false,
+            ),
+            (
+                "EXECUTE 'UPDATE log SET note = a + INTERVAL ''1'' * day'",
+                "day",
+                true,
+            ),
+            (
+                "EXECUTE format('INSERT INTO kept (note) SELECT note FROM log')",
+                "note",
+                true,
+            ),
+            (
+                "UPDATE log SET note = a WHERE a IS DISTINCT FROM day",
+                "day",
+                true,
+            ),
+        ] {
+            let found = is_named(statement, Language::Postgres, "log", Some(column));
+            assert_eq!(found, is_column, "{statement}");
+        }
+        // The shift of the own row, which begins so many hours after midnight
+        for (statement, language) in [
+            (
+                "INSERT INTO kept (at) VALUES (DATE_ADD(NEW.work_date, INTERVAL NEW.hour HOUR))",
+                Language::MySql,
+            ),
+            (
+                "INSERT INTO kept (at) VALUES (NEW.work_date + INTERVAL '1 hour' * NEW.hour)",
+                Language::Postgres,
+            ),
+        ] {
+            let found = is_named(statement, language, CLIENTS, Some("hour"));
+            assert!(found, "{statement}");
         }
     }
 
