@@ -326,6 +326,99 @@ async fn a_table_is_made_changed_and_dropped() {
     opened.close().await;
 }
 
+/// MySQL leaves the views and the triggers that name a renamed or dropped column as they are: the view fails (or shows
+/// another column that gets the name later), and no row can be added to a table with such a trigger
+#[tokio::test]
+async fn a_column_a_view_or_a_trigger_uses_keeps_its_name() {
+    let driver = open().await;
+    let driver = driver.as_ref();
+    let made = "DROP VIEW IF EXISTS used_view, used_alias; DROP TABLE IF EXISTS used_log, used_tracks, used_sales, used_left; \
+                CREATE TABLE used_tracks (id INT PRIMARY KEY, code VARCHAR(10), price INT, Seen INT, free INT, `left` INT); \
+                CREATE TABLE used_log (what VARCHAR(10)); \
+                CREATE TABLE used_sales (id INT PRIMARY KEY, free INT); \
+                CREATE TRIGGER used_take AFTER INSERT ON used_sales FOR EACH ROW \
+                    UPDATE used_tracks SET `left` = `left` - 1 WHERE id = NEW.id; \
+                CREATE VIEW used_view AS SELECT code, 1 AS free FROM used_tracks; \
+                CREATE VIEW used_alias AS SELECT t.Price * 2 AS twice FROM used_tracks t; \
+                CREATE TRIGGER used_add AFTER INSERT ON used_tracks FOR EACH ROW \
+                    INSERT INTO used_log VALUES (new . `seen`); \
+                INSERT INTO used_tracks VALUES (1, 'a', 5, 6, 7, 8)";
+    assert_eq!(run_safely(driver, made).await.error, None);
+    let change_both = async |column: &str| {
+        let renamed = SchemaChange::ChangeColumn {
+            name: column.to_string(),
+            column: ColumnDefinition {
+                name: "other".to_string(),
+                ..self::column(column, "int")
+            },
+        };
+        let dropped = SchemaChange::DropColumn {
+            name: column.to_string(),
+        };
+        let mut errors = Vec::new();
+        for change in [renamed, dropped] {
+            let shown = driver
+                .schema_sql(SAFETY_DATABASE, "used_tracks", &change)
+                .await;
+            let done = driver
+                .change_schema(SAFETY_DATABASE, "used_tracks", &change)
+                .await;
+            assert_eq!(shown.is_ok(), done.is_ok(), "{column}: {shown:?} {done:?}");
+            errors.push(done.err().unwrap_or_default());
+        }
+        errors
+    };
+    for (column, user) in [
+        ("code", "used_view"),
+        ("price", "used_alias"),
+        ("Seen", "used_add"),
+        ("left", "used_take"),
+    ] {
+        for error in change_both(column).await {
+            assert!(error.contains(user), "{column}: {error}");
+        }
+    }
+    // A new type and the same name: nothing is lost
+    let wider = SchemaChange::ChangeColumn {
+        name: "price".to_string(),
+        column: column("price", "bigint"),
+    };
+    let changed = driver
+        .change_schema(SAFETY_DATABASE, "used_tracks", &wider)
+        .await;
+    assert_eq!(changed, Ok(()));
+    // (only the name of a column of the view: nothing reads free)
+    let renamed = SchemaChange::ChangeColumn {
+        name: "free".to_string(),
+        column: column("freed", "int"),
+    };
+    let changed = driver
+        .change_schema(SAFETY_DATABASE, "used_tracks", &renamed)
+        .await;
+    assert_eq!(changed, Ok(()));
+    let read = "SELECT code FROM used_view; SELECT twice FROM used_alias; \
+                INSERT INTO used_tracks VALUES (2, 'b', 6, 7, 8, 9); \
+                INSERT INTO used_sales VALUES (1, 1)";
+    assert_eq!(run_safely(driver, read).await.error, None);
+    // A new name of the table: its views and the trigger of another table would look for the old one
+    let rename = async |table: &str, new_name: &str| {
+        let change = SchemaChange::RenameTable {
+            new_name: new_name.to_string(),
+        };
+        driver.change_schema(SAFETY_DATABASE, table, &change).await
+    };
+    let error = rename("used_tracks", "used_songs").await.unwrap_err();
+    for user in ["used_view", "used_alias", "used_take"] {
+        assert!(error.contains(user), "{user}: {error}");
+    }
+    assert!(!error.contains("used_add"), "{error}");
+    assert_eq!(rename("used_sales", "used_left").await, Ok(()));
+    let read = "SELECT code FROM used_view; INSERT INTO used_left VALUES (2, 1)";
+    assert_eq!(run_safely(driver, read).await.error, None);
+    let gone = "DROP VIEW used_view, used_alias; DROP TABLE used_log, used_tracks, used_left";
+    run_safely(driver, gone).await;
+}
+
 #[tokio::test]
 async fn a_change_that_would_cut_a_value_fails_and_keeps_it() {
     let driver = open().await;

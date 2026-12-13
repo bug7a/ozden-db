@@ -25,7 +25,8 @@ use cable::Cable;
 use ozden_db_core::{
     connect, BytesStart, CellEdit, CellRequest, CellValue, ColumnDefault, ColumnDefinition,
     ConnectionSettings, CsvImport, CsvOptions, DatabaseChange, DatabaseContent, Driver,
-    ExportFormat, PageRequest, QueryRun, RowChange, SchemaChange, Secrets, SshTrust, TableEdits,
+    ExportFormat, FilterAsk, FilterColumn, FilterRow, PageRequest, QueryRun, RowChange,
+    SchemaChange, Secrets, SshTrust, TableEdits,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -670,6 +671,141 @@ async fn the_statements_are_read_as_postgresql_reads_them() {
         text("0")
     );
     driver.close_session("tab").await;
+}
+
+/// PostgreSQL drops every index and constraint of a dropped column with it, also the ones that hold others: a primary
+/// key with the column in its INCLUDE, a unique key of two columns, a CHECK between two
+#[tokio::test]
+async fn a_dropped_column_takes_no_key_of_others_with_it() {
+    let driver = test_schema(
+        "t_drop_key",
+        "CREATE TABLE goods (id integer, label text, shop integer, sku text, low integer, high integer, \
+                             note text UNIQUE CHECK (note <> ''), \
+                             PRIMARY KEY (id) INCLUDE (label), UNIQUE (shop, sku), CHECK (low < high)); \
+         CREATE INDEX by_low ON goods (lower(sku), low); \
+         INSERT INTO goods VALUES (1, 'a', 1, 'x', 1, 2, 'n')",
+    )
+    .await;
+    let drop = async |name: &str| {
+        let change = SchemaChange::DropColumn {
+            name: name.to_string(),
+        };
+        let shown = driver.schema_sql("t_drop_key", "goods", &change).await;
+        let done = driver.change_schema("t_drop_key", "goods", &change).await;
+        assert_eq!(shown.is_ok(), done.is_ok(), "{name}: {shown:?} {done:?}");
+        done
+    };
+    for (column, named) in [
+        ("label", "PRIMARY KEY (id) INCLUDE (label)"),
+        ("sku", "UNIQUE (shop, sku)"),
+        ("high", "CHECK ((low < high))"),
+        ("low", "by_low"),
+    ] {
+        let error = drop(column).await.unwrap_err();
+        assert!(error.contains(named), "{column}: {error}");
+    }
+    let again = "INSERT INTO goods VALUES (1, 'b', 2, 'y', 1, 2, 'm')";
+    let run = driver.run_query("t_drop_key", again, false).await.unwrap();
+    assert!(run.error.unwrap().contains("goods_pkey"));
+    // What is only of the column goes with it
+    assert_eq!(drop("note").await, Ok(()));
+    driver.close().await;
+}
+
+/// The function of a trigger reads a column of its row by its name: PostgreSQL gives the column a new name without a word,
+/// and every row added after it fails
+#[tokio::test]
+async fn a_column_the_function_of_a_trigger_reads_keeps_its_name() {
+    let driver = test_schema(
+        "t_trigger_column",
+        "CREATE TABLE goods (id integer PRIMARY KEY, code text, free text); \
+         CREATE FUNCTION upper_code() RETURNS trigger LANGUAGE plpgsql AS \
+            $$ BEGIN NEW.code := upper(NEW.\"code\"); RETURN NEW; END $$; \
+         CREATE TRIGGER make_upper BEFORE INSERT ON goods FOR EACH ROW EXECUTE FUNCTION upper_code()",
+    )
+    .await;
+    let drop = async |name: &str| {
+        let change = SchemaChange::DropColumn {
+            name: name.to_string(),
+        };
+        driver
+            .change_schema("t_trigger_column", "goods", &change)
+            .await
+    };
+    let error = drop("code").await.unwrap_err();
+    assert!(error.contains("make_upper"), "{error}");
+    assert_eq!(drop("free").await, Ok(()));
+    let add = "INSERT INTO goods VALUES (1, 'a')";
+    let run = driver
+        .run_query("t_trigger_column", add, false)
+        .await
+        .unwrap();
+    assert_eq!(run.error, None);
+    driver.close().await;
+}
+
+/// A type of the person over numeric is compared as a number (its own name is no type the driver knows)
+#[tokio::test]
+async fn a_condition_on_a_domain_compares_its_values_not_their_texts() {
+    let driver = test_schema(
+        "t_domain_filter",
+        "CREATE DOMAIN money_amt AS numeric(8,2); CREATE DOMAIN moment AS timestamp; \
+         CREATE TABLE sums (id integer PRIMARY KEY, plain numeric(8,2), amount money_amt, made moment); \
+         INSERT INTO sums VALUES (1, 2, 2, '2026-12-10 09:00'), (2, 10, 10, '2026-12-11 14:00'), \
+                                 (3, 100, 100, '2026-12-12 00:00')",
+    )
+    .await;
+    let page = driver
+        .table_page(&request("t_domain_filter", "sums", ""))
+        .await
+        .unwrap();
+    let columns: Vec<FilterColumn> = page
+        .info
+        .columns
+        .iter()
+        .map(|column| FilterColumn {
+            name: column.name.clone(),
+            kind: column.kind.clone(),
+            type_name: column.type_name.clone(),
+            base_type: column.base_type.clone(),
+        })
+        .collect();
+    for (ask, values, expected) in [
+        (FilterAsk::Greater, vec!["9"], 2),
+        (FilterAsk::Less, vec!["9"], 1),
+        (FilterAsk::Between, vec!["3", "99.5"], 1),
+        (FilterAsk::Equals, vec!["10"], 1),
+        (FilterAsk::InList, vec!["2.00", "10.00"], 2),
+    ] {
+        for column in ["plain", "amount"] {
+            let row = FilterRow {
+                column: column.to_string(),
+                ask,
+                values: values.iter().map(|value| value.to_string()).collect(),
+                ..Default::default()
+            };
+            let written = driver.filter_text(&columns, std::slice::from_ref(&row));
+            let found = driver
+                .table_page(&request("t_domain_filter", "sums", &written.filter))
+                .await
+                .unwrap();
+            assert_eq!(found.rows.len(), expected, "{written:?}");
+            assert_eq!(driver.filter_rows(&columns, &written.filter), [row]);
+        }
+    }
+    let days = FilterRow {
+        column: "made".to_string(),
+        ask: FilterAsk::Between,
+        values: vec!["2026-12-10".to_string(), "2026-12-11".to_string()],
+        ..Default::default()
+    };
+    let written = driver.filter_text(&columns, &[days]);
+    let found = driver
+        .table_page(&request("t_domain_filter", "sums", &written.filter))
+        .await
+        .unwrap();
+    assert_eq!(found.rows.len(), 2, "{written:?}");
+    driver.close().await;
 }
 
 #[tokio::test]

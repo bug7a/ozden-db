@@ -26,6 +26,9 @@ pub struct Seen {
     /// "table people", "trigger x"... -> what the server says of it
     pub things: BTreeMap<String, String>,
     pub rows: BTreeMap<String, Rows>,
+    /// The views that can not be read, and why. WHY beside their definitions: MySQL keeps the definition of a view whose
+    /// column is gone as it was
+    pub unread: BTreeMap<String, String>,
 }
 
 /// The rows of a query of this file as texts ("∅": NULL)
@@ -46,11 +49,24 @@ pub async fn ask(driver: &dyn Driver, place: &str, sql: &str) -> Vec<Vec<String>
 }
 
 pub async fn look(kind: &str, driver: &dyn Driver, place: &str) -> Seen {
-    match kind {
+    let mut seen = match kind {
         "mysql" => look_mysql(driver, place).await,
         "postgres" => look_postgres(driver, place).await,
         _ => look_sqlite(driver, place).await,
+    };
+    let views: Vec<String> = seen
+        .things
+        .keys()
+        .filter_map(|key| key.strip_prefix("view ").map(str::to_string))
+        .collect();
+    for view in views {
+        let sql = format!("SELECT count(*) FROM {}", quote(kind, &view));
+        let run = driver.run_query(place, &sql, true).await.unwrap();
+        if let Some(error) = run.error {
+            seen.unread.insert(view, error);
+        }
     }
+    seen
 }
 
 async fn read_rows(

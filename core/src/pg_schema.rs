@@ -20,6 +20,7 @@ use crate::postgres::{
     base_type_sql, describe, find_relation, quote, read_columns, read_primary_key, PgColumn,
     Relation,
 };
+use crate::uses::check_postgres;
 use crate::written::{check_default, ColumnRule, Keeper};
 use crate::{
     CellValue, ColumnDefault, ColumnDefinition, ColumnDetail, DbResult, FilterColumn, ForeignKey,
@@ -1609,6 +1610,41 @@ async fn check_not_computed_from(
     ))
 }
 
+/// WHY: PostgreSQL drops a key, a CHECK or an index with any one of its columns, without a word: the other columns lose
+/// their rule (a primary key with INCLUDE, the UNIQUE of two columns), and the same row can be added twice. What is only
+/// of the column goes with it.
+async fn check_no_shared_key(client: &Client, relation: &Relation, column: &str) -> DbResult<()> {
+    let rows = client
+        .query(
+            "SELECT DISTINCT COALESCE(quote_ident(c.conname) || ' ' || pg_get_constraintdef(c.oid), \
+                                      pg_get_indexdef(i.indexrelid)) \
+             FROM pg_depend d \
+             JOIN pg_attribute used ON used.attrelid = d.refobjid AND used.attnum = d.refobjsubid \
+             LEFT JOIN pg_constraint c ON d.classid = 'pg_constraint'::regclass AND c.oid = d.objid \
+             LEFT JOIN pg_index i ON d.classid = 'pg_class'::regclass AND i.indexrelid = d.objid \
+              AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.conrelid = i.indrelid) \
+             WHERE d.refclassid = 'pg_class'::regclass AND d.refobjid = $1 AND used.attname = $2 AND d.deptype = 'a' \
+              AND (c.oid IS NOT NULL OR i.indexrelid IS NOT NULL) \
+              AND EXISTS (SELECT 1 FROM pg_depend o WHERE o.classid = d.classid AND o.objid = d.objid \
+                          AND o.refclassid = d.refclassid AND o.refobjid = d.refobjid \
+                          AND o.refobjsubid > 0 AND o.refobjsubid <> d.refobjsubid) \
+             ORDER BY 1",
+            &[&relation.oid, &column],
+        )
+        .await
+        .map_err(describe)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    Err(format!(
+        "PostgreSQL would drop this with the column {}, and it is of other columns too: {}. Drop it first (Structure, or \
+         ALTER TABLE ... DROP CONSTRAINT in an SQL tab), then the column.",
+        quote(column),
+        names.join("; ")
+    ))
+}
+
 /// DROP INDEX, or the DROP CONSTRAINT of a unique key whose index it is (PostgreSQL drops the index with it)
 async fn drop_index_sql(
     client: &Client,
@@ -1672,6 +1708,7 @@ async fn plan_of(
     if relation.kind != "table" {
         return Err(VIEW_TEXT.to_string());
     }
+    check_postgres(client, relation.oid, table, change).await?;
     match change {
         SchemaChange::AddColumn { column, after } => add_column_plan(&target, column, after),
         SchemaChange::ChangeColumn { name, column } => {
@@ -1683,6 +1720,7 @@ async fn plan_of(
         }
         SchemaChange::DropColumn { name } => {
             check_not_computed_from(client, &relation, name).await?;
+            check_no_shared_key(client, &relation, name).await?;
             Ok(ChangePlan::of(vec![format!(
                 "ALTER TABLE {target} DROP COLUMN {}",
                 quote(name)

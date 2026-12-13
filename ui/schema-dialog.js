@@ -598,7 +598,7 @@ SchemaDialog.renameTable = async function (database, table) {
         table: table,
         width: SCHEMA.smallWidth,
         titleText: "Rename the table " + table,
-        messageText: "A query or a view that names it by its old name stops working.",
+        messageText: "A query or a routine that names it by its old name stops working.",
         confirmText: "Rename",
         createFields: function (fields, onEdit) {
             fields.name = SchemaDialog.createField("New name", table, { maxLength: 64, onChange: onEdit });

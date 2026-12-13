@@ -343,6 +343,10 @@ closed or unknown gives the error "The connection is closed: open it again."
   column of bytes is written as `0x41`. A comment with a letter of 4 bytes (an emoji) is refused: MySQL would keep `?`.
   A column whose default or `ENUM` values the server shows as another text than it keeps (`?` for an emoji, a `FLOAT`
   with 6 digits) is locked (`lockedReason`): written again, it would be changed.
+  **A change that would break something without a word is refused** (`core/src/uses.rs`): a new name or the drop of a column
+  (MySQL: a new name of a table too) that a view or a trigger names, in PostgreSQL the function of a trigger of the
+  table. PostgreSQL drops a key, a `CHECK` or an index with any one of its columns, so a column of one that has other
+  columns too is not dropped before it.
 - **A new database, and the drop of one** (`core/src/databases.rs`; PostgreSQL: a schema of the database of the
   connection; SQLite refuses both: its database is a file, which Ozden DB never deletes). A new database of MySQL is
   `utf8mb4` whatever the default of the server is. `change_database` refuses to drop a database of the server itself,

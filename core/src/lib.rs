@@ -57,6 +57,7 @@ mod sqlite_schema;
 #[cfg(any(test, feature = "test-ssh-server"))]
 pub mod ssh_test_server;
 mod tunnel;
+mod uses;
 mod written;
 
 use async_trait::async_trait;

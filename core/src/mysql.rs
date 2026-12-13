@@ -238,29 +238,19 @@ impl MySqlDriver {
         self.version.to_lowercase().contains("mariadb")
     }
 
-    /// The statement of a change, written for the sql_mode of the session that runs it
-    async fn statement_for(
+    /// The names of the columns an index of a change may have (empty: the change makes none). WHY before the connection of
+    /// the change is taken: a function that holds one and waits for a second one stands still when the pool has no more
+    async fn index_columns(
         &self,
         database: &str,
         table: &str,
         change: &SchemaChange,
-        session_mode: &str,
-    ) -> DbResult<String> {
-        let columns: Vec<String> = match change {
-            SchemaChange::AddIndex { .. } => self
-                .table_info(database, table)
-                .await?
-                .columns
-                .into_iter()
-                .map(|column| column.name)
-                .collect(),
-            _ => Vec::new(),
-        };
-        let context = SchemaContext {
-            backslashes: reads_backslashes(session_mode),
-            columns: &columns,
-        };
-        statement_of(database, table, change, &context)
+    ) -> DbResult<Vec<String>> {
+        if !matches!(change, SchemaChange::AddIndex { .. }) {
+            return Ok(Vec::new());
+        }
+        let info = self.table_info(database, table).await?;
+        Ok(info.columns.into_iter().map(|column| column.name).collect())
     }
 
     /// The check of a new type of a column (None: the change gives none that could lose something)
@@ -491,6 +481,23 @@ fn make_options(
 
 async fn get_conn(pool: &Pool) -> DbResult<Conn> {
     in_time(pool.get_conn()).await
+}
+
+/// The statement of a change, written for the sql_mode of the session that runs it. columns: index_columns()
+async fn statement_for(
+    conn: &mut Conn,
+    database: &str,
+    table: &str,
+    change: &SchemaChange,
+    session_mode: &str,
+    columns: &[String],
+) -> DbResult<String> {
+    crate::uses::check_mysql(conn, database, table, change).await?;
+    let context = SchemaContext {
+        backslashes: reads_backslashes(session_mode),
+        columns,
+    };
+    statement_of(database, table, change, &context)
 }
 
 /// A connection outside the pool
@@ -2030,10 +2037,10 @@ impl Driver for MySqlDriver {
         table: &str,
         change: &SchemaChange,
     ) -> DbResult<String> {
+        let columns = self.index_columns(database, table, change).await?;
         let mut conn = get_conn(&self.pool).await?;
         let session_mode = read_session_mode(&mut conn).await?;
-        self.statement_for(database, table, change, &session_mode)
-            .await
+        statement_for(&mut conn, database, table, change, &session_mode, &columns).await
     }
 
     async fn change_schema(
@@ -2043,11 +2050,11 @@ impl Driver for MySqlDriver {
         change: &SchemaChange,
     ) -> DbResult<()> {
         let check = self.type_check_for(database, table, change).await?;
+        let columns = self.index_columns(database, table, change).await?;
         let mut conn = get_conn(&self.pool).await?;
         let session_mode = read_session_mode(&mut conn).await?;
-        let sql = self
-            .statement_for(database, table, change, &session_mode)
-            .await?;
+        let sql =
+            statement_for(&mut conn, database, table, change, &session_mode, &columns).await?;
         // WHY strict: a change of a type copies every value into the new type; out of a strict mode a value that does
         // not fit is cut or turned into 0 with only a warning, and the old value is lost
         conn.query_drop(STRICT_SESSION).await.map_err(describe)?;

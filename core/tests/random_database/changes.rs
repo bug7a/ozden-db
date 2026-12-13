@@ -368,6 +368,19 @@ async fn run_change(place: &Place, change: &Change) -> Vec<String> {
     if std::env::var("OZDEN_DB_SHOW").is_ok() {
         println!("-- {} {done:?}", change.said);
     }
+    let mut broken: Vec<String> = Vec::new();
+    for (view, error) in &after.unread {
+        let was_there = before.things.contains_key(&format!("view {view}"));
+        if was_there && !before.unread.contains_key(view) {
+            broken.push(format!(
+                "{}: the view {view} fails now: {error}",
+                change.said
+            ));
+        }
+    }
+    if !broken.is_empty() {
+        return broken;
+    }
     let found = match &done {
         Err(_) => differences(&before, &after, &[]),
         Ok(()) => {
