@@ -472,10 +472,11 @@ async fn a_trigger_of_a_held_table_stops_no_other_change() {
             .schema_sql(HELD, "held_log", &free)
             .await
             .unwrap_err();
-        assert!(
-            named.contains("held_noted") && named.contains("Another session uses it"),
-            "{named}"
-        );
+        // (MariaDB gives the text of a trigger without its table, so the answer is the whole one)
+        let is_told = ["Another session uses it", "names it"]
+            .iter()
+            .any(|words| named.contains(words));
+        assert!(named.contains("held_noted") && is_told, "{named}");
         assert!(started.elapsed().as_secs() < 12, "{:?}", started.elapsed());
         run_in("held-1", "ROLLBACK").await
     };

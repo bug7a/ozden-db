@@ -256,6 +256,13 @@ impl Target<'_> {
         takes_whole_rows.then_some(Use::WholeRows)
     }
 
+    /// Is every column of the table read by a * (SELECT *, l.*)?
+    pub fn reads_every_column(&self, parts: &[Part]) -> bool {
+        let refs = table_refs(parts);
+        let is_in_records = self.is_in_records(parts, &refs);
+        (0..parts.len()).any(|place| self.is_read_whole(parts, &refs, place, is_in_records))
+    }
+
     /// May a variable of the text hold a row of the table? WHY not when it is only written: "INSERT INTO log VALUES (r.*)"
     /// gives the row of another one
     fn is_in_records(&self, parts: &[Part], refs: &[TableRef]) -> bool {
@@ -1116,6 +1123,37 @@ mod tests {
             let added = used(statement, language, table, Lost::Count);
             let whole = |is_found: bool| is_found.then_some(Use::WholeRows);
             assert_eq!((dropped, added), (whole(drop), whole(more)), "{table}: {statement}");
+        }
+    }
+
+    /// What an old MariaDB keeps of a trigger (uses.rs): an INSERT that names no column does not read the table
+    #[test]
+    fn every_column_read_by_a_star_is_found() {
+        for (statement, is_read) in [
+            ("INSERT INTO kept SELECT * FROM log", true),
+            ("INSERT INTO kept SELECT l.* FROM buyers b JOIN log l", true),
+            ("SELECT * INTO a, b FROM log", true),
+            (
+                "INSERT INTO kept SELECT b.* FROM buyers b JOIN log l",
+                false,
+            ),
+            ("INSERT INTO kept (note) SELECT note FROM log", false),
+            ("INSERT INTO log VALUES (NEW.id, NEW.note)", false),
+            ("INSERT INTO log SELECT * FROM buyers", false),
+            ("SET @count = (SELECT COUNT(*) FROM log)", false),
+        ] {
+            let tables = [("shop".to_string(), "log".to_string())];
+            let target = Target {
+                tables: &tables,
+                near: &["shop"],
+                lost: Lost::Name("note"),
+                is_own: false,
+                row_tables: &[],
+                column_place: None,
+                language: Language::MySql,
+            };
+            let parts = parts_of(statement, Language::MySql);
+            assert_eq!(target.reads_every_column(&parts), is_read, "{statement}");
         }
     }
 

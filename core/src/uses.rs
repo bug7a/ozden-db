@@ -67,6 +67,7 @@ fn refuse_used(users: Vec<(String, Use)>, table: &str, lost: Lost<'_>) -> DbResu
              would fail after this change, or write values into other columns.",
             match lost {
                 Lost::Count => "get one more column",
+                Lost::Name(_) => "get another name",
                 _ => "be dropped",
             },
             verb("take")
@@ -155,6 +156,7 @@ async fn triggers_that_use(
         other => other,
     };
     let tables = [(schema.clone(), table.clone())];
+    let keeps_stars = matches!(lost, Lost::Name(_)) && keeps_columns_of_a_star(conn);
     let mut users = Vec::new();
     for (of_schema, name, of_table, shown) in triggers {
         let near = of_schema.to_lowercase();
@@ -179,14 +181,24 @@ async fn triggers_that_use(
             column_place: None,
             language: Language::MySql,
         };
-        if let Some(used) =
-            target.use_in(body_of(&parts_of(&made, Language::MySql), Language::MySql))
-        {
+        let parts = parts_of(&made, Language::MySql);
+        let body = body_of(&parts, Language::MySql);
+        let is_kept = || keeps_stars && !is_own && target.reads_every_column(body);
+        let used = target
+            .use_in(body)
+            .or_else(|| is_kept().then_some(Use::WholeRows));
+        if let Some(used) = used {
             let user = format!("the trigger {shown_name} of {}", quote(&of_table));
             users.push((user, used));
         }
     }
     Ok(users)
+}
+
+/// MariaDB before 11.2: a trigger that ran once keeps the columns of its "SELECT *" by their names, and fails for every
+/// session when one of them gets another name, until the server starts again (MDEV-5816). (No MySQL has these numbers)
+fn keeps_columns_of_a_star(conn: &Conn) -> bool {
+    matches!(conn.server_version(), (10, ..) | (11, 0..=1, _))
 }
 
 /// The text of a trigger as it was written. WHY a short wait: its table may be held by another session

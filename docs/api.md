@@ -362,7 +362,9 @@ closed or unknown gives the error "The connection is closed: open it again."
   SQLite writes a new name into its triggers, but lets a column go that one of them fills, and a table a trigger or a foreign
   key of another table needs: there the change is made, a write into every table is tried, and the change is taken back when
   one stopped that worked before (a virtual table of a module this SQLite does not have is left out); a column a trigger
-  names is not dropped either when another table's column would answer in its place. Not read: a routine a trigger calls.
+  names is not dropped either when another table's column would answer in its place. MariaDB before 11.2 keeps the names a
+  `SELECT *` of a trigger had at its first run, so a column of that table keeps its name there too. Not read: a routine a
+  trigger calls.
   PostgreSQL drops a key, a `CHECK` or an index with any one of its columns, so a column of one that has other columns too
   is not dropped before it.
 - **A new database, and the drop of one** (`core/src/databases.rs`; PostgreSQL: a schema of the database of the
