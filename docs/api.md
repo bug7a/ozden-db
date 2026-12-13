@@ -244,7 +244,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `work_progress` | `work` | `{ step, rows, percent }`: how far a work is (`percent` `null`: how much there is in all is not known); `null`: it does not run |
 | `stop_work` | `handle` (`null`: a work without a connection), `work` | `true`: it was asked to stop, its command fails with `It was stopped.`; `false`: it does not run |
 | `preview_csv` | `path`, `delimiter` (`""`: found from the first row that has a value, quotes counted), `hasHeader` | `CsvPreview` (an error: the dialog opens all the same, to choose another delimiter) |
-| `import_csv` | `handle`, `import: CsvImport`, `path`, `stamp` (of the `CsvPreview` the columns were chosen from) | the count of the rows written; a file that changed since is refused: the error begins with `CSV_CHANGED ` |
+| `import_csv` | `handle`, `import: CsvImport`, `path`, `stamp` (of the `CsvPreview` the columns were chosen from) | the count of the rows written; a file that changed since, or changes while it is read, is refused: the error begins with `CSV_CHANGED ` |
 | `keep_cell_file` | `path` | `{ token, name, binary, hex }`: the app reads the file (at most 64 MB) and keeps it until a Save writes it into a cell (`CellEdit.file`); the page gets its name, its size and the hex of its first 16 bytes, never its bytes |
 | `save_cell_file` | `handle`, `database`, `table`, `cell: CellRequest`, `path` | the size written: the whole value of the cell into the file (a `.part` file first, then its name) |
 | `cell_picture` | `handle`, `database`, `table`, `cell: CellRequest` | the whole value of the cell (at most 16 MB) as an `ArrayBuffer` of the page (`tauri::ipc::Response`): the picture of the value window |

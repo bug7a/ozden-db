@@ -83,25 +83,55 @@ const FILE_CHANGED_MARK: &str = "CSV_CHANGED ";
 
 /// A CSV file of the person, read from its first byte
 pub struct CsvFile {
-    pub input: BufReader<File>,
-    /// What tells the file from the same one changed later: its size and the time of its last change
+    pub input: BufReader<SteadyFile>,
+    /// What tells the file from the same one changed later (stamp_of)
     pub stamp: String,
+}
+
+/// A file that is an error from the moment it changes. WHY: another program may write it again while its rows are read,
+/// and the rest would be the rest of another file, in other columns
+pub struct SteadyFile {
+    file: File,
+    stamp: String,
+}
+
+impl Read for SteadyFile {
+    // WHY after the bytes: they are the ones of the stamp when the file still has it (at its end too)
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.file.read(buffer)?;
+        if stamp_of(&self.file)? != self.stamp {
+            return Err(std::io::Error::other(format!(
+                "{FILE_CHANGED_MARK}The file changed while it was read, so the import stopped. These are its rows now: look \
+                 at the columns, then import."
+            )));
+        }
+        Ok(count)
+    }
+}
+
+/// The size of a file and the time of its last change (a disk that keeps no time: 0)
+fn stamp_of(file: &File) -> std::io::Result<String> {
+    let about = file.metadata()?;
+    let changed = about
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    Ok(format!("{} {changed}", about.len()))
 }
 
 impl CsvFile {
     pub fn open(path: &str) -> DbResult<Self> {
         let cannot_open = |error| format!("The file could not be opened: {error}");
         let file = File::open(path).map_err(cannot_open)?;
-        let about = file.metadata().map_err(cannot_open)?;
-        // (a disk that keeps no time: its size)
-        let changed = about
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |since| since.as_nanos());
+        let stamp = stamp_of(&file).map_err(cannot_open)?;
+        let file = SteadyFile {
+            file,
+            stamp: stamp.clone(),
+        };
         Ok(Self {
             input: BufReader::new(file),
-            stamp: format!("{} {changed}", about.len()),
+            stamp,
         })
     }
 
@@ -297,7 +327,11 @@ impl<'a> CsvReader<'a> {
 }
 
 fn read_error(error: std::io::Error) -> String {
-    format!("The file could not be read: {error}")
+    let text = error.to_string();
+    match text.starts_with(FILE_CHANGED_MARK) {
+        true => text,
+        false => format!("The file could not be read: {text}"),
+    }
 }
 
 /// None: an empty value without quotes (NULL)
@@ -490,6 +524,34 @@ mod tests {
         std::fs::write(&path, "A,0,0\nB,3,12\n").unwrap();
         let error = open().check_stamp(&stamp).unwrap_err();
         assert!(error.starts_with(FILE_CHANGED_MARK), "{error}");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_changes_while_it_is_read_is_an_error() {
+        let name = format!("ozden-db-test-steady-{}.csv", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let rows = 5_000;
+        let read_rest = |changed: Option<&str>| {
+            std::fs::write(&path, "003,120\n".repeat(rows)).unwrap();
+            let mut file = CsvFile::open(path.to_str().unwrap()).unwrap();
+            let mut reader = CsvReader::new(&mut file.input, b',', false);
+            reader.next_record().unwrap();
+            if let Some(row) = changed {
+                std::fs::write(&path, row.repeat(rows)).unwrap();
+            }
+            let mut count = 1;
+            while reader.next_record()?.is_some() {
+                count += 1;
+            }
+            Ok::<usize, String>(count)
+        };
+        assert_eq!(read_rest(None), Ok(rows));
+        // (the same size; shorter: its end comes early; longer)
+        for row in ["120,003\n", "1,2\n", "1200,0034\n"] {
+            let error = read_rest(Some(row)).unwrap_err();
+            assert!(error.starts_with(FILE_CHANGED_MARK), "{row}: {error}");
+        }
         std::fs::remove_file(&path).unwrap();
     }
 

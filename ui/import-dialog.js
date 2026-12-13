@@ -243,10 +243,10 @@ ImportDialog.run = async function (dialog, state) {
     try {
         count = await Backend.importCsv(handle, request, state.path, state.preview.stamp);
     } catch (error) {
-        if (String(error).startsWith(FILE_CHANGED_MARK)) return ImportDialog.showChangedFile(state, String(error));
-        dialog.setStatus(String(error), "error");
         // WHY loaded again: a table that can not take changes back may hold the rows before the bad one
         if (!view.info.isTransactional && isOpenHandle(handle)) TableTab.forgetChangesAndLoad(view);
+        if (String(error).startsWith(FILE_CHANGED_MARK)) return ImportDialog.showChangedFile(state, String(error));
+        dialog.setStatus(String(error), "error");
         return false;
     }
     if (!isOpenHandle(handle)) return true;

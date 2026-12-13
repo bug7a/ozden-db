@@ -15,7 +15,8 @@
 mod common;
 
 use common::{n_of, open, run_safely, safety_table, SAFETY_DATABASE};
-use ozden_db_core::{CellValue, CsvImport, CsvOptions, Driver, ExportFormat, PageRequest};
+use ozden_db_core::{CellValue, CsvFile, CsvImport, CsvOptions, Driver, ExportFormat, PageRequest};
+use std::io::BufRead;
 
 fn import_of(table: &str, columns: &[&str]) -> CsvImport {
     CsvImport {
@@ -98,6 +99,50 @@ async fn an_exported_table_comes_back_the_same() {
         run_safely(driver.as_ref(), &format!("DROP TABLE `{copy}`")).await;
     }
     run_safely(driver.as_ref(), "DROP TABLE import_holder").await;
+    driver.close().await;
+}
+
+/// Another program writes the file again, with its columns in another order, while its rows go into the table
+#[tokio::test]
+async fn a_file_written_again_during_its_import_writes_nothing() {
+    let driver = open().await;
+    let path = std::env::temp_dir().join("ozden-db-test-rewritten.csv");
+    for (engine, stays) in [("InnoDB", false), ("MyISAM", true)] {
+        safety_table(driver.as_ref(), "import_rewritten", engine).await;
+        run_safely(driver.as_ref(), "TRUNCATE TABLE import_rewritten").await;
+        let text_of = |swapped: bool| {
+            let rows = (1..=20_000u32).map(|id| match swapped {
+                true => format!("{:05},{id:05}\n", 70_000 + id),
+                false => format!("{id:05},{:05}\n", 70_000 + id),
+            });
+            format!("id,n\n{}", rows.collect::<String>())
+        };
+        std::fs::write(&path, text_of(false)).unwrap();
+        let mut file = CsvFile::open(path.to_str().unwrap()).unwrap();
+        // (its first bytes are read before the change)
+        file.input.fill_buf().unwrap();
+        std::fs::write(&path, text_of(true)).unwrap();
+        let import = import_of("import_rewritten", &["id", "n"]);
+        let error = driver
+            .import_csv(&import, &mut file.input)
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("CSV_CHANGED "), "{engine}: {error}");
+        assert_eq!(error.contains("stay written"), stays, "{engine}: {error}");
+        let count = count_of(driver.as_ref(), "import_rewritten").await;
+        assert_eq!(count != "0", stays, "{engine}: {count} rows");
+        let swapped = run_safely(
+            driver.as_ref(),
+            "SELECT COUNT(*) FROM import_rewritten WHERE id >= 70000",
+        )
+        .await;
+        assert_eq!(
+            swapped.results[0].rows[0][0],
+            CellValue::Text("0".to_string())
+        );
+    }
+    run_safely(driver.as_ref(), "DROP TABLE import_rewritten").await;
+    std::fs::remove_file(&path).unwrap();
     driver.close().await;
 }
 

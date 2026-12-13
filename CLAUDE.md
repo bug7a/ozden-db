@@ -102,7 +102,7 @@ core/src/restore.rs      THE FILE READ BACK: read whole and checked before a sta
 core/src/new_file.rs     a file of the app is written under a name no other file has, and no SQLite file beside an old log
 core/src/mysql_kept.rs   what MySQL does not give as it is for a file: the exact default of a FLOAT, the rows that will differ counted
 core/src/import.rs       a CSV file read row by row (RFC 4180, UTF-8), its preview; a file changed after its preview is refused (its
-                         size and its time)
+                         size and its time, compared again at every read: SteadyFile)
 core/src/doubt.rs        A SAVE WITHOUT AN ANSWER (its COMMIT was sent, the network went): the server is asked whether it is written
                          before anything is saved again; a new way of committing the person's data ends in it
 core/src/written.rs      THE ONE GATE OF A WRITTEN VALUE: what each type of the three kinds keeps of a text as it is, else an
