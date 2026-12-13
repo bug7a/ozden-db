@@ -1115,7 +1115,7 @@ const askToCloseTab = function (key) {
         return true;
     }
     tab.view.confirmClose().then(function (isDiscarded) {
-        // (the × pressed twice while a COMMIT is on its way)
+        // (the connection may have closed meanwhile)
         if (!isDiscarded || !findTab(key)) return;
         removeTabView(tab);
         App.tabBar.removeTab(key);
@@ -1335,21 +1335,32 @@ const getChangedTabs = function () {
 };
 
 // The question before tabs with something not saved are let go: their changed cells are discarded, their open
-// transactions taken back
+// transactions taken back. WHY the ones the server has not answered apart: nobody knows yet what is lost of them, and
+// what the others lose is told by its name
 const confirmLeave = function (tabs) {
-    if (tabs.some(function (tab) { return tab.view.isSaving || tab.view.ending; })) return confirmLeaveSave();
-    const transactionCount = tabs.filter(function (tab) { return tab.kind == "query"; }).length;
-    const cellCount = countChanges(tabs);
-    if (!transactionCount) return confirmDiscard(cellCount);
-    const transactions = (transactionCount == 1) ? "the open transaction" : transactionCount + " open transactions";
-    const cells = (cellCount == 1) ? "1 changed cell" : cellCount + " changed cells";
-    let message = "The changes of an open transaction are not saved until COMMIT in its SQL tab.";
-    if (cellCount) message += " The changed cells are not saved to the database either.";
+    const waitingTabs = tabs.filter(function (tab) { return tab.view.isSaving || tab.view.ending; });
+    const lostTabs = tabs.filter(function (tab) { return !waitingTabs.includes(tab); });
+    if (!lostTabs.length) return confirmLeaveSave();
+    const queryTabs = lostTabs.filter(function (tab) { return tab.kind == "query"; });
+    const cellCount = countChanges(lostTabs);
+    if (!queryTabs.length && !waitingTabs.length) return confirmDiscard(cellCount);
+    const transactions = (queryTabs.length == 1) ? "the open transaction" : queryTabs.length + " open transactions";
+    const acts = [];
+    const messages = [];
+    if (cellCount) acts.push({ name: "discard", what: (cellCount == 1) ? "1 changed cell" : cellCount + " changed cells" });
+    if (queryTabs.length) {
+        acts.push({ name: "roll back", what: transactions });
+        messages.push("The changes of an open transaction are not saved until COMMIT in its SQL tab.");
+    }
+    if (cellCount) messages.push("The changed cells are not saved to the database" + (queryTabs.length ? " either." : "."));
+    if (queryTabs.some(function (tab) { return tab.view.isRunning; })) messages.push("What a script that still runs has committed stays saved.");
+    if (waitingTabs.length) messages.push("And the server has not answered a Save or a COMMIT of another tab yet: its changes may be written or not.");
+    const capitalize = function (text) { return text.charAt(0).toUpperCase() + text.slice(1); };
     return Dialog.confirm({
         styleName: STYLE_NAME,
-        titleText: cellCount ? "Discard " + cells + " and roll back " + transactions + "?" : "Roll back " + transactions + "?",
-        messageText: message,
-        confirmText: cellCount ? "Discard and roll back" : "Roll back",
+        titleText: capitalize(acts.map(function (act) { return act.name + " " + act.what; }).join(" and ")) + "?",
+        messageText: messages.join(" "),
+        confirmText: capitalize(acts.map(function (act) { return act.name; }).join(" and ")),
         danger: 1,
     });
 };

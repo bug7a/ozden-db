@@ -1467,6 +1467,40 @@ WindowCheck.run = async function () {
     Backend.runQuery = runQueryOfRust;
     Backend.cancelQuery = cancelQueryOfRust;
     WindowCheck.expect(!isClosedAtOnce && isStopShown && stopCount == 1 && sentEnds.join() == "COMMIT" && Dialog.getTop() == null && App.btnRun.visible == 1, "Session: a tab closed while its COMMIT is on its way waits for it, and Stop reaches it: " + sentEnds.join() + ", " + stopCount);
+    // A COMMIT ON ITS WAY IN ONE TAB, A TRANSACTION OPEN IN ANOTHER: the question of the window says what the second one loses
+    const openedTab = openQueryTab(query.database);
+    const committingTab = openQueryTab(query.database);
+    for (const tab of [openedTab, committingTab]) {
+        const begun = await runQueryOfRust(App.open.handle, query.database, "START TRANSACTION;", false, tab.view.sessionId);
+        QueryTab.setTransaction(tab.view, begun.inTransaction);
+    }
+    Backend.runQuery = async function (...params) {
+        await new Promise(function (resolve) { letCommitGo = resolve; });
+        return runQueryOfRust(...params);
+    };
+    const commitOnItsWay = QueryTab.endTransaction(committingTab.view, "COMMIT");
+    const leaving = confirmLeave(getChangedTabs());
+    const leaveText = Dialog.getTop().elem.textContent;
+    WindowCheck.pressDialogButton("Cancel");
+    await leaving;
+    letCommitGo();
+    await commitOnItsWay;
+    WindowCheck.expect(leaveText.includes("Roll back the open transaction?") && leaveText.includes("may be written or not"), "Session: the question of the window names the transaction that is lost beside a COMMIT on its way: " + leaveText);
+    // A SCRIPT THAT ENDS THE TRANSACTION ITSELF, its tab closed under it: no question that would roll back what is saved
+    openedTab.view.editor.setValue("COMMIT;");
+    const scriptRun = openedTab.view.run();
+    await WindowCheck.until(function () { return openedTab.view.isRunning; }, "the script that commits");
+    askToCloseTab(openedTab.key);
+    await new Promise(function (resolve) { setTimeout(resolve, 50); });
+    const runningCloseText = (Dialog.getTop() ? "a question, " : "") + App.statusBar.elem.textContent;
+    letCommitGo();
+    await scriptRun;
+    Backend.runQuery = runQueryOfRust;
+    const isTabKept = App.tabs.includes(openedTab);
+    const isClosedAfterRun = askToCloseTab(openedTab.key);
+    WindowCheck.expect(runningCloseText.startsWith("The tab is running") && isTabKept && isClosedAfterRun, "Session: a tab with a script that runs is closed after it, without a question when the script ended the transaction: " + runningCloseText);
+    App.tabBar.removeTab(openedTab.key);
+    closeTab(committingTab);
     await Backend.runQuery(App.open.handle, "shop", "UPDATE customers SET city = '" + cityBefore.replace(/'/g, "''") + "' WHERE id = 7;");
 
     // A TAB, THE CONNECTION, THE WINDOW closed with a transaction open: asked first; Cancel keeps it, Roll back ends it
@@ -2235,6 +2269,30 @@ WindowCheck.run = async function () {
     closeTab(findTableTabs("main", "twin_kids")[0]);
     await Backend.runQuery(App.open.handle, "main", "DROP TABLE twin_kids; DROP TABLE twin_teams;", true, "");
 
+    // EVERY KEY THE LIST OFFERS, SAVED, IS STILL THE KEY OF ITS ROW: SQLite says which row it finds, for each pair of types
+    const keyTypes = ["", "TEXT", "INTEGER", "REAL", "NUMERIC"];
+    const writtenKeys = ["5", "'5'", "'05'", "'5.0'", "7.0", "5.5", "'5.5'", "'5.50'", "'-0'", "0", "'1e3'", "1000", "'+5'", "1e16", "0.00001", "'0.00001'", "'abc'", "123456789012345678"];
+    const strayKeys = [];
+    let offeredCount = 0;
+    for (const teamType of keyTypes) {
+        for (const kidType of keyTypes) {
+            const makeKeys = "DROP TABLE IF EXISTS key_kids; DROP TABLE IF EXISTS key_teams; CREATE TABLE key_teams (code " + teamType + " UNIQUE, name TEXT); " +
+                "CREATE TABLE key_kids (id INTEGER PRIMARY KEY, team " + kidType + " REFERENCES key_teams (code), name TEXT); " +
+                writtenKeys.map(function (key) { return "INSERT OR IGNORE INTO key_teams VALUES (" + key + ", '" + key.replace(/'/g, "''") + "');"; }).join(" ");
+            await Backend.runQuery(App.open.handle, "main", makeKeys, true, "");
+            const keyLink = (await Backend.tableStructure(App.open.handle, "main", "key_kids")).foreignKeys[0];
+            const keyPage = await TableTab.askLinkedPage(App.open.handle, { link: keyLink, labelColumn: "" }, "", 50);
+            const keyRows = TableTab.keepReachedRows(TableTab.readLinkedRows(keyPage, "code", "name"), keyLink, kidType, teamType);
+            const newKids = keyRows.map(function (row) { return [{ column: "team", value: row.key, isText: row.isText }, { column: "name", value: row.label }]; });
+            await Backend.saveChanges(App.open.handle, "main", "key_kids", { keyColumns: ["id"], updates: [], deletes: [], inserts: newKids }).catch(function (error) { strayKeys.push(String(error)); });
+            offeredCount += newKids.length;
+            const stray = await WindowCheck.firstValueIn("main", "SELECT group_concat(name) FROM key_kids k WHERE name IS NOT (SELECT name FROM key_teams WHERE code = +k.team);");
+            if (stray !== null) strayKeys.push((kidType || "no type") + " to " + (teamType || "no type") + ": " + stray);
+        }
+    }
+    WindowCheck.expect(strayKeys.length == 0 && offeredCount > 200, "SQLite: every key the list offers finds its own row after a Save (" + offeredCount + " keys): " + strayKeys.join("; "));
+    await Backend.runQuery(App.open.handle, "main", "DROP TABLE key_kids; DROP TABLE key_teams;", true, "");
+
     // the file of the connection as SQL, and copied as it is
     const fileExport = await WindowCheck.exportDatabase("main");
     WindowCheck.expect(fileExport.fileName.startsWith("check-") && fileExport.text.includes("items1"), "SQLite: the export is named after the file, and has the rows: " + fileExport.fileName);
@@ -2537,7 +2595,7 @@ WindowCheck.run = async function () {
     askToCloseTab(pgFailedTab.key);
     await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Commit the open transaction?"); }, "the question of the tab with a failed transaction");
     WindowCheck.pressDialogButton("Commit");
-    await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the question closes when no transaction is left");
+    await WindowCheck.until(function () { return Dialog.getTop() == null && !pgFailed.isClosing; }, "the answer of the COMMIT the question sent");
     WindowCheck.expect(isFailedAgain && App.tabs.includes(pgFailedTab) && App.activeTab == pgFailedTab && isNotSavedShown(), "PostgreSQL: the closing tab stays and says nothing is saved: " + pgFailed.lblSummary.elem.textContent);
     WindowCheck.expect(askToCloseTab(pgFailedTab.key) === true, "PostgreSQL: the tab closes then with no question");
     const pgStructure = await Backend.tableStructure(App.open.handle, "public", "customers");

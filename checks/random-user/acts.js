@@ -799,7 +799,12 @@ const HELD_ACTS = {
         if (user.held.kind != "save" || user.held.isTabGone) return false;
         await user.page.evaluate(function () { RandomUser.closeWindow(); });
         const seen = await user.screen();
-        user.expect(seen.dialog.startsWith("Leave while a Save"), "the window closes in the middle of a Save: " + JSON.stringify(seen.dialog));
+        // (what the other tabs lose is named, and the Save beside it)
+        const others = user.tabs.filter(function (model) { return model != user.held.model; });
+        const lostCount = others.reduce(function (sum, model) { return sum + model.countChanges(); }, 0);
+        const lostText = "Discard " + lostCount + " changed cell" + (lostCount == 1 ? "?" : "s?");
+        const isTold = lostCount ? (seen.dialog.startsWith(lostText) && seen.dialog.includes("may be written or not")) : seen.dialog.startsWith("Leave while a Save");
+        user.expect(isTold, "the window closes in the middle of a Save, the other tabs lose " + lostCount + ": " + JSON.stringify(seen.dialog));
         await user.answer("Cancel");
     },
 

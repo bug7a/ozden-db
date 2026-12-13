@@ -264,7 +264,9 @@ closed or unknown gives the error "The connection is closed: open it again."
   and bytes the page has only the first of (more than 16), point at no row it can find: an error. With a `key` that
   `comparesAsReferenced` the rows are looked for through the referenced table (`EXISTS (...)`): SQLite compares a key as
   the referenced column does, so `"kind" = 'ABC'` would show fewer rows than a deleted row takes with it. SQLite asks
-  for the text '5' when the value is of a column of texts (`types`): a column without a type keeps 5 and '5' apart.
+  for the text '5' when the value is of a column of texts (`types`): a column without a type keeps 5 and '5' apart. The
+  list of a key offers only the rows its column can point at (`TableTab.keepReachedRows`): a column of numbers makes 5 of
+  '05', and that is the key of another row.
 - **SQLite reads a name in double quotes that is no column as a text**; a statement or a condition the person writes does not
   (`core/src/sqlite_names.rs`, as the `sqlite3` program since 3.41): `WHERE "stauts" <> 'done'` is an error, not every
   row, and a column a view or a trigger uses is not dropped. A view or a trigger of the file with such a text works;
@@ -448,8 +450,9 @@ closed or unknown gives the error "The connection is closed: open it again."
   `START TRANSACTION` and `COMMIT` can be in two runs; a `SET` or a temporary table stays too. Its changes are seen
   only in that session until `COMMIT`. The page shows it, offers Commit and Roll back (one at a time: a second press would
   commit what the next run began; Stop reaches a COMMIT that waits for another session, and a tab closed meanwhile waits for
-  its answer), and asks before the tab, the
-  connection or the window closes; whatever ends a session takes a transaction still open back, never commits it
+  its answer), and asks before the tab, the connection or the window closes (a tab that runs is stopped or waited for
+  first: its script may end the transaction itself; beside a COMMIT on its way the window names what the other tabs lose);
+  whatever ends a session takes a transaction still open back, never commits it
   (on a lost connection the server does the same). A session the server closed (`wait_timeout`, a `KILL`, the network)
   is opened again by the next run, and that is always said once. When no transaction was open the run goes on in the
   new session and its `sessionNote` says that the `SET`s, the variables and the temporary tables of the old one are
