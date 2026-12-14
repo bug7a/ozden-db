@@ -270,11 +270,11 @@ Functions: `setValue(value)`, `getValue()`, `setPlaceholder(text)`, `setMaxLengt
 
 ## PasswordField
 
-`comp/password-field.js` v26.11. Made from TextField: its params and functions too.
+`comp/password-field.js` v26.12. Made from TextField: its params and functions too.
 
 Params:
 
-- `required: 1`
+- `required: 0`
 - `requiredText: "Password must be entered"`
 - `type: "password"`
 - `titleText: "PASSWORD"`
@@ -289,11 +289,11 @@ Params:
 - `eyeIconSize: ""`: px: the size of the eye (both icons). "": by the height of the field (32; a small field less)
 - `showPasswordHintText: "Show Password"`
 - `hidePasswordHintText: "Hide Password"`
-- `minLength: 6`
-- `minLengthWarningText: "Password must be at least 6 characters"`
-- `mustUseNumber: 1`
+- `minLength: 0`
+- `minLengthWarningText: ""`: "": "Password must be at least (minLength) characters"
+- `mustUseNumber: 0`
 - `mustUseNumberWarningText: "Password must contain at least one number"`
-- `mustUseLetter: 1`
+- `mustUseLetter: 0`
 - `mustUseLetterWarningText: "Password must contain at least one letter"`
 - `mustUseUppercase: 0`
 - `mustUseUppercaseWarningText: "Password must contain at least one uppercase l…`
