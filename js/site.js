@@ -33,7 +33,11 @@ const SITE_CONFIG = {
     siteURL: "https://bug7a.github.io/ozden-db/", // the address of the page (canonical, hreflang, sitemap.xml)
     repositoryURL: "https://github.com/bug7a/ozden-db",
     releasesURL: "https://github.com/bug7a/ozden-db/releases",
-    storeURL: "https://apps.microsoft.com/detail/9PLJ5MVM6JXT", // Ozden DB in the Microsoft Store (the Windows tab)
+    // Ozden DB in the store of a system: the first button of its tab (the names: TX.download.stores)
+    storeURLs: {
+        windows: "https://apps.microsoft.com/detail/9PLJ5MVM6JXT",
+        linux: "https://snapcraft.io/ozden-db",
+    },
     licenseURL: "https://github.com/bug7a/ozden-db/blob/main/LICENSE",
     authorURL: "https://bug7a.github.io/",
     claudeCodeURL: "https://claude.com/product/claude-code",
