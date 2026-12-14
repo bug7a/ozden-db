@@ -298,7 +298,10 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
 - **A value of a cell is a text** (or null, or `{ binary, hex }`): never parse a number of the server into a
   JavaScript number.
 - **One app at a time** (`tauri-plugin-single-instance`): a second start gives its files to the open app and ends.
-  The window check does not add the plugin: an installed Ozden DB of the same identifier would take its start.
+  The window check does not add the plugin: an installed Ozden DB of the same identifier would take its start. The
+  snap does not either (`is_in_snap` of `main.rs`): it would need a dbus slot, which the store gives only after a
+  review by people; there a second start opens its own window. A file is read again at every change of the settings,
+  so two apps do not write over each other.
 - **The bytes of a file chosen for a cell stay in Rust** (`src-tauri/src/cell_files.rs`): the page gets a token, the
   size and the first bytes. A Save compares an old value of bytes by its size and first bytes, as every other cell.
 - **Text from the server or from the person goes in with `plainText`**, never `text` (that is HTML): the names of
@@ -392,7 +395,7 @@ Store's privacy policy points at it already (its address on GitHub).
 (amd64 and arm64, against the WebKitGTK of Ubuntu; at run time GTK and WebKitGTK come from the GNOME runtime of the
 store: the snap is about 5 MB). `gh workflow run snap.yml --ref vX.Y.Z` builds both, installs each on a clean Ubuntu
 24.04 with its permissions (`tools/snap-check.sh`), starts it (still running after 20 s; a second start with a file
-gives it to the open app and ends) and runs the window check inside the snap (amd64); the snaps are its artifacts.
+runs as its own app) and runs the window check inside the snap (amd64); the snaps are its artifacts.
 The person uploads them (`snapcraft upload --release=stable`). password-manager-service, ssh-keys and
 removable-media are connected by the person until the store connects them by itself. Not Flathub: its rules refuse
 an app and a manifest made with AI (plan.md, 2026-12-09).

@@ -536,7 +536,7 @@ The same commands and shapes; what is not the same as MySQL:
   `tauri.conf.json`: `.sqlite`, `.sqlite3`, `.db3`; on macOS `.db` too, as an alternative, `tauri.macos.conf.json`;
   the MSIX offers all four): macOS gives its path as an event of the app, Windows and Linux as an argument of the
   program; a second start gives its arguments to the app that runs (`tauri-plugin-single-instance`, not in the
-  window check) and ends. `src-tauri/src/opened_files.rs` keeps the paths until the page takes them
+  window check and not in the snap) and ends. `src-tauri/src/opened_files.rs` keeps the paths until the page takes them
   (`take_opened_files`, at its start and on the event `files-opened`); the page opens the last one: the saved
   connection of the same file, else a new one named after the file. The library is in the app (rusqlite, `bundled`): nothing to install.
 - **The tree** has one database, `main` (the file), and the page opens it. A database an `ATTACH` of the SQL tab

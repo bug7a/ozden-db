@@ -9,7 +9,7 @@
 #     ./tools/snap-check.sh session             a virtual screen, a session bus, an unlocked password store
 #                                               (their variables go into $GITHUB_ENV, for the next steps)
 #     ./tools/snap-check.sh start               it must still run after 20 s; a second start with a SQLite file must
-#                                               end and leave one app (app.log, second.log, screen.png)
+#                                               run too, as its own app (app.log, second.log, screen.png)
 #     ./tools/snap-check.sh window-check        the snap built with --features window-check: it must print
 #                                               WINDOW CHECK: ALL PASS (check.log)
 #     ./tools/snap-check.sh denials             the denials of AppArmor for the snap
@@ -26,7 +26,6 @@ set -euo pipefail
 SNAP_NAME="ozden-db"
 SCREEN=":99"
 WAIT_SECONDS=20
-SECOND_START_SECONDS=30
 WINDOW_CHECK_SECONDS=900
 INSTALL_TRIES=3
 INSTALL_RETRY_SECONDS=20
@@ -88,26 +87,21 @@ start_app() {
         exit 1
     fi
 
-    # An empty file is an empty SQLite database
+    # An empty file is an empty SQLite database. WHY its own app: the snap has no D-Bus name to give it to the open one
     local file="$HOME/second-start.sqlite"
     : > "$file"
-    local code=0
-    timeout "$SECOND_START_SECONDS" snap run "$SNAP_NAME" "$file" > second.log 2>&1 || code=$?
-    echo "--- second.log (the second start ended with $code)"
+    snap run "$SNAP_NAME" "$file" > second.log 2>&1 &
+    sleep "$WAIT_SECONDS"
+    echo "--- second.log"
     cat second.log
-    if [ "$code" != 0 ]; then
-        echo "::error::The second start did not end by itself: the open app did not take its file"
-        exit 1
-    fi
-    sleep 3
     save_screen
     local count
     count="$(pgrep -xc "$SNAP_NAME" || true)"
-    if [ "$count" != 1 ]; then
-        echo "::error::$count apps run after the second start, not 1"
+    if [ "$count" != 2 ]; then
+        echo "::error::$count apps run after the second start, not 2"
         exit 1
     fi
-    echo "STARTED: the app runs, and a second start gave it its file and ended"
+    echo "STARTED: the app runs, and a second start with a file runs as its own app"
 }
 
 window_check() {

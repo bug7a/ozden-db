@@ -32,15 +32,26 @@ mod whole_database;
 
 use tauri::{Manager, RunEvent};
 
+// WHY: in a snap the plugin needs a D-Bus name of its own (a dbus slot), which the Snap Store gives only after a review
+// by people; without the plugin a second start opens its own window (the settings are read again at every change)
+#[cfg(not(feature = "window-check"))]
+fn is_in_snap() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("SNAP_NAME").is_some()
+}
+
 fn main() {
     let builder = tauri::Builder::default();
 
     // WHY first: the plugin must be the first one (its docs). WHY not in the window check: an installed Ozden DB of the
     // same identifier would take the start of the check
     #[cfg(not(feature = "window-check"))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, folder| {
-        opened_files::on_second_start(app, args, folder)
-    }));
+    let builder = if is_in_snap() {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, args, folder| {
+            opened_files::on_second_start(app, args, folder)
+        }))
+    };
 
     let builder = builder
         // The dialogs of the system to choose a file: the page may use only "save" and "open" (capabilities/default.json)

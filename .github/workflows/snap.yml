@@ -4,7 +4,7 @@
 # THE SNAP OF THE SNAP STORE (snap/snapcraft.yaml), built from the code of the commit for amd64 and arm64 and tried on
 # a clean Ubuntu 24.04 of each, as the store would give it: installed with its GNOME runtime (from the store) and its
 # permissions connected, started on a virtual screen (it must still run after 20 s; a picture of the screen is kept)
-# and started a second time with a SQLite file (it must give the file to the open app and end). The window check runs
+# and started a second time with a SQLite file (it must run as its own app: the snap has no D-Bus name). The window check runs
 # inside the snap too (a build with --features window-check, amd64): its confinement with the test servers on 3307
 # and 5433, the SSH tunnel, the Secret Service, the SQLite files. The denials of AppArmor are printed. The snaps are
 # kept with the run, to be uploaded to the store by hand:
@@ -85,7 +85,7 @@ jobs:
           sudo apt-get install -y xvfb gnome-keyring x11-apps imagemagick
           ./tools/snap-check.sh session
 
-      - name: It starts, keeps running, and a second start goes to it
+      - name: It starts, keeps running, and a second start runs too
         run: ./tools/snap-check.sh start
 
       - name: The denials of AppArmor

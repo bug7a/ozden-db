@@ -50,21 +50,14 @@ platforms:
   amd64:
   arm64:
 
-# WHY: tauri-plugin-single-instance owns this name on the session bus (the identifier of tauri.conf.json); a second
-# start gives its files to the open app through it and ends. Without it the snap could not own the name.
-slots:
-  single-instance:
-    interface: dbus
-    bus: session
-    name: io.github.bug7a.ozden-db.SingleInstance
-
 apps:
   ozden-db:
     command: usr/bin/ozden-db
     extensions: [gnome]
     desktop: usr/share/applications/ozden-db.desktop
     common-id: io.github.bug7a.ozden-db
-    slots: [single-instance]
+    # WHY no dbus slot: the store would hold the snap for a review by people; in a snap the app runs without
+    # tauri-plugin-single-instance (main.rs, is_in_snap), so a second start opens its own window
     plugs:
       # The servers
       - network
