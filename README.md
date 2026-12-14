@@ -172,6 +172,16 @@ Download the file of your system from [the latest release](https://github.com/bu
 On Windows it is in the [Microsoft Store](https://apps.microsoft.com/detail/9PLJ5MVM6JXT) too: installed from there, it
 needs no SmartScreen step and updates by itself.
 
+On Linux it is in the [Snap Store](https://snapcraft.io/ozden-db) too (amd64 and arm64; it updates by itself):
+`sudo snap install ozden-db`. To keep the passwords in the Secret Service, to use the keys of `~/.ssh` and to open
+files on a USB drive, connect its permissions once:
+
+```sh
+sudo snap connect ozden-db:password-manager-service
+sudo snap connect ozden-db:ssh-keys
+sudo snap connect ozden-db:removable-media
+```
+
 To try it without a server, press **Try a sample** on the first screen (or **Sample shop** in the dialog of a SQLite
 connection; since v0.4.2): the app makes a small shop (customers, products, orders and the links
 between them) in a SQLite file of its own and opens it. The same file is beside the installers of a release too
