@@ -844,7 +844,9 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       her yeni bağlantıdaki `SELECT pg_backend_pid()` olmadan 3'te 3 yeşil. Bağlantılar artık kendi `application_name`'leriyle
       bulunur, açılırken hiçbir şey sorulmaz (`24f7dca`); Windows yeşil. (Sıfırlanan bağlantıyı bir kez daha denemek işe
       yaramamıştı, geri alındı.) Aynı gün MariaDB 10.11'de iki bekleme testi birbirinin kapanışını bozuyordu (aynı anda iki
-      kapanış, bilinen sınır): testler sunucuyu sırayla kullanır (`49725fb`).
+      kapanış, bilinen sınır): testler sunucuyu sırayla kullanır (`49725fb`). Uzak sunucu testi yine de 11.4'te düştü: MariaDB
+      beklemeleri yalnız 100 ms'de bir yeniden yapılan kopyadan söylediği için uzaktaki bir MariaDB'de de bekleme kaçabilir
+      (bilinen sınır); o test MariaDB'yi atlar, yakın sunucu testi MariaDB'de de koşar.
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz

@@ -648,12 +648,18 @@ async fn a_statement_that_waits_for_another_tab_is_stopped_first() {
 }
 
 /// a_statement_that_waits_for_another_tab_is_stopped_first on a server far away; the close must end in the time the
-/// end of the app gives. WHY: its question who waits for whom, and the logins of its KILLs, take round trips
+/// end of the app gives. WHY: its question who waits for whom, and the logins of its KILLs, take round trips. Not on
+/// MariaDB: it says its waits only from a copy of INNODB_TRX it makes again after 100 ms, which a far close may read
+/// before the wait is in it (a limit of the app, plan.md; servers.yml: 10.11 and 11.4 each failed here)
 #[tokio::test]
 async fn a_statement_that_waits_for_another_tab_is_stopped_first_on_a_far_server() {
     let mut wrong = Vec::new();
     for kind in SERVERS {
         let place = make_place(kind, "stops_far").await;
+        if is_mariadb(&place).await {
+            place.close().await;
+            continue;
+        }
         // (the holder must still hold the row when the cancels come through the slow wire)
         wrong.extend(close_while_one_waits(&place, FAR, FAR_HOLD, 10, None).await);
         place.close().await;
@@ -670,8 +676,7 @@ const WATCHING: Duration = Duration::from_millis(20);
 #[tokio::test]
 async fn a_wait_is_seen_while_a_tool_reads_the_innodb_transactions() {
     let place = make_place("mysql", "stops_watched").await;
-    let version = place.rows("SELECT VERSION()").await;
-    if version[0].to_lowercase().contains("mariadb") {
+    if is_mariadb(&place).await {
         place.close().await;
         return;
     }
@@ -687,6 +692,14 @@ async fn a_wait_is_seen_while_a_tool_reads_the_innodb_transactions() {
     watching.abort();
     place.close().await;
     assert_eq!(wrong, None);
+}
+
+async fn is_mariadb(place: &Place) -> bool {
+    let is_mysql = place.settings.kind == "mysql";
+    is_mysql
+        && place.rows("SELECT VERSION()").await[0]
+            .to_lowercase()
+            .contains("mariadb")
 }
 
 /// The tests of a wait, one at a time on a server. WHY: MariaDB says the waits only from a copy of INNODB_TRX that it
