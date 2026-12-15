@@ -4,7 +4,8 @@
 // A SAVE WITHOUT AN ANSWER: the server was lost after the COMMIT was sent, so the rows may be written or not. WHY it can
 // not be an error like the others: the person would save again, and every new row would be in the table twice. The driver
 // asks the server on a new connection whether the transaction was committed (each driver with a witness of its own);
-// while the server does not answer, the Save stays in doubt, and the next Save of the same changes asks first.
+// while the server does not answer, or when nothing can tell any more, the Save stays in doubt, and the next Save of the
+// same changes asks first.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -24,8 +25,9 @@ const IN_DOUBT_TEXT: &str =
      written or not. They stay here. Press Save again when the server is back: it asks first, so nothing is written \
      twice.";
 const NOT_KNOWN_TEXT: &str =
-    "The connection was lost at the very end of the Save: the changes may be written or not. Look at the table in an \
-     SQL tab before you save again, else a new row may be there twice.";
+    "The connection was lost at the very end of the Save, and nothing can tell any more whether it was done: the \
+     changes may be written or not. They stay here, and Save does not write them a second time: Discard reads the \
+     rows as they are in the table, then make again what is missing.";
 pub(crate) const NOT_SAVED_TEXT: &str =
     "The connection was lost during the Save: nothing is saved. Save again.";
 pub(crate) const IMPORT_IN_DOUBT_TEXT: &str =
@@ -139,12 +141,12 @@ impl<W: Clone> Doubts<W> {
         F: Future<Output = Option<Answer>>,
     {
         let Some(witness) = witness else {
-            return Err(NOT_KNOWN_TEXT.to_string());
+            return Err(not_known());
         };
         match ask_again(|| ask(witness.clone())).await {
             Some(Answer::Written) => return Ok(true),
             Some(Answer::NotWritten) => return Ok(false),
-            Some(Answer::NotKnown) => return Err(NOT_KNOWN_TEXT.to_string()),
+            Some(Answer::NotKnown) => return Err(not_known()),
             None => {}
         }
         self.list().push(Doubt {
@@ -155,6 +157,11 @@ impl<W: Clone> Doubts<W> {
         });
         Err(format!("{SAVE_IN_DOUBT}{IN_DOUBT_TEXT}"))
     }
+}
+
+/// WHY in doubt too: a plain error would let the page call the changes unsaved, and its next Save write them again
+fn not_known() -> String {
+    format!("{SAVE_IN_DOUBT}{NOT_KNOWN_TEXT}")
 }
 
 /// WHY more than once: the server may be starting again, or may not have seen yet that the old connection is gone
@@ -172,4 +179,28 @@ where
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Save that nothing can tell stays in doubt on the page too: its tab is not called unsaved, and the same changes
+    /// are not written a second time without a word
+    #[tokio::test]
+    async fn a_save_nobody_can_tell_stays_in_doubt() {
+        let doubts = Doubts::<u8>::default();
+        let edits = TableEdits {
+            is_again: true,
+            ..Default::default()
+        };
+        let not_known = |_| async { Some(Answer::NotKnown) };
+        let without_witness = doubts.settle("db", "t", &edits, None, not_known).await;
+        let asked = doubts.settle("db", "t", &edits, Some(1), not_known).await;
+        for error in [without_witness, asked] {
+            let error = error.unwrap_err();
+            assert!(error.starts_with(SAVE_IN_DOUBT), "{error}");
+            assert!(error.contains("may be written or not"), "{error}");
+        }
+    }
 }
