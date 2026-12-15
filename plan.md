@@ -814,6 +814,17 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       tamamı kapanırken sekme Stop göndermez, sürücü hepsini sırasıyla durdurur (`c01f51c`; pencere kontrolü sayfanın
       Stop'larını sayar). Rastgele durdurma testi bunu göremezdi: sayfayı değil sürücüyü sınıyor. Çıta tutmadı (P0):
       23. tur bu düzeltmeye ve 22. turun bakamadığı kalanına bakar.
+    - 23. tur: Codex'in siber filtresi iki kez başta kesti (proje belgelerini okurken); turu aynı istemle, düzeltmeleri
+      yazmamış bağımsız bir Claude ajanı yaptı (Buğra: "1A yap"). Kapsamın kalanı temiz (bağlantı kapanışı, SQLite'ın notu,
+      sekme kimlikleri, sorular); 1 P0: uzak bir MySQL sunucusunda (gidiş-dönüş 70 – 80 ms'den uzun) kapanışın "kim kimi
+      bekliyor" sorusu (yeni bir giriş ve üç sorgu) 500 ms'ye sığmıyor, iptaller birlikte gidiyor, kilit bekleyen DELETE
+      yazılıyordu (80 ms'de 20 denemenin 3'ü). Düzeltirken ikincisi: MySQL 8'de `sys.innodb_lock_waits` `INNODB_TRX`'i okur,
+      InnoDB onu ancak 100 ms kimse okumazsa yeniler; başka biri okurken (bir izleme aracı, kapanan başka bir bağlantı)
+      bekleme yakın sunucuda da görülmüyordu. Artık soru tek gidiş-dönüş: MySQL 8'de `performance_schema` (`data_lock_waits`,
+      `metadata_locks`), MariaDB ve 5.7'de `information_schema.INNODB_LOCK_WAITS`; KILL bağlantıları soruyla aynı anda
+      açılır; sınır 1,5 s (`32ad662`). Kapanış: MySQL yerelde 0,15 s, 80 ms'de 0,6 s, 200 ms'de 1,35 s. Bilinen sınırlar:
+      MariaDB ve 5.7 yine o kopyayı okur (aynı anda okunursa bir bekleme kaçabilir); tek yönde 190 ms'den uzak sunucuda soru
+      sığmaz, iptaller birlikte gider.
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz

@@ -337,7 +337,9 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   connection, the end of the app: `OpenConnections.close_all`) writes no more, also between two statements of a script
   (every running query of a closing connection is marked before the first cancel, `Running::stop_all`, and a holder is
   cancelled after the queries that wait for its lock, `Running::cancel_all`: `pg_blocking_pids` / `sys.innodb_lock_waits`, MariaDB's `INNODB_LOCK_WAITS`,
-  a PG connection keeps its pid; a MySQL KILL has a connection outside the pool, and one that finds the connection gone
+  a PG connection keeps its pid; MySQL 8 asks performance_schema, `data_lock_waits` and `metadata_locks`, not sys / `INNODB_TRX`,
+  a copy InnoDB rebuilds only after 100 ms without a read; one query, the KILL logins opened beside it, within `WAITS_ASK_LIMIT`;
+  a MySQL KILL has a connection outside the pool, and one that finds the connection gone
   is a done Stop; a SQLite run is watched before its file is opened and reads the stop again right before each statement,
   and a stopped write that took its transaction back says so, `TAKEN_BACK_TEXT`); a table that can
   not take changes back (MyISAM) is asked about. SQLite keeps the same rules its own way (`sqlite_save.rs`: `BEGIN
