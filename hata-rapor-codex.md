@@ -1,84 +1,51 @@
 # Ozden DB hata raporu
 
-2026-12-15 · Sürüm 0.4.5 · İncelenen commit `8d87123` · Aralık `566d5b9..8d87123`
+2026-12-15 · Sürüm 0.4.5 ve sonrası · İncelenen commit `deac503` · 21. tur (`8d87123..deac503`)
 
-**Durum (15 Aralık 2026):** dokuz bulgunun dokuzu da doğrulandı (her biri önce burada kırmızı bir testle) ve düzeltildi. Ne yapıldığı: [plan.md](plan.md), "Veri kaybettiren hatalar", 20. tur. Codex'in son ayıklaması yapılmadı: tur, OpenAI'nin siber filtresine takılıp sonda kesildi. Aşağıdaki satır numaraları incelenen commit'e aittir.
+**Durum (15 Aralık 2026):** dört bulgunun dördü de doğrulandı (her biri önce burada kırmızı bir testle) ve düzeltildi. Ne yapıldığı: [plan.md](plan.md), "Veri kaybettiren hatalar", 21. tur. Aşağıdaki satır numaraları incelenen commit'e aittir.
 
-Kilit bekleyen betikler, kapanış onayından sonra da satır silebiliyor. Her iki motorda da sonucu ayrı bir bağlantıdan okudum.
+20. turun düzeltmelerinde üç P0 ve bir P1 doğruladım. Üç motorda da kilit beklerken durdurulan bir silme işlemi kalıcı olabiliyor. Ayrıca Snap’te bir SQL taslağı kaybolabiliyor ve kapanış sorusu kaydedilmiş bir işlemin geri alınacağını söyleyebiliyor.
 
 ## P0 — İlk düzeltilmesi gerekenler
 
-### 1. PostgreSQL ve MySQL · Pencere kapanırken kilidi bekleyen betik silme işlemini kaydedebiliyor
+### 1. SQLite · Açık sekmede durdurulan betik kilit kalkınca satırı siliyor
 
-- **Nasıl oluşur** — Bir sekmede uzun bir UPDATE çalışırken ikinci sekmede aynı satırı güncelleyen, başka bir satırı silen ve COMMIT ile biten bir transaction başlatın. İki sorgu da sürerken pencereyi kapatıp durdurmayı onaylayın.
-- **Ne sıklıkla** — İki sekme aynı kaydı kullanırken kapanış önce kilidi tutan sorguyu iptal ederse olur.
-- **Doğrulama** — `ozden-db-core` ile ilk UPDATE'i PostgreSQL'de `RETURNING pg_sleep(6)`, MySQL'de ikinci satırda `SLEEP(6)` ile uzattım. İki sorgu da bitmeden `Driver::close` çağırdım. PostgreSQL'de 8 denemenin 3'ünde, MySQL'de 6 denemenin 3'ünde ikinci sekme dört deyimi de tamamladı. Öncesinde `(1,0), (2,0)` olan tabloda yalnız `(1,1)` kaldı.
-- **Neden** — [Pencere çıkışı](src-tauri/src/main.rs#L147) [her sürücüyü kapatıyor](src-tauri/src/connections.rs#L81). [PostgreSQL](core/src/postgres.rs#L2015) ve [MySQL](core/src/mysql.rs#L2471) sekmeleri sırayla iptal ediyor. İlk iptal kilidi bırakınca [100 ms beklerken](core/src/grid.rs#L109) ikinci betik henüz durdurma işareti almadığı için DELETE ve COMMIT'e geçebiliyor.
-- **Düzeltme** — İlk iptali göndermeden bütün çalışan sorguları durduruldu olarak işaretleyin ve iptalleri paralel gönderin. Test her iki iptal sıralamasında da ikinci sekmenin DELETE ve COMMIT'e geçmediğini ve iki satırın korunduğunu denetlesin.
+- **Nasıl oluşur** — `t(id INTEGER PRIMARY KEY)` tablosunda yalnız 1 olsun. SQL sekmesinde `SELECT * FROM t` çalıştırın. Başka bir bağlantı dosyayı `BEGIN EXCLUSIVE` ile tutarken aynı sekmede `DELETE FROM t WHERE id=1; INSERT INTO t VALUES (2)` çalıştırın. Beklerken Stop’a basın veya sekmeyi ya da bağlantıyı kapatın. Sonra kilidi bırakın.
+- **Ne sıklıkla** — Başka bir program dosyayı kilitlediğinde, önceden açık bir sekmede bekleyen silmeyi iptal etmek bu sonuca yol açabiliyor.
+- **Doğrulama** — Geçici dosyada `ozden-db-core` ile 110 ms sonra iptal istedim, 140 ms daha bekleyip kilidi bıraktım. Stop `true` döndü. Üç yolda da bir deyim tamamlandı, ardından “The query was stopped.” geldi. Ayrı bağlantıdan okuduğum tablo boştu. Yeni sekmede üçünde de 1 kaldı. Tek DELETE ile de iki denemede satır silindi. Plan kontrolünü atlayan `allowEveryRow=true` ile satır korundu.
+- **Neden** — [Açık oturum](core/src/sqlite.rs#L1471) dosyayı yeniden açmıyor. Betik [işareti okuduktan](core/src/sqlite.rs#L912) sonra [plan kontrolünde](core/src/sqlite_plan.rs#L51) kilit bekleyebiliyor. Bu sırada [Stop işareti konursa](core/src/sqlite.rs#L1085) kilit kalkınca tekrar bakmadan [DELETE’i çalıştırıyor](core/src/sqlite.rs#L923).
+- **Düzeltme** — Plan kontrolünden sonra, deyimi çalıştırmadan hemen önce işareti yeniden okuyun. Üç iptal yolunda da daha önce kullanılan sekmede sıfır deyim tamamlandığını ve tabloda yalnız 1’in kaldığını sınayın.
 
-### 2. SQLite · Dosya açılırken bekleyen betik bağlantı kapatılırken çalışabiliyor
+### 2. Snap · Bir sorgunun kopyasını düzenlemek ilk penceredeki taslağı silebiliyor
 
-- **Nasıl oluşur** — Başka bir bağlantı dosyayı `BEGIN EXCLUSIVE` ile tutarken yeni bir SQL sekmesinde silme ve ekleme içeren bir betik çalıştırın. Bağlantıyı kapatıp durdurmayı onaylayın. Dosya kilidi kısa süre sonra kalksın.
-- **Ne sıklıkla** — Başka bir programın yazdığı dosyada yeni sekmenin ilk sorgusu kilit beklerken bağlantıyı kapatan kişi yaşayabilir.
-- **Doğrulama** — Geçici dosyada `ozden-db-core` ile `BEGIN`, 1'i silme, 2'yi ekleme ve `COMMIT` çalıştırdım. 260 ms sonra iptal `false` döndü. `close` başladıktan 210 ms sonra kilidi bıraktım. Dört deyim hatasız bitti, yeniden okuyunca 1 yerine 2 vardı.
-- **Neden** — [İlk açılış](core/src/sqlite.rs#L1447) [şemayı okurken](core/src/sqlite.rs#L198) bekliyor. Sorgu [durdurulabilecekler listesine](core/src/sqlite.rs#L1045) henüz girmediğinden [kapanış](core/src/sqlite.rs#L1660) onu atlıyor. [Arayüz](ui/app.js#L1781) bağlantıyı bırakınca [iptal denemeleri](ui/query-tab.js#L433) de bitiyor.
-- **Düzeltme** — Oturumu dosyayı açmadan önce iptal edilebilir yapın ve açılış sırasında gelen kapatma isteğini ilk deyimden önce kontrol edin. Testte kilit kapanış başladıktan sonra kalksın, hiçbir deyim çalışmasın ve ilk satır kalsın.
+- **Nasıl oluşur** — Aynı bağlantıyı iki pencerede açın. İlkinde `year=2025` koşullu bir sorgu yazıp otomatik kaydı bekleyin. Çalıştırmadan ikinci pencerede yeni bir SQL sekmesine kopyalayın. Otomatik kaydı bekleyin. İlk pencerede bir tablo açıp kaydı bekleyin. İkinci pencerede sorgunun yılını değiştirin. Kayıttan sonra ikinci pencereyi, ardından ilkini kapatın. Yeniden açınca yalnız değiştirilen sürüm geliyor.
+- **Ne sıklıkla** — Aynı sorgunun iki sürümünü yan yana hazırlarken kopya metin [800 ms sonraki otomatik kayda](ui/app.js#L1229) kadar değişmeden kalırsa yaşanabilir.
+- **Doğrulama** — Geçici klasörde `load_tabs_in` ve `save_tabs_in` işlevlerini iki Rust sürecinde, `ui/app.js` kayıt ve kapanış işlevlerini Node’da çalıştırdım. İki kapanış kontrolü de uyarısız onay verdi. Üçüncü süreç `year=2026` ve `orders` tablosunu okudu, `year=2025` kayboldu. İkinci pencereye doğrudan farklı metin yazınca iki taslak da kaldı.
+- **Neden** — [Birleştirme](src-tauri/src/tabs.rs#L208), [metinleri aynı olan iki ayrı SQL sekmesini](src-tauri/src/tabs.rs#L221) tek sekme sayıyor. İkinci pencere eski metni daha önce gördüğü için ilk pencere onu yeniden yazsa bile eliyor. [İlk pencere kapanırken](ui/app.js#L1877) yeni değişiklik yoksa tekrar yazmıyor.
+- **Düzeltme** — Ayrı oluşturulan SQL sekmelerini kalıcı kimlikle ayırın ve başka pencerenin açık kopyasını koruyun. İki pencerede aynı metin otomatik kaydedildikten sonra bir kopyayı değiştirin. Yeniden açınca iki sürümün de birer kez geldiğini sınayın.
 
-### 3. MySQL · Pencere kapandıktan sonra durdurulan UPDATE kaydedilebiliyor
+### 3. PostgreSQL ve MySQL · Pencere kapanırken kilitte bekleyen DELETE kalıcı olabiliyor
 
-- **Nasıl oluşur** — Uzun bir UPDATE çalışırken dört tablo sekmesi de yavaş sayfalar okuyor olsun. Pencereyi kapatıp sorguyu durdurmayı onaylayın.
-- **Ne sıklıkla** — Birkaç büyük tablo aynı anda yüklenirken, özellikle eski sekmeler yeniden açıldığında, havuz üç saniyeden uzun süre dolu kalırsa olur.
-- **Doğrulama** — Ayrı bir test sürecinde `ozden-db-core` ile 60 satırlık UPDATE'i satır başına 80 ms, dört `table_page` okumasını altışar saniye beklettim. `close_all` gövdesini Tokio ile çalıştırdım. 3,005 saniyede döndü, beş iş de sürüyordu. Süreç çıktığında diğer bağlantıda 60 değer de 0 idi. 2,5 saniye sonra 60'ı da 7 olmuştu.
-- **Neden** — [Dört bağlantılık havuzu](core/src/mysql.rs#L80) [sayfalar](core/src/mysql.rs#L2172) doldurunca [iptal de aynı havuzda sıra bekliyor](core/src/mysql.rs#L2458). [Çıkışta üç saniye dolduğunda](src-tauri/src/connections.rs#L90) iptal henüz sunucuya ulaşmamış oluyor.
-- **Düzeltme** — İptal için sayfa okumalarından bağımsız bağlantı kullanın. Testte havuz doluyken süreci kapatıp UPDATE'in normal bitiş süresinden sonra başka bağlantıdan hiçbir satırın değişmediğini doğrulayın.
-
-### 4. Snap · İkinci pencere ilkinde yazılan SQL taslağını silebiliyor
-
-- **Nasıl oluşur** — Aynı kayıtlı bağlantıyı iki pencerede açın. İlkinde SQL metnini değiştirip sekmelerin kaydedilmesini bekleyin. İkincide yalnız bir tablo açın. İlk pencereyi başka değişiklik yapmadan kapatın ve bağlantıyı yeniden açın.
-- **Ne sıklıkla** — İki pencere aynı bağlantıyı kullanıyorsa yazımlar farklı zamanlarda bile olsa son kaydedilen sekme listesi geçerli oluyor.
-- **Doğrulama** — Geçici klasörde iki Rust süreciyle gerçek `load_tabs` ve `save_tabs` gövdelerini çalıştırdım. İkisi de `SELECT 0` okudu. İlk süreç `SELECT 123 AS draft` yazdıktan sonra ikincisi tablo ekledi. İki yazım da kayıp bildirmedi. Dosyada tabloyla birlikte yalnız eski `SELECT 0` kaldı.
-- **Neden** — [Snap ikinci süreci açıyor](src-tauri/src/main.rs#L48). [Her pencere kendi sekmelerinin tamamını gönderiyor](ui/app.js#L1259). [Dosya yeniden okunsa da](src-tauri/src/tabs.rs#L165) aynı bağlantının bütün sekmeleri değiştiriliyor. [Değişiklik kalmadıysa](ui/app.js#L1872) kapanış tekrar yazmıyor.
-- **Düzeltme** — Bağlantı başına son okunan sürümü karşılaştırın. Çakışmada iki taslağı da koruyun. Testte ikinci pencere yalnız bir tablo açtığında ilk pencerenin yeni SQL metni geri gelmeli.
-
-### 5. Snap · Farklı bağlantıların eşzamanlı kayıtlarından biri sessizce kaybolabiliyor
-
-- **Nasıl oluşur** — İki pencerede farklı bağlantılarla çalışırken sekmelerin otomatik kaydı veya sorgu geçmişine ekleme aynı ana denk gelsin. İki bağlantı kaydı da çakışabilir.
-- **Ne sıklıkla** — Aynı dosyaya yazan iki pencere de ilk yazım bitmeden eski listeyi okursa olur.
-- **Doğrulama** — İki ayrı Rust sürecinde geçici ayar klasörüne 16'şar farklı kimlikle `change_list`, `add_history` ve `save_tabs` çalıştırdım. Tüm çağrılar başarılıydı. 32 yeni kayıttan bağlantı, geçmiş ve sekme dosyalarının her birinde 16'sı kaldı.
-- **Neden** — [Bağlantı](src-tauri/src/settings.rs#L116), [geçmiş](src-tauri/src/history.rs#L95) ve [sekme](src-tauri/src/tabs.rs#L162) kilitleri yalnız kendi süreçlerinde geçerli. [Dosyanın tek seferde değiştirilmesi](src-tauri/src/settings.rs#L104) eski listeyi yazan ikinci süreci engellemiyor.
-- **Düzeltme** — Dosya başına süreçler arası kilidi okumadan önce alın ve yeni dosya yerine geçene kadar tutun. Test iki süreçte farklı kimliklerle başarılı olan yazımların tamamını geri okumalı.
-
-### 6. SQL sekmesi · SELECT durdurulurken önceki çalıştırmanın da geri alınacağı söylenmiyor
-
-- **Nasıl oluşur** — Bir sekmede `BEGIN` ve INSERT çalıştırın. Kaydetmeden aynı sekmede uzun bir SELECT başlatın. Sekmeyi veya pencereyi kapatıp sorguyu durdurmayı kabul edin. İlk çalıştırmadaki INSERT de gider.
-- **Ne sıklıkla** — Bir transaction içinde değişikliklerini sorguyla kontrol ederken sorgu bitmeden çıkan kişi yaşayabilir.
-- **Doğrulama** — Node'da gerçek `QueryTab.run`, `askToCloseTab` ve `onWindowClose` işlevlerini çalıştırdım. Hem `inTransaction` hem `isRunning` doğruyken iki soru da yalnız “Stop the running query?” dedi. Açıklama yalnız çalışan sorgunun değişikliklerinden söz etti. Geçici SQLite dosyasında `ozden-db-core` ile ilk çalıştırma 3 satır gördü. SELECT sırasında `close_session` sonrası 2 satır kaldı. Aynı SELECT'i yalnız Stop ile kesince işlem açık kaldı ve önceki ekleme kaydedilebildi.
-- **Neden** — [Sekme](ui/query-tab.js#L506) sorgu sürüyorsa durdurma onayını yeterli görüyor. [Pencere ve bağlantı](ui/app.js#L1344) çalışan sekmeyi açık transaction sayısına katmıyor. [Soru](ui/app.js#L1378) önceki çalıştırmaların kaybını belirtmiyor.
-- **Düzeltme** — Sorgu sürerken bu sekmede önceden açılmış transaction varsa onun da hâlâ açıksa geri alınacağını açıkça söyleyin. Testte önceki INSERT ile sonraki SELECT ayrı çalıştırılsın. Sekme ve pencere soruları kaybı bildirsin, betiğin o sırada tamamladığı COMMIT için geri alma sözü vermesin.
+- **Nasıl oluşur** — `t(id INT PRIMARY KEY, data INT)` tablosunda `(1,0)` ve `(2,0)` olsun. Bir sekmede ilk satırı değiştiren uzun bir UPDATE başlatın. İkinci sekmede `autocommit` açıkken `DELETE FROM t WHERE id=1; UPDATE t SET data=data+1 WHERE id=2` çalıştırın. DELETE kilidi beklerken pencereyi kapatıp durdurmayı onaylayın.
+- **Ne sıklıkla** — İki sekme aynı satıra yazarken pencereyi kapatan kullanıcı, kilidi tutan sorgunun iptali önce ulaşırsa satırı kaybedebilir.
+- **Doğrulama** — `ozden-db-core` ile ilk UPDATE’i PostgreSQL’de `RETURNING pg_sleep(3)`, MySQL’de `SET data=data+1+SLEEP(3)` ile uzattım. İki sorgu sürerken üçüncü oturum 1’i okudu. [Pencere çıkışında çağrılan](src-tauri/src/connections.rs#L84) `Driver::close` sonrasında PostgreSQL’de 8 denemenin 3’ünde, MySQL’de 8 denemenin 1’inde yalnız `(2,0)` kaldı. Betik bir sonuç ve durdurma hatası döndürdü. İkinci UPDATE çalışmadı.
+- **Neden** — [Durdurma işareti](core/src/grid.rs#L115) sonraki deyimi engelliyor. Burada [PostgreSQL’e](core/src/postgres.rs#L303) veya [MySQL’e](core/src/mysql.rs#L364) zaten gönderilmiş olan DELETE kilidi bekliyor. [PostgreSQL](core/src/postgres.rs#L2017) ve [MySQL](core/src/mysql.rs#L2482) iptalleri birlikte gönderse de kilit önce kalkarsa DELETE kendi iptali gelmeden kaydedilebiliyor.
+- **Düzeltme** — Tüm betikleri işaretledikten sonra aynı bağlantıda kilit bekleyen sorguların iptalini, kilidi tutan sorguyu durdurmadan önce doğrulayın. Sonuç kesin değilse kapanışta bunu belirtin. Testte bekleyen ilk deyim otomatik kaydedilen DELETE olsun ve kapanıştan sonra iki satır da olduğu gibi kalsın.
 
 ## P1 — Sonraki sürümden önce düzeltilmesi gerekenler
 
-### 7. SQLite · Başvurulan tamsayı anahtarında özel sıralama varsa liste açılamıyor
+### 4. SQL sekmesi · Kapanış sorusu kaydedilmiş işlemi geri almayı teklif ediyor
 
-- **Nasıl oluşur** — Başka uygulamadan gelen bir dosyada `id INTEGER PRIMARY KEY COLLATE LOCALIZED` sütununu gösteren bir yabancı anahtar hücresini açın.
-- **Ne sıklıkla** — Özel sıralama kuralının tamsayı anahtarına da yazıldığı dosyalarda bu listenin her açılışında olur.
-- **Doğrulama** — Geçici SQLite dosyasında projenin testi gibi şema metnine `COLLATE LOCALIZED` ekledim. `ozden-db-core` ile düz sayfa 11 numaralı Ankara satırını okudu. Aynı sayfa `listedFor` ile `no such collation sequence: LOCALIZED` verdi. Aynı anahtarı `save_changes` ile kaydedince bir satır yazıldı.
-- **Neden** — [Bellekteki denemede](core/src/sqlite_reach.rs#L85) yalnız gösteren sütunun sıralaması kaldırılıyor. SQLite gerçek tabloda bu tamsayıyı rowid ile bulabiliyor. [Deneme tablosu](core/src/sqlite_reach.rs#L62) anahtarı sıradan bir sütun olarak oluştururken tanımadığı sıralamayı istiyor.
-- **Düzeltme** — Gerçekten rowid olan hedeflerde gereksiz sıralamayı taşımayın. Testte listenin açıldığını ve seçilen anahtarın aynı satırı bulduğunu doğrulayın. Metin anahtarlarının karşılaştırmasını değiştirmeyin.
+- **Nasıl oluşur** — MySQL’de boş `t(id INT PRIMARY KEY)` tablosunda `BEGIN; INSERT INTO t VALUES (1)` çalıştırın. Aynı sekmede `CREATE TABLE summary AS SELECT id, SLEEP(4) AS elapsed FROM t` çalıştırın. Sorgu sürerken sekmeyi veya pencereyi kapatmayı deneyin. Soru önceki işlemin geri alınacağını söylüyor. Kullanıcı eklediği satırın kalıcı olduğunu fark etmeden çıkabiliyor.
+- **Ne sıklıkla** — Açık işlem varken uzun bir sorgunun sonucundan tablo oluşturan kullanıcı, kendisi COMMIT yazmasa da bu uyarıyla karşılaşabilir.
+- **Doğrulama** — `ozden-db-core` ile ayrı oturumdan önce boş tabloyu, sorgu sürerken 1’i okudum. İlk çalıştırmanın yanıtını Node’da `QueryTab.run`’a verdim ve ikinci yanıt beklenirken “Stop the running query and roll back the open transaction?” sorusunu aldım. `close_session` çağrısı sorguyu 1317 hatasıyla kesti, 1 kaldı. `COMMIT; SELECT SLEEP(4)` ile de aynı yanlış soru çıktı.
+- **Neden** — MySQL tabloyu oluşturmaya başlarken önceki işlemi kaydetti. [Sekme durumu](ui/query-tab.js#L397) ancak bütün betiğin yanıtı gelince güncelleniyor. [Sekme sorusu](ui/query-tab.js#L522) ve [pencerenin işlem sayısı](ui/app.js#L1351) önceki yanıtı hâlâ geçerli sayıyor. Açıklamada kaydedilenlerin kalacağı yazsa da soru bu işlemi geri alınabilir gösteriyor.
+- **Düzeltme** — Çalışan sorgunun önceki işlemi bitirmiş olabileceğini, yalnız hâlâ açık olanın geri alınacağını söyleyin. Kesin sayıya yalnız durumu bilinen işlemleri katın. Hem uzun SELECT hem de önceki işlemi kaydeden uzun sorgu sırasında soruyu ayrı oturumun gördüğü satırlarla karşılaştırın.
 
-### 8. MySQL · Vardiya saatini okuyan trigger'ın kullandığı sütun silinebiliyor
+## Doğrulama kapsamı
 
-- **Nasıl oluşur** — Vardiya tablosunda `hour` sütununda `08:30` tutun. Rezervasyon eklendiğinde hatırlatma saatini `SELECT DATE_ADD(NEW.work_date, INTERVAL hour HOUR_MINUTE) FROM shifts WHERE id=NEW.shift_id` ile hesaplayan bir trigger kullanın. Yapı ekranından `shifts.hour` sütununu silin.
-- **Ne sıklıkla** — Saati ve dakikayı aynı alanda tutan bir uygulama bu alanı `hour` diye adlandırıp MySQL'in `HOUR_MINUTE` birimiyle kullandığında olur.
-- **Doğrulama** — `ozden-db-core` ile ilk rezervasyon 08.30 için hatırlatma oluşturdu. `schema_sql` ve `change_schema` silmeye izin verdi. Sonraki rezervasyon `1054 Unknown column 'hour'` hatasıyla durdu.
-- **Neden** — [Birim listesi](core/src/trigger_text.rs#L161) yalnız tek sözcüklü zaman birimlerini içeriyor. [İleriye bakan denetim](core/src/trigger_text.rs#L702) `HOUR_MINUTE` birimini tanımayınca [INTERVAL'dan hemen sonraki](core/src/trigger_text.rs#L677) `hour` sütununu birim sayıyor.
-- **Düzeltme** — Birleşik MySQL birimlerini de tanıyın. Test bu sorgunun kullandığı sütunu silmeyi ve yeniden adlandırmayı reddetmeli, trigger sonraki rezervasyonu kaydedebilmeli.
-
-### 9. Kapanış sorusu · Sonucu belirsiz kalan Save için “kaydedilmedi” deniyor
-
-- **Nasıl oluşur** — MySQL'de bir işin anahtarı numara ve durum olsun. Save'in COMMIT cevabı kaybolsun. Başka bir oturum işi alıp durumunu değiştirdikten sonra Save ile yeniden kontrol edin. Sonuç hâlâ belirsizken pencereyi kapatmayı deneyin.
-- **Ne sıklıkla** — Bağlantı koptuktan sonra sunucuya ulaşılabildiği hâlde satır değiştiği için kaydın sonucu belirlenemediğinde olur.
-- **Doğrulama** — `ozden-db-core` ve testteki `Cable` ile `-0007` numaralı iş yazıldıktan sonra cevabı kestim. Yeniden kontrolde Rust doğru biçimde belirsizlik uyarısı verdi. İki yanıtı Node'da `TableTab.saveChanges` ve `onWindowClose` ile işledim. İlk soru belirsizliği bildirdi, ikincisi “They are not saved to the database” dedi. Bu son soruya güvenip kapanışı iptal ederek tekrar Save yapınca `isAgain=false` gitti. Çekirdekte bu çağrı aynı işi hem `running` hem `ready` olarak bıraktı.
-- **Neden** — [Sonuç belirlenemeyince](core/src/doubt.rs#L148) hata `SAVE_IN_DOUBT` işareti taşımıyor. [Sayfa](ui/table-tab.js#L2254) belirsizliği kaldırdığı için [kapanış sorusu](ui/app.js#L1374) kaydın yapılmadığını söylüyor.
-- **Düzeltme** — Sunucuya erişilemeyen durumla artık doğrulanamayan kaydı ayrı tutun. İkincisinde de kapanış belirsizliği söylemeli. Testte yeniden kontrol sonrası kapanış sorusu ilk uyarıyla çelişmemeli ve aynı ekleme kontrolsüz tekrarlanmamalı.
-
+- Yalnız belirtilen on kod değişikliğini inceledim. Geçici Rust testlerinde MySQL `127.0.0.1:3307`, PostgreSQL `127.0.0.1:5433` ve geçici SQLite dosyaları kullandım. Stop, sekme ve bağlantı kapanışı, kalan satırlar ve sonraki çalıştırmayı kontrol ettim.
+- Geçici ayar klasöründe tek ve iki süreçle sekmeleri, kilitlerin yeniden alınmasını ve eşzamanlı yazmayı denedim. 80 bağlantı, 80 geçmiş kaydı ve 80 sekme listesi korundu. Tercihlerde açık bağlantıyı koruma testini çalıştırdım.
+- Node’da gerçek sayfa işlevleriyle kapanış sorularını ve sekme sayılarını denedim. `doubt.rs` dosyasını yalnız okudum. `SAVE_IN_DOUBT` yanıtını Node’da vererek tekrar Save, Discard, yeniden okuma hatası ve kapanışı kontrol ettim.
+- SQLite’ta `WITHOUT ROWID`, birleşik anahtar, `INT PRIMARY KEY` ve `INTEGER PRIMARY KEY DESC` dahil altı tanımda kaydedilen 111 seçim doğru satıra ulaştı. MySQL’de beş trigger’da kullanılan sütunun silinmesi engellendi. İlgisiz sütun silinince hesaplanan değerler değişmedi.
+- Uygulama penceresi açmadım. Windows’ta dosya değiştirmeyi ve Snap paketini doğrudan denemedim. İki pencereyi macOS’ta ayrı süreçlerle sınadım.

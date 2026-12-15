@@ -772,6 +772,28 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       - Bilinen sınırlar: MySQL'de bir Stop artık bir giriş kadar sürer (yeni bir bağlantı), bağlantının ayarındaki
         veritabanı silinmişse iptal açılamaz; SQLite kilitli bir dosyayı beklerken (en çok 5 s) kesilemez, bağlantının
         kapanması onu bekler (uygulamanın sonunda üç saniye önce biter, süreç de onunla gider).
+    - 21. tur Codex'in (aynı gün, yalnız 20. turun düzeltmeleri, `8d87123..deac503`; ilk denemesi siber filtreye takıldı:
+      testlerin bağlantı kesen yardımcısı `core/tests/common/cable.rs` istemden çıkarılınca geçti). 4 bulgu (3 P0, 1 P1), dördü
+      de önce kırmızı testle gösterilip düzeltildi; dördü de 20. turun düzeltmelerinin açığıydı:
+      - SQLite: durdurma işaretine "her satır" sorusundan (EXPLAIN QUERY PLAN) önce bakılıyordu; o soru kilitli dosyayı
+        beklerken gelen Stop'tan sonra DELETE çalışıyordu (SQLite bir kesmeyi sonraki deyim başlarken siler). İşarete artık
+        deyimden hemen önce bir kez daha bakılır.
+      - PostgreSQL / MySQL: kilit bekleyen, sunucuya gitmiş bir DELETE, kilidi tutanın iptali önce ulaşınca kendi iptalinden
+        önce kaydediliyordu (iptallerin birlikte gitmesi yetmedi). Kapanış artık sunucuya kimin kimi beklediğini sorar
+        (`pg_blocking_pids`; MySQL `sys.innodb_lock_waits`, `sys.schema_table_lock_waits`) ve kilidi tutanı, onu bekleyenler
+        bittikten sonra iptal eder (`Running::cancel_all`).
+      - Snap: aynı metinli iki SQL sekmesi tek sekme sayılıyordu, bir pencerenin kopyası ötekinin taslağını siliyordu. Her
+        sekmenin artık kalıcı bir kimliği var (sayfa ilk yazışta yapar; 0.4.5'in kimliksiz dosyası da okunur). Yanında:
+        pencere ya da bağlantı kapanırken sekmeler değişiklik olmasa da yazılır (öteki pencerenin kapattığı, bu pencerenin
+        gösterdiği sekme kalsın).
+      - SQL sekmesi: 20. turun sorusu, çalışan sorgunun içinde olduğu transaction'ı kesin açık sayıyordu; MySQL'de `CREATE
+        TABLE ... AS SELECT` onu kendisi kaydetmişti. Soru artık "sorgu bitirmediyse geri alınır" der, başlık yalnız bilinen
+        transaction'ları sayar.
+      - Bilinen sınırlar: MySQL'de kimin kimi beklediğini okumak `sys` şemasını ve onu okuma hakkını ister (PROCESS,
+        performance_schema; çoğu zaman yalnız yönetici); yoksa, MariaDB 10.6'dan önce de, iptaller eskisi gibi birlikte gider
+        ve yarış kalır. Uygulamanın iki ayrı bağlantısı arasındaki bekleme sıralanmaz; sorudan sonra başlayan bir bekleme
+        görülmez. SQLite'ta işaretin son okunuşu ile deyimin başlaması arasına düşen bir Stop yine silinir (mikro saniyeler,
+        gösterilemedi). Her PostgreSQL bağlantısı açılırken bir soru daha sorar (`pg_backend_pid`).
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
@@ -877,8 +899,8 @@ satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeği
     `__projects/webpage-ozden-db/` (`js/texts.js` EN ve TR), README bu depoda. Yayınlandığını Buğra haber verir.
 11. **Codex'in bir sonraki turu** (Buğra, 2026-12-13: "artık codex kullanma ... plan.md'ye ekle, daha sonra çalıştırırız").
     Buğra söylemeden çalıştırılmaz. 20. tur yapıldı (2026-12-15, 9 bulgu: "Veri kaybettiren hatalar"); Buğra'nın kararı
-    ("1A yap"): 21. tur yalnız onun düzeltmelerine bakar, sonra rastgele bir durdurma / kapatma testi kurulur ve turlar
-    yalnız sürümden önceye kalır. Neden yine de gerekli: düzeltmeleri yazan ve deneyen aynı göz, kendi varsayımını ikinci
+    ("1A yap"): 21. tur yalnız onun düzeltmelerine bakar (yapıldı, aynı gün: 4 bulgu), sonra rastgele bir durdurma /
+    kapatma testi kurulur ve turlar yalnız sürümden önceye kalır. Neden yine de gerekli: düzeltmeleri yazan ve deneyen aynı göz, kendi varsayımını ikinci
     kez de doğru sanır; 14 – 18. turların her biri bir öncekinin düzeltmelerinde, testler yeşilken, yeni hata buldu (13, 13,
     9, 5, 6). Kendi denemelerim de Codex'in görmediğini buldu (`EXTRACT(... FROM date)`), biri ötekinin yerini tutmaz.
     - Kapsam: `566d5b9` sonrasındaki commit'ler (18. turun düzeltmeleri ve ondan sonrakiler), her biri için iki soru:
