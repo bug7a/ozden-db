@@ -186,6 +186,11 @@ core/tests/saves.rs      a Save that meets another session or a cut network: not
                          way a lost answer may be told wrong gets its case there); a script that is stopped writes no more
 core/tests/stops.rs      what is stopped writes no more when it is not alone: the scripts of a closing connection, a KILL
                          while the pool is full, a SQLite file held by another program when a tab opens it
+core/tests/random_stops/ A RANDOM STOP of each kind: a script nobody chose is ended at a random moment (Stop, a closed
+                         tab, a closed connection, the end of the app), sometimes while a second tab waits for a row it
+                         holds; the table read past the app (outside.rs) must be what the answers said. acts.rs: a new
+                         sort of statement gets its line there; wire.rs: each new connection is late, so the cancels land
+                         in any order
 core/examples/bridge.rs  the page without its window: ui/ and the commands over HTTP, for checks/random-user/
 core/tests/sqlite.rs     the SQLite driver on a file of its own (no server): values, Save, rowid, conflicts, every
                          row, sessions, Stop, structure, export and import
@@ -257,6 +262,12 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   `OZDEN_DB_SEEDS=1-200 OZDEN_DB_KINDS=sqlite,mysql cargo test -p ozden-db-core --test random_database -- --nocapture`
   (PostgreSQL: 2 s a seed); `OZDEN_DB_SHOW=1` prints every statement. `servers.yml` plays 60 seeds on the older servers: what
   only they do (MariaDB, PostgreSQL 14) is seen nowhere else.
+- **The random stops** run with `cargo test` (6 seeds a kind, 3 s); after a change of a Stop, a cancel, a session or a
+  close (`Running` of grid.rs, `cancel_query` / `close_session` / `close` of a driver, `mysql_sessions.rs`) run more:
+  `OZDEN_DB_SEEDS=1-300 cargo test -p ozden-db-core --test random_stops -- --nocapture` (about 2 min). A race shows in a few
+  of many seeds: a red seed is played again a few times (`OZDEN_DB_SEEDS=17 OZDEN_DB_KINDS=mysql OZDEN_DB_SHOW=1`). What is
+  known and not fixed yet is counted, not failed (`KNOWN_STOP_ERRORS`, `SILENT_TAKE_BACK` in its main.rs; both empty now):
+  a fix takes its line out.
 - The look: the page in a browser with the sample answers. From the root of js-components (Live Server, port 5505):
   `node test/screenshot.js __projects/ozden-db/ui/index.html` (`?dark` / `?light` force the theme, `?empty` no
   connection; `--run` code is the body of an async function: `await` at the top level, no IIFE).
@@ -308,7 +319,9 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   between the apps (`lock_file` of `settings.rs`: `<file>.lock` beside the file, taken before the read and held until
   the new file has taken its place); a new file of the settings that is read, changed and written takes it too. One
   connection open in two windows: `save_tabs` writes the tabs of its window, then the ones the other window wrote since
-  (`SEEN_TABS` of `tabs.rs`), so a draft of either window comes back.
+  (`SEEN_TABS` of `tabs.rs`); a tab is known by its id (made by the page at its first write, kept in `tabs.json`; `""` in
+  a file of v0.4.5) and its content, so a draft of either window comes back, also a copy of the same text; the close of a
+  window or of a connection writes its tabs also with no change (a tab the other window closed stays).
 - **The bytes of a file chosen for a cell stay in Rust** (`src-tauri/src/cell_files.rs`): the page gets a token, the
   size and the first bytes. A Save compares an old value of bytes by its size and first bytes, as every other cell.
 - **Text from the server or from the person goes in with `plainText`**, never `text` (that is HTML): the names of
@@ -322,8 +335,11 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   page shows it, and is asked about before the tab, the connection or the window closes; whatever ends a session
   takes it back, never commits it, and a lost one is said (`mysql_sessions.rs`); what is stopped (Stop, a closed tab, a closed
   connection, the end of the app: `OpenConnections.close_all`) writes no more, also between two statements of a script
-  (every running query of a closing connection is marked before the first cancel, `Running::stop_all`; a MySQL KILL has
-  a connection outside the pool; a SQLite run is watched before its file is opened); a table that can
+  (every running query of a closing connection is marked before the first cancel, `Running::stop_all`, and a holder is
+  cancelled after the queries that wait for its lock, `Running::cancel_all`: `pg_blocking_pids` / `sys.innodb_lock_waits`,
+  a PG connection keeps its pid; a MySQL KILL has a connection outside the pool, and one that finds the connection gone
+  is a done Stop; a SQLite run is watched before its file is opened and reads the stop again right before each statement,
+  and a stopped write that took its transaction back says so, `TAKEN_BACK_TEXT`); a table that can
   not take changes back (MyISAM) is asked about. SQLite keeps the same rules its own way (`sqlite_save.rs`: `BEGIN
   IMMEDIATE`, exactly one row a statement, the old value compared as a value and as a text, a value bound by the type of its
   column (`column_value`: a text column keeps `1e20` letter by letter); the every-row ask from
