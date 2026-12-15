@@ -1334,8 +1334,9 @@ const getChangedTabs = function () {
     return App.tabs.filter(function (tab) { return tab.view.hasChanges(); });
 };
 
-// What tabs with something not saved lose when they are let go, each tab in one of the lists. waiting: the server has not
-// answered its Save or its COMMIT; inDoubt: the answer of its Save was lost (nobody here knows what these two lose)
+// What tabs with something not saved lose when they are let go, each tab in one of the lists (a query that runs in an open
+// transaction in two: the transaction is taken back with it). waiting: the server has not answered its Save or its COMMIT;
+// inDoubt: the answer of its Save was lost (nobody here knows what these two lose)
 const sortLostTabs = function (tabs) {
     const lost = { waiting: [], inDoubt: [], running: [], transactions: [], cells: [] };
     const listOf = function (view) {
@@ -1344,7 +1345,11 @@ const sortLostTabs = function (tabs) {
         if (view.isRunning) return lost.running;
         return view.inTransaction ? lost.transactions : lost.cells;
     };
-    tabs.forEach(function (tab) { listOf(tab.view).push(tab); });
+    tabs.forEach(function (tab) {
+        const list = listOf(tab.view);
+        list.push(tab);
+        if (list == lost.running && tab.view.inTransaction) lost.transactions.push(tab);
+    });
     return lost;
 };
 

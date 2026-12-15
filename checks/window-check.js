@@ -1490,13 +1490,18 @@ WindowCheck.run = async function () {
     openedTab.view.editor.setValue("COMMIT;");
     const scriptRun = openedTab.view.run();
     await WindowCheck.until(function () { return openedTab.view.isRunning; }, "the script that commits");
+    const leavingInTransaction = confirmLeave(getChangedTabs());
+    const leaveInTransactionText = WindowCheck.dialogText();
+    WindowCheck.pressDialogButton("Cancel");
+    await leavingInTransaction;
     askToCloseTab(openedTab.key);
     const runningCloseText = WindowCheck.dialogText();
     letCommitGo();
     await scriptRun;
     WindowCheck.pressDialogButton("Stop and close");
     await WindowCheck.until(function () { return !App.tabs.includes(openedTab); }, "the tab of a script that has ended closes");
-    WindowCheck.expect(runningCloseText.includes("Stop the running query?") && runningCloseText.includes("what it has committed stays saved") && Dialog.getTop() == null, "Session: a tab with a script that runs asks before it stops it, and nothing more when the script ended the transaction: " + runningCloseText);
+    WindowCheck.expect(runningCloseText.includes("Stop the running query?") && runningCloseText.includes("the transaction this tab has open is taken back") && Dialog.getTop() == null, "Session: a tab with a script that runs asks before it stops it, and nothing more when the script ended the transaction: " + runningCloseText);
+    WindowCheck.expect(leaveInTransactionText.includes("Stop the running query and roll back the open transaction?"), "Session: the question of the window names the transaction a running query is stopped in: " + leaveInTransactionText);
     // A SCRIPT THAT OPENED ITS OWN TRANSACTION (the app knows it with its answer only): the tab and the window ask before it
     // is stopped, and the transaction it leaves open is asked about then
     const scriptTab = openQueryTab(query.database);

@@ -72,6 +72,7 @@ const TRANSACTION_DONE_MS = 5000;
 const ENDING_TEXT = "The transaction is ending: wait for the answer of the server.";
 const STILL_RUNNING_TEXT = "The tab is running a query: stop it or wait for it first.";
 const STOP_AND_CLOSE_TEXT = "The query is stopped: what it has committed stays saved, its other changes are taken back.";
+const STOP_IN_TRANSACTION_TEXT = "The query is stopped, and the transaction this tab has open is taken back with it: only what is committed stays saved.";
 const NOT_SAVED_TEXT = "Not saved: the transaction was taken back";
 const ANSWER_LOST_TEXT = "The connection was lost: the changes may be saved or not";
 const COMMIT_NOT_KNOWN_TEXT = "The answer of the COMMIT was lost: it may be saved or not. Look at the data before you run it again";
@@ -505,7 +506,7 @@ QueryTab.sendEnd = async function (view, sql) {
 // A tab is closed while it runs a query, or with its transaction open. Returns true when it may close
 QueryTab.askToClose = async function (view) {
     if (view.isRunning) {
-        const isLeft = await QueryTab.askToStop();
+        const isLeft = await QueryTab.askToStop(view);
         if (!isLeft || view.isRunning) return isLeft;
     }
     // (the run that ended under the question may have left a transaction open)
@@ -513,12 +514,12 @@ QueryTab.askToClose = async function (view) {
 };
 
 // WHY not Commit or Roll back under a run: its script may end the transaction itself, and an answer given before that would
-// be said of changes that are saved already
-QueryTab.askToStop = function () {
+// be said of changes that are saved already. WHY the transaction: one opened by an earlier run goes with the stopped query
+QueryTab.askToStop = function (view) {
     return Dialog.confirm({
         styleName: STYLE_NAME,
         titleText: "Stop the running query?",
-        messageText: STOP_AND_CLOSE_TEXT,
+        messageText: view.inTransaction ? STOP_IN_TRANSACTION_TEXT : STOP_AND_CLOSE_TEXT,
         confirmText: "Stop and close",
         danger: 1,
     });
