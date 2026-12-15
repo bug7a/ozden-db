@@ -16,7 +16,7 @@ use ozden_db_core::{
     connect, create_sqlite_file, CellValue, ConnectionSettings, Driver, PageRequest, QueryRun,
     Secrets, SshTrust, TablePage,
 };
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -689,6 +689,11 @@ async fn a_wait_is_seen_while_a_tool_reads_the_innodb_transactions() {
     assert_eq!(wrong, None);
 }
 
+/// The tests of a wait, one at a time on a server. WHY: MariaDB says the waits only from a copy of INNODB_TRX that it
+/// makes again after 100 ms without a read, so the close of one test hid the wait of another that closed at once (a
+/// limit of the app, plan.md: two closes at the same moment on one MariaDB)
+static ONE_CLOSE_AT_A_TIME: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
 /// The two tabs of a_statement_that_waits_for_another_tab_is_stopped_first on a slow wire (one_way, hold), the holder
 /// holding for holding_s: what went wrong
 async fn close_while_one_waits(
@@ -698,6 +703,10 @@ async fn close_while_one_waits(
     holding_s: u32,
     gate: Option<Gate>,
 ) -> Option<String> {
+    let _alone = ONE_CLOSE_AT_A_TIME
+        .get_or_init(Default::default)
+        .lock()
+        .await;
     let kind = place.settings.kind.as_str();
     place
         .run("CREATE TABLE waits (id INT PRIMARY KEY, data INT); INSERT INTO waits VALUES (1, 0), (2, 0)")
