@@ -2834,9 +2834,25 @@ WindowCheck.run = async function () {
     Backend.saveConnection = realSaveConnection;
     WindowCheck.expect(isOpenedAgain && App.open.connection == keeping && keptSaves[2] === "", "A kept password the server refuses: it is asked, the answer opens the connection and is kept in its place");
 
-    // CLOSE
+    // CLOSE, with a query that runs: its tab sends no Stop of its own (the connection stops all its queries, the holder of
+    // a lock after the ones that wait for it)
+    const realRunQuery = Backend.runQuery;
+    const realCancelQuery = Backend.cancelQuery;
+    let pageStops = 0;
+    Backend.runQuery = function () { return new Promise(function () { }); };
+    Backend.cancelQuery = function (...params) {
+        pageStops++;
+        return realCancelQuery(...params);
+    };
+    const lastTab = openQueryTab();
+    lastTab.view.editor.setValue("SELECT 1");
+    lastTab.view.run();
+    await WindowCheck.until(function () { return lastTab.view.isRunning; }, "the query that runs when the connection closes");
     await closeConnection();
+    Backend.runQuery = realRunQuery;
+    Backend.cancelQuery = realCancelQuery;
     WindowCheck.expect(App.tabs.length == 0 && !App.open, "closing the connection closes its tabs");
+    WindowCheck.expect(pageStops == 0, "a query that runs gets no Stop of its tab when the connection closes: the connection stops them all in their order");
     WindowCheck.expect(WindowCheck.pageErrors.length == 0, "no error in the page" + (WindowCheck.pageErrors.length ? ": " + WindowCheck.pageErrors.join(" | ") : ""));
 
 };

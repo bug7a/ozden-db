@@ -155,7 +155,9 @@ const QueryTab = function (database) {
     view.save = function () { };
     view.close = function () {
         view.isClosed = true;
-        if (view.isRunning) QueryTab.stop(view);
+        // WHY not when the connection closes: it stops all its queries itself, the holder of a lock after the ones that
+        // wait for it, and a Stop of each tab sent first would let a waiting DELETE through
+        if (view.isRunning && !App.isClosingTabs) QueryTab.stop(view);
         QueryTab.endSession(view);
     };
     view.run = function () {
