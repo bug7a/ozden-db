@@ -336,7 +336,7 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   takes it back, never commits it, and a lost one is said (`mysql_sessions.rs`); what is stopped (Stop, a closed tab, a closed
   connection, the end of the app: `OpenConnections.close_all`) writes no more, also between two statements of a script
   (every running query of a closing connection is marked before the first cancel, `Running::stop_all`, and a holder is
-  cancelled after the queries that wait for its lock, `Running::cancel_all`: `pg_blocking_pids` / `sys.innodb_lock_waits`,
+  cancelled after the queries that wait for its lock, `Running::cancel_all`: `pg_blocking_pids` / `sys.innodb_lock_waits`, MariaDB's `INNODB_LOCK_WAITS`,
   a PG connection keeps its pid; a MySQL KILL has a connection outside the pool, and one that finds the connection gone
   is a done Stop; a SQLite run is watched before its file is opened and reads the stop again right before each statement,
   and a stopped write that took its transaction back says so, `TAKEN_BACK_TEXT`); a table that can

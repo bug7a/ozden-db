@@ -790,9 +790,9 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       - SQL sekmesi: 20. turun sorusu, çalışan sorgunun içinde olduğu transaction'ı kesin açık sayıyordu; MySQL'de `CREATE
         TABLE ... AS SELECT` onu kendisi kaydetmişti. Soru artık "sorgu bitirmediyse geri alınır" der, başlık yalnız bilinen
         transaction'ları sayar.
-      - Bilinen sınırlar: MySQL'de kimin kimi beklediğini okumak `sys` şemasını ve onu okuma hakkını ister (PROCESS,
-        performance_schema; çoğu zaman yalnız yönetici); yoksa, MariaDB 10.6'dan önce de, iptaller eskisi gibi birlikte gider
-        ve yarış kalır. Uygulamanın iki ayrı bağlantısı arasındaki bekleme sıralanmaz; sorudan sonra başlayan bir bekleme
+      - Bilinen sınırlar: MySQL'de kimin kimi beklediğini okumak `sys` şemasını (MariaDB'de `information_schema`'nın
+        `INNODB_LOCK_WAITS`'ini; MariaDB 10.11'de `sys` söylemiyordu, `servers.yml` yakaladı, eklendi) ve onu okuma hakkını
+        ister (PROCESS; çoğu zaman yalnız yönetici); yoksa iptaller eskisi gibi birlikte gider ve yarış kalır. Uygulamanın iki ayrı bağlantısı arasındaki bekleme sıralanmaz; sorudan sonra başlayan bir bekleme
         görülmez. SQLite'ta işaretin son okunuşu ile deyimin başlaması arasına düşen bir Stop yine silinir (mikro saniyeler,
         gösterilemedi). Her PostgreSQL bağlantısı açılırken bir soru daha sorar (`pg_backend_pid`).
     - Altıncı yol: **rastgele durdurma** (`core/tests/random_stops/`, aynı gün, Buğra: "1A yap": turlar sürümden önceye kalsın,
