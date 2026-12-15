@@ -82,7 +82,7 @@ const SAVED_NOTHING_TEXT: &str = "saved nothing";
 const KNOWN_STOP_ERRORS: &[&str] = &["Unknown thread id"];
 /// The kinds whose Stop may take back the open transaction of the tab with no notice: known and not fixed yet (counted, not
 /// failed). SQLite takes back the whole transaction of an INSERT, UPDATE or DELETE that is stopped
-const SILENT_TAKE_BACK: &[&str] = &["sqlite"];
+const SILENT_TAKE_BACK: &[&str] = &[];
 
 /// PostgreSQL: a slow write that holds its row while it sleeps (an UPDATE locks it only after it has worked out the value)
 const SLOW_WRITE: &str =

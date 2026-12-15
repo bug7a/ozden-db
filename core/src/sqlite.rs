@@ -84,6 +84,10 @@ const EVERY_ROW_TEXT: &str =
 const LEFT_OPEN_TEXT: &str =
     "The run left a transaction open (BEGIN without COMMIT): Ozden DB took it back, so \
      its changes are not saved. Write COMMIT in the same run to keep them.";
+/// WHY said: SQLite takes back the whole transaction of a write it stops, and the done statements of the run were in it
+const TAKEN_BACK_TEXT: &str =
+    "SQLite took back the whole transaction with the stopped statement: none of its changes are saved, also the ones of \
+     the statements done before it.";
 const LOCKED_FILE_TEXT: &str =
     "The database is read only: its connection is (the lock in its settings), or its file can not be written.";
 const BUSY_TEXT: &str =
@@ -863,6 +867,8 @@ enum Stop {
         alone: bool,
     },
     Failed(String),
+    /// A statement in an open transaction was stopped, and SQLite took the transaction back
+    TakenBack,
 }
 
 fn failed(error: rusqlite::Error) -> Stop {
@@ -888,6 +894,10 @@ fn run_on(conn: &Connection, sql: &str, allow_every_row: bool, stop: &AtomicBool
             });
         }
         Err(Stop::Failed(error)) => run.error = Some(error),
+        Err(Stop::TakenBack) => {
+            run.error = Some(STOPPED_TEXT.to_string());
+            run.notice = Some(TAKEN_BACK_TEXT.to_string());
+        }
     }
     run.results = results;
     run
@@ -921,10 +931,21 @@ fn run_statements(
         // WHY again: the plan waits while another program holds the file, and a stop that came then is no interrupt any
         // more (SQLite clears it when the next statement starts)
         check_stop(stop)?;
+        let was_open = !conn.is_autocommit();
         let result = names.run(&text, || run_statement(conn, &mut statement));
-        results.push(result.map_err(failed)?);
+        match result {
+            Ok(result) => results.push(result),
+            Err(error) if was_open && conn.is_autocommit() && is_interrupt(&error) => {
+                return Err(Stop::TakenBack)
+            }
+            Err(error) => return Err(failed(error)),
+        }
     }
     Ok(())
+}
+
+fn is_interrupt(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted)
 }
 
 fn check_stop(stop: &AtomicBool) -> Result<(), Stop> {
