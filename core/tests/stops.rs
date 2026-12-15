@@ -3,7 +3,8 @@
 // stops.rs - Ozden DB v0.4
 // WHAT IS STOPPED WRITES NO MORE, also when it is not alone: the scripts of all the tabs of a connection that closes
 // (the end of the app closes them all), a KILL of MySQL while pages of tables fill the pool, and a script whose SQLite
-// file is held by another program when the tab opens it or reads the plan of a statement.
+// file is held by another program when the tab opens it or reads the plan of a statement; a statement that waits for
+// the lock of another tab when its connection closes (a slow wire holds back its cancel).
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -15,8 +16,10 @@ use ozden_db_core::{
     connect, create_sqlite_file, CellValue, ConnectionSettings, Driver, PageRequest, QueryRun,
     Secrets, SshTrust, TablePage,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
 /// The kinds that are reached over a network
@@ -36,6 +39,16 @@ const UPDATE_ROWS: u32 = 60;
 const WAYS: &[&str] = &["a Stop", "a closed tab", "a closed connection"];
 /// How long another program holds the SQLite file after the stop of a script that waits for it
 const HELD_AFTER_THE_STOP: Duration = Duration::from_millis(200);
+/// How long the slow wire holds what it is told to hold
+const HOLD: Duration = Duration::from_millis(500);
+/// The start of a cancel request of PostgreSQL, before its process id: its length (16) and its code (80877102)
+const PG_CANCEL_START: [u8; 8] = [0, 0, 0, 16, 0x04, 0xD2, 0x16, 0x2E];
+/// A statement of tab 1 that changes row 1 of waits and holds it for 3 s
+const HOLDING_MYSQL: &str = "UPDATE waits SET data = 9 + SLEEP(3) WHERE id = 1";
+const HOLDING_POSTGRES: &str = "UPDATE waits SET data = 9 WHERE id = 1 RETURNING pg_sleep(3)";
+/// The script of tab 2, each statement saved by itself: its DELETE waits for the lock of tab 1
+const WAITING: &str =
+    "DELETE FROM waits WHERE id = 1; UPDATE waits SET data = data + 1 WHERE id = 2";
 
 /// A routine that takes 1 s, and 2 s more after its first cancel (it catches the cancel, as a routine of a person may):
 /// the script cancelled first ends long after the other one
@@ -404,5 +417,146 @@ async fn a_script_stopped_while_its_plan_waits_for_the_file_runs_nothing() {
         driver.close().await;
     }
     place.close().await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A port of 127.0.0.1 whose connections go on to the test server; what a client sends with the bytes it is told to
+/// hold arrives HOLD later. WHY: the cancel of one tab is made to land after the cancel of another
+struct SlowWire {
+    port: u16,
+    held: Arc<Mutex<Vec<u8>>>,
+}
+
+impl SlowWire {
+    /// server: "host:port"
+    async fn to(server: String) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let held: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let looked_at = held.clone();
+        tokio::spawn(async move {
+            while let Ok((near, _)) = listener.accept().await {
+                tokio::spawn(carry_slowly(near, server.clone(), looked_at.clone()));
+            }
+        });
+        Self { port, held }
+    }
+
+    fn hold(&self, bytes: Vec<u8>) {
+        *self.held.lock().unwrap() = bytes;
+    }
+}
+
+async fn carry_slowly(near: TcpStream, server: String, held: Arc<Mutex<Vec<u8>>>) {
+    let Ok(far) = TcpStream::connect(server).await else {
+        return;
+    };
+    let (mut near_out, mut near_in) = near.into_split();
+    let (mut far_out, mut far_in) = far.into_split();
+    let answers = async { tokio::io::copy(&mut far_out, &mut near_in).await };
+    let asks = async {
+        let mut bytes = vec![0; 64 * 1024];
+        loop {
+            let size = near_out.read(&mut bytes).await.unwrap_or(0);
+            if size == 0 {
+                return;
+            }
+            let sent = &bytes[..size];
+            let looked_for = held.lock().unwrap().clone();
+            let is_held = !looked_for.is_empty()
+                && sent
+                    .windows(looked_for.len())
+                    .any(|part| part == looked_for);
+            if is_held {
+                tokio::time::sleep(HOLD).await;
+            }
+            if far_in.write_all(sent).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        _ = answers => {}
+        _ = asks => {}
+    }
+}
+
+/// What the cancel of the query of a connection sends: PostgreSQL a cancel request with its process id, MySQL a KILL
+/// QUERY with its id (a COM_QUERY packet of its own: its length, sequence 0, the command 3)
+fn cancel_bytes(kind: &str, id: u32) -> Vec<u8> {
+    if kind == "postgres" {
+        return [PG_CANCEL_START.as_slice(), &id.to_be_bytes()].concat();
+    }
+    let text = format!("KILL QUERY {id}");
+    let length = (text.len() + 1) as u32;
+    let mut packet = length.to_le_bytes()[..3].to_vec();
+    packet.extend([0, 3]);
+    packet.extend(text.as_bytes());
+    packet
+}
+
+/// The id of the connection whose DELETE of WAITING waits on the server (the process id of PostgreSQL)
+async fn waiting_id(place: &Place) -> u32 {
+    let sql = match place.settings.kind.as_str() {
+        "mysql" => {
+            "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE 'DELETE FROM waits%'"
+        }
+        _ => {
+            "SELECT pid FROM pg_stat_activity WHERE query LIKE 'DELETE FROM waits%' \
+             AND wait_event_type = 'Lock'"
+        }
+    };
+    for _ in 0..100 {
+        if let Some(id) = place.rows(sql).await.first() {
+            return id.parse().unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the DELETE does not wait");
+}
+
+/// Tab 1 changes row 1 for long; tab 2 deletes row 1 and changes row 2, each statement saved by itself, and its DELETE
+/// waits for the lock of tab 1. The connection closes, and the cancel of tab 2 is held on its way: the cancel of tab 1
+/// lands first. Neither the DELETE nor the UPDATE after it may run
+#[tokio::test]
+async fn a_statement_that_waits_for_another_tab_is_stopped_first() {
+    let mut wrong = Vec::new();
+    for kind in SERVERS {
+        let place = make_place(kind, "stops_waiting").await;
+        place
+            .run("CREATE TABLE waits (id INT PRIMARY KEY, data INT); INSERT INTO waits VALUES (1, 0), (2, 0)")
+            .await;
+        let server = format!("{}:{}", place.settings.host, place.settings.port);
+        let wire = SlowWire::to(server).await;
+        let by_wire = ConnectionSettings {
+            host: "127.0.0.1".to_string(),
+            port: wire.port,
+            ..place.settings.clone()
+        };
+        let driver: Arc<dyn Driver> = Arc::from(open(&by_wire).await);
+        let holding = match *kind {
+            "mysql" => HOLDING_MYSQL,
+            _ => HOLDING_POSTGRES,
+        };
+        let holder = run_in_tab(&driver, "tab-1", &place, holding.to_string());
+        tokio::time::sleep(STARTING).await;
+        let waiter = run_in_tab(&driver, "tab-2", &place, WAITING.to_string());
+        wire.hold(cancel_bytes(kind, waiting_id(&place).await));
+        driver.close().await;
+        let runs = [holder.await.unwrap(), waiter.await.unwrap()];
+        let rows = place
+            .rows("SELECT CONCAT(id, ' ', data) FROM waits ORDER BY id")
+            .await;
+        if rows != ["1 0", "2 0"] {
+            let ends: Vec<_> = runs
+                .iter()
+                .map(|run| (&run.error, run.results.len()))
+                .collect();
+            wrong.push(format!(
+                "{kind}: the rows {rows:?}, the runs (error, results) {ends:?}"
+            ));
+        }
+        place.close().await;
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

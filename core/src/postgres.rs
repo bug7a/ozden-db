@@ -28,8 +28,8 @@ use crate::filter::{read_filter, write_filter};
 use crate::grid::{
     binary_cell, checked_cell, column_values_of, cut_cell, export_key, known_total, listed_column,
     make_order, make_where, order_column, page_sql_text, read_only_reason, takes_file,
-    value_filter, values_sql, Running, EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT,
-    NOT_ALONE_TEXT, PREVIEW_BYTES,
+    value_filter, values_sql, waits_of, Running, EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT,
+    NOT_ALONE_TEXT, PREVIEW_BYTES, WAITS_ASK_LIMIT,
 };
 use crate::mysql_sessions::{say_new_session, LOST_IN_RUN_TEXT, LOST_TEXT};
 use crate::pg_databases::{self, read_content};
@@ -58,7 +58,6 @@ use crate::{
     QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
-use futures::future::join_all;
 use futures::StreamExt;
 use serde_json::Value as Json;
 use std::collections::{HashMap, HashSet};
@@ -133,12 +132,29 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct Conn {
     pub(crate) client: Client,
     notices: Notices,
+    /// The process id of the server for it (0: it did not say)
+    pid: i32,
 }
 
 impl Conn {
     fn take_notices(&self) -> Vec<String> {
         std::mem::take(&mut *lock(&self.notices))
     }
+
+    fn stopper(&self) -> Stopper {
+        Stopper {
+            token: self.client.cancel_token(),
+            pid: self.pid,
+        }
+    }
+}
+
+/// What stops the query of a connection, and its process id. WHY the id: the end of the connection asks the server
+/// which of its queries waits for a lock of another one (pg_blocking_pids)
+#[derive(Clone)]
+struct Stopper {
+    token: CancelToken,
+    pid: i32,
 }
 
 /// The TLS of a connection: the certificate of the server must name the host of the settings, also through an SSH
@@ -217,8 +233,8 @@ pub struct PostgresDriver {
     pool: Pool,
     version: String,
     sessions: Mutex<HashMap<String, Slot>>,
-    // The cancel key of the query that runs now in each session ("": a run_query)
-    running: Running<CancelToken>,
+    // What stops the query that runs now in each session ("": a run_query)
+    running: Running<Stopper>,
     doubts: Doubts<TransactionId>,
     // WHY kept: the connections reach the server through it while the driver lives
     _tunnel: Option<Tunnel>,
@@ -271,7 +287,7 @@ impl PostgresDriver {
     ) -> QueryRun {
         let mut run = QueryRun::default();
         // WHY from here: a Stop must end the run also while the plan of a statement waits for a lock
-        self.running.start(session, conn.client.cancel_token());
+        self.running.start(session, conn.stopper());
         set_search_path(conn, schema).await;
         let statements = split_statements(sql);
         let is_alone = statements.len() == 1;
@@ -398,6 +414,41 @@ impl PostgresDriver {
     fn cancel_tls(&self) -> Option<NamedTls> {
         self.pool.target.tls.clone()
     }
+
+    /// Which running query waits for a lock another one holds: (its key, the key of the holder). None are known when the
+    /// server does not say it in WAITS_ASK_LIMIT
+    async fn lock_waits(&self) -> Vec<(String, String)> {
+        let stoppers = self.running.stoppers().into_iter();
+        let keys: HashMap<i32, String> = stoppers
+            .filter(|(_, stopper)| stopper.pid != 0)
+            .map(|(key, stopper)| (stopper.pid, key))
+            .collect();
+        if keys.len() < 2 {
+            return Vec::new();
+        }
+        let pids: Vec<String> = keys.keys().map(i32::to_string).collect();
+        let sql = format!(
+            "SELECT waiter, holder FROM unnest(ARRAY[{}]::int4[]) AS waiter, \
+             unnest(pg_blocking_pids(waiter)) AS holder",
+            pids.join(", ")
+        );
+        let asked = async {
+            let conn = self.pool.get().await.ok()?;
+            let answers = conn.client.simple_query(&sql).await.ok();
+            self.pool.put(conn);
+            answers
+        };
+        let Ok(Some(answers)) = tokio::time::timeout(WAITS_ASK_LIMIT, asked).await else {
+            return Vec::new();
+        };
+        let pair = |message: &SimpleQueryMessage| match message {
+            SimpleQueryMessage::Row(row) => {
+                Some((row.get(0)?.parse().ok()?, row.get(1)?.parse().ok()?))
+            }
+            _ => None,
+        };
+        waits_of(&keys, answers.iter().filter_map(pair))
+    }
 }
 
 /// tunnel_port: the port of 127.0.0.1 of an SSH tunnel (None: straight to the host and port of the settings)
@@ -469,13 +520,20 @@ fn tls_config() -> DbResult<rustls::ClientConfig> {
 }
 
 async fn open_conn(target: &Target) -> DbResult<Conn> {
-    let conn = connect_client(target).await?;
+    let mut conn = connect_client(target).await?;
     if target.is_read_only {
         conn.client
             .batch_execute(READ_ONLY_SESSION)
             .await
             .map_err(describe)?;
     }
+    // (a server that does not say it: its queries are cancelled all at once)
+    let pid = conn.client.simple_query("SELECT pg_backend_pid()").await;
+    conn.pid = pid
+        .ok()
+        .and_then(|answers| first_value(&answers))
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or(0);
     Ok(conn)
 }
 
@@ -500,6 +558,7 @@ async fn connect_client(target: &Target) -> DbResult<Conn> {
         Ok(client) => Ok(Conn {
             client: client?,
             notices,
+            pid: 0,
         }),
         Err(_) => Err(format!(
             "The server did not answer in {} s.",
@@ -1655,7 +1714,7 @@ impl Driver for PostgresDriver {
     async fn column_values(&self, request: &ValuesRequest) -> DbResult<ColumnValues> {
         let conn = self.pool.get().await?;
         let key = &request.cancel_key;
-        self.running.start(key, conn.client.cancel_token());
+        self.running.start(key, conn.stopper());
         let read = read_column_values(&conn.client, request, self).await;
         self.running.end(key);
         self.pool.put(conn);
@@ -1704,7 +1763,7 @@ impl Driver for PostgresDriver {
         let key = &request.cancel_key;
         let has_key = !key.is_empty();
         if has_key {
-            self.running.start(key, conn.client.cancel_token());
+            self.running.start(key, conn.stopper());
         }
         let check_stop = || match has_key {
             true => self.running.check(key),
@@ -1893,7 +1952,7 @@ impl Driver for PostgresDriver {
     ) -> DbResult<DatabaseExported> {
         let conn = open_conn(&self.pool.target).await?;
         let key = &request.cancel_key;
-        self.running.start(key, conn.client.cancel_token());
+        self.running.start(key, conn.stopper());
         let exported = pg_dump::export_database(&conn, &self.version, request, progress, out).await;
         self.running.end(key);
         progress.end(exported)
@@ -1908,7 +1967,7 @@ impl Driver for PostgresDriver {
         let opened = progress.end(pg_restore::open_file(file, progress))?;
         let conn = open_conn(&self.pool.target).await?;
         let key = &request.cancel_key;
-        self.running.start(key, conn.client.cancel_token());
+        self.running.start(key, conn.stopper());
         let imported = pg_restore::import_file(&conn.client, &request.database, opened).await;
         self.running.end(key);
         progress.end(imported)
@@ -1983,7 +2042,7 @@ impl Driver for PostgresDriver {
             .filter(|conn| !conn.client.is_closed())
             .ok_or(EXPORT_LOST_TEXT)?;
         let key = export_key(session);
-        self.running.start(&key, conn.client.cancel_token());
+        self.running.start(&key, conn.stopper());
         let exported = export_read_only(conn, database, statement, format, out).await;
         self.running.end(&key);
         conn.take_notices();
@@ -1995,7 +2054,7 @@ impl Driver for PostgresDriver {
             None => return Ok(false),
             // (its connection is not open yet: the run sees the mark)
             Some(None) => return Ok(true),
-            Some(Some(token)) => token,
+            Some(Some(stopper)) => stopper.token,
         };
         let cancel = async || match self.cancel_tls() {
             Some(tls) => token.cancel_query(tls).await,
@@ -2013,9 +2072,12 @@ impl Driver for PostgresDriver {
 
     async fn close(&self) {
         // WHY cancel_query(): one cancel may come between two statements of a script, which would be written to its end.
-        // WHY all at once: a script must not go on while the cancel of another one is on its way
+        // WHY all stopped at once: a script must not go on while the cancel of another one is on its way
         let sessions = self.running.stop_all();
-        join_all(sessions.iter().map(|session| self.cancel_query(session))).await;
+        let waits = self.lock_waits().await;
+        self.running
+            .cancel_all(&sessions, &waits, |session| self.cancel_query(session))
+            .await;
         let slots: Vec<Slot> = lock(&self.sessions).drain().map(|(_, slot)| slot).collect();
         for slot in slots {
             slot.lock().await.conn = None;

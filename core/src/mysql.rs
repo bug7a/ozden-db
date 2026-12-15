@@ -21,9 +21,9 @@ use crate::grid::{
     binary_cell, cell_sql, changed_text, check_editable, checked_cell, column_values_of, cut_cell,
     deleted_changed_text, describe_row, export_key, fill_marks, known_total, listed_column,
     make_order, make_where, order_column, page_sql_text, read_only_reason, row_gone_text,
-    save_sql_text, shown_bytes, takes_file, value_filter, values_sql, Running,
+    save_sql_text, shown_bytes, takes_file, value_filter, values_sql, waits_of, Running,
     EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT, NOT_ADDED_TEXT, NOT_ALONE_TEXT, PREVIEW_BYTES,
-    SAVE_PART_WRITTEN,
+    SAVE_PART_WRITTEN, WAITS_ASK_LIMIT,
 };
 use crate::mysql_databases::{self, read_content};
 use crate::mysql_dump;
@@ -61,13 +61,13 @@ use crate::{
     QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
-use futures::future::join_all;
 use mysql_async::consts::ColumnType;
 use mysql_async::prelude::*;
 use mysql_async::{
     Column, Conn, Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts, Statement, TxOpts,
     Value,
 };
+use std::collections::HashMap;
 use std::future::Future;
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -104,6 +104,12 @@ const LOCK_WAIT_ERROR: u16 = 1205;
 pub(crate) const LOCKED_TEXT: &str =
     "Another session uses it (a transaction it has not ended): Ozden DB waited 5 s, \
      and nothing is changed. End that transaction, then try again.";
+// The waits for a lock by the id of a connection: the rows of InnoDB, and the tables (a metadata lock). WHY both: a server
+// without the sys schema, or a user who may not read it, says nothing; then the queries are cancelled all at once
+const LOCK_WAITS_SQL: &[&str] = &[
+    "SELECT waiting_pid, blocking_pid FROM sys.innodb_lock_waits",
+    "SELECT waiting_pid, blocking_pid FROM sys.schema_table_lock_waits",
+];
 // WHY its own text: the statement that ran when Stop came ended (a SLEEP with no error), the ones after it were not sent
 const STOPPED_BEFORE_TEXT: &str = "The query was stopped: the statements after it were not run.";
 // WHY our own text: the one of the server tells to change a setting of MySQL Workbench
@@ -323,6 +329,34 @@ impl MySqlDriver {
             ));
         }
         check_statement(&first_word(statement), statement)
+    }
+
+    /// Which running query waits for a lock another one holds: (its key, the key of the holder). None are known when the
+    /// server does not say it in WAITS_ASK_LIMIT
+    async fn lock_waits(&self) -> Vec<(String, String)> {
+        let stoppers = self.running_queries.stoppers().into_iter();
+        let keys: HashMap<u64, String> = stoppers.map(|(key, id)| (u64::from(id), key)).collect();
+        if keys.len() < 2 {
+            return Vec::new();
+        }
+        let asked = async {
+            // WHY outside the pool: pages of tables may fill it
+            let mut conn = open_alone(&self.opts).await.ok()?;
+            let mut ids = Vec::new();
+            for sql in LOCK_WAITS_SQL {
+                let waits = conn.query::<(Option<u64>, Option<u64>), _>(*sql).await;
+                ids.extend(waits.unwrap_or_default());
+            }
+            let _ = conn.disconnect().await;
+            Some(ids)
+        };
+        let Ok(Some(ids)) = tokio::time::timeout(WAITS_ASK_LIMIT, asked).await else {
+            return Vec::new();
+        };
+        let known = ids
+            .into_iter()
+            .filter_map(|(waiter, holder)| Some((waiter?, holder?)));
+        waits_of(&keys, known)
     }
 
     /// KILL QUERY of the query of key, sent again while it runs on (must_cancel_again)
@@ -2478,9 +2512,12 @@ impl Driver for MySqlDriver {
     }
 
     async fn close(&self) {
-        // WHY all at once: a script must not go on while the cancel of another one is on its way
+        // WHY all stopped at once: a script must not go on while the cancel of another one is on its way
         let queries = self.running_queries.stop_all();
-        join_all(queries.iter().map(|query| self.cancel_query(query))).await;
+        let waits = self.lock_waits().await;
+        self.running_queries
+            .cancel_all(&queries, &waits, |query| self.cancel_query(query))
+            .await;
         for slot in self.sessions.take_all() {
             end_session(slot).await;
         }
