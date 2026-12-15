@@ -48,6 +48,13 @@ const FAR: Duration = Duration::from_millis(100);
 const FAR_HOLD: Duration = Duration::from_millis(100);
 /// A login on a slow server (an SSH tunnel, a slow TLS)
 const SLOW_LOGIN: Duration = Duration::from_secs(2);
+/// The logins of the KILLs of a close of two queries: one quick, one slow (a test of each: the slow one comes after the
+/// lock of the other session goes, or after the 3 s of the end of the app)
+const UNEVEN_LOGINS: &[Duration] = &[Duration::from_millis(50), Duration::from_millis(1200)];
+const UNEVEN_LOGINS_AT_THE_END: &[Duration] =
+    &[Duration::from_millis(50), Duration::from_millis(3600)];
+/// When the other session lets its rows go, after the close began
+const LET_GO_AFTER: Duration = Duration::from_millis(650);
 
 /// A routine that takes 1 s, and 2 s more after its first cancel (it catches the cancel, as a routine of a person may):
 /// the script cancelled first ends long after the other one
@@ -438,8 +445,8 @@ fn waiting_sql(place: &Place) -> String {
 struct SlowWire {
     port: u16,
     held: Arc<Mutex<Vec<u8>>>,
-    /// How late a new connection comes (make_logins_late)
-    late: Arc<Mutex<Duration>>,
+    /// How late the next new connections come, in turn; the last one stays for the ones after (make_logins_late)
+    late: Arc<Mutex<Vec<Duration>>>,
 }
 
 impl SlowWire {
@@ -448,7 +455,7 @@ impl SlowWire {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let held: Arc<Mutex<Vec<u8>>> = Arc::default();
-        let late: Arc<Mutex<Duration>> = Arc::default();
+        let late: Arc<Mutex<Vec<Duration>>> = Arc::default();
         let (looked_at, late_now) = (held.clone(), late.clone());
         tokio::spawn(async move {
             while let Ok((near, _)) = listener.accept().await {
@@ -457,7 +464,7 @@ impl SlowWire {
                     hold,
                     held: looked_at.clone(),
                 };
-                let late = *late_now.lock().unwrap();
+                let late = next_late(&mut late_now.lock().unwrap());
                 let server = server.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(late).await;
@@ -472,9 +479,19 @@ impl SlowWire {
         *self.held.lock().unwrap() = bytes;
     }
 
-    /// From now on each new connection comes late (a slow login: an SSH tunnel, a slow TLS)
-    fn make_logins_late(&self, late: Duration) {
-        *self.late.lock().unwrap() = late;
+    /// From now on the new connections come late, the first late[0], the next late[1]... and the ones after the last as
+    /// it (a slow login: an SSH tunnel, a slow TLS)
+    fn make_logins_late(&self, late: &[Duration]) {
+        *self.late.lock().unwrap() = late.to_vec();
+    }
+}
+
+/// How late the next new connection comes (none: at once)
+fn next_late(late: &mut Vec<Duration>) -> Duration {
+    match late.len() {
+        0 => Duration::ZERO,
+        1 => late[0],
+        _ => late.remove(0),
     }
 }
 
@@ -717,11 +734,93 @@ async fn one_query_is_stopped_at_the_end_of_the_app_through_a_slow_login() {
     let update = run_in_tab(&driver, "tab", &place, long_update);
     tokio::time::sleep(STARTING).await;
     assert!(!update.is_finished());
-    wire.make_logins_late(SLOW_LOGIN);
+    wire.make_logins_late(&[SLOW_LOGIN]);
     // (what is not done at the limit is dropped: the app ends)
     let _ = tokio::time::timeout(END_LIMIT, driver.close()).await;
     let update = update.await.unwrap();
     let values = place.rows("SELECT v FROM tasks").await;
     assert_eq!(values, ["0"], "the UPDATE ran on: {:?}", update.error);
+    place.close().await;
+}
+
+/// A connection of the app to place through a slow wire, and the wire
+async fn open_by_wire(place: &Place) -> (SlowWire, Arc<dyn Driver>) {
+    let server = format!("{}:{}", place.settings.host, place.settings.port);
+    let wire = SlowWire::to(server, Duration::ZERO, Duration::ZERO).await;
+    let by_wire = ConnectionSettings {
+        host: "127.0.0.1".to_string(),
+        port: wire.port,
+        ..place.settings.clone()
+    };
+    let driver: Arc<dyn Driver> = Arc::from(open(&by_wire).await);
+    (wire, driver)
+}
+
+/// Two tabs delete rows 1 and 2, and both wait for another session that holds them; the connection closes, the login of
+/// one KILL is quick and the other one slow, and the other session lets its rows go between them: neither DELETE may run.
+/// WHY: a connection that opened sends every KILL not sent yet, not only its own
+#[tokio::test]
+async fn the_kills_of_a_close_do_not_wait_for_a_slow_login() {
+    let place = make_place("mysql", "stops_uneven").await;
+    place
+        .run("CREATE TABLE tasks (id INT PRIMARY KEY, v INT); INSERT INTO tasks VALUES (1, 0), (2, 0), (3, 0)")
+        .await;
+    let holding = "START TRANSACTION; SELECT * FROM tasks WHERE id IN (1, 2) FOR UPDATE";
+    let held = place
+        .driver
+        .run_in_session("other", &place.name, holding, true);
+    assert!(held.await.unwrap().in_transaction);
+    let (wire, driver) = open_by_wire(&place).await;
+    let first = run_in_tab(
+        &driver,
+        "tab-1",
+        &place,
+        "DELETE FROM tasks WHERE id = 1".to_string(),
+    );
+    let second = run_in_tab(
+        &driver,
+        "tab-2",
+        &place,
+        "DELETE FROM tasks WHERE id = 2".to_string(),
+    );
+    tokio::time::sleep(STARTING).await;
+    assert!(!first.is_finished() && !second.is_finished(), "both wait");
+    wire.make_logins_late(UNEVEN_LOGINS);
+    let let_go = async {
+        tokio::time::sleep(LET_GO_AFTER).await;
+        let ended = place
+            .driver
+            .run_in_session("other", &place.name, "ROLLBACK", true);
+        assert_eq!(ended.await.unwrap().error, None);
+    };
+    tokio::join!(driver.close(), let_go);
+    let runs = [first.await.unwrap(), second.await.unwrap()];
+    let rows = place.rows("SELECT id FROM tasks ORDER BY id").await;
+    let errors: Vec<_> = runs.iter().map(|run| &run.error).collect();
+    assert_eq!(rows, ["1", "2", "3"], "{errors:?}");
+    place.close().await;
+}
+
+/// The app ends while two tabs run a long UPDATE each; the login of one KILL is quick, the other one comes after the 3 s
+/// of the end of the app: neither UPDATE may be saved after it
+#[tokio::test]
+async fn the_end_of_the_app_does_not_wait_for_a_slow_login_of_one_kill() {
+    let place = make_place("mysql", "stops_uneven_end").await;
+    place
+        .run("CREATE TABLE tasks (id INT PRIMARY KEY, v INT); INSERT INTO tasks VALUES (1, 0), (2, 0)")
+        .await;
+    let (wire, driver) = open_by_wire(&place).await;
+    let update = |id: u32| format!("UPDATE tasks SET v = 99 + SLEEP(5) WHERE id = {id}");
+    let first = run_in_tab(&driver, "tab-1", &place, update(1));
+    let second = run_in_tab(&driver, "tab-2", &place, update(2));
+    tokio::time::sleep(STARTING).await;
+    assert!(!first.is_finished() && !second.is_finished());
+    wire.make_logins_late(UNEVEN_LOGINS_AT_THE_END);
+    // (what is not done at the limit is dropped: the app ends)
+    let _ = tokio::time::timeout(END_LIMIT, driver.close()).await;
+    let runs = [first.await.unwrap(), second.await.unwrap()];
+    let values = place.rows("SELECT v FROM tasks ORDER BY id").await;
+    let errors: Vec<_> = runs.iter().map(|run| &run.error).collect();
+    assert_eq!(values, ["0", "0"], "{errors:?}");
     place.close().await;
 }

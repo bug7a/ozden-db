@@ -329,22 +329,75 @@ impl MySqlDriver {
 
     /// KILL QUERY of the query of key, sent again while it runs on (must_cancel_again)
     async fn kill_query(&self, conn: &mut Conn, key: &str, connection_id: u32) -> DbResult<()> {
-        let cancel = format!("KILL QUERY {connection_id}");
-        match conn.query_drop(&cancel).await {
-            Ok(()) => {}
-            // WHY no error: the query is stopped, with its connection
-            Err(mysql_async::Error::Server(server)) if server.code == NO_SUCH_THREAD_ERROR => {
-                return Ok(())
-            }
-            Err(error) => return Err(describe(error)),
+        let is_gone = send_kill(conn, connection_id).await.map_err(describe)?;
+        if !is_gone {
+            self.kill_again(conn, key, connection_id).await;
         }
+        Ok(())
+    }
+
+    /// KILL QUERY again while the query of key runs on (must_cancel_again: one may come between two statements)
+    async fn kill_again(&self, conn: &mut Conn, key: &str, connection_id: u32) {
         let mut sent = 1;
         while self.running_queries.must_cancel_again(key, sent).await {
             // (an error: the connection of the query is gone, and the query with it)
-            let _ = conn.query_drop(&cancel).await;
+            let _ = send_kill(conn, connection_id).await;
             sent += 1;
         }
-        Ok(())
+    }
+
+    /// The KILLs of a close of several queries, a queue: one login for each opens at once, and every connection that
+    /// opens sends the next KILL not sent yet until none is left, then sends its own again while their queries run. WHY: a
+    /// slow login must not hold the KILL of its query while another connection is open (the end of the app gives 3 s),
+    /// and a server with room for one more connection gets them all on it. A KILL is sent once; one whose connection
+    /// failed goes back to the queue for another
+    async fn kill_all(&self, running: Vec<(String, u32)>) {
+        let count = running.len();
+        let queue = std::sync::Mutex::new(running);
+        let next = || {
+            queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pop()
+        };
+        let (finished, mut finishing) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let killer = || async {
+            let Ok(mut conn) = open_alone(&self.opts).await else {
+                return;
+            };
+            let mut sent = Vec::new();
+            while let Some((key, id)) = next() {
+                match send_kill(&mut conn, id).await {
+                    Ok(true) => {
+                        let _ = finished.send(());
+                    }
+                    Ok(false) => sent.push((key, id)),
+                    Err(_) => {
+                        let mut queue = queue
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        queue.push((key, id));
+                        break;
+                    }
+                }
+            }
+            for (key, id) in sent {
+                self.kill_again(&mut conn, &key, id).await;
+                let _ = finished.send(());
+            }
+            let _ = conn.disconnect().await;
+        };
+        let killers = join_all((0..count).map(|_| killer()));
+        // WHY not the end of every login: one still on its way when every KILL is done is not needed
+        let all_finished = async {
+            for _ in 0..count {
+                let _ = finishing.recv().await;
+            }
+        };
+        tokio::select! {
+            _ = killers => {}
+            () = all_finished => {}
+        }
     }
 
     /// The statements of sql one by one, as the mysql client sends them. WHY not the whole text at once: a Stop
@@ -503,6 +556,16 @@ fn make_options(
         options = options.setup(vec![READ_ONLY_SESSION]);
     }
     options
+}
+
+/// A KILL QUERY of the query of a connection; true: the connection is gone, and its query with it
+async fn send_kill(conn: &mut Conn, connection_id: u32) -> mysql_async::Result<bool> {
+    match conn.query_drop(format!("KILL QUERY {connection_id}")).await {
+        Ok(()) => Ok(false),
+        // WHY no error: the query is stopped, with its connection
+        Err(mysql_async::Error::Server(server)) if server.code == NO_SUCH_THREAD_ERROR => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 async fn get_conn(pool: &Pool) -> DbResult<Conn> {
@@ -2490,7 +2553,13 @@ impl Driver for MySqlDriver {
         // WHY all stopped before the first KILL, and the KILLs at once: a script must not go on while the cancel of another
         // one is on its way. WHY in no order (PostgreSQL has one): a limit, plan.md
         let queries = self.running_queries.stop_all();
-        join_all(queries.iter().map(|query| self.cancel_query(query))).await;
+        let running = self.running_queries.stoppers();
+        if running.len() < 2 {
+            // (one query: its KILL as the one of a Stop)
+            join_all(queries.iter().map(|query| self.cancel_query(query))).await;
+        } else {
+            self.kill_all(running).await;
+        }
         for slot in self.sessions.take_all() {
             end_session(slot).await;
         }
