@@ -1501,7 +1501,7 @@ WindowCheck.run = async function () {
     WindowCheck.pressDialogButton("Stop and close");
     await WindowCheck.until(function () { return !App.tabs.includes(openedTab); }, "the tab of a script that has ended closes");
     WindowCheck.expect(runningCloseText.includes("Stop the running query?") && runningCloseText.includes("the transaction this tab has open is taken back") && Dialog.getTop() == null, "Session: a tab with a script that runs asks before it stops it, and nothing more when the script ended the transaction: " + runningCloseText);
-    WindowCheck.expect(leaveInTransactionText.includes("Stop the running query and roll back the open transaction?"), "Session: the question of the window names the transaction a running query is stopped in: " + leaveInTransactionText);
+    WindowCheck.expect(leaveInTransactionText.includes("Stop the running query?") && leaveInTransactionText.includes("the transaction it runs in is taken back with it unless the query has ended it"), "Session: the question of the window names the transaction a running query is stopped in, and does not count it as one that is surely open: " + leaveInTransactionText);
     // A SCRIPT THAT OPENED ITS OWN TRANSACTION (the app knows it with its answer only): the tab and the window ask before it
     // is stopped, and the transaction it leaves open is asked about then
     const scriptTab = openQueryTab(query.database);

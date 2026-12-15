@@ -1334,9 +1334,8 @@ const getChangedTabs = function () {
     return App.tabs.filter(function (tab) { return tab.view.hasChanges(); });
 };
 
-// What tabs with something not saved lose when they are let go, each tab in one of the lists (a query that runs in an open
-// transaction in two: the transaction is taken back with it). waiting: the server has not answered its Save or its COMMIT;
-// inDoubt: the answer of its Save was lost (nobody here knows what these two lose)
+// What tabs with something not saved lose when they are let go, each tab in one of the lists. waiting: the server has not
+// answered its Save or its COMMIT; inDoubt: the answer of its Save was lost (nobody here knows what these two lose)
 const sortLostTabs = function (tabs) {
     const lost = { waiting: [], inDoubt: [], running: [], transactions: [], cells: [] };
     const listOf = function (view) {
@@ -1345,11 +1344,7 @@ const sortLostTabs = function (tabs) {
         if (view.isRunning) return lost.running;
         return view.inTransaction ? lost.transactions : lost.cells;
     };
-    tabs.forEach(function (tab) {
-        const list = listOf(tab.view);
-        list.push(tab);
-        if (list == lost.running && tab.view.inTransaction) lost.transactions.push(tab);
-    });
+    tabs.forEach(function (tab) { listOf(tab.view).push(tab); });
     return lost;
 };
 
@@ -1380,7 +1375,10 @@ const confirmLeave = function (tabs) {
     if (!acts.length && !lost.inDoubt.length) return confirmLeaveSave();
     if (!acts.length && !lost.waiting.length) return TableTab.confirmLetGo(lost.inDoubt[0].view);
     const messages = [];
-    if (lost.running.length) messages.push("A query that still runs is stopped: what it has committed stays saved, its other changes are taken back.");
+    // WHY "unless": a query of the tab may have ended its transaction (a COMMIT, CREATE TABLE of MySQL), and nobody knows it until its answer comes
+    const runsInTransaction = lost.running.some(function (tab) { return tab.view.inTransaction; });
+    if (runsInTransaction) messages.push("A query that still runs is stopped, and the transaction it runs in is taken back with it unless the query has ended it already: what is committed stays saved.");
+    else if (lost.running.length) messages.push("A query that still runs is stopped: what it has committed stays saved, its other changes are taken back.");
     if (lost.transactions.length) messages.push("The changes of an open transaction are not saved until COMMIT in its SQL tab.");
     if (cellCount) messages.push("The changed cells are not saved to the database" + (messages.length ? " either." : "."));
     if (lost.waiting.length) messages.push("The server has not answered a Save or a COMMIT of " + (acts.length ? "another tab" : "a tab") + " yet: its changes may be written or not.");
