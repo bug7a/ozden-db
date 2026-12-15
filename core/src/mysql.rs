@@ -103,6 +103,9 @@ const LOCK_WAIT_S: u32 = 5;
 const LOCK_WAIT_ERROR: u16 = 1205;
 // The error of a KILL whose connection is gone, and its query with it (a closed tab ended it first)
 const NO_SUCH_THREAD_ERROR: u16 = 1094;
+// How long a KILL waits for its answer (its login has a limit of its own). WHY: one that stays on its way must not hold a
+// close, and the end of the sessions after it (a row a transaction holds stays locked until then)
+const KILL_ANSWER_LIMIT: Duration = Duration::from_secs(1);
 pub(crate) const LOCKED_TEXT: &str =
     "Another session uses it (a transaction it has not ended): Ozden DB waited 5 s, \
      and nothing is changed. End that transaction, then try again.";
@@ -327,24 +330,32 @@ impl MySqlDriver {
         check_statement(&first_word(statement), statement)
     }
 
-    /// KILL QUERY of the query of key, sent again while it runs on (must_cancel_again)
-    async fn kill_query(&self, conn: &mut Conn, key: &str, connection_id: u32) -> DbResult<()> {
+    /// KILL QUERY of the query of key, sent again while it runs on (must_cancel_again), each answer waited for
+    /// KILL_ANSWER_LIMIT at most. Ok(false): an answer did not come, and the connection is not used again
+    async fn kill_query(&self, conn: &mut Conn, key: &str, connection_id: u32) -> DbResult<bool> {
         let cancel = format!("KILL QUERY {connection_id}");
-        match conn.query_drop(&cancel).await {
+        let Ok(sent) = tokio::time::timeout(KILL_ANSWER_LIMIT, conn.query_drop(&cancel)).await
+        else {
+            return Ok(false);
+        };
+        match sent {
             Ok(()) => {}
             // WHY no error: the query is stopped, with its connection
             Err(mysql_async::Error::Server(server)) if server.code == NO_SUCH_THREAD_ERROR => {
-                return Ok(())
+                return Ok(true)
             }
             Err(error) => return Err(describe(error)),
         }
         let mut sent = 1;
         while self.running_queries.must_cancel_again(key, sent).await {
             // (an error: the connection of the query is gone, and the query with it)
-            let _ = conn.query_drop(&cancel).await;
+            let again = tokio::time::timeout(KILL_ANSWER_LIMIT, conn.query_drop(&cancel)).await;
+            if again.is_err() {
+                return Ok(false);
+            }
             sent += 1;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// The statements of sql one by one, as the mysql client sends them. WHY not the whole text at once: a Stop
@@ -363,14 +374,23 @@ impl MySqlDriver {
                 Ok(None) => return ScriptRun::of(results, None, false),
                 Err(error) => return ScriptRun::of(results, Some(error), false),
             };
-            if ran > 0 && self.running_queries.check(session).is_err() {
-                return ScriptRun::of(results, Some(STOPPED_BEFORE_TEXT.to_string()), false);
+            // WHY before the first one too: the mode of the session may have been asked after the stop came
+            if self.running_queries.check(session).is_err() {
+                return ScriptRun::of(results, Some(stopped_text(ran)), false);
             }
             if let Err(refused) = self.check_lock(statement) {
                 return ScriptRun::of(results, Some(refused), false);
             }
+            let exact = prepare_exact(conn, statement).await;
+            // WHY again: the answer of the prepare may come after the stop, and the statement must not run then
+            if self.running_queries.check(session).is_err() {
+                if let Some(prepared) = exact {
+                    forget(conn, prepared).await;
+                }
+                return ScriptRun::of(results, Some(stopped_text(ran)), false);
+            }
             ran += 1;
-            let (mut read, error) = read_results(conn, statement).await;
+            let (mut read, error) = read_results(conn, statement, exact).await;
             results.append(&mut read);
             if let Some(error) = error {
                 let is_alone = ran == 1 && results.is_empty() && !script.has_more(backslashes);
@@ -524,6 +544,14 @@ async fn statement_for(
         columns,
     };
     statement_of(database, table, change, &context)
+}
+
+/// The error of a run whose stop came before statement number ran (0: before the first)
+fn stopped_text(ran: usize) -> String {
+    match ran {
+        0 => STOPPED_TEXT.to_string(),
+        _ => STOPPED_BEFORE_TEXT.to_string(),
+    }
 }
 
 /// A connection outside the pool
@@ -700,12 +728,14 @@ fn to_value(text: &Option<String>) -> Value {
     }
 }
 
-/// Reads the statements of sql one after the other (the text protocol). An error keeps the results before it.
+/// Reads the statements of sql one after the other (the text protocol; exact: prepare_exact() of it, run in the binary
+/// protocol). An error keeps the results before it.
 async fn read_results(
     conn: &mut Conn,
     sql: &str,
+    exact: Option<Statement>,
 ) -> (Vec<QueryResult>, Option<mysql_async::Error>) {
-    if let Some(statement) = prepare_exact(conn, sql).await {
+    if let Some(statement) = exact {
         let read = read_exact_rows(conn, statement.clone()).await;
         forget(conn, statement).await;
         return match read {
@@ -2482,8 +2512,11 @@ impl Driver for MySqlDriver {
         // behind them (the end of the app gives its servers a few seconds)
         let mut conn = open_alone(&self.opts).await?;
         let killed = self.kill_query(&mut conn, session, connection_id).await;
-        let _ = conn.disconnect().await;
-        killed.map(|()| true)
+        // (a connection whose answer did not come is dropped: its disconnect would wait for it too)
+        if killed != Ok(false) {
+            let _ = conn.disconnect().await;
+        }
+        killed.map(|_| true)
     }
 
     async fn close(&self) {

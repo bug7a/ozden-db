@@ -3,8 +3,10 @@
 // stops.rs - Ozden DB v0.4
 // WHAT IS STOPPED SENDS NO NEXT STATEMENT, also when it is not alone: the scripts of all the tabs of a connection that
 // closes (the end of the app closes them all, best effort: a statement the server has started may still end), a KILL of
-// MySQL while pages of tables fill the pool or behind a slow login, a Stop that comes with a closed tab, and a script
-// whose SQLite file is held by another program when the tab opens it or reads the plan of a statement.
+// MySQL while pages of tables fill the pool or behind a slow login, or whose answer does not come, a Stop that comes with
+// a closed tab, a stop that comes while the driver waits for an answer of its own before a statement (the state of a
+// transaction, the mode of a session, a prepare), and a script whose SQLite file is held by another program when the tab
+// opens it or reads the plan of a statement.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -18,7 +20,9 @@ use ozden_db_core::{
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 /// The kinds that are reached over a network
@@ -517,5 +521,205 @@ async fn one_query_is_stopped_at_the_end_of_the_app_through_a_slow_login() {
     let update = update.await.unwrap();
     let values = place.rows("SELECT v FROM tasks").await;
     assert_eq!(values, ["0"], "the UPDATE ran on: {:?}", update.error);
+    place.close().await;
+}
+
+/// How long the answer wire holds the answer it is told to hold (the stop comes then). WHY 250 ms: a close sends its
+/// cancel again every 100 ms while the run goes on, and one that lands while the statement runs would stop it all the same
+const HELD_ANSWER: Duration = Duration::from_millis(250);
+/// An answer that does not come (held longer than any test)
+const NO_ANSWER: Duration = Duration::from_secs(3600);
+/// The table of the tests of a held answer, and what it has after them when nothing more was written
+const NOTES_TABLE: &str = "CREATE TABLE notes (id INT PRIMARY KEY, v INT, note TEXT); INSERT INTO notes VALUES (1, 10, 'old')";
+const NOTES_KEPT: &[&str] = &["1 10 old"];
+
+/// What the answer wire looks for, and how late it makes the answer to it (None: nothing)
+type AnswerRule = Arc<Mutex<Option<(Vec<u8>, Duration)>>>;
+
+/// A port of 127.0.0.1 whose connections go on to the test server; the answer to the first thing a client sends with the
+/// bytes it is told to look for (hold_answer_to) comes late, and the test is told when it is held
+struct AnswerWire {
+    port: u16,
+    rule: AnswerRule,
+    holding: Arc<Notify>,
+}
+
+impl AnswerWire {
+    /// server: "host:port"
+    async fn to(server: String) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let rule: AnswerRule = Arc::default();
+        let holding = Arc::new(Notify::new());
+        let (looked_at, told) = (rule.clone(), holding.clone());
+        tokio::spawn(async move {
+            while let Ok((near, _)) = listener.accept().await {
+                let carried = carry_answers(near, server.clone(), looked_at.clone(), told.clone());
+                tokio::spawn(carried);
+            }
+        });
+        Self {
+            port,
+            rule,
+            holding,
+        }
+    }
+
+    /// The answer to the next thing sent with bytes comes late (once)
+    fn hold_answer_to(&self, bytes: &[u8], late: Duration) {
+        *self.rule.lock().unwrap() = Some((bytes.to_vec(), late));
+    }
+
+    /// The settings of place through this wire
+    fn settings(&self, place: &Place) -> ConnectionSettings {
+        ConnectionSettings {
+            host: "127.0.0.1".to_string(),
+            port: self.port,
+            ..place.settings.clone()
+        }
+    }
+}
+
+/// The lateness of the rule when sent has its bytes (the rule is then used up)
+fn take_rule(rule: &Mutex<Option<(Vec<u8>, Duration)>>, sent: &[u8]) -> Option<Duration> {
+    let mut armed = rule.lock().unwrap();
+    let (looked_for, _) = armed.as_ref()?;
+    let has_them = sent
+        .windows(looked_for.len())
+        .any(|part| part == looked_for);
+    match has_them {
+        true => armed.take().map(|(_, late)| late),
+        false => None,
+    }
+}
+
+async fn carry_answers(near: TcpStream, server: String, rule: AnswerRule, holding: Arc<Notify>) {
+    let Ok(far) = TcpStream::connect(server).await else {
+        return;
+    };
+    let (mut near_out, mut near_in) = near.into_split();
+    let (mut far_out, mut far_in) = far.into_split();
+    let late_answer: Mutex<Option<Duration>> = Mutex::new(None);
+    let asks = async {
+        let mut bytes = vec![0; 64 * 1024];
+        loop {
+            let size = near_out.read(&mut bytes).await.unwrap_or(0);
+            if size == 0 {
+                return;
+            }
+            let sent = &bytes[..size];
+            if let Some(late) = take_rule(&rule, sent) {
+                *late_answer.lock().unwrap() = Some(late);
+            }
+            if far_in.write_all(sent).await.is_err() {
+                return;
+            }
+        }
+    };
+    let answers = async {
+        let mut bytes = vec![0; 64 * 1024];
+        loop {
+            let size = far_out.read(&mut bytes).await.unwrap_or(0);
+            if size == 0 {
+                return;
+            }
+            let late = late_answer.lock().unwrap().take();
+            if let Some(late) = late {
+                holding.notify_one();
+                tokio::time::sleep(late).await;
+            }
+            if near_in.write_all(&bytes[..size]).await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        () = asks => {}
+        () = answers => {}
+    }
+}
+
+/// Runs sql in a tab of place through an answer wire that holds the answer to the first thing sent with bytes, and
+/// closes the connection while it is held: the rows of notes after it (no statement of sql may run after the stop)
+async fn close_while_an_answer_is_held(place: &Place, sql: &str, bytes: &[u8]) -> Vec<String> {
+    place.run(NOTES_TABLE).await;
+    let server = format!("{}:{}", place.settings.host, place.settings.port);
+    let wire = AnswerWire::to(server).await;
+    let driver: Arc<dyn Driver> = Arc::from(open(&wire.settings(place)).await);
+    wire.hold_answer_to(bytes, HELD_ANSWER);
+    let run = run_in_tab(&driver, "tab", place, sql.to_string());
+    wire.holding.notified().await;
+    driver.close().await;
+    let _ = run.await.unwrap();
+    place
+        .rows("SELECT CONCAT(id, ' ', v, ' ', note) FROM notes ORDER BY id")
+        .await
+}
+
+/// A COMMIT of a script waits for the state of its transaction (PostgreSQL asks it with a savepoint), and the connection
+/// closes then: the COMMIT must not be sent
+#[tokio::test]
+async fn a_commit_is_not_sent_after_a_stop_while_its_transaction_is_asked() {
+    let place = make_place("postgres", "stops_commit_asked").await;
+    let sql = "BEGIN; UPDATE notes SET v = 99 WHERE id = 1; COMMIT; INSERT INTO notes VALUES (2, 88, 'new')";
+    let rows = close_while_an_answer_is_held(&place, sql, b"SAVEPOINT ozden_db_probe").await;
+    assert_eq!(rows, NOTES_KEPT);
+    place.close().await;
+}
+
+/// A script with a backslash waits for the mode of its session (MySQL reads a backslash by it) before its first
+/// statement, and the connection closes then: its first statement must not be sent
+#[tokio::test]
+async fn the_first_statement_is_not_sent_after_a_stop_while_the_mode_is_asked() {
+    let place = make_place("mysql", "stops_mode_asked").await;
+    let sql = "UPDATE notes SET note = 'one\\ntwo' WHERE id = 1; DELETE FROM notes WHERE id = 1";
+    let rows = close_while_an_answer_is_held(&place, sql, b"SELECT @@SESSION.sql_mode").await;
+    assert_eq!(rows, NOTES_KEPT);
+    place.close().await;
+}
+
+/// A statement that may give rows is prepared first (the types of its result), and the connection closes while the
+/// answer of the prepare is on its way: the statement must not run
+#[tokio::test]
+async fn a_statement_is_not_run_after_a_stop_while_it_is_prepared() {
+    let mut wrong = Vec::new();
+    for kind in SERVERS {
+        let place = make_place(kind, "stops_prepared").await;
+        let sql = "SELECT 1; WITH chosen AS (SELECT 1 AS id) UPDATE notes SET v = 99 WHERE id = (SELECT id FROM chosen); \
+                   DELETE FROM notes WHERE id = 1";
+        let rows = close_while_an_answer_is_held(&place, sql, b"WITH chosen").await;
+        if rows != NOTES_KEPT {
+            wrong.push(format!("{kind}: {rows:?}"));
+        }
+        place.close().await;
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The KILL of a query of a connection that closes gets no answer (it reached the server, its answer stays on the way):
+/// the close must end all the same, and the transaction another tab left open is taken back (its row is free)
+#[tokio::test]
+async fn a_kill_without_an_answer_does_not_hold_the_close() {
+    let place = make_place("mysql", "stops_no_answer").await;
+    place.run(NOTES_TABLE).await;
+    let server = format!("{}:{}", place.settings.host, place.settings.port);
+    let wire = AnswerWire::to(server).await;
+    let driver: Arc<dyn Driver> = Arc::from(open(&wire.settings(&place)).await);
+    let holding = "START TRANSACTION; UPDATE notes SET v = 1 WHERE id = 1";
+    let held = driver
+        .run_in_session("tab-1", &place.name, holding, true)
+        .await;
+    assert!(held.unwrap().in_transaction);
+    let sleeping = run_in_tab(&driver, "tab-2", &place, "SELECT SLEEP(5)".to_string());
+    tokio::time::sleep(STARTING).await;
+    wire.hold_answer_to(b"KILL QUERY", NO_ANSWER);
+    let is_closed = tokio::time::timeout(END_LIMIT, driver.close())
+        .await
+        .is_ok();
+    let _ = sleeping.await;
+    assert!(is_closed, "the close waits for the answer of a KILL");
+    place
+        .run("SET SESSION innodb_lock_wait_timeout = 1; UPDATE notes SET v = 5 WHERE id = 1")
+        .await;
     place.close().await;
 }

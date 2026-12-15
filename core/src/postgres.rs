@@ -299,8 +299,18 @@ impl PostgresDriver {
                 break;
             }
             let saves_nothing = is_failed_commit(conn, statement).await;
+            let types = result_types(conn, statement).await;
+            // WHY the stop again: the answers of the two questions above (the state of the transaction, the types of a
+            // result) may come after it, and the statement must not be sent then
+            if let Err(stopped) = self.running.check(session) {
+                run.error = Some(stopped);
+                break;
+            }
             conn.take_notices();
-            let result = run_statement(conn, statement).await;
+            let result = match types {
+                Ok(types) => run_statement(conn, statement, types.unwrap_or_default()).await,
+                Err(error) => Err(error),
+            };
             run.warnings = conn.take_notices();
             match result {
                 Ok(mut result) => {
@@ -1325,9 +1335,8 @@ fn column_of_result(name: &str, type_of: Option<&Type>) -> ColumnInfo {
 }
 
 /// One statement with the simple query (every value as its text): its rows (the first QUERY_ROW_LIMIT kept, all of
-/// them counted) or the count of the rows it changed
-async fn run_statement(conn: &Conn, statement: &str) -> DbResult<QueryResult> {
-    let types = result_types(conn, statement).await?.unwrap_or_default();
+/// them counted) or the count of the rows it changed. types: result_types() of it
+async fn run_statement(conn: &Conn, statement: &str, types: Vec<Type>) -> DbResult<QueryResult> {
     let stream = conn
         .client
         .simple_query_raw(statement)
