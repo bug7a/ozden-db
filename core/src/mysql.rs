@@ -106,11 +106,16 @@ const NO_SUCH_THREAD_ERROR: u16 = 1094;
 pub(crate) const LOCKED_TEXT: &str =
     "Another session uses it (a transaction it has not ended): Ozden DB waited 5 s, \
      and nothing is changed. End that transaction, then try again.";
-// The waits for a lock by the id of a connection: the rows of InnoDB, and the tables (a metadata lock). WHY both: a server
-// without the sys schema, or a user who may not read it, says nothing; then the queries are cancelled all at once
+// The waits for a lock by the id of a connection: the rows of InnoDB, and the tables (a metadata lock); the last one for
+// MariaDB, whose sys schema may not say the waits of InnoDB (information_schema has them there, not in MySQL 8). WHY all: a
+// server that says none of them, or a user who may not read them, says nothing; then the queries are cancelled all at once
 const LOCK_WAITS_SQL: &[&str] = &[
     "SELECT waiting_pid, blocking_pid FROM sys.innodb_lock_waits",
     "SELECT waiting_pid, blocking_pid FROM sys.schema_table_lock_waits",
+    "SELECT waiting.trx_mysql_thread_id, holding.trx_mysql_thread_id \
+     FROM information_schema.INNODB_LOCK_WAITS wait \
+     JOIN information_schema.INNODB_TRX waiting ON waiting.trx_id = wait.requesting_trx_id \
+     JOIN information_schema.INNODB_TRX holding ON holding.trx_id = wait.blocking_trx_id",
 ];
 // WHY its own text: the statement that ran when Stop came ended (a SLEEP with no error), the ones after it were not sent
 const STOPPED_BEFORE_TEXT: &str = "The query was stopped: the statements after it were not run.";
