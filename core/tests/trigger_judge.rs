@@ -161,6 +161,7 @@ const BODIES: &[(&[&str], &str)] = &[
     (&[MYSQL], "INSERT INTO kept (note) SELECT DATE_ADD(s.start, INTERVAL s.hour HOUR) FROM shifts s;"),
     (&[MYSQL], "INSERT INTO kept (note) SELECT start + INTERVAL hour * 2 DAY FROM shifts;"),
     (&[MYSQL], "INSERT INTO kept (note) SELECT start + INTERVAL 2 * hour MINUTE FROM shifts;"),
+    (&[MYSQL], "INSERT INTO kept (note) SELECT DATE_ADD(start, INTERVAL hour HOUR_MINUTE) FROM shifts;"),
     (&[MYSQL], "UPDATE shifts SET start = start + INTERVAL '5' MINUTE WHERE hour = '9';"),
     (&[MYSQL], "UPDATE shifts SET start = start + INTERVAL '5' HOUR WHERE id = 1;"),
     (&[MYSQL], "UPDATE shifts SET start = INTERVAL '5' HOUR + start;"),

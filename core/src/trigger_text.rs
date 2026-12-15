@@ -169,6 +169,20 @@ const UNITS: &[&str] = &[
     "quarter",
     "year",
 ];
+/// The units of MySQL made of two (INTERVAL '8:30' HOUR_MINUTE): words of the language only, never a column
+const MYSQL_TWO_UNITS: &[&str] = &[
+    "second_microsecond",
+    "minute_microsecond",
+    "minute_second",
+    "hour_microsecond",
+    "hour_second",
+    "hour_minute",
+    "day_microsecond",
+    "day_second",
+    "day_minute",
+    "day_hour",
+    "year_month",
+];
 /// The functions whose first word is one
 const UNIT_FUNCTIONS: &[&str] = &["extract", "timestampadd", "timestampdiff"];
 /// The words a value follows, beside the ones of NOT_NAMES
@@ -716,9 +730,10 @@ fn has_unit_after(parts: &[Part], place: usize) -> bool {
     false
 }
 
-/// A unit right after a value (place is not the first one)
+/// A unit of MySQL right after a value (place is not the first one)
 fn is_own_unit(parts: &[Part], place: usize) -> bool {
-    is_word(parts, place, UNITS) && is_end_of_value(&parts[place - 1])
+    let is_unit = is_word(parts, place, UNITS) || is_word(parts, place, MYSQL_TWO_UNITS);
+    is_unit && is_end_of_value(&parts[place - 1])
 }
 
 /// Does a value end with this part (a number, a column, a parenthesis)? A word right after it is no column
@@ -1372,6 +1387,16 @@ mod tests {
             ),
             ("UPDATE log SET note = EXTRACT(DAY FROM hour)", "hour", true),
             ("UPDATE log SET note = TRIM('0' FROM hour)", "hour", true),
+            (
+                "UPDATE log SET note = a + INTERVAL hour HOUR_MINUTE",
+                "hour",
+                true,
+            ),
+            (
+                "UPDATE log SET note = a + INTERVAL day * 2 DAY_HOUR",
+                "day",
+                true,
+            ),
         ] {
             let found = is_named(statement, Language::MySql, "log", Some(column));
             assert_eq!(found, is_column, "{statement}");
