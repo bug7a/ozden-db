@@ -231,17 +231,16 @@ async fn play_plan(
     let has_second = !plan.second.is_empty();
     let start_second = || spawn_run(app_of(app), SECOND_TAB, &place.name, text(&plan.second));
     let mut second = (has_second && plan.second_waits_for.is_none()).then(start_second);
-    let mut second_waits = match &second {
-        Some(run) => see_waiting(kind, outside, run).await,
-        None => false,
-    };
+    if let Some(run) = &second {
+        see_waiting(kind, outside, run).await;
+    }
     let started = Instant::now();
     let run = spawn_run(app_of(app), TAB, &place.name, text(&plan.script));
     let running = match plan.second_waits_for {
         Some(at) if has_second => {
             let since = begun(plan, at, kind, outside, &run, started).await;
             let waiting = start_second();
-            second_waits = see_waiting(kind, outside, &waiting).await;
+            see_waiting(kind, outside, &waiting).await;
             second = Some(waiting);
             since.map(|since| (at, since))
         }
@@ -301,9 +300,7 @@ async fn play_plan(
         Some(run) if !ended_late => Some(finish(run, "the second tab").await?),
         _ => None,
     };
-    // WHY not MySQL: a close of MySQL and MariaDB sends its KILLs at once, in no order (a limit of the app, plan.md)
-    let is_ordered = second_waits && place.kind != "mysql";
-    let expected = with_second(plan, &outcomes, &second_answer, sure, is_ordered, log)?;
+    let expected = with_second(plan, &outcomes, &second_answer, log)?;
     if kind != "sqlite" {
         wait_quiet(outside, plan).await?;
     }
@@ -363,15 +360,13 @@ fn is_whole(run: &QueryRun, count: usize) -> bool {
     run.error.is_none() && run.results.len() == count && !run.answer_lost
 }
 
-/// The second tab starts to wait for the held row; true when it is seen waiting
-async fn see_waiting(kind: &str, outside: &Outside, run: &JoinHandle<QueryRun>) -> bool {
+/// The second tab starts to wait for the held row (until it is seen waiting, or for a while)
+async fn see_waiting(kind: &str, outside: &Outside, run: &JoinHandle<QueryRun>) {
     if kind == "sqlite" {
         tokio::time::sleep(SQLITE_WAITING).await;
-        return !run.is_finished();
+        return;
     }
-    see_running(outside, SECOND_WAITS_TEXT, run, Instant::now())
-        .await
-        .is_some()
+    let _ = see_running(outside, SECOND_WAITS_TEXT, run, Instant::now()).await;
 }
 
 /// Waits until a statement with text runs on the server; the earliest moment it may have begun (since: not before it).
@@ -676,29 +671,16 @@ async fn after_closed_tab(
 }
 
 /// The tables the answers allow, with what the second tab did. It is not stopped by a Stop or a closed tab: its run
-/// must be whole then (SQLite may give up a file held over 5 s). waits_in_order: it was seen waiting, on a server that
-/// says its waits, so a close stops it first
+/// must be whole then (SQLite may give up a file held over 5 s). A close stops it as best it can, in no order with the
+/// script: the statement it waited with may be done (a limit of the app, plan.md), and what it says is what the table has
 fn with_second(
     plan: &Plan,
     outcomes: &[(Rows, Session)],
     answer: &Option<QueryRun>,
-    sure: Option<usize>,
-    waits_in_order: bool,
     log: &mut Log,
 ) -> Result<Vec<Rows>, String> {
     let count = plan.second.len();
     let is_stopped = matches!(plan.way, Way::ClosedConnection | Way::EndOfApp);
-    // Stopped while it waited for the row the script held until the stop: its waiting statement and the ones after it
-    // must not be done (only a BEGIN before it may be)
-    let held_until_stop = sure.is_some_and(|at| match plan.second_waits_for {
-        Some(holder) => holder == at,
-        None => !plan.script[..at].iter().any(Act::ends_transaction),
-    });
-    let waiting_at = plan.second.iter().position(Act::changes_held_row);
-    let most_done = match (is_stopped && waits_in_order && held_until_stop, waiting_at) {
-        (true, Some(at)) => at,
-        _ => count,
-    };
     let counts: Vec<usize> = match answer {
         _ if count == 0 => vec![0],
         Some(run) => {
@@ -713,21 +695,13 @@ fn with_second(
                     "the second tab was not stopped, and its run did not end whole".to_string(),
                 );
             }
-            if run.results.len() > most_done {
-                return Err(format!(
-                    "the second tab waited for row 1 at the stop, and its run says it did {} statements: statement {} \
-                     was done after the stop",
-                    run.results.len(),
-                    most_done + 1
-                ));
-            }
             match run.answer_lost {
                 true => vec![run.results.len(), (run.results.len() + 1).min(count)],
                 false => vec![run.results.len()],
             }
         }
-        // The end of the app: nobody knows how far it went, but not past the statement it waited with
-        None => (0..=most_done).collect(),
+        // The end of the app: nobody knows how far it went
+        None => (0..=count).collect(),
     };
     let mut expected: Vec<Rows> = Vec::new();
     for (rows, _) in outcomes {

@@ -117,20 +117,11 @@ impl Act {
         matches!(self, Act::Slow { .. })
     }
 
-    /// It changes the held row (the statement of the second tab that waits for it)
-    pub fn changes_held_row(&self) -> bool {
-        matches!(self, Act::Add { id: HELD_ROW, .. })
-    }
-
     /// Makes a slow statement a slow write of the held row (it holds the row while it runs)
     pub fn hold_row(&mut self, by: i64) {
         if let Act::Slow { how, .. } = self {
             *how = Slowness::Write { id: HELD_ROW, by };
         }
-    }
-
-    pub fn ends_transaction(&self) -> bool {
-        matches!(self, Act::Commit | Act::Rollback)
     }
 
     pub fn mark(&self) -> Option<&str> {

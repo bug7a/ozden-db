@@ -28,8 +28,8 @@ use crate::filter::{read_filter, write_filter};
 use crate::grid::{
     binary_cell, checked_cell, column_values_of, cut_cell, export_key, known_total, listed_column,
     make_order, make_where, order_column, page_sql_text, read_only_reason, takes_file,
-    value_filter, values_sql, waits_of, Running, EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT,
-    NOT_ALONE_TEXT, PREVIEW_BYTES, WAITS_ASK_LIMIT,
+    value_filter, values_sql, Running, EXPORT_IN_TRANSACTION_TEXT, EXPORT_LOST_TEXT,
+    NOT_ALONE_TEXT, PREVIEW_BYTES,
 };
 use crate::mysql_sessions::{say_new_session, LOST_IN_RUN_TEXT, LOST_TEXT};
 use crate::pg_databases::{self, read_content};
@@ -58,12 +58,12 @@ use crate::{
     QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
+use futures::future::join_all;
 use futures::StreamExt;
 use serde_json::Value as Json;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -86,8 +86,6 @@ const TUNNEL_HOST: &str = "127.0.0.1";
 const DEFAULT_DATABASE: &str = "postgres";
 const DEFAULT_USER: &str = "postgres";
 const APP_NAME: &str = "Ozden DB";
-/// The connections this app has opened: the number in the name of the next one
-static CONNECTIONS_MADE: AtomicU64 = AtomicU64::new(0);
 const PUBLIC: &str = "public";
 // WHY UPDATE, DELETE and WITH: the statements that change the rows of a table they find (WITH ... DELETE)
 const FINDING_WORDS: &[&str] = &["UPDATE", "DELETE", "WITH"];
@@ -135,29 +133,12 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct Conn {
     pub(crate) client: Client,
     notices: Notices,
-    /// Its application_name, its own (APP_NAME and a number): the end of the connection finds it by it
-    name: String,
 }
 
 impl Conn {
     fn take_notices(&self) -> Vec<String> {
         std::mem::take(&mut *lock(&self.notices))
     }
-
-    fn stopper(&self) -> Stopper {
-        Stopper {
-            token: self.client.cancel_token(),
-            name: self.name.clone(),
-        }
-    }
-}
-
-/// What stops the query of a connection, and its name. WHY the name: the end of the connection asks the server which
-/// of its queries waits for a lock of another one (pg_blocking_pids), and finds them by their application_name
-#[derive(Clone)]
-struct Stopper {
-    token: CancelToken,
-    name: String,
 }
 
 /// The TLS of a connection: the certificate of the server must name the host of the settings, also through an SSH
@@ -236,8 +217,8 @@ pub struct PostgresDriver {
     pool: Pool,
     version: String,
     sessions: Mutex<HashMap<String, Slot>>,
-    // What stops the query that runs now in each session ("": a run_query)
-    running: Running<Stopper>,
+    // The cancel key of the query that runs now in each session ("": a run_query)
+    running: Running<CancelToken>,
     doubts: Doubts<TransactionId>,
     // WHY kept: the connections reach the server through it while the driver lives
     _tunnel: Option<Tunnel>,
@@ -290,7 +271,7 @@ impl PostgresDriver {
     ) -> QueryRun {
         let mut run = QueryRun::default();
         // WHY from here: a Stop must end the run also while the plan of a statement waits for a lock
-        self.running.start(session, conn.stopper());
+        self.running.start(session, conn.client.cancel_token());
         set_search_path(conn, schema).await;
         let statements = split_statements(sql);
         let is_alone = statements.len() == 1;
@@ -417,42 +398,6 @@ impl PostgresDriver {
     fn cancel_tls(&self) -> Option<NamedTls> {
         self.pool.target.tls.clone()
     }
-
-    /// Which running query waits for a lock another one holds: (its key, the key of the holder). None are known when the
-    /// server does not say it in WAITS_ASK_LIMIT
-    async fn lock_waits(&self) -> Vec<(String, String)> {
-        let stoppers = self.running.stoppers().into_iter();
-        let keys: HashMap<String, String> =
-            stoppers.map(|(key, stopper)| (stopper.name, key)).collect();
-        if keys.len() < 2 {
-            return Vec::new();
-        }
-        // (the names are made here: no quote in them)
-        let names: Vec<String> = keys.keys().map(|name| format!("'{name}'")).collect();
-        let sql = format!(
-            "SELECT waiter.application_name, holder.application_name \
-             FROM pg_stat_activity waiter, unnest(pg_blocking_pids(waiter.pid)) AS held(pid) \
-             JOIN pg_stat_activity holder ON holder.pid = held.pid \
-             WHERE waiter.application_name IN ({})",
-            names.join(", ")
-        );
-        let asked = async {
-            let conn = self.pool.get().await.ok()?;
-            let answers = conn.client.simple_query(&sql).await.ok();
-            self.pool.put(conn);
-            answers
-        };
-        let Ok(Some(answers)) = tokio::time::timeout(WAITS_ASK_LIMIT, asked).await else {
-            return Vec::new();
-        };
-        let pair = |message: &SimpleQueryMessage| match message {
-            SimpleQueryMessage::Row(row) => {
-                Some((row.get(0)?.to_string(), row.get(1)?.to_string()))
-            }
-            _ => None,
-        };
-        waits_of(&keys, answers.iter().filter_map(pair))
-    }
 }
 
 /// tunnel_port: the port of 127.0.0.1 of an SSH tunnel (None: straight to the host and port of the settings)
@@ -536,24 +481,16 @@ async fn open_conn(target: &Target) -> DbResult<Conn> {
 
 async fn connect_client(target: &Target) -> DbResult<Conn> {
     let notices = Notices::default();
-    // WHY a name of its own and not pg_backend_pid(): it goes with the start of the connection, so opening one asks
-    // nothing more (a query at each new connection made the Windows runner reset a refused one before its error)
-    let name = format!(
-        "{APP_NAME} {}-{}",
-        std::process::id(),
-        CONNECTIONS_MADE.fetch_add(1, Ordering::Relaxed)
-    );
-    let mut config = target.config.clone();
-    config.application_name(&name);
     let connecting = async {
         match &target.tls {
             None => {
-                let (client, connection) = config.connect(NoTls).await.map_err(describe)?;
+                let (client, connection) = target.config.connect(NoTls).await.map_err(describe)?;
                 spawn_connection(connection, notices.clone());
                 Ok::<Client, String>(client)
             }
             Some(tls) => {
-                let (client, connection) = config.connect(tls.clone()).await.map_err(describe)?;
+                let (client, connection) =
+                    target.config.connect(tls.clone()).await.map_err(describe)?;
                 spawn_connection(connection, notices.clone());
                 Ok(client)
             }
@@ -563,7 +500,6 @@ async fn connect_client(target: &Target) -> DbResult<Conn> {
         Ok(client) => Ok(Conn {
             client: client?,
             notices,
-            name,
         }),
         Err(_) => Err(format!(
             "The server did not answer in {} s.",
@@ -1719,7 +1655,7 @@ impl Driver for PostgresDriver {
     async fn column_values(&self, request: &ValuesRequest) -> DbResult<ColumnValues> {
         let conn = self.pool.get().await?;
         let key = &request.cancel_key;
-        self.running.start(key, conn.stopper());
+        self.running.start(key, conn.client.cancel_token());
         let read = read_column_values(&conn.client, request, self).await;
         self.running.end(key);
         self.pool.put(conn);
@@ -1768,7 +1704,7 @@ impl Driver for PostgresDriver {
         let key = &request.cancel_key;
         let has_key = !key.is_empty();
         if has_key {
-            self.running.start(key, conn.stopper());
+            self.running.start(key, conn.client.cancel_token());
         }
         let check_stop = || match has_key {
             true => self.running.check(key),
@@ -1957,7 +1893,7 @@ impl Driver for PostgresDriver {
     ) -> DbResult<DatabaseExported> {
         let conn = open_conn(&self.pool.target).await?;
         let key = &request.cancel_key;
-        self.running.start(key, conn.stopper());
+        self.running.start(key, conn.client.cancel_token());
         let exported = pg_dump::export_database(&conn, &self.version, request, progress, out).await;
         self.running.end(key);
         progress.end(exported)
@@ -1972,7 +1908,7 @@ impl Driver for PostgresDriver {
         let opened = progress.end(pg_restore::open_file(file, progress))?;
         let conn = open_conn(&self.pool.target).await?;
         let key = &request.cancel_key;
-        self.running.start(key, conn.stopper());
+        self.running.start(key, conn.client.cancel_token());
         let imported = pg_restore::import_file(&conn.client, &request.database, opened).await;
         self.running.end(key);
         progress.end(imported)
@@ -2047,7 +1983,7 @@ impl Driver for PostgresDriver {
             .filter(|conn| !conn.client.is_closed())
             .ok_or(EXPORT_LOST_TEXT)?;
         let key = export_key(session);
-        self.running.start(&key, conn.stopper());
+        self.running.start(&key, conn.client.cancel_token());
         let exported = export_read_only(conn, database, statement, format, out).await;
         self.running.end(&key);
         conn.take_notices();
@@ -2059,7 +1995,7 @@ impl Driver for PostgresDriver {
             None => return Ok(false),
             // (its connection is not open yet: the run sees the mark)
             Some(None) => return Ok(true),
-            Some(Some(stopper)) => stopper.token,
+            Some(Some(token)) => token,
         };
         let cancel = async || match self.cancel_tls() {
             Some(tls) => token.cancel_query(tls).await,
@@ -2077,12 +2013,10 @@ impl Driver for PostgresDriver {
 
     async fn close(&self) {
         // WHY cancel_query(): one cancel may come between two statements of a script, which would be written to its end.
-        // WHY all stopped at once: a script must not go on while the cancel of another one is on its way
+        // WHY all at once: a script must not go on while the cancel of another one is on its way. A statement the server
+        // has started may still end before its cancel (a limit, plan.md)
         let sessions = self.running.stop_all();
-        let waits = self.lock_waits().await;
-        self.running
-            .cancel_all(&sessions, &waits, |session| self.cancel_query(session))
-            .await;
+        join_all(sessions.iter().map(|session| self.cancel_query(session))).await;
         let slots: Vec<Slot> = lock(&self.sessions).drain().map(|(_, slot)| slot).collect();
         for slot in slots {
             slot.lock().await.conn = None;

@@ -17,11 +17,9 @@ use crate::{
     CellEdit, CellRequest, CellValue, ColumnDefinition, ColumnInfo, ColumnValues, DbResult,
     PageRequest, TableInfo, ValuesRequest,
 };
-use futures::future::join_all;
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(crate) const STOPPED_TEXT: &str = "The query was stopped.";
 // The start of a value an error shows
@@ -30,13 +28,6 @@ const EXAMPLE_MAX_CHARS: usize = 40;
 /// The time between two cancels of one Stop, and how many are sent at most
 const CANCEL_PAUSE: Duration = Duration::from_millis(100);
 const CANCEL_TRIES: usize = 30;
-/// How long the end of a connection waits for the queries that wait for a lock of another one before it cancels that one
-/// anyway (the end of the app gives its servers 3 s), and how often it looks
-const WAITERS_LIMIT: Duration = Duration::from_secs(1);
-const WAITERS_LOOK: Duration = Duration::from_millis(20);
-/// How long the end of a connection waits for the server to say which of its queries waits for a lock of another one
-/// (then they are cancelled all at once). Only PostgreSQL asks (a limit of MySQL and MariaDB: plan.md)
-pub(crate) const WAITS_ASK_LIMIT: Duration = Duration::from_millis(500);
 
 /// The queries that run now, by session or by the cancel key of a page, each with what stops it on the server (the
 /// connection id of MySQL, the cancel token of PostgreSQL) and whether Stop has come for it. WHY the mark: a cancel
@@ -119,47 +110,6 @@ impl<T: Clone> Running<T> {
         self.check(key).is_err()
     }
 
-    /// The queries that run on the server now, with what stops each
-    pub(crate) fn stoppers(&self) -> Vec<(String, T)> {
-        let map = self.map();
-        let running = map
-            .iter()
-            .filter_map(|(key, query)| Some((key.clone(), query.stopper.clone()?)));
-        running.collect()
-    }
-
-    /// The cancels of a connection that closes, after stop_all(): a query is cancelled when the ones that wait for a lock
-    /// it holds have ended (WAITERS_LIMIT at most). waits: (the key that waits, the key it waits for). WHY: the cancel of
-    /// the holder frees the lock, and a statement that waited for it runs to its end (a DELETE saved by itself) before
-    /// its own cancel lands
-    pub(crate) async fn cancel_all<'a, F: Future>(
-        &self,
-        keys: &'a [String],
-        waits: &[(String, String)],
-        cancel: impl Fn(&'a str) -> F,
-    ) {
-        let cancels = keys.iter().map(|key| {
-            let waiters: Vec<&str> = waits
-                .iter()
-                .filter(|(_, holder)| holder == key)
-                .map(|(waiter, _)| waiter.as_str())
-                .collect();
-            let cancelled = cancel(key);
-            async move {
-                self.until_ended(&waiters).await;
-                cancelled.await;
-            }
-        });
-        join_all(cancels).await;
-    }
-
-    async fn until_ended(&self, keys: &[&str]) {
-        let started = Instant::now();
-        while keys.iter().any(|key| self.check(key).is_err()) && started.elapsed() < WAITERS_LIMIT {
-            tokio::time::sleep(WAITERS_LOOK).await;
-        }
-    }
-
     /// Marks every query stopped (its connection closes); their keys, for their cancels. WHY all before the first
     /// cancel: a cancel that frees a lock, or one that waits, lets another script go on to its next statements
     pub(crate) fn stop_all(&self) -> Vec<String> {
@@ -169,19 +119,6 @@ impl<T: Clone> Running<T> {
         }
         map.keys().cloned().collect()
     }
-}
-
-/// The waits for a lock the server gave, (the id that waits, the id it waits for), as the keys of the running queries
-/// with those ids (keys); a wait of a connection of another is left out, and one of a query for itself (its cancel would
-/// wait for its own end)
-pub(crate) fn waits_of<Id: Eq + std::hash::Hash>(
-    keys: &HashMap<Id, String>,
-    ids: impl IntoIterator<Item = (Id, Id)>,
-) -> Vec<(String, String)> {
-    let keys_of =
-        |(waiter, holder): (Id, Id)| Some((keys.get(&waiter)?.clone(), keys.get(&holder)?.clone()));
-    let waits = ids.into_iter().filter_map(keys_of);
-    waits.filter(|(waiter, holder)| waiter != holder).collect()
 }
 
 /// The key an export of a session runs under. WHY not the key of the session: a tab that closes stops its run, and
@@ -816,32 +753,6 @@ mod save_sql_tests {
 #[cfg(test)]
 mod running_tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    #[tokio::test]
-    async fn a_query_is_cancelled_after_the_one_that_waits_for_its_lock_has_ended() {
-        let running: Running<u32> = Running::default();
-        running.start("holder", 1);
-        running.start("waiter", 2);
-        running.stop_all();
-        let keys = ["holder".to_string(), "waiter".to_string()];
-        let waits = [("waiter".to_string(), "holder".to_string())];
-        let waiter_had_ended = AtomicBool::new(false);
-        let cancel = |key: &str| {
-            let (key, running, waiter_had_ended) = (key.to_string(), &running, &waiter_had_ended);
-            async move {
-                if key == "holder" {
-                    waiter_had_ended.store(running.check("waiter").is_ok(), Ordering::Relaxed);
-                    return;
-                }
-                // (the run of the waiter ends a while after its cancel)
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                running.end("waiter");
-            }
-        };
-        running.cancel_all(&keys, &waits, cancel).await;
-        assert!(waiter_had_ended.load(Ordering::Relaxed));
-    }
 
     #[test]
     fn a_stop_is_seen_by_the_next_statement_of_its_page() {
