@@ -875,6 +875,16 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       Düzeltme (`b1292bc`): kuyruk yolda olan KILL'leri de sayar, bağlantı ancak bekleyen ve yolda olan iş kalmayınca çıkar; 1 s'de
       cevap almayan ya da bağlantısı kopan KILL başkasına kalır; kopan bağlantı bir kez daha giriş yapar; bitmiş bir sorguya KILL
       yeniden gitmez.
+    - Karar (Buğra, aynı gün, "1A yap", sorusu: "bu sorunlar veri kaybettirir mi, özellik azaltarak kurtulabilir miyiz?"):
+      21 – 27. turların kapanış ailesi, sunucuya gitmiş bir deyimin "durdur" denince yine de bitmesiydi: başka veri bozulmuyor,
+      kişinin kendi çalıştırdığı deyim tamamlanıyordu. Bunu hiçbir araç tam garanti edemez (DBeaver, TablePlus, mysql istemcisi
+      de vermez); garanti etmeye çalışan düzenek (iptal sırası, KILL kuyruğu, yeniden deneme, sunucuya "kim kimi bekliyor"
+      sorusu) her turda yeni bir kenar verdi. Söz kaldırıldı (`ee28dc9`, yaklaşık 750 satır kod ve test gitti): kapanış önce
+      hepsini durduruldu sayar (`stop_all`, hiçbir betik sonraki deyimini göndermez), sonra hepsini hemen iptal eder (MySQL'de
+      havuz dışından, 1094 kuralıyla); sıra ve yeniden deneme yok. Sayfanın soruları dürüst (`28819f2`): "sunucunun başlamış
+      olduğu bir deyim yine de bitip kaydedilebilir; ne yaptığını görmek için önce Stop'a basıp cevabını bekleyin". Bilinen
+      sınır: aynı satırda bekleyen iki sekme, yavaş ya da kopan bir giriş, dolu bir bağlantı kotası, bir deyimin kapanıştan
+      sonra bitmesine yol açabilir. Bugünün düzeltmelerinden bu aileye ait olmayanlar kaldı.
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
