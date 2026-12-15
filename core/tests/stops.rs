@@ -529,19 +529,37 @@ async fn one_query_is_stopped_at_the_end_of_the_app_through_a_slow_login() {
 const HELD_ANSWER: Duration = Duration::from_millis(250);
 /// An answer that does not come (held longer than any test)
 const NO_ANSWER: Duration = Duration::from_secs(3600);
+/// The answer of a KILL that comes later than the limit of the answer of a KILL at a close (1 s)
+const LATE_KILL_ANSWER: Duration = Duration::from_millis(1100);
+/// The bytes of a statement the server gets before a KILL: its header (4), its command (1) and its first letters
+const FIRST_BYTES: usize = 16;
+/// How long a Stop may wait for the answers of its KILLs: 3 s (STOP_LIMIT of mysql.rs) and a margin
+const STOP_ANSWERS_AT_MOST: Duration = Duration::from_millis(3500);
 /// The table of the tests of a held answer, and what it has after them when nothing more was written
 const NOTES_TABLE: &str = "CREATE TABLE notes (id INT PRIMARY KEY, v INT, note TEXT); INSERT INTO notes VALUES (1, 10, 'old')";
 const NOTES_KEPT: &[&str] = &["1 10 old"];
 
-/// What the answer wire looks for, and how late it makes the answer to it (None: nothing)
-type AnswerRule = Arc<Mutex<Option<(Vec<u8>, Duration)>>>;
+/// What an answer wire does, shared by its connections
+#[derive(Default)]
+struct WireRules {
+    /// The bytes whose answer comes late, and how late (once)
+    hold: Mutex<Option<(Vec<u8>, Duration)>>,
+    /// The bytes of a statement that goes on only up to its first bytes, the rest when a held answer has come from the
+    /// server (once)
+    split: Mutex<Option<(Vec<u8>, usize)>>,
+    /// Told when an answer is held
+    holding: Notify,
+    /// Told when a statement is split
+    split_made: Notify,
+    /// Told when an answer that is held has come from the server
+    answered: Notify,
+}
 
-/// A port of 127.0.0.1 whose connections go on to the test server; the answer to the first thing a client sends with the
-/// bytes it is told to look for (hold_answer_to) comes late, and the test is told when it is held
+/// A port of 127.0.0.1 whose connections go on to the test server, with rules (hold_answer_to, split_at): the test is told
+/// when one acts
 struct AnswerWire {
     port: u16,
-    rule: AnswerRule,
-    holding: Arc<Notify>,
+    rules: Arc<WireRules>,
 }
 
 impl AnswerWire {
@@ -549,25 +567,25 @@ impl AnswerWire {
     async fn to(server: String) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let rule: AnswerRule = Arc::default();
-        let holding = Arc::new(Notify::new());
-        let (looked_at, told) = (rule.clone(), holding.clone());
+        let rules = Arc::new(WireRules::default());
+        let shared = rules.clone();
         tokio::spawn(async move {
             while let Ok((near, _)) = listener.accept().await {
-                let carried = carry_answers(near, server.clone(), looked_at.clone(), told.clone());
-                tokio::spawn(carried);
+                tokio::spawn(carry_answers(near, server.clone(), shared.clone()));
             }
         });
-        Self {
-            port,
-            rule,
-            holding,
-        }
+        Self { port, rules }
     }
 
     /// The answer to the next thing sent with bytes comes late (once)
     fn hold_answer_to(&self, bytes: &[u8], late: Duration) {
-        *self.rule.lock().unwrap() = Some((bytes.to_vec(), late));
+        *self.rules.hold.lock().unwrap() = Some((bytes.to_vec(), late));
+    }
+
+    /// The next thing sent with bytes goes on only up to its first first_bytes; the rest when an answer that is held has
+    /// come from the server (once)
+    fn split_at(&self, bytes: &[u8], first_bytes: usize) {
+        *self.rules.split.lock().unwrap() = Some((bytes.to_vec(), first_bytes));
     }
 
     /// The settings of place through this wire
@@ -580,20 +598,20 @@ impl AnswerWire {
     }
 }
 
-/// The lateness of the rule when sent has its bytes (the rule is then used up)
-fn take_rule(rule: &Mutex<Option<(Vec<u8>, Duration)>>, sent: &[u8]) -> Option<Duration> {
+/// The value of a rule when sent has its bytes (the rule is then used up)
+fn take_rule<T>(rule: &Mutex<Option<(Vec<u8>, T)>>, sent: &[u8]) -> Option<T> {
     let mut armed = rule.lock().unwrap();
     let (looked_for, _) = armed.as_ref()?;
     let has_them = sent
         .windows(looked_for.len())
         .any(|part| part == looked_for);
     match has_them {
-        true => armed.take().map(|(_, late)| late),
+        true => armed.take().map(|(_, value)| value),
         false => None,
     }
 }
 
-async fn carry_answers(near: TcpStream, server: String, rule: AnswerRule, holding: Arc<Notify>) {
+async fn carry_answers(near: TcpStream, server: String, rules: Arc<WireRules>) {
     let Ok(far) = TcpStream::connect(server).await else {
         return;
     };
@@ -608,11 +626,20 @@ async fn carry_answers(near: TcpStream, server: String, rule: AnswerRule, holdin
                 return;
             }
             let sent = &bytes[..size];
-            if let Some(late) = take_rule(&rule, sent) {
+            if let Some(late) = take_rule(&rules.hold, sent) {
                 *late_answer.lock().unwrap() = Some(late);
             }
-            if far_in.write_all(sent).await.is_err() {
+            let first =
+                take_rule(&rules.split, sent).map_or(sent.len(), |first| first.min(sent.len()));
+            if far_in.write_all(&sent[..first]).await.is_err() {
                 return;
+            }
+            if first < sent.len() {
+                rules.split_made.notify_one();
+                rules.answered.notified().await;
+                if far_in.write_all(&sent[first..]).await.is_err() {
+                    return;
+                }
             }
         }
     };
@@ -625,7 +652,8 @@ async fn carry_answers(near: TcpStream, server: String, rule: AnswerRule, holdin
             }
             let late = late_answer.lock().unwrap().take();
             if let Some(late) = late {
-                holding.notify_one();
+                rules.holding.notify_one();
+                rules.answered.notify_one();
                 tokio::time::sleep(late).await;
             }
             if near_in.write_all(&bytes[..size]).await.is_err() {
@@ -648,7 +676,7 @@ async fn close_while_an_answer_is_held(place: &Place, sql: &str, bytes: &[u8]) -
     let driver: Arc<dyn Driver> = Arc::from(open(&wire.settings(place)).await);
     wire.hold_answer_to(bytes, HELD_ANSWER);
     let run = run_in_tab(&driver, "tab", place, sql.to_string());
-    wire.holding.notified().await;
+    wire.rules.holding.notified().await;
     driver.close().await;
     let _ = run.await.unwrap();
     place
@@ -721,5 +749,51 @@ async fn a_kill_without_an_answer_does_not_hold_the_close() {
     place
         .run("SET SESSION innodb_lock_wait_timeout = 1; UPDATE notes SET v = 5 WHERE id = 1")
         .await;
+    place.close().await;
+}
+
+/// A Stop while a statement is still on its way to the server (its first bytes only): the first KILL comes before the
+/// statement begins and stops nothing, and its answer comes 1.1 s late. The Stop must wait for that answer and send the
+/// KILL again while the query runs on
+#[tokio::test]
+async fn a_stop_sends_its_kill_again_after_a_late_answer() {
+    let place = make_place("mysql", "stops_late_answer").await;
+    place.run(NOTES_TABLE).await;
+    let server = format!("{}:{}", place.settings.host, place.settings.port);
+    let wire = AnswerWire::to(server).await;
+    let driver: Arc<dyn Driver> = Arc::from(open(&wire.settings(&place)).await);
+    let update = "UPDATE notes SET v = 12 + SLEEP(2.2) WHERE id = 1";
+    wire.split_at(b"UPDATE notes SET v = 12", FIRST_BYTES);
+    wire.hold_answer_to(b"KILL QUERY", LATE_KILL_ANSWER);
+    let run = run_in_tab(&driver, "tab", &place, update.to_string());
+    wire.rules.split_made.notified().await;
+    let stopped = driver.cancel_query("tab").await;
+    let run = run.await.unwrap();
+    let values = place.rows("SELECT v FROM notes").await;
+    assert_eq!(
+        values,
+        ["10"],
+        "the Stop: {stopped:?}, the run: {:?}",
+        run.error
+    );
+    driver.close().await;
+    place.close().await;
+}
+
+/// A Stop whose KILL gets no answer ends all the same, in the 3 s a Stop waits for the answers of its KILLs (STOP_LIMIT
+/// of mysql.rs), with a margin
+#[tokio::test]
+async fn a_stop_without_an_answer_ends_in_its_time() {
+    let place = make_place("mysql", "stops_stop_no_answer").await;
+    let server = format!("{}:{}", place.settings.host, place.settings.port);
+    let wire = AnswerWire::to(server).await;
+    let driver: Arc<dyn Driver> = Arc::from(open(&wire.settings(&place)).await);
+    let sleeping = run_in_tab(&driver, "tab", &place, "SELECT SLEEP(5)".to_string());
+    tokio::time::sleep(STARTING).await;
+    wire.hold_answer_to(b"KILL QUERY", NO_ANSWER);
+    let stopped = tokio::time::timeout(STOP_ANSWERS_AT_MOST, driver.cancel_query("tab")).await;
+    assert!(stopped.is_ok(), "the Stop waits for the answer of its KILL");
+    let _ = sleeping.await;
+    driver.close().await;
     place.close().await;
 }
