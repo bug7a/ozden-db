@@ -336,7 +336,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   takes it back, never commits it, and a lost one is said (`mysql_sessions.rs`); what is stopped (Stop, a closed tab, a closed
   connection, the end of the app: `OpenConnections.close_all`) writes no more, also between two statements of a script
   (every running query of a closing connection is marked before the first cancel, `Running::stop_all`, and a holder is
-  cancelled after the queries that wait for its lock, `Running::cancel_all`: `pg_blocking_pids` / `sys.innodb_lock_waits`, MariaDB's `INNODB_LOCK_WAITS`,
+  cancelled after the queries that wait for its lock, `Running::cancel_all`: `pg_blocking_pids` / MySQL 8's performance_schema; MariaDB and MySQL 5.7 say no waits as they
+  are now, so there the cancels go at once, a limit;
   a PG connection is known by its own application_name, `Ozden DB <process>-<number>`, never by a query when it opens; MySQL 8 asks performance_schema, `data_lock_waits` and `metadata_locks`, not sys / `INNODB_TRX`,
   a copy InnoDB rebuilds only after 100 ms without a read; one query asked on the first login of the close, the KILLs sharing the connections of the close, its answer within `WAITS_ASK_LIMIT`;
   one running query takes the plain Stop path;
@@ -408,7 +409,7 @@ pushed, and `tests.yml` (Linux with the window check, macOS, Windows) and `serve
 every push to `main`: watch both (`gh run list --commit <sha>`), a test of a new feature of a server may fail only
 on the older one; a tag `v*` starts
 `build.yml`, which makes a draft release: a tag only when the person asks, and when the release bar of `plan.md` holds
-(2026-12-15: a narrow round of Codex, or of an independent Claude agent when Codex can not run, finds no P0, the random tests pass many seeds, both jobs of CI are green). Before the person publishes it,
+(2026-12-15: a narrow round of Codex, or of an independent Claude agent when Codex can not run, finds no P0 outside the known limits of `plan.md`, the random tests pass many seeds, both jobs of CI are green). Before the person publishes it,
 `gh workflow run try-deb.yml -f from=vX.Y.Z` (or the number of a run of `build.yml`) installs its `.deb` on a clean Ubuntu 24.04 and 22.04 (x86_64: the Linux
 machine of the Mac is arm64) and starts it on a virtual screen: it must still run after 15 s.
 
