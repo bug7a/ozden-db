@@ -870,6 +870,11 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       bağlantı yerinde o bağlantı hepsini sırayla gönderir. Bir giriş 2 s geç kalınca kapanış 0,22 s. Ayrıca görüldü, önceden
       de vardı: gecikmeli bir Stop, aynı sekmede hemen başlatılan yeni betiğin ilk deyimini kesebiliyor (sayfa Stop'un cevabını
       beklemeden yeni sorguyu başlatıyor).
+    - 27. tur Codex'in (yalnız `6287e46`): 1 P0, kuyruğun kendisinde: bir KILL'in bağlantısı gönderim sırasında kopunca iş kuyruğa
+      dönüyordu, ama öbür bağlantı kuyruğu boş görüp çıkmıştı; dönen KILL gönderilmiyor, bir UPDATE yazılıyordu (3'te 3).
+      Düzeltme (`b1292bc`): kuyruk yolda olan KILL'leri de sayar, bağlantı ancak bekleyen ve yolda olan iş kalmayınca çıkar; 1 s'de
+      cevap almayan ya da bağlantısı kopan KILL başkasına kalır; kopan bağlantı bir kez daha giriş yapar; bitmiş bir sorguya KILL
+      yeniden gitmez.
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
