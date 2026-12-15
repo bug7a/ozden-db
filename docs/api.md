@@ -326,7 +326,8 @@ closed or unknown gives the error "The connection is closed: open it again."
   and the answer is the count or a plain error. While the server can not be asked, the error begins with
   **`SAVE_IN_DOUBT `**: the page keeps the changes, lets nobody change them, and the next Save of the same changes
   (`isAgain: true`) asks first; a Save of other changes (the table in another tab) does not end the doubt. When nothing
-  can tell (another session changed the row since), the error says so and nothing is written. An error that begins with
+  can tell (another session changed the row since), the error says so, nothing is written, and it begins with
+  `SAVE_IN_DOUBT ` too: the doubt stays until the changes are let go (the rows are read again). An error that begins with
   **`SAVE_PART_WRITTEN `** (a table that can not take changes back) tells that a part of the changes is written: the
   page reads the rows again. The page shows neither of the two words.
 - `save_sql` checks the edits as `save_changes` does (a NULL its column can not take, a view, a table with no
