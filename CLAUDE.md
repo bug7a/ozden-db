@@ -338,7 +338,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   (every running query of a closing connection is marked before the first cancel, `Running::stop_all`, and a holder is
   cancelled after the queries that wait for its lock, `Running::cancel_all`: `pg_blocking_pids` / `sys.innodb_lock_waits`, MariaDB's `INNODB_LOCK_WAITS`,
   a PG connection keeps its pid; MySQL 8 asks performance_schema, `data_lock_waits` and `metadata_locks`, not sys / `INNODB_TRX`,
-  a copy InnoDB rebuilds only after 100 ms without a read; one query, the KILL logins opened beside it, within `WAITS_ASK_LIMIT`;
+  a copy InnoDB rebuilds only after 100 ms without a read; one query asked on the first login of the close, the KILLs sharing the connections of the close, its answer within `WAITS_ASK_LIMIT`;
+  one running query takes the plain Stop path;
   a MySQL KILL has a connection outside the pool, and one that finds the connection gone
   is a done Stop; a SQLite run is watched before its file is opened and reads the stop again right before each statement,
   and a stopped write that took its transaction back says so, `TAKEN_BACK_TEXT`); a table that can

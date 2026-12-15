@@ -825,6 +825,19 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       açılır; sınır 1,5 s (`32ad662`). Kapanış: MySQL yerelde 0,15 s, 80 ms'de 0,6 s, 200 ms'de 1,35 s. Bilinen sınırlar:
       MariaDB ve 5.7 yine o kopyayı okur (aynı anda okunursa bir bekleme kaçabilir); tek yönde 190 ms'den uzak sunucuda soru
       sığmaz, iptaller birlikte gider.
+    - 24. tur Codex'in (bu kez filtreye takılmadan, kalıptan filtre cümlesi çıkarılınca; yalnız `32ad662`). 3 P0, hepsi MySQL'de:
+      ikisi `32ad662`'nin gerilemesi. Yavaş girişte (bağlantı açmak yaklaşık 2 s: SSH tüneli, yavaş TLS) uygulama kapanırken
+      tek sekmenin UPDATE'i bile durmuyordu (KILL'in girişi 1,5 s'de kesiliyordu; öncesinde 1,76 s'de duruyordu); bağlantı
+      kotasının iki boş yeri kalmışken sorunun girişi yer bulamıyor, iptaller birlikte gidiyordu (24 denemenin 2'si). Düzeltme
+      (`37c8d92`): tek çalışan sorgu düz Stop yolundan gider (soru yok, süre kesmesi yok); birkaçında her sorgu için bir giriş
+      aynı anda açılır, soru ilk açılandan sorulur, KILL'ler kapanışın açık bağlantılarını paylaşır (tek boş yer sırayı korumaya
+      yeter); `WAITS_ASK_LIMIT` yine 500 ms, MySQL'de yalnız sorunun cevabı için. Kapanış: yerelde 0,15 s, 80 ms'de 0,57 s, 2 s'lik
+      girişte 2,15 s. Üçüncüsü önceden de vardı ve düzeltilmedi (bilinen sınır): açık bir transaction'ın arkasında bekleyen bir
+      `RENAME TABLE`'ın verilmemiş EXCLUSIVE kilidi yüzünden bekleyen DELETE, kapanışta RENAME önce durursa yazılır (sıra
+      yalnız verilmiş kilitleri görür).
+      Değerlendirme: 21., 23. ve 24. turların hepsi aynı mekanizmada (kapanışta iptallerin sırası); her düzeltme yeni bir kenar
+      açtı. Bu aile, aynı bağlantının iki sekmesi aynı satırda beklerken bağlantının kapanmasını ister; Buğra'ya daha sade bir
+      yön soruldu.
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
