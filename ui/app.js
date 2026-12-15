@@ -1392,7 +1392,7 @@ const confirmLeave = function (tabs) {
     // WHY "unless": a query of the tab may have ended its transaction (a COMMIT, CREATE TABLE of MySQL), and nobody knows it until its answer comes
     const runsInTransaction = lost.running.some(function (tab) { return tab.view.inTransaction; });
     if (runsInTransaction) messages.push("A query that still runs is stopped, and the transaction it runs in is taken back with it unless the query has ended it already: what is committed stays saved.");
-    else if (lost.running.length) messages.push("A query that still runs is stopped: what it has committed stays saved, its other changes are taken back.");
+    else if (lost.running.length) messages.push("A query that still runs is asked to stop: what it has committed stays saved, the rest is taken back, but a statement the server has already started may still finish and be saved.");
     if (lost.transactions.length) messages.push("The changes of an open transaction are not saved until COMMIT in its SQL tab.");
     if (cellCount) messages.push("The changed cells are not saved to the database" + (messages.length ? " either." : "."));
     if (lost.waiting.length) messages.push("The server has not answered a Save or a COMMIT of " + (acts.length ? "another tab" : "a tab") + " yet: its changes may be written or not.");
