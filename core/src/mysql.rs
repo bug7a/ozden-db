@@ -108,11 +108,10 @@ const NO_SUCH_THREAD_ERROR: u16 = 1094;
 pub(crate) const LOCKED_TEXT: &str =
     "Another session uses it (a transaction it has not ended): Ozden DB waited 5 s, \
      and nothing is changed. End that transaction, then try again.";
-// The waits for a lock by the id of a connection, in one round trip. MySQL 8: the rows of InnoDB and the tables (a metadata
-// lock) from performance_schema, as they are now. WHY not the sys schema: its view of the rows joins INNODB_TRX, a copy
+// The waits for a lock by the id of a connection, in one round trip: the rows of InnoDB and the tables (a metadata lock)
+// from performance_schema of MySQL 8, as they are now. WHY not the sys schema: its view of the rows joins INNODB_TRX, a copy
 // InnoDB makes again only after 100 ms without a read (another close, a tool that watches the server), so a wait that
-// began since was not in it. MariaDB and MySQL 5.7 have only information_schema, with that copy. A server that says
-// nothing, or a user who may not read them, leaves no order: the queries are cancelled all at once
+// began since was not in it. A user who may not read them leaves no order: the queries are cancelled all at once
 const MYSQL_LOCK_WAITS_SQL: &str = "SELECT waiting.PROCESSLIST_ID, holding.PROCESSLIST_ID \
      FROM performance_schema.data_lock_waits wait \
      JOIN performance_schema.threads waiting ON waiting.THREAD_ID = wait.REQUESTING_THREAD_ID \
@@ -125,12 +124,7 @@ const MYSQL_LOCK_WAITS_SQL: &str = "SELECT waiting.PROCESSLIST_ID, holding.PROCE
      JOIN performance_schema.threads waiting ON waiting.THREAD_ID = pending.OWNER_THREAD_ID \
      JOIN performance_schema.threads holding ON holding.THREAD_ID = granted.OWNER_THREAD_ID \
      WHERE pending.LOCK_STATUS = 'PENDING' AND pending.OBJECT_TYPE = 'TABLE'";
-const INFORMATION_SCHEMA_LOCK_WAITS_SQL: &str =
-    "SELECT waiting.trx_mysql_thread_id, holding.trx_mysql_thread_id \
-     FROM information_schema.INNODB_LOCK_WAITS wait \
-     JOIN information_schema.INNODB_TRX waiting ON waiting.trx_id = wait.requesting_trx_id \
-     JOIN information_schema.INNODB_TRX holding ON holding.trx_id = wait.blocking_trx_id";
-// The start of the version of MySQL 5.7, whose lock waits are in information_schema
+// The start of the version of MySQL 5.7, which says its lock waits only from that copy
 const MYSQL_5_START: &str = "5.";
 // What a KILL of a close says when no connection of the close is open (it opens one of its own then)
 const NO_CLOSING_CONNECTION_TEXT: &str = "No connection of the close is open.";
@@ -343,6 +337,13 @@ impl MySqlDriver {
         self.version.to_lowercase().contains("mariadb")
     }
 
+    /// Does the server say who waits for whom as it is now (performance_schema of MySQL 8)? WHY not MariaDB and MySQL 5.7:
+    /// they say it only from a copy of INNODB_TRX made again every 100 ms, so the order of a close was not sure, and
+    /// waiting for it took the close past the 3 s of the end of the app (a limit: plan.md)
+    fn says_its_waits(&self) -> bool {
+        !(self.is_mariadb() || self.version.starts_with(MYSQL_5_START))
+    }
+
     /// The names of the columns an index of a change may have (empty: the change makes none). WHY before the connection of
     /// the change is taken: a function that holds one and waits for a second one stands still when the pool has no more
     async fn index_columns(
@@ -437,14 +438,10 @@ impl MySqlDriver {
             .iter()
             .map(|(key, id)| (u64::from(*id), key.clone()))
             .collect();
-        let sql = match self.is_mariadb() || self.version.starts_with(MYSQL_5_START) {
-            true => INFORMATION_SCHEMA_LOCK_WAITS_SQL,
-            false => MYSQL_LOCK_WAITS_SQL,
-        };
         let Some(mut conn) = closing.take().await else {
             return Vec::new();
         };
-        let asked = conn.query::<(Option<u64>, Option<u64>), _>(sql);
+        let asked = conn.query::<(Option<u64>, Option<u64>), _>(MYSQL_LOCK_WAITS_SQL);
         let asked = tokio::time::timeout(WAITS_ASK_LIMIT, asked).await;
         // (an answer cut by the limit leaves the connection in the middle of it: it is not used again)
         let is_usable = matches!(&asked, Ok(Ok(_)) | Ok(Err(mysql_async::Error::Server(_))));
@@ -2670,8 +2667,9 @@ impl Driver for MySqlDriver {
         // WHY all stopped at once: a script must not go on while the cancel of another one is on its way
         let queries = self.running_queries.stop_all();
         let running = self.running_queries.stoppers();
-        if running.len() < 2 {
-            // (one query waits for no other: its KILL goes as the one of a Stop)
+        if running.len() < 2 || !self.says_its_waits() {
+            // (one query waits for no other: its KILL goes as the one of a Stop; on a server that can not say the waits
+            // all go at once)
             let cancel = |query| self.cancel_query(query);
             self.running_queries.cancel_all(&queries, &[], cancel).await;
         } else {

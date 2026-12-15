@@ -42,7 +42,7 @@ use acts::{Act, Moment, Plan, Rows, Session, Way};
 use maker::Rng;
 use outside::Outside;
 use ozden_db_core::{
-    connect, create_sqlite_file, ConnectionSettings, Driver, QueryRun, Secrets, SshTrust,
+    connect, create_sqlite_file, CellValue, ConnectionSettings, Driver, QueryRun, Secrets, SshTrust,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -301,7 +301,8 @@ async fn play_plan(
         Some(run) if !ended_late => Some(finish(run, "the second tab").await?),
         _ => None,
     };
-    let expected = with_second(plan, &outcomes, &second_answer, sure, second_waits, log)?;
+    let is_ordered = second_waits && place.says_its_waits;
+    let expected = with_second(plan, &outcomes, &second_answer, sure, is_ordered, log)?;
     if kind != "sqlite" {
         wait_quiet(outside, plan).await?;
     }
@@ -674,13 +675,14 @@ async fn after_closed_tab(
 }
 
 /// The tables the answers allow, with what the second tab did. It is not stopped by a Stop or a closed tab: its run
-/// must be whole then (SQLite may give up a file held over 5 s)
+/// must be whole then (SQLite may give up a file held over 5 s). waits_in_order: it was seen waiting, on a server that
+/// says its waits, so a close stops it first
 fn with_second(
     plan: &Plan,
     outcomes: &[(Rows, Session)],
     answer: &Option<QueryRun>,
     sure: Option<usize>,
-    second_waits: bool,
+    waits_in_order: bool,
     log: &mut Log,
 ) -> Result<Vec<Rows>, String> {
     let count = plan.second.len();
@@ -692,7 +694,7 @@ fn with_second(
         None => !plan.script[..at].iter().any(Act::ends_transaction),
     });
     let waiting_at = plan.second.iter().position(Act::changes_held_row);
-    let most_done = match (is_stopped && second_waits && held_until_stop, waiting_at) {
+    let most_done = match (is_stopped && waits_in_order && held_until_stop, waiting_at) {
         (true, Some(at)) => at,
         _ => count,
     };
@@ -848,6 +850,20 @@ impl Log {
     }
 }
 
+/// MySQL 8 says who waits for whom as it is now; MariaDB and MySQL 5.7 do not (their version says which)
+async fn says_its_waits(keeper: &dyn Driver) -> bool {
+    let run = keeper
+        .run_query("", "SELECT VERSION()", true)
+        .await
+        .unwrap();
+    let first = run.results.first().and_then(|result| result.rows.first());
+    let version = match first.and_then(|row| row.first()) {
+        Some(CellValue::Text(text)) => text.to_lowercase(),
+        _ => String::new(),
+    };
+    !(version.contains("mariadb") || version.starts_with("5."))
+}
+
 /// The table of a seed: a database of the test server of MySQL, a schema of the one of PostgreSQL, a SQLite file in the
 /// folder for temporary files
 struct Place {
@@ -857,6 +873,9 @@ struct Place {
     file: PathBuf,
     /// A connection of its own that makes and drops the place
     keeper: Box<dyn Driver>,
+    /// Does the server say who waits for whom as it is now, so a close stops the waiting tab first? Not MariaDB and
+    /// MySQL 5.7: there the cancels go at once, a limit of the app (plan.md)
+    says_its_waits: bool,
 }
 
 impl Place {
@@ -874,11 +893,13 @@ impl Place {
                 let table =
                     "CREATE TABLE tasks (id INT PRIMARY KEY, v INT NOT NULL) ENGINE = InnoDB";
                 samples::run(keeper.as_ref(), &name, &format!("{table}; {rows}")).await;
+                let says_its_waits = says_its_waits(keeper.as_ref()).await;
                 Self {
                     kind,
                     name,
                     file: PathBuf::new(),
                     keeper,
+                    says_its_waits,
                 }
             }
             "postgres" => {
@@ -892,6 +913,7 @@ impl Place {
                     name,
                     file: PathBuf::new(),
                     keeper,
+                    says_its_waits: true,
                 }
             }
             _ => {
@@ -907,6 +929,7 @@ impl Place {
                     name: "main".to_string(),
                     file,
                     keeper,
+                    says_its_waits: true,
                 }
             }
         }

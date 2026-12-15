@@ -16,7 +16,7 @@ use ozden_db_core::{
     connect, create_sqlite_file, CellValue, ConnectionSettings, Driver, PageRequest, QueryRun,
     Secrets, SshTrust, TablePage,
 };
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -648,18 +648,12 @@ async fn a_statement_that_waits_for_another_tab_is_stopped_first() {
 }
 
 /// a_statement_that_waits_for_another_tab_is_stopped_first on a server far away; the close must end in the time the
-/// end of the app gives. WHY: its question who waits for whom, and the logins of its KILLs, take round trips. Not on
-/// MariaDB: it says its waits only from a copy of INNODB_TRX it makes again after 100 ms, which a far close may read
-/// before the wait is in it (a limit of the app, plan.md; servers.yml: 10.11 and 11.4 each failed here)
+/// end of the app gives. WHY: its question who waits for whom, and the logins of its KILLs, take round trips
 #[tokio::test]
 async fn a_statement_that_waits_for_another_tab_is_stopped_first_on_a_far_server() {
     let mut wrong = Vec::new();
     for kind in SERVERS {
         let place = make_place(kind, "stops_far").await;
-        if is_mariadb(&place).await {
-            place.close().await;
-            continue;
-        }
         // (the holder must still hold the row when the cancels come through the slow wire)
         wrong.extend(close_while_one_waits(&place, FAR, FAR_HOLD, 10, None).await);
         place.close().await;
@@ -672,14 +666,10 @@ const WATCHING: Duration = Duration::from_millis(20);
 
 /// a_statement_that_waits_for_another_tab_is_stopped_first on MySQL while a tool reads INNODB_TRX all the time (or the
 /// close of another connection): InnoDB makes that copy again only after 100 ms without a read, and the wait of the DELETE
-/// must be seen all the same. MariaDB has only that copy: there it is not asked
+/// must be seen all the same
 #[tokio::test]
 async fn a_wait_is_seen_while_a_tool_reads_the_innodb_transactions() {
     let place = make_place("mysql", "stops_watched").await;
-    if is_mariadb(&place).await {
-        place.close().await;
-        return;
-    }
     let tool = open(&place.settings).await;
     let watching = tokio::spawn(async move {
         loop {
@@ -702,11 +692,6 @@ async fn is_mariadb(place: &Place) -> bool {
             .contains("mariadb")
 }
 
-/// The tests of a wait, one at a time on a server. WHY: MariaDB says the waits only from a copy of INNODB_TRX that it
-/// makes again after 100 ms without a read, so the close of one test hid the wait of another that closed at once (a
-/// limit of the app, plan.md: two closes at the same moment on one MariaDB)
-static ONE_CLOSE_AT_A_TIME: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-
 /// The two tabs of a_statement_that_waits_for_another_tab_is_stopped_first on a slow wire (one_way, hold), the holder
 /// holding for holding_s: what went wrong
 async fn close_while_one_waits(
@@ -716,10 +701,10 @@ async fn close_while_one_waits(
     holding_s: u32,
     gate: Option<Gate>,
 ) -> Option<String> {
-    let _alone = ONE_CLOSE_AT_A_TIME
-        .get_or_init(Default::default)
-        .lock()
-        .await;
+    // (MariaDB says no waits as they are now: there the cancels go at once, a limit of the app: plan.md)
+    if is_mariadb(place).await {
+        return None;
+    }
     let kind = place.settings.kind.as_str();
     place
         .run("CREATE TABLE waits (id INT PRIMARY KEY, data INT); INSERT INTO waits VALUES (1, 0), (2, 0)")
