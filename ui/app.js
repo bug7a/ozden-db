@@ -1886,8 +1886,11 @@ const onWindowClose = async function () {
 // keeps it open
 const confirmTabsWritten = async function (what) {
     if (!App.open) return true;
-    const error = App.hasTabsToWrite ? await writeTabs(App.open.connection.id) : "";
-    return error ? confirmTabsLost(error, what) : confirmTextsNotKept(what);
+    const hasChanges = App.hasTabsToWrite;
+    // WHY also with no change: another window of the connection (in a snap a second start is an app of its own) may have
+    // closed a tab this one still shows, and only a write of this one keeps it
+    const error = (hasChanges || !App.tabsNotRead) ? await writeTabs(App.open.connection.id) : "";
+    return (error && hasChanges) ? confirmTabsLost(error, what) : confirmTextsNotKept(what);
 };
 
 // A value written in its own window, not applied to its cell yet
