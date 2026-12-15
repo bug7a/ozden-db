@@ -339,8 +339,8 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   connection, the end of the app: `OpenConnections.close_all`) sends no more, also between two statements of a script
   (every running query of a closing connection is marked before the first cancel, `Running::stop_all`, so no script
   sends its next statement; then all are cancelled at once, best effort: a MySQL KILL on a login of its own outside the
-  pool, its answer waited for `KILL_ANSWER_LIMIT` at most at a close (a Stop waits and sends it again
-  while the query runs, `STOP_LIMIT` in all), one that finds the connection gone is a done Stop; the stop
+  pool, its answer waited for `KILL_ANSWER_LIMIT` at most, by a close and by a Stop (a KILL with no answer in
+  that time is not sent again: a late one would stop the next statement of the tab, MySQL kills what runs now), one that finds the connection gone is a done Stop; the stop
   is read again right before every statement the driver sends (the first, a prepared one, its own COMMIT); a statement the server has already started may still finish,
   a limit (plan.md) the questions of the page say; no order of the cancels and no resending (plan.md says why); a SQLite run is watched before its file is opened and reads the stop again right before each statement,
   and a stopped write that took its transaction back says so, `TAKEN_BACK_TEXT`); a table that can

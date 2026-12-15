@@ -900,6 +900,14 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       uygulanmıştı; büyük bir UPDATE daha gönderilirken basılan Stop'un ilk KILL'i boşa gidip cevabı 1 s'den geç gelince ikinci
       KILL gitmiyor, UPDATE yazılıyordu. Düzeltme (`2d80618`): Stop yolu cevabı bekler ve sorgu sürdükçe yeniden gönderir,
       toplam 3 s (`STOP_LIMIT`); kapanış 1 s'lik sınırını korur.
+    - 30. tur Codex'in (yalnız `2d80618`): 1 P0, onun gerilemesi: Stop'un yeniden gönderdiği geç bir KILL, aynı sekmede hemen
+      başlatılan yeni betiğin bir deyimini kesiyordu (stoktan 5 düşen UPDATE yazıldı, öbür depoya 5 ekleyen kesildi). MySQL'in
+      `KILL QUERY`'si belirli bir deyimi değil, bağlantıda o an çalışanı durdurur: yeniden göndermek bir sonraki betiği,
+      göndermemek (29. tur) sunucuya daha giden büyük bir deyimi kaçırır. Karar (Buğra, aynı gece: "Yeniden göndermeyi
+      kaldır"): `2d80618` geri alındı; Stop KILL'in cevabını en çok 1 s bekler, gelmezse yeniden göndermez. Bilinen sınır: çok
+      yavaş bir ağda (KILL'in cevabı 1 s'den geç), Stop'a sunucuya daha gönderilen büyük bir deyim sırasında basılırsa deyim
+      yine de çalışabilir; bu "başlamış bir deyim yine de bitebilir" sınırının aynı ailesidir, başka bir betiğe dokunmaz.
+      Çıta: 29. turun tek P0'ı artık bilinen sınır, 30. turun P0'ı geri alınan kodda; çıtanın tur maddesi tuttu.
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
