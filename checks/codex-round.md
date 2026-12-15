@@ -23,7 +23,8 @@ codex exec --ignore-user-config -m gpt-6.3-astra -c 'model_reasoning_effort="xhi
 ```
 
 OpenAI'nin siber filtresi bir turu kesebilir: rapor bulgular doğrulandıkça yazıldığı için kesilen turun raporu da okunur.
-Tur hiç bulgu yazmadan kesildiyse filtrenin takıldığı dosya istemden çıkarılır ve tur bir kez yeniden çalıştırılır.
+Tur hiç bulgu yazmadan kesildiyse bir kez yeniden çalıştırılır; yine kesilirse turu aynı istemle, düzeltmeleri yazmamış
+bağımsız bir Claude ajanı yapar (filtreyle ilgili satırlar onun için geçmez; kopyanın dışına çıkmaz).
 
 **İstem**
 
