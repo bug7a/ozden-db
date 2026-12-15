@@ -35,8 +35,7 @@ const CANCEL_TRIES: usize = 30;
 const WAITERS_LIMIT: Duration = Duration::from_secs(1);
 const WAITERS_LOOK: Duration = Duration::from_millis(20);
 /// How long the end of a connection waits for the server to say which of its queries waits for a lock of another one
-/// (then they are cancelled all at once): MySQL from the moment a connection of the close is open (its login takes the
-/// time it takes, as a KILL's), PostgreSQL with the connection of its pool
+/// (then they are cancelled all at once). Only PostgreSQL asks (a limit of MySQL and MariaDB: plan.md)
 pub(crate) const WAITS_ASK_LIMIT: Duration = Duration::from_millis(500);
 
 /// The queries that run now, by session or by the cancel key of a page, each with what stops it on the server (the

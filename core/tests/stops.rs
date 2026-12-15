@@ -3,8 +3,8 @@
 // stops.rs - Ozden DB v0.4
 // WHAT IS STOPPED WRITES NO MORE, also when it is not alone: the scripts of all the tabs of a connection that closes
 // (the end of the app closes them all), a KILL of MySQL while pages of tables fill the pool, and a script whose SQLite
-// file is held by another program when the tab opens it or reads the plan of a statement; a statement that waits for
-// the lock of another tab when its connection closes (a slow wire holds back its cancel).
+// file is held by another program when the tab opens it or reads the plan of a statement; a statement of PostgreSQL that
+// waits for the lock of another tab when its connection closes (a slow wire holds back its cancel).
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -48,12 +48,6 @@ const FAR: Duration = Duration::from_millis(100);
 const FAR_HOLD: Duration = Duration::from_millis(100);
 /// A login on a slow server (an SSH tunnel, a slow TLS)
 const SLOW_LOGIN: Duration = Duration::from_secs(2);
-/// How much later the first login of a close comes than the others, near the quota of connections
-const FIRST_LATE: Duration = Duration::from_millis(50);
-/// The connections a server near its quota has room for
-const ROOM: &[usize] = &[1, 2];
-/// The time a statement on the list of the server gets to begin its wait for a lock
-const SETTLING: Duration = Duration::from_millis(200);
 
 /// A routine that takes 1 s, and 2 s more after its first cancel (it catches the cancel, as a routine of a person may):
 /// the script cancelled first ends long after the other one
@@ -429,10 +423,7 @@ async fn a_script_stopped_while_its_plan_waits_for_the_file_runs_nothing() {
 /// two tests run at once, and the server shows them by their text
 fn holding_sql(place: &Place, seconds: u32) -> String {
     let name = &place.name;
-    match place.settings.kind.as_str() {
-        "mysql" => format!("UPDATE {name}.waits SET data = 9 + SLEEP({seconds}) WHERE id = 1"),
-        _ => format!("UPDATE {name}.waits SET data = 9 WHERE id = 1 RETURNING pg_sleep({seconds})"),
-    }
+    format!("UPDATE {name}.waits SET data = 9 WHERE id = 1 RETURNING pg_sleep({seconds})")
 }
 
 /// The script of tab 2, each statement saved by itself: its DELETE waits for the lock of tab 1
@@ -447,23 +438,8 @@ fn waiting_sql(place: &Place) -> String {
 struct SlowWire {
     port: u16,
     held: Arc<Mutex<Vec<u8>>>,
-    gate: Arc<Mutex<Option<GateState>>>,
-}
-
-/// What the new connections of a slow wire meet after SlowWire::gate(): each comes late_each late, the first one
-/// late_first more, and only room of them may be open at once (the others are closed at once, as by a server at its
-/// quota of connections)
-#[derive(Clone, Copy)]
-struct Gate {
-    late_each: Duration,
-    late_first: Duration,
-    room: usize,
-}
-
-struct GateState {
-    gate: Gate,
-    came: usize,
-    open: usize,
+    /// How late a new connection comes (make_logins_late)
+    late: Arc<Mutex<Duration>>,
 }
 
 impl SlowWire {
@@ -472,8 +448,8 @@ impl SlowWire {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let held: Arc<Mutex<Vec<u8>>> = Arc::default();
-        let gate: Arc<Mutex<Option<GateState>>> = Arc::default();
-        let (looked_at, gated) = (held.clone(), gate.clone());
+        let late: Arc<Mutex<Duration>> = Arc::default();
+        let (looked_at, late_now) = (held.clone(), late.clone());
         tokio::spawn(async move {
             while let Ok((near, _)) = listener.accept().await {
                 let wire = Wire {
@@ -481,62 +457,25 @@ impl SlowWire {
                     hold,
                     held: looked_at.clone(),
                 };
-                tokio::spawn(through_the_gate(near, server.clone(), wire, gated.clone()));
+                let late = *late_now.lock().unwrap();
+                let server = server.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(late).await;
+                    carry_slowly(near, server, wire).await;
+                });
             }
         });
-        Self { port, held, gate }
+        Self { port, held, late }
     }
 
     fn hold(&self, bytes: Vec<u8>) {
         *self.held.lock().unwrap() = bytes;
     }
 
-    /// From now on the new connections meet gate
-    fn gate(&self, gate: Gate) {
-        let state = GateState {
-            gate,
-            came: 0,
-            open: 0,
-        };
-        *self.gate.lock().unwrap() = Some(state);
+    /// From now on each new connection comes late (a slow login: an SSH tunnel, a slow TLS)
+    fn make_logins_late(&self, late: Duration) {
+        *self.late.lock().unwrap() = late;
     }
-}
-
-/// A connection carried when the gate lets it through (no gate: at once)
-async fn through_the_gate(
-    near: TcpStream,
-    server: String,
-    wire: Wire,
-    gate: Arc<Mutex<Option<GateState>>>,
-) {
-    let late = match gate.lock().unwrap().as_mut() {
-        None => None,
-        Some(state) => {
-            state.came += 1;
-            let first = if state.came == 1 {
-                state.gate.late_first
-            } else {
-                Duration::ZERO
-            };
-            Some(state.gate.late_each + first)
-        }
-    };
-    let Some(late) = late else {
-        return carry_slowly(near, server, wire).await;
-    };
-    tokio::time::sleep(late).await;
-    let is_let_in = {
-        let mut state = gate.lock().unwrap();
-        let state = state.as_mut().unwrap();
-        let has_room = state.open < state.gate.room;
-        state.open += usize::from(has_room);
-        has_room
-    };
-    if !is_let_in {
-        return;
-    }
-    carry_slowly(near, server, wire).await;
-    gate.lock().unwrap().as_mut().unwrap().open -= 1;
 }
 
 /// How a slow wire carries a connection
@@ -598,34 +537,19 @@ async fn carry_slowly(near: TcpStream, server: String, wire: Wire) {
     }
 }
 
-/// What the cancel of the query of a connection sends: PostgreSQL a cancel request with its process id, MySQL a KILL
-/// QUERY with its id (a COM_QUERY packet of its own: its length, sequence 0, the command 3)
-fn cancel_bytes(kind: &str, id: u32) -> Vec<u8> {
-    if kind == "postgres" {
-        return [PG_CANCEL_START.as_slice(), &id.to_be_bytes()].concat();
-    }
-    let text = format!("KILL QUERY {id}");
-    let length = (text.len() + 1) as u32;
-    let mut packet = length.to_le_bytes()[..3].to_vec();
-    packet.extend([0, 3]);
-    packet.extend(text.as_bytes());
-    packet
+/// What the cancel of the query of a connection of PostgreSQL sends: a cancel request with its process id
+fn cancel_bytes(pid: u32) -> Vec<u8> {
+    [PG_CANCEL_START.as_slice(), &pid.to_be_bytes()].concat()
 }
 
-/// The id of the connection whose DELETE of waiting_sql() waits for its lock on the server (the process id of PostgreSQL).
-// WHY the list of the connections on MySQL: INNODB_TRX, read again and again, is not made again (see LOCK_WAITS_SQL of
-// mysql.rs), and MariaDB has no performance_schema of its locks
+/// The process id of the connection whose DELETE of waiting_sql() waits for its lock on the server
 async fn waiting_id(place: &Place) -> u32 {
-    let deleting = format!("DELETE FROM {}.waits%", place.name);
-    let sql = match place.settings.kind.as_str() {
-        "mysql" => format!("SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE '{deleting}'"),
-        _ => format!(
-            "SELECT pid FROM pg_stat_activity WHERE query LIKE '{deleting}' AND wait_event_type = 'Lock'"
-        ),
-    };
+    let sql = format!(
+        "SELECT pid FROM pg_stat_activity WHERE query LIKE 'DELETE FROM {}.waits%' AND wait_event_type = 'Lock'",
+        place.name
+    );
     for _ in 0..100 {
         if let Some(id) = place.rows(&sql).await.first() {
-            tokio::time::sleep(SETTLING).await;
             return id.parse().unwrap();
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -641,55 +565,24 @@ async fn a_statement_that_waits_for_another_tab_is_stopped_first() {
     let mut wrong = Vec::new();
     for kind in SERVERS {
         let place = make_place(kind, "stops_waiting").await;
-        wrong.extend(close_while_one_waits(&place, Duration::ZERO, HOLD, 3, None).await);
+        wrong.extend(close_while_one_waits(&place, Duration::ZERO, HOLD, 3).await);
         place.close().await;
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// a_statement_that_waits_for_another_tab_is_stopped_first on a server far away; the close must end in the time the
-/// end of the app gives. WHY: its question who waits for whom, and the logins of its KILLs, take round trips
+/// end of the app gives. WHY: its question who waits for whom takes round trips
 #[tokio::test]
 async fn a_statement_that_waits_for_another_tab_is_stopped_first_on_a_far_server() {
     let mut wrong = Vec::new();
     for kind in SERVERS {
         let place = make_place(kind, "stops_far").await;
         // (the holder must still hold the row when the cancels come through the slow wire)
-        wrong.extend(close_while_one_waits(&place, FAR, FAR_HOLD, 10, None).await);
+        wrong.extend(close_while_one_waits(&place, FAR, FAR_HOLD, 10).await);
         place.close().await;
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// How often a tool that watches the server reads its InnoDB transactions
-const WATCHING: Duration = Duration::from_millis(20);
-
-/// a_statement_that_waits_for_another_tab_is_stopped_first on MySQL while a tool reads INNODB_TRX all the time (or the
-/// close of another connection): InnoDB makes that copy again only after 100 ms without a read, and the wait of the DELETE
-/// must be seen all the same
-#[tokio::test]
-async fn a_wait_is_seen_while_a_tool_reads_the_innodb_transactions() {
-    let place = make_place("mysql", "stops_watched").await;
-    let tool = open(&place.settings).await;
-    let watching = tokio::spawn(async move {
-        loop {
-            let read = "SELECT count(*) FROM information_schema.INNODB_TRX";
-            let _ = tool.run_query("", read, true).await;
-            tokio::time::sleep(WATCHING).await;
-        }
-    });
-    let wrong = close_while_one_waits(&place, Duration::ZERO, HOLD, 3, None).await;
-    watching.abort();
-    place.close().await;
-    assert_eq!(wrong, None);
-}
-
-async fn is_mariadb(place: &Place) -> bool {
-    let is_mysql = place.settings.kind == "mysql";
-    is_mysql
-        && place.rows("SELECT VERSION()").await[0]
-            .to_lowercase()
-            .contains("mariadb")
 }
 
 /// The two tabs of a_statement_that_waits_for_another_tab_is_stopped_first on a slow wire (one_way, hold), the holder
@@ -699,13 +592,12 @@ async fn close_while_one_waits(
     one_way: Duration,
     hold: Duration,
     holding_s: u32,
-    gate: Option<Gate>,
 ) -> Option<String> {
-    // (MariaDB says no waits as they are now: there the cancels go at once, a limit of the app: plan.md)
-    if is_mariadb(place).await {
+    let kind = place.settings.kind.as_str();
+    // WHY not MySQL: a close of MySQL and MariaDB sends its KILLs at once, in no order (a limit of the app, plan.md)
+    if kind == "mysql" {
         return None;
     }
-    let kind = place.settings.kind.as_str();
     place
         .run("CREATE TABLE waits (id INT PRIMARY KEY, data INT); INSERT INTO waits VALUES (1, 0), (2, 0)")
         .await;
@@ -720,10 +612,7 @@ async fn close_while_one_waits(
     let holder = run_in_tab(&driver, "tab-1", place, holding_sql(place, holding_s));
     tokio::time::sleep(STARTING).await;
     let waiter = run_in_tab(&driver, "tab-2", place, waiting_sql(place));
-    wire.hold(cancel_bytes(kind, waiting_id(place).await));
-    if let Some(gate) = gate {
-        wire.gate(gate);
-    }
+    wire.hold(cancel_bytes(waiting_id(place).await));
     let started = std::time::Instant::now();
     driver.close().await;
     let closed_in = started.elapsed();
@@ -828,34 +717,11 @@ async fn one_query_is_stopped_at_the_end_of_the_app_through_a_slow_login() {
     let update = run_in_tab(&driver, "tab", &place, long_update);
     tokio::time::sleep(STARTING).await;
     assert!(!update.is_finished());
-    wire.gate(Gate {
-        late_each: SLOW_LOGIN,
-        late_first: Duration::ZERO,
-        room: usize::MAX,
-    });
+    wire.make_logins_late(SLOW_LOGIN);
     // (what is not done at the limit is dropped: the app ends)
     let _ = tokio::time::timeout(END_LIMIT, driver.close()).await;
     let update = update.await.unwrap();
     let values = place.rows("SELECT v FROM tasks").await;
     assert_eq!(values, ["0"], "the UPDATE ran on: {:?}", update.error);
     place.close().await;
-}
-
-/// a_statement_that_waits_for_another_tab_is_stopped_first on a server with room for one or two more connections, whose
-/// first login at the close comes a little late (the others take the room): the order must hold all the same
-#[tokio::test]
-async fn the_order_of_the_kills_holds_near_the_quota_of_connections() {
-    let mut wrong = Vec::new();
-    for room in ROOM {
-        let place = make_place("mysql", &format!("stops_quota_{room}")).await;
-        let gate = Gate {
-            late_each: Duration::ZERO,
-            late_first: FIRST_LATE,
-            room: *room,
-        };
-        let went_wrong = close_while_one_waits(&place, Duration::ZERO, HOLD, 3, Some(gate)).await;
-        wrong.extend(went_wrong.map(|what| format!("room {room}: {what}")));
-        place.close().await;
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

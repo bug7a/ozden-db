@@ -42,7 +42,7 @@ use acts::{Act, Moment, Plan, Rows, Session, Way};
 use maker::Rng;
 use outside::Outside;
 use ozden_db_core::{
-    connect, create_sqlite_file, CellValue, ConnectionSettings, Driver, QueryRun, Secrets, SshTrust,
+    connect, create_sqlite_file, ConnectionSettings, Driver, QueryRun, Secrets, SshTrust,
 };
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -301,7 +301,8 @@ async fn play_plan(
         Some(run) if !ended_late => Some(finish(run, "the second tab").await?),
         _ => None,
     };
-    let is_ordered = second_waits && place.says_its_waits;
+    // WHY not MySQL: a close of MySQL and MariaDB sends its KILLs at once, in no order (a limit of the app, plan.md)
+    let is_ordered = second_waits && place.kind != "mysql";
     let expected = with_second(plan, &outcomes, &second_answer, sure, is_ordered, log)?;
     if kind != "sqlite" {
         wait_quiet(outside, plan).await?;
@@ -850,20 +851,6 @@ impl Log {
     }
 }
 
-/// MySQL 8 says who waits for whom as it is now; MariaDB and MySQL 5.7 do not (their version says which)
-async fn says_its_waits(keeper: &dyn Driver) -> bool {
-    let run = keeper
-        .run_query("", "SELECT VERSION()", true)
-        .await
-        .unwrap();
-    let first = run.results.first().and_then(|result| result.rows.first());
-    let version = match first.and_then(|row| row.first()) {
-        Some(CellValue::Text(text)) => text.to_lowercase(),
-        _ => String::new(),
-    };
-    !(version.contains("mariadb") || version.starts_with("5."))
-}
-
 /// The table of a seed: a database of the test server of MySQL, a schema of the one of PostgreSQL, a SQLite file in the
 /// folder for temporary files
 struct Place {
@@ -873,9 +860,6 @@ struct Place {
     file: PathBuf,
     /// A connection of its own that makes and drops the place
     keeper: Box<dyn Driver>,
-    /// Does the server say who waits for whom as it is now, so a close stops the waiting tab first? Not MariaDB and
-    /// MySQL 5.7: there the cancels go at once, a limit of the app (plan.md)
-    says_its_waits: bool,
 }
 
 impl Place {
@@ -893,13 +877,11 @@ impl Place {
                 let table =
                     "CREATE TABLE tasks (id INT PRIMARY KEY, v INT NOT NULL) ENGINE = InnoDB";
                 samples::run(keeper.as_ref(), &name, &format!("{table}; {rows}")).await;
-                let says_its_waits = says_its_waits(keeper.as_ref()).await;
                 Self {
                     kind,
                     name,
                     file: PathBuf::new(),
                     keeper,
-                    says_its_waits,
                 }
             }
             "postgres" => {
@@ -913,7 +895,6 @@ impl Place {
                     name,
                     file: PathBuf::new(),
                     keeper,
-                    says_its_waits: true,
                 }
             }
             _ => {
@@ -929,7 +910,6 @@ impl Place {
                     name: "main".to_string(),
                     file,
                     keeper,
-                    says_its_waits: true,
                 }
             }
         }
