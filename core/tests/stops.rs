@@ -43,12 +43,11 @@ const HELD_AFTER_THE_STOP: Duration = Duration::from_millis(200);
 const HOLD: Duration = Duration::from_millis(500);
 /// The start of a cancel request of PostgreSQL, before its process id: its length (16) and its code (80877102)
 const PG_CANCEL_START: [u8; 8] = [0, 0, 0, 16, 0x04, 0xD2, 0x16, 0x2E];
-/// A statement of tab 1 that changes row 1 of waits and holds it for 3 s
-const HOLDING_MYSQL: &str = "UPDATE waits SET data = 9 + SLEEP(3) WHERE id = 1";
-const HOLDING_POSTGRES: &str = "UPDATE waits SET data = 9 WHERE id = 1 RETURNING pg_sleep(3)";
-/// The script of tab 2, each statement saved by itself: its DELETE waits for the lock of tab 1
-const WAITING: &str =
-    "DELETE FROM waits WHERE id = 1; UPDATE waits SET data = data + 1 WHERE id = 2";
+/// One way of a wire to a server far away (200 ms a round trip), and how long it holds the cancel of the waiting tab
+const FAR: Duration = Duration::from_millis(100);
+const FAR_HOLD: Duration = Duration::from_millis(100);
+/// The time a statement on the list of the server gets to begin its wait for a lock
+const SETTLING: Duration = Duration::from_millis(200);
 
 /// A routine that takes 1 s, and 2 s more after its first cancel (it catches the cancel, as a routine of a person may):
 /// the script cancelled first ends long after the other one
@@ -420,8 +419,25 @@ async fn a_script_stopped_while_its_plan_waits_for_the_file_runs_nothing() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A port of 127.0.0.1 whose connections go on to the test server; what a client sends with the bytes it is told to
-/// hold arrives HOLD later. WHY: the cancel of one tab is made to land after the cancel of another
+/// A statement of tab 1 that changes row 1 of waits and holds it for seconds. WHY the name of the place in the statements:
+/// two tests run at once, and the server shows them by their text
+fn holding_sql(place: &Place, seconds: u32) -> String {
+    let name = &place.name;
+    match place.settings.kind.as_str() {
+        "mysql" => format!("UPDATE {name}.waits SET data = 9 + SLEEP({seconds}) WHERE id = 1"),
+        _ => format!("UPDATE {name}.waits SET data = 9 WHERE id = 1 RETURNING pg_sleep({seconds})"),
+    }
+}
+
+/// The script of tab 2, each statement saved by itself: its DELETE waits for the lock of tab 1
+fn waiting_sql(place: &Place) -> String {
+    let name = &place.name;
+    format!("DELETE FROM {name}.waits WHERE id = 1; UPDATE {name}.waits SET data = data + 1 WHERE id = 2")
+}
+
+/// A port of 127.0.0.1 whose connections go on to the test server: each part of what goes either way arrives one_way
+/// late, and what a client sends with the bytes it is told to hold arrives hold later. WHY: the cancel of one tab is made
+/// to land after the cancel of another, also from a server far away
 struct SlowWire {
     port: u16,
     held: Arc<Mutex<Vec<u8>>>,
@@ -429,14 +445,19 @@ struct SlowWire {
 
 impl SlowWire {
     /// server: "host:port"
-    async fn to(server: String) -> Self {
+    async fn to(server: String, one_way: Duration, hold: Duration) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let held: Arc<Mutex<Vec<u8>>> = Arc::default();
         let looked_at = held.clone();
         tokio::spawn(async move {
             while let Ok((near, _)) = listener.accept().await {
-                tokio::spawn(carry_slowly(near, server.clone(), looked_at.clone()));
+                let wire = Wire {
+                    one_way,
+                    hold,
+                    held: looked_at.clone(),
+                };
+                tokio::spawn(carry_slowly(near, server.clone(), wire));
             }
         });
         Self { port, held }
@@ -447,13 +468,42 @@ impl SlowWire {
     }
 }
 
-async fn carry_slowly(near: TcpStream, server: String, held: Arc<Mutex<Vec<u8>>>) {
+/// How a slow wire carries a connection
+struct Wire {
+    one_way: Duration,
+    hold: Duration,
+    held: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Wire {
+    fn is_held(&self, sent: &[u8]) -> bool {
+        let looked_for = self.held.lock().unwrap().clone();
+        !looked_for.is_empty()
+            && sent
+                .windows(looked_for.len())
+                .any(|part| part == looked_for)
+    }
+}
+
+async fn carry_slowly(near: TcpStream, server: String, wire: Wire) {
     let Ok(far) = TcpStream::connect(server).await else {
         return;
     };
     let (mut near_out, mut near_in) = near.into_split();
     let (mut far_out, mut far_in) = far.into_split();
-    let answers = async { tokio::io::copy(&mut far_out, &mut near_in).await };
+    let answers = async {
+        let mut bytes = vec![0; 64 * 1024];
+        loop {
+            let size = far_out.read(&mut bytes).await.unwrap_or(0);
+            if size == 0 {
+                return;
+            }
+            tokio::time::sleep(wire.one_way).await;
+            if near_in.write_all(&bytes[..size]).await.is_err() {
+                return;
+            }
+        }
+    };
     let asks = async {
         let mut bytes = vec![0; 64 * 1024];
         loop {
@@ -462,14 +512,10 @@ async fn carry_slowly(near: TcpStream, server: String, held: Arc<Mutex<Vec<u8>>>
                 return;
             }
             let sent = &bytes[..size];
-            let looked_for = held.lock().unwrap().clone();
-            let is_held = !looked_for.is_empty()
-                && sent
-                    .windows(looked_for.len())
-                    .any(|part| part == looked_for);
-            if is_held {
-                tokio::time::sleep(HOLD).await;
+            if wire.is_held(sent) {
+                tokio::time::sleep(wire.hold).await;
             }
+            tokio::time::sleep(wire.one_way).await;
             if far_in.write_all(sent).await.is_err() {
                 return;
             }
@@ -495,19 +541,20 @@ fn cancel_bytes(kind: &str, id: u32) -> Vec<u8> {
     packet
 }
 
-/// The id of the connection whose DELETE of WAITING waits on the server (the process id of PostgreSQL)
+/// The id of the connection whose DELETE of waiting_sql() waits for its lock on the server (the process id of PostgreSQL).
+// WHY the list of the connections on MySQL: INNODB_TRX, read again and again, is not made again (see LOCK_WAITS_SQL of
+// mysql.rs), and MariaDB has no performance_schema of its locks
 async fn waiting_id(place: &Place) -> u32 {
+    let deleting = format!("DELETE FROM {}.waits%", place.name);
     let sql = match place.settings.kind.as_str() {
-        "mysql" => {
-            "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE 'DELETE FROM waits%'"
-        }
-        _ => {
-            "SELECT pid FROM pg_stat_activity WHERE query LIKE 'DELETE FROM waits%' \
-             AND wait_event_type = 'Lock'"
-        }
+        "mysql" => format!("SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE '{deleting}'"),
+        _ => format!(
+            "SELECT pid FROM pg_stat_activity WHERE query LIKE '{deleting}' AND wait_event_type = 'Lock'"
+        ),
     };
     for _ in 0..100 {
-        if let Some(id) = place.rows(sql).await.first() {
+        if let Some(id) = place.rows(&sql).await.first() {
+            tokio::time::sleep(SETTLING).await;
             return id.parse().unwrap();
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -523,42 +570,95 @@ async fn a_statement_that_waits_for_another_tab_is_stopped_first() {
     let mut wrong = Vec::new();
     for kind in SERVERS {
         let place = make_place(kind, "stops_waiting").await;
-        place
-            .run("CREATE TABLE waits (id INT PRIMARY KEY, data INT); INSERT INTO waits VALUES (1, 0), (2, 0)")
-            .await;
-        let server = format!("{}:{}", place.settings.host, place.settings.port);
-        let wire = SlowWire::to(server).await;
-        let by_wire = ConnectionSettings {
-            host: "127.0.0.1".to_string(),
-            port: wire.port,
-            ..place.settings.clone()
-        };
-        let driver: Arc<dyn Driver> = Arc::from(open(&by_wire).await);
-        let holding = match *kind {
-            "mysql" => HOLDING_MYSQL,
-            _ => HOLDING_POSTGRES,
-        };
-        let holder = run_in_tab(&driver, "tab-1", &place, holding.to_string());
-        tokio::time::sleep(STARTING).await;
-        let waiter = run_in_tab(&driver, "tab-2", &place, WAITING.to_string());
-        wire.hold(cancel_bytes(kind, waiting_id(&place).await));
-        driver.close().await;
-        let runs = [holder.await.unwrap(), waiter.await.unwrap()];
-        let rows = place
-            .rows("SELECT CONCAT(id, ' ', data) FROM waits ORDER BY id")
-            .await;
-        if rows != ["1 0", "2 0"] {
-            let ends: Vec<_> = runs
-                .iter()
-                .map(|run| (&run.error, run.results.len()))
-                .collect();
-            wrong.push(format!(
-                "{kind}: the rows {rows:?}, the runs (error, results) {ends:?}"
-            ));
-        }
+        wrong.extend(close_while_one_waits(&place, Duration::ZERO, HOLD, 3).await);
         place.close().await;
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// a_statement_that_waits_for_another_tab_is_stopped_first on a server far away; the close must end in the time the
+/// end of the app gives. WHY: its question who waits for whom, and the logins of its KILLs, take round trips
+#[tokio::test]
+async fn a_statement_that_waits_for_another_tab_is_stopped_first_on_a_far_server() {
+    let mut wrong = Vec::new();
+    for kind in SERVERS {
+        let place = make_place(kind, "stops_far").await;
+        // (the holder must still hold the row when the cancels come through the slow wire)
+        wrong.extend(close_while_one_waits(&place, FAR, FAR_HOLD, 10).await);
+        place.close().await;
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// How often a tool that watches the server reads its InnoDB transactions
+const WATCHING: Duration = Duration::from_millis(20);
+
+/// a_statement_that_waits_for_another_tab_is_stopped_first on MySQL while a tool reads INNODB_TRX all the time (or the
+/// close of another connection): InnoDB makes that copy again only after 100 ms without a read, and the wait of the DELETE
+/// must be seen all the same. MariaDB has only that copy: there it is not asked
+#[tokio::test]
+async fn a_wait_is_seen_while_a_tool_reads_the_innodb_transactions() {
+    let place = make_place("mysql", "stops_watched").await;
+    let version = place.rows("SELECT VERSION()").await;
+    if version[0].to_lowercase().contains("mariadb") {
+        place.close().await;
+        return;
+    }
+    let tool = open(&place.settings).await;
+    let watching = tokio::spawn(async move {
+        loop {
+            let read = "SELECT count(*) FROM information_schema.INNODB_TRX";
+            let _ = tool.run_query("", read, true).await;
+            tokio::time::sleep(WATCHING).await;
+        }
+    });
+    let wrong = close_while_one_waits(&place, Duration::ZERO, HOLD, 3).await;
+    watching.abort();
+    place.close().await;
+    assert_eq!(wrong, None);
+}
+
+/// The two tabs of a_statement_that_waits_for_another_tab_is_stopped_first on a slow wire (one_way, hold), the holder
+/// holding for holding_s: what went wrong
+async fn close_while_one_waits(
+    place: &Place,
+    one_way: Duration,
+    hold: Duration,
+    holding_s: u32,
+) -> Option<String> {
+    let kind = place.settings.kind.as_str();
+    place
+        .run("CREATE TABLE waits (id INT PRIMARY KEY, data INT); INSERT INTO waits VALUES (1, 0), (2, 0)")
+        .await;
+    let server = format!("{}:{}", place.settings.host, place.settings.port);
+    let wire = SlowWire::to(server, one_way, hold).await;
+    let by_wire = ConnectionSettings {
+        host: "127.0.0.1".to_string(),
+        port: wire.port,
+        ..place.settings.clone()
+    };
+    let driver: Arc<dyn Driver> = Arc::from(open(&by_wire).await);
+    let holder = run_in_tab(&driver, "tab-1", place, holding_sql(place, holding_s));
+    tokio::time::sleep(STARTING).await;
+    let waiter = run_in_tab(&driver, "tab-2", place, waiting_sql(place));
+    wire.hold(cancel_bytes(kind, waiting_id(place).await));
+    let started = std::time::Instant::now();
+    driver.close().await;
+    let closed_in = started.elapsed();
+    let runs = [holder.await.unwrap(), waiter.await.unwrap()];
+    let rows = place
+        .rows("SELECT CONCAT(id, ' ', data) FROM waits ORDER BY id")
+        .await;
+    if rows == ["1 0", "2 0"] && closed_in < END_LIMIT {
+        return None;
+    }
+    let ends: Vec<_> = runs
+        .iter()
+        .map(|run| (&run.error, run.results.len()))
+        .collect();
+    Some(format!(
+        "{kind}: the rows {rows:?}, the runs (error, results) {ends:?}, closed in {closed_in:?}"
+    ))
 }
 
 /// Each new connection to server comes this much late: the KILL of a Stop has a connection of its own

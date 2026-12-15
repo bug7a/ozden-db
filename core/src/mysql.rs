@@ -61,6 +61,7 @@ use crate::{
     QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
+use futures::future::join_all;
 use mysql_async::consts::ColumnType;
 use mysql_async::prelude::*;
 use mysql_async::{
@@ -106,17 +107,30 @@ const NO_SUCH_THREAD_ERROR: u16 = 1094;
 pub(crate) const LOCKED_TEXT: &str =
     "Another session uses it (a transaction it has not ended): Ozden DB waited 5 s, \
      and nothing is changed. End that transaction, then try again.";
-// The waits for a lock by the id of a connection: the rows of InnoDB, and the tables (a metadata lock); the last one for
-// MariaDB, whose sys schema may not say the waits of InnoDB (information_schema has them there, not in MySQL 8). WHY all: a
-// server that says none of them, or a user who may not read them, says nothing; then the queries are cancelled all at once
-const LOCK_WAITS_SQL: &[&str] = &[
-    "SELECT waiting_pid, blocking_pid FROM sys.innodb_lock_waits",
-    "SELECT waiting_pid, blocking_pid FROM sys.schema_table_lock_waits",
+// The waits for a lock by the id of a connection, in one round trip. MySQL 8: the rows of InnoDB and the tables (a metadata
+// lock) from performance_schema, as they are now. WHY not the sys schema: its view of the rows joins INNODB_TRX, a copy
+// InnoDB makes again only after 100 ms without a read (another close, a tool that watches the server), so a wait that
+// began since was not in it. MariaDB and MySQL 5.7 have only information_schema, with that copy. A server that says
+// nothing, or a user who may not read them, leaves no order: the queries are cancelled all at once
+const MYSQL_LOCK_WAITS_SQL: &str = "SELECT waiting.PROCESSLIST_ID, holding.PROCESSLIST_ID \
+     FROM performance_schema.data_lock_waits wait \
+     JOIN performance_schema.threads waiting ON waiting.THREAD_ID = wait.REQUESTING_THREAD_ID \
+     JOIN performance_schema.threads holding ON holding.THREAD_ID = wait.BLOCKING_THREAD_ID \
+     UNION ALL SELECT waiting.PROCESSLIST_ID, holding.PROCESSLIST_ID \
+     FROM performance_schema.metadata_locks pending \
+     JOIN performance_schema.metadata_locks granted ON granted.OBJECT_TYPE = pending.OBJECT_TYPE \
+     AND granted.OBJECT_SCHEMA = pending.OBJECT_SCHEMA AND granted.OBJECT_NAME = pending.OBJECT_NAME \
+     AND granted.LOCK_STATUS = 'GRANTED' AND granted.OWNER_THREAD_ID <> pending.OWNER_THREAD_ID \
+     JOIN performance_schema.threads waiting ON waiting.THREAD_ID = pending.OWNER_THREAD_ID \
+     JOIN performance_schema.threads holding ON holding.THREAD_ID = granted.OWNER_THREAD_ID \
+     WHERE pending.LOCK_STATUS = 'PENDING' AND pending.OBJECT_TYPE = 'TABLE'";
+const INFORMATION_SCHEMA_LOCK_WAITS_SQL: &str =
     "SELECT waiting.trx_mysql_thread_id, holding.trx_mysql_thread_id \
      FROM information_schema.INNODB_LOCK_WAITS wait \
      JOIN information_schema.INNODB_TRX waiting ON waiting.trx_id = wait.requesting_trx_id \
-     JOIN information_schema.INNODB_TRX holding ON holding.trx_id = wait.blocking_trx_id",
-];
+     JOIN information_schema.INNODB_TRX holding ON holding.trx_id = wait.blocking_trx_id";
+// The start of the version of MySQL 5.7, whose lock waits are in information_schema
+const MYSQL_5_START: &str = "5.";
 // WHY its own text: the statement that ran when Stop came ended (a SLEEP with no error), the ones after it were not sent
 const STOPPED_BEFORE_TEXT: &str = "The query was stopped: the statements after it were not run.";
 // WHY our own text: the one of the server tells to change a setting of MySQL Workbench
@@ -340,22 +354,24 @@ impl MySqlDriver {
 
     /// Which running query waits for a lock another one holds: (its key, the key of the holder). None are known when the
     /// server does not say it in WAITS_ASK_LIMIT
-    async fn lock_waits(&self) -> Vec<(String, String)> {
-        let stoppers = self.running_queries.stoppers().into_iter();
-        let keys: HashMap<u64, String> = stoppers.map(|(key, id)| (u64::from(id), key)).collect();
+    async fn lock_waits(&self, running: &[(String, u32)]) -> Vec<(String, String)> {
+        let keys: HashMap<u64, String> = running
+            .iter()
+            .map(|(key, id)| (u64::from(*id), key.clone()))
+            .collect();
         if keys.len() < 2 {
             return Vec::new();
         }
+        let sql = match self.is_mariadb() || self.version.starts_with(MYSQL_5_START) {
+            true => INFORMATION_SCHEMA_LOCK_WAITS_SQL,
+            false => MYSQL_LOCK_WAITS_SQL,
+        };
         let asked = async {
             // WHY outside the pool: pages of tables may fill it
             let mut conn = open_alone(&self.opts).await.ok()?;
-            let mut ids = Vec::new();
-            for sql in LOCK_WAITS_SQL {
-                let waits = conn.query::<(Option<u64>, Option<u64>), _>(*sql).await;
-                ids.extend(waits.unwrap_or_default());
-            }
+            let waits = conn.query::<(Option<u64>, Option<u64>), _>(sql).await;
             let _ = conn.disconnect().await;
-            Some(ids)
+            waits.ok()
         };
         let Ok(Some(ids)) = tokio::time::timeout(WAITS_ASK_LIMIT, asked).await else {
             return Vec::new();
@@ -364,6 +380,41 @@ impl MySqlDriver {
             .into_iter()
             .filter_map(|(waiter, holder)| Some((waiter?, holder?)));
         waits_of(&keys, known)
+    }
+
+    /// The connections of the KILLs of a close, opened at once, by the key of their query (a login that does not end in
+    /// WAITS_ASK_LIMIT is left to the KILL). WHY before the order is known: on a server far away a login takes a few
+    /// round trips, and the KILLs must reach it in the time the end of the app gives
+    async fn open_killers(&self, running: &[(String, u32)]) -> HashMap<String, Conn> {
+        let login = |key: String| async move {
+            let opened = tokio::time::timeout(WAITS_ASK_LIMIT, open_alone(&self.opts)).await;
+            Some((key, opened.ok()?.ok()?))
+        };
+        let logins = join_all(running.iter().map(|(key, _)| login(key.clone()))).await;
+        logins.into_iter().flatten().collect()
+    }
+
+    /// cancel_query() on a connection opened already (None: it opens one)
+    async fn cancel_on(&self, session: &str, opened: Option<Conn>) -> DbResult<bool> {
+        let connection_id = match self.running_queries.stop(session) {
+            Some(Some(id)) => id,
+            done => {
+                if let Some(conn) = opened {
+                    let _ = conn.disconnect().await;
+                }
+                // (None: nothing runs; Some(None): its connection is not open yet, the run sees the mark)
+                return Ok(done.is_some());
+            }
+        };
+        // WHY a connection outside the pool: pages of tables that are read for long may fill it, and the KILL would wait
+        // behind them (the end of the app gives its servers a few seconds)
+        let mut conn = match opened {
+            Some(conn) => conn,
+            None => open_alone(&self.opts).await?,
+        };
+        let killed = self.kill_query(&mut conn, session, connection_id).await;
+        let _ = conn.disconnect().await;
+        killed.map(|()| true)
     }
 
     /// KILL QUERY of the query of key, sent again while it runs on (must_cancel_again)
@@ -2511,27 +2562,33 @@ impl Driver for MySqlDriver {
     }
 
     async fn cancel_query(&self, session: &str) -> DbResult<bool> {
-        let connection_id = match self.running_queries.stop(session) {
-            None => return Ok(false),
-            // (its connection is not open yet: the run sees the mark)
-            Some(None) => return Ok(true),
-            Some(Some(id)) => id,
-        };
-        // WHY a connection outside the pool: pages of tables that are read for long may fill it, and the KILL would wait
-        // behind them (the end of the app gives its servers a few seconds)
-        let mut conn = open_alone(&self.opts).await?;
-        let killed = self.kill_query(&mut conn, session, connection_id).await;
-        let _ = conn.disconnect().await;
-        killed.map(|()| true)
+        self.cancel_on(session, None).await
     }
 
     async fn close(&self) {
         // WHY all stopped at once: a script must not go on while the cancel of another one is on its way
         let queries = self.running_queries.stop_all();
-        let waits = self.lock_waits().await;
+        let running = self.running_queries.stoppers();
+        let (waits, killers) = tokio::join!(self.lock_waits(&running), self.open_killers(&running));
+        let killers = std::sync::Mutex::new(killers);
+        let take_killer = |query: &str| {
+            let mut killers = killers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            killers.remove(query)
+        };
         self.running_queries
-            .cancel_all(&queries, &waits, |query| self.cancel_query(query))
+            .cancel_all(&queries, &waits, |query| {
+                self.cancel_on(query, take_killer(query))
+            })
             .await;
+        // (a query that began after stop_all() has no cancel here: its connection ends below)
+        let unused = killers
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for conn in unused.into_values() {
+            let _ = conn.disconnect().await;
+        }
         for slot in self.sessions.take_all() {
             end_session(slot).await;
         }

@@ -35,8 +35,10 @@ const CANCEL_TRIES: usize = 30;
 const WAITERS_LIMIT: Duration = Duration::from_secs(1);
 const WAITERS_LOOK: Duration = Duration::from_millis(20);
 /// How long the end of a connection waits for the server to say which of its queries waits for a lock of another one
-/// (then they are cancelled all at once)
-pub(crate) const WAITS_ASK_LIMIT: Duration = Duration::from_millis(500);
+/// (then they are cancelled all at once). WHY 1.5 s: the question of a server far away takes a login and a query (about
+/// 7 times the way there, 1.3 s with 200 ms a round trip), and the KILLs after it must still reach the server in the 3 s
+/// the end of the app gives
+pub(crate) const WAITS_ASK_LIMIT: Duration = Duration::from_millis(1500);
 
 /// The queries that run now, by session or by the cancel key of a page, each with what stops it on the server (the
 /// connection id of MySQL, the cancel token of PostgreSQL) and whether Stop has come for it. WHY the mark: a cancel
@@ -172,14 +174,16 @@ impl<T: Clone> Running<T> {
 }
 
 /// The waits for a lock the server gave, (the id that waits, the id it waits for), as the keys of the running queries
-/// with those ids (keys); a wait of a connection of another is left out
+/// with those ids (keys); a wait of a connection of another is left out, and one of a query for itself (its cancel would
+/// wait for its own end)
 pub(crate) fn waits_of<Id: Eq + std::hash::Hash>(
     keys: &HashMap<Id, String>,
     ids: impl IntoIterator<Item = (Id, Id)>,
 ) -> Vec<(String, String)> {
     let keys_of =
         |(waiter, holder): (Id, Id)| Some((keys.get(&waiter)?.clone(), keys.get(&holder)?.clone()));
-    ids.into_iter().filter_map(keys_of).collect()
+    let waits = ids.into_iter().filter_map(keys_of);
+    waits.filter(|(waiter, holder)| waiter != holder).collect()
 }
 
 /// The key an export of a session runs under. WHY not the key of the session: a tab that closes stops its run, and
