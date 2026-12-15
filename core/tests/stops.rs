@@ -560,3 +560,68 @@ async fn a_statement_that_waits_for_another_tab_is_stopped_first() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Each new connection to server comes this much late: the KILL of a Stop has a connection of its own
+const LATE_CONNECTION: Duration = Duration::from_millis(5);
+/// A script of quick statements, so a Stop ends it between two of them
+const QUICK_STATEMENTS: usize = 3000;
+const STOP_TRIES: usize = 3;
+
+/// A wire to server on which every new connection is LATE_CONNECTION late: its port
+async fn late_wire(server: String) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut near, _)) = listener.accept().await {
+            let server = server.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(LATE_CONNECTION).await;
+                let mut far = TcpStream::connect(server).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+            });
+        }
+    });
+    port
+}
+
+/// A Stop and a closed tab at once (view.close of the page does both): the mark of the Stop ends the script at its next
+/// statement, the close finds nothing running and ends the session, and the KILL of the Stop comes after it, to a
+/// connection that is gone with its query. The Stop is done, not an error the page shows
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_that_comes_with_a_closed_tab_is_no_error() {
+    let place = make_place("mysql", "stop_closed").await;
+    let server = format!("{}:{}", place.settings.host, place.settings.port);
+    let by_wire = ConnectionSettings {
+        host: "127.0.0.1".to_string(),
+        port: late_wire(server).await,
+        ..place.settings.clone()
+    };
+    let quick = vec!["DO 0"; QUICK_STATEMENTS].join("; ");
+    for _ in 0..STOP_TRIES {
+        let driver: Arc<dyn Driver> = Arc::from(open(&by_wire).await);
+        let first = driver.run_in_session("tab", "", "SELECT 1", true).await;
+        assert_eq!(first.unwrap().error, None);
+        let script = quick.clone();
+        let running = driver.clone();
+        let run = tokio::spawn(async move {
+            running
+                .run_in_session("tab", "", &script, true)
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let closing = async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            driver.close_session("tab").await;
+        };
+        let (stopped, ()) = tokio::join!(driver.cancel_query("tab"), closing);
+        let run = run.await.unwrap();
+        assert!(
+            stopped.is_ok(),
+            "the Stop: {stopped:?}; the run: {:?}",
+            run.error
+        );
+        driver.close().await;
+    }
+    place.close().await;
+}

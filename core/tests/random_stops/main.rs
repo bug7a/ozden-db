@@ -79,7 +79,7 @@ const SECOND_WAITS_TEXT: &str = "SET v = v + 100 WHERE";
 const SAVED_NOTHING_TEXT: &str = "saved nothing";
 /// The errors of a Stop that are known and not fixed yet: counted, not failed (a fixed one leaves the list). MySQL: the KILL
 /// of a Stop comes after a closed tab has ended its session, whose query had seen the mark already (its thread is gone)
-const KNOWN_STOP_ERRORS: &[&str] = &["Unknown thread id"];
+const KNOWN_STOP_ERRORS: &[&str] = &[];
 /// The kinds whose Stop may take back the open transaction of the tab with no notice: known and not fixed yet (counted, not
 /// failed). SQLite takes back the whole transaction of an INSERT, UPDATE or DELETE that is stopped
 const SILENT_TAKE_BACK: &[&str] = &[];

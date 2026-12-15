@@ -101,6 +101,8 @@ const SAFE_UPDATE_ERROR: u16 = 1175;
 // How long a change of the structure waits for a table another session uses, and the error of a wait that ended
 const LOCK_WAIT_S: u32 = 5;
 const LOCK_WAIT_ERROR: u16 = 1205;
+// The error of a KILL whose connection is gone, and its query with it (a closed tab ended it first)
+const NO_SUCH_THREAD_ERROR: u16 = 1094;
 pub(crate) const LOCKED_TEXT: &str =
     "Another session uses it (a transaction it has not ended): Ozden DB waited 5 s, \
      and nothing is changed. End that transaction, then try again.";
@@ -362,7 +364,14 @@ impl MySqlDriver {
     /// KILL QUERY of the query of key, sent again while it runs on (must_cancel_again)
     async fn kill_query(&self, conn: &mut Conn, key: &str, connection_id: u32) -> DbResult<()> {
         let cancel = format!("KILL QUERY {connection_id}");
-        conn.query_drop(&cancel).await.map_err(describe)?;
+        match conn.query_drop(&cancel).await {
+            Ok(()) => {}
+            // WHY no error: the query is stopped, with its connection
+            Err(mysql_async::Error::Server(server)) if server.code == NO_SUCH_THREAD_ERROR => {
+                return Ok(())
+            }
+            Err(error) => return Err(describe(error)),
+        }
         let mut sent = 1;
         while self.running_queries.must_cancel_again(key, sent).await {
             // (an error: the connection of the query is gone, and the query with it)
