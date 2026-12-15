@@ -896,6 +896,10 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       sürücünün kendi COMMIT'i dahil). P1: kapanışta cevabı yolda kalan bir KILL bağlantı değişimini bekletiyordu (KILL'in
       cevabı artık en çok 1 s beklenir, `KILL_ANSWER_LIMIT`; Stop düğmesi de); transaction'daki sekmenin sorusu eski kesin dili
       kullanıyordu (`fbe0ab7`).
+    - 29. tur Codex'in (`41351ce`, `fbe0ab7`): 1 P0, `41351ce`'nin gerilemesi: KILL'in 1 s'lik cevap sınırı Stop düğmesine de
+      uygulanmıştı; büyük bir UPDATE daha gönderilirken basılan Stop'un ilk KILL'i boşa gidip cevabı 1 s'den geç gelince ikinci
+      KILL gitmiyor, UPDATE yazılıyordu. Düzeltme (`2d80618`): Stop yolu cevabı bekler ve sorgu sürdükçe yeniden gönderir,
+      toplam 3 s (`STOP_LIMIT`); kapanış 1 s'lik sınırını korur.
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
