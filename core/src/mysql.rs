@@ -103,12 +103,9 @@ const LOCK_WAIT_S: u32 = 5;
 const LOCK_WAIT_ERROR: u16 = 1205;
 // The error of a KILL whose connection is gone, and its query with it (a closed tab ended it first)
 const NO_SUCH_THREAD_ERROR: u16 = 1094;
-// How long a KILL of a close waits for its answer (its login has a limit of its own). WHY: one that stays on its way must
-// not hold a close, and the end of the sessions after it (a row a transaction holds stays locked until then)
+// How long a KILL waits for its answer (its login has a limit of its own). WHY: one that stays on its way must not hold a
+// close, and the end of the sessions after it (a row a transaction holds stays locked until then)
 const KILL_ANSWER_LIMIT: Duration = Duration::from_secs(1);
-// How long the KILLs of one stop wait for their answers in all: a Stop waits for each answer within it. WHY: a KILL that
-// came before its statement began stops nothing, and it is sent again only after its answer
-const STOP_LIMIT: Duration = Duration::from_secs(3);
 pub(crate) const LOCKED_TEXT: &str =
     "Another session uses it (a transaction it has not ended): Ozden DB waited 5 s, \
      and nothing is changed. End that transaction, then try again.";
@@ -333,20 +330,12 @@ impl MySqlDriver {
         check_statement(&first_word(statement), statement)
     }
 
-    /// KILL QUERY of the query of key, sent again while it runs on (must_cancel_again); each answer is waited for
-    /// answer_limit at most, and all of them STOP_LIMIT. Ok(false): an answer did not come, and the connection is not
-    /// used again
-    async fn kill_query(
-        &self,
-        conn: &mut Conn,
-        key: &str,
-        connection_id: u32,
-        answer_limit: Duration,
-    ) -> DbResult<bool> {
+    /// KILL QUERY of the query of key, sent again while it runs on (must_cancel_again), each answer waited for
+    /// KILL_ANSWER_LIMIT at most. Ok(false): an answer did not come, and the connection is not used again
+    async fn kill_query(&self, conn: &mut Conn, key: &str, connection_id: u32) -> DbResult<bool> {
         let cancel = format!("KILL QUERY {connection_id}");
-        let ends = Instant::now() + STOP_LIMIT;
-        let waiting = || answer_limit.min(ends.saturating_duration_since(Instant::now()));
-        let Ok(sent) = tokio::time::timeout(waiting(), conn.query_drop(&cancel)).await else {
+        let Ok(sent) = tokio::time::timeout(KILL_ANSWER_LIMIT, conn.query_drop(&cancel)).await
+        else {
             return Ok(false);
         };
         match sent {
@@ -360,7 +349,7 @@ impl MySqlDriver {
         let mut sent = 1;
         while self.running_queries.must_cancel_again(key, sent).await {
             // (an error: the connection of the query is gone, and the query with it)
-            let again = tokio::time::timeout(waiting(), conn.query_drop(&cancel)).await;
+            let again = tokio::time::timeout(KILL_ANSWER_LIMIT, conn.query_drop(&cancel)).await;
             if again.is_err() {
                 return Ok(false);
             }
@@ -2513,27 +2502,6 @@ impl Driver for MySqlDriver {
     }
 
     async fn cancel_query(&self, session: &str) -> DbResult<bool> {
-        self.cancel_within(session, STOP_LIMIT).await
-    }
-
-    async fn close(&self) {
-        // WHY all stopped before the first KILL, and the KILLs at once: a script must not go on while the cancel of another
-        // one is on its way. A statement the server has started may still end before its KILL (a limit, plan.md)
-        let queries = self.running_queries.stop_all();
-        let cancels = queries
-            .iter()
-            .map(|query| self.cancel_within(query, KILL_ANSWER_LIMIT));
-        join_all(cancels).await;
-        for slot in self.sessions.take_all() {
-            end_session(slot).await;
-        }
-        let _ = self.pool.clone().disconnect().await;
-    }
-}
-
-impl MySqlDriver {
-    /// cancel_query(), each answer of its KILL waited for answer_limit at most
-    async fn cancel_within(&self, session: &str, answer_limit: Duration) -> DbResult<bool> {
         let connection_id = match self.running_queries.stop(session) {
             None => return Ok(false),
             // (its connection is not open yet: the run sees the mark)
@@ -2543,14 +2511,23 @@ impl MySqlDriver {
         // WHY a connection outside the pool: pages of tables that are read for long may fill it, and the KILL would wait
         // behind them (the end of the app gives its servers a few seconds)
         let mut conn = open_alone(&self.opts).await?;
-        let killed = self
-            .kill_query(&mut conn, session, connection_id, answer_limit)
-            .await;
+        let killed = self.kill_query(&mut conn, session, connection_id).await;
         // (a connection whose answer did not come is dropped: its disconnect would wait for it too)
         if killed != Ok(false) {
             let _ = conn.disconnect().await;
         }
         killed.map(|_| true)
+    }
+
+    async fn close(&self) {
+        // WHY all stopped before the first KILL, and the KILLs at once: a script must not go on while the cancel of another
+        // one is on its way. A statement the server has started may still end before its KILL (a limit, plan.md)
+        let queries = self.running_queries.stop_all();
+        join_all(queries.iter().map(|query| self.cancel_query(query))).await;
+        for slot in self.sessions.take_all() {
+            end_session(slot).await;
+        }
+        let _ = self.pool.clone().disconnect().await;
     }
 }
 
