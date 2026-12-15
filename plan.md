@@ -807,6 +807,13 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       "Unknown thread id" hatası gösteriyordu (KILL'in kendi bağlantısı kapanıştan sonra ulaşıyor; artık durdurulmuş
       sayılır); SQLite'ta açık transaction'daki bir yazmanın Stop'u bütün transaction'ı sessizce geri alıyordu (SQLite böyle
       yapar; artık cevap bunu söyler, `TAKEN_BACK_TEXT`). Şimdi 3 × 300 tohumda temiz.
+    - 22. tur Codex'in (aynı gün, sürüm çıtasının ilk turu, "Riski" maddesiyle; kapsam `deac503..daec41c`'nin 8 düzeltmesi).
+      1 P0, sonra siber filtreye takılıp kesildi (kapsamın ne kadarına baktığını yazamadı). Bulgu: başka bir bağlantıya
+      geçerken sayfa sekmeleri tek tek kapatıyor, çalışan her sekme kendi Stop'unu hemen gönderiyordu; böylece sürücünün
+      sıralı kapanışı devre dışı kalıyor, kilit bekleyen DELETE yazılıyordu (PostgreSQL 10/10, MySQL 3/10). Artık bağlantının
+      tamamı kapanırken sekme Stop göndermez, sürücü hepsini sırasıyla durdurur (`c01f51c`; pencere kontrolü sayfanın
+      Stop'larını sayar). Rastgele durdurma testi bunu göremezdi: sayfayı değil sürücüyü sınıyor. Çıta tutmadı (P0):
+      23. tur bu düzeltmeye ve 22. turun bakamadığı kalanına bakar.
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
