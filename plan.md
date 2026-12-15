@@ -838,6 +838,13 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       Değerlendirme: 21., 23. ve 24. turların hepsi aynı mekanizmada (kapanışta iptallerin sırası); her düzeltme yeni bir kenar
       açtı. Bu aile, aynı bağlantının iki sekmesi aynı satırda beklerken bağlantının kapanmasını ister; Buğra'ya daha sade bir
       yön soruldu.
+    - Windows CI'ı (aynı gün): `557422c`'den sonra `tests.yml`'ın Windows işi 9 çalışmanın 6'sında, olmayan bir veritabanına
+      bağlanma testinde düştü: runner'ın PostgreSQL'i reddettiği bağlantıyı hata okunmadan sıfırlıyordu (10054). winpc'de
+      (PostgreSQL 18.7) 5'te 0. GitHub'da geçici dallarla: önceki commit 2'de 2 yeşil, `557422c` 2'de 1 kırmızı, bugünkü kod
+      her yeni bağlantıdaki `SELECT pg_backend_pid()` olmadan 3'te 3 yeşil. Bağlantılar artık kendi `application_name`'leriyle
+      bulunur, açılırken hiçbir şey sorulmaz (`24f7dca`); Windows yeşil. (Sıfırlanan bağlantıyı bir kez daha denemek işe
+      yaramamıştı, geri alındı.) Aynı gün MariaDB 10.11'de iki bekleme testi birbirinin kapanışını bozuyordu (aynı anda iki
+      kapanış, bilinen sınır): testler sunucuyu sırayla kullanır (`49725fb`).
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
