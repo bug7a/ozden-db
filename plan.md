@@ -886,3 +886,7 @@ satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeği
     - Nasıl: reponun uzak bağlantısı olmayan bir kopyasında, boşaltılmış bir `hata-rapor-codex.md` ile, yalnız inceleme;
       `codex exec --ignore-user-config -m gpt-6.3-astra`, `model_reasoning_effort="xhigh"`, ağ yalnız 127.0.0.1 (test
       sunucuları 3307 ve 5433), yaklaşık 40 dakika. Her bulgu önce burada kırmızı bir testle gösterilir, sonra düzeltilir.
+      İstemin kalıbı ve komut: `checks/codex-round.md`. Raporda her bulgunun bir **Riski** maddesi de var (2026-12-15,
+      Buğra: "öneri 1 yap"): önerilen düzeltme neyi bozabilir, neyin ayrıca denenmesi gerekir. Neden: 20. turun
+      önerilerinin 8'i aynen uygulandı; yeni bir hata önerinin kendisinden değil, öngörmediği yan etkiden çıkıyor (Ex: KILL'in
+      kendi bağlantısı bir Stop'u bir giriş kadar uzattı, ayarındaki veritabanı silinmişse iptal açılamaz).
