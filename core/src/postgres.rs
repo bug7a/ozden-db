@@ -542,20 +542,13 @@ async fn connect_client(target: &Target) -> DbResult<Conn> {
     let connecting = async {
         match &target.tls {
             None => {
-                let connected = match target.config.connect(NoTls).await {
-                    Err(error) if is_reset(&error) => target.config.connect(NoTls).await,
-                    connected => connected,
-                };
-                let (client, connection) = connected.map_err(describe)?;
+                let (client, connection) = target.config.connect(NoTls).await.map_err(describe)?;
                 spawn_connection(connection, notices.clone());
                 Ok::<Client, String>(client)
             }
             Some(tls) => {
-                let connected = match target.config.connect(tls.clone()).await {
-                    Err(error) if is_reset(&error) => target.config.connect(tls.clone()).await,
-                    connected => connected,
-                };
-                let (client, connection) = connected.map_err(describe)?;
+                let (client, connection) =
+                    target.config.connect(tls.clone()).await.map_err(describe)?;
                 spawn_connection(connection, notices.clone());
                 Ok(client)
             }
@@ -572,19 +565,6 @@ async fn connect_client(target: &Target) -> DbResult<Conn> {
             CONNECT_TIMEOUT.as_secs()
         )),
     }
-}
-
-/// Was the connection reset by the server? WHY it is tried once more: PostgreSQL on Windows may end a connection it
-/// refuses (a database that is not there) with a reset before its error is read, and the second answer says why
-fn is_reset(error: &tokio_postgres::Error) -> bool {
-    let mut source = std::error::Error::source(error);
-    while let Some(cause) = source {
-        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
-            return io.kind() == std::io::ErrorKind::ConnectionReset;
-        }
-        source = cause.source();
-    }
-    false
 }
 
 /// The connection works on a task of its own; its notices are kept for the run that reads them
