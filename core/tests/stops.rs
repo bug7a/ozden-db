@@ -2,7 +2,7 @@
 //
 // stops.rs - Ozden DB v0.4
 // WHAT IS STOPPED WRITES NO MORE, also when it is not alone: the scripts of all the tabs of a connection that closes
-// (the end of the app closes them all), on the servers of the project.
+// (the end of the app closes them all), and a KILL of MySQL while pages of tables fill the pool.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -24,8 +24,13 @@ const SERVERS: &[&str] = &["mysql", "postgres"];
 const STARTING: Duration = Duration::from_millis(300);
 /// The connections of the pool of the MySQL driver (MAX_CONNECTIONS of mysql.rs)
 const MYSQL_POOL: usize = 4;
-/// The condition of a page of a table of one row that is read for 4 s
-const SLOW_PAGE_FILTER: &str = "SLEEP(4) = 0";
+/// The condition of a page of a table of one row that is read for 5 s
+const SLOW_PAGE_FILTER: &str = "SLEEP(5) = 0";
+/// How long the end of the app waits for its connections (END_LIMIT of src-tauri/src/connections.rs)
+const END_LIMIT: Duration = Duration::from_secs(3);
+/// An UPDATE of 60 rows that takes 4.8 s
+const LONG_UPDATE: &str = "UPDATE tasks SET v = 7 + SLEEP(0.08)";
+const UPDATE_ROWS: u32 = 60;
 
 /// A routine that takes 1 s, and 2 s more after its first cancel (it catches the cancel, as a routine of a person may):
 /// the script cancelled first ends long after the other one
@@ -154,7 +159,7 @@ fn run_in_tab(
     })
 }
 
-/// Pages of a table of one row that fill the pool of the MySQL driver for 4 s (as tabs of big tables read at once)
+/// Pages of a table of one row that fill the pool of the MySQL driver for 5 s (as tabs of big tables read at once)
 fn fill_the_pool(
     driver: &Arc<dyn Driver>,
     place: &Place,
@@ -228,4 +233,34 @@ async fn a_closed_connection_stops_its_scripts_at_once() {
         place.close().await;
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An UPDATE runs in an SQL tab while pages of tables fill the pool, and the app ends: its KILL must reach the server in
+/// the time the end of the app gives. WHY: a server runs the statement of a client that is gone to its end
+#[tokio::test]
+async fn the_stop_at_the_end_of_the_app_does_not_wait_for_the_pool() {
+    let place = make_place("mysql", "stops_pool").await;
+    let values: Vec<String> = (1..=UPDATE_ROWS).map(|id| format!("({id}, 0)")).collect();
+    place
+        .run(&format!(
+            "CREATE TABLE tasks (id INT PRIMARY KEY, v INT); INSERT INTO tasks VALUES {}; \
+             CREATE TABLE items (id INT PRIMARY KEY); INSERT INTO items VALUES (1)",
+            values.join(", ")
+        ))
+        .await;
+    let driver: Arc<dyn Driver> = Arc::from(open(&place.settings).await);
+    let update = run_in_tab(&driver, "tab", &place, LONG_UPDATE.to_string());
+    let pages = fill_the_pool(&driver, &place);
+    tokio::time::sleep(STARTING).await;
+    assert!(pages.iter().all(|page| !page.is_finished()), "a page");
+    assert!(!update.is_finished());
+    // (what is not done at the limit is dropped: the app ends)
+    let _ = tokio::time::timeout(END_LIMIT, driver.close()).await;
+    let update = update.await.unwrap();
+    let changed = place.rows("SELECT count(*) FROM tasks WHERE v <> 0").await;
+    assert_eq!(changed, ["0"], "the UPDATE ran on: {:?}", update.error);
+    for page in pages {
+        let _ = page.await;
+    }
+    place.close().await;
 }

@@ -77,7 +77,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the pool keeps a connection nobody uses. WHY: without it every request of the window logs in again (a page
 /// of rows more than once), slow on a server far away
 const IDLE_TIME: Duration = Duration::from_secs(30);
-// WHY 4: a query that runs, the page of a table and a cancel at the same time
+// WHY 4: a query that runs and the pages of tables at the same time (a cancel opens a connection of its own)
 const MAX_CONNECTIONS: usize = 4;
 // The character set number of the bytes (not a text) in the columns of a result
 const BINARY_CHARSET: u16 = 63;
@@ -323,6 +323,19 @@ impl MySqlDriver {
             ));
         }
         check_statement(&first_word(statement), statement)
+    }
+
+    /// KILL QUERY of the query of key, sent again while it runs on (must_cancel_again)
+    async fn kill_query(&self, conn: &mut Conn, key: &str, connection_id: u32) -> DbResult<()> {
+        let cancel = format!("KILL QUERY {connection_id}");
+        conn.query_drop(&cancel).await.map_err(describe)?;
+        let mut sent = 1;
+        while self.running_queries.must_cancel_again(key, sent).await {
+            // (an error: the connection of the query is gone, and the query with it)
+            let _ = conn.query_drop(&cancel).await;
+            sent += 1;
+        }
+        Ok(())
     }
 
     /// The statements of sql one by one, as the mysql client sends them. WHY not the whole text at once: a Stop
@@ -2456,16 +2469,12 @@ impl Driver for MySqlDriver {
             Some(None) => return Ok(true),
             Some(Some(id)) => id,
         };
-        let mut conn = get_conn(&self.pool).await?;
-        let cancel = format!("KILL QUERY {connection_id}");
-        conn.query_drop(&cancel).await.map_err(describe)?;
-        let mut sent = 1;
-        while self.running_queries.must_cancel_again(session, sent).await {
-            // (an error: the connection of the query is gone, and the query with it)
-            let _ = conn.query_drop(&cancel).await;
-            sent += 1;
-        }
-        Ok(true)
+        // WHY a connection outside the pool: pages of tables that are read for long may fill it, and the KILL would wait
+        // behind them (the end of the app gives its servers a few seconds)
+        let mut conn = open_alone(&self.opts).await?;
+        let killed = self.kill_query(&mut conn, session, connection_id).await;
+        let _ = conn.disconnect().await;
+        killed.map(|()| true)
     }
 
     async fn close(&self) {
