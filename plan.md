@@ -794,6 +794,17 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
         ve yarış kalır. Uygulamanın iki ayrı bağlantısı arasındaki bekleme sıralanmaz; sorudan sonra başlayan bir bekleme
         görülmez. SQLite'ta işaretin son okunuşu ile deyimin başlaması arasına düşen bir Stop yine silinir (mikro saniyeler,
         gösterilemedi). Her PostgreSQL bağlantısı açılırken bir soru daha sorar (`pg_backend_pid`).
+    - Altıncı yol: **rastgele durdurma** (`core/tests/random_stops/`, aynı gün, Buğra: "1A yap": turlar sürümden önceye kalsın,
+      aradaki yeri bu test alsın). Rastgele bir betik (BEGIN, INSERT / UPDATE / DELETE, COMMIT, ROLLBACK, yavaş deyimler;
+      bazen önceki bir çalıştırmanın açık bıraktığı transaction, bazen kilidini bekleyen ikinci bir sekme) rastgele bir anda
+      biter: Stop, kapanan sekme, kapanan bağlantı, uygulamanın sonu. Her yeni bağlantı 0 – 20 ms geç gelir, iptaller her
+      sırayla ulaşır; onsuz hiçbir yarış görülmedi. Uygulamanın dışından okunan tablo, cevapların söylediği olmalı. Her
+      türde 300 tohum yaklaşık 2 dakika; `cargo test` her türde 6. Ailesini buluyor: 21. turun düzeltmesinden önceki kodda
+      MySQL'de 300 tohumun 11'inde, PostgreSQL'de 17'sinde, 20. turunkinden önce türü başına yaklaşık 20'sinde kırmızı.
+      İlk çalışmasında iki hata buldu, ikisi de düzeltildi: MySQL'de sekme kapanırken basılan Stop, sorgu durduğu hâlde
+      "Unknown thread id" hatası gösteriyordu (KILL'in kendi bağlantısı kapanıştan sonra ulaşıyor; artık durdurulmuş
+      sayılır); SQLite'ta açık transaction'daki bir yazmanın Stop'u bütün transaction'ı sessizce geri alıyordu (SQLite böyle
+      yapar; artık cevap bunu söyler, `TAKEN_BACK_TEXT`). Şimdi 3 × 300 tohumda temiz.
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
