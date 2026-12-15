@@ -2915,3 +2915,35 @@ async fn a_key_with_an_unknown_collation_has_its_list() {
     assert!(saved.is_ok(), "{saved:?}");
     driver.close().await;
 }
+
+/// The same collation on a key that is the rowid itself: the rowid takes no collation, so its list opens as a Save works
+#[tokio::test]
+async fn a_rowid_key_with_an_unknown_collation_has_its_list() {
+    let file = new_file();
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(
+        "CREATE TABLE cities (id INTEGER PRIMARY KEY, name TEXT); \
+         INSERT INTO cities VALUES (11, 'Ankara'), (12, 'Izmir'); \
+         CREATE TABLE people (id INTEGER PRIMARY KEY, city INT REFERENCES cities (id)); \
+         PRAGMA writable_schema = ON; \
+         UPDATE sqlite_schema SET sql = replace(sql, 'id INTEGER PRIMARY KEY', \
+         'id INTEGER PRIMARY KEY COLLATE LOCALIZED') WHERE name = 'cities'",
+    )
+    .unwrap();
+    drop(db);
+    let driver = open(&file).await;
+    let info = driver.table_info("main", "people").await.unwrap();
+    let mut asked = request("cities", "");
+    asked.listed_for = info.foreign_keys.first().cloned();
+    let page = driver.table_page(&asked).await;
+    let page = page.expect("the list of the key opens");
+    assert_eq!(page.rows.len(), 2);
+    assert!(page.unreached.is_empty(), "{:?}", page.unreached);
+    let edits = TableEdits {
+        inserts: vec![vec![edit("city", Some("11"))]],
+        ..Default::default()
+    };
+    let saved = driver.save_changes("main", "people", &edits).await;
+    assert!(saved.is_ok(), "{saved:?}");
+    driver.close().await;
+}

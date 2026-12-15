@@ -39,15 +39,25 @@ struct Declared {
 
 impl Declared {
     fn read(conn: &Connection, database: &str, table: &str, column: &str) -> DbResult<Self> {
-        let (type_name, collation, ..) = conn
+        let (type_name, collation, _, is_key, _) = conn
             .column_metadata(Some(database), table, column)
             .map_err(describe)?;
         let text = |value: Option<&CStr>| {
             value.map_or_else(String::new, |value| value.to_string_lossy().into_owned())
         };
+        let type_name = text(type_name);
+        // WHY: the rowid itself is compared as a number, whatever collation it declares, and that one may be of another
+        // app (LOCALIZED of Android), which no other database can make a column with
+        let is_rowid = is_key
+            && type_name.eq_ignore_ascii_case("INTEGER")
+            && is_rowid_table(conn, database, table)?;
+        let collation = match is_rowid {
+            true => String::new(),
+            false => text(collation),
+        };
         Ok(Self {
-            type_name: text(type_name),
-            collation: text(collation),
+            type_name,
+            collation,
             is_strict: is_strict_table(conn, database, table)?,
         })
     }
@@ -68,6 +78,17 @@ impl Declared {
             "CREATE TABLE {name} (place INTEGER PRIMARY KEY, held {type_name}{collation}){strict};"
         )
     }
+}
+
+/// Has the table rowids and one column in its primary key (so one INTEGER PRIMARY KEY is the rowid itself)?
+fn is_rowid_table(conn: &Connection, database: &str, table: &str) -> DbResult<bool> {
+    conn.query_row(
+        "SELECT (SELECT count(*) FROM pragma_table_info(?1, ?2) WHERE pk > 0) = 1 \
+         AND (SELECT wr FROM pragma_table_list(?1) WHERE schema = ?2) = 0",
+        (table, database),
+        |row| row.get(0),
+    )
+    .map_err(describe)
 }
 
 /// The rows the column of the key can not point at: their places in the page
