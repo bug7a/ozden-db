@@ -21,10 +21,9 @@
 // Licensed under the Apache License, Version 2.0
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::settings::{settings_folder, write_whole};
+use crate::settings::{lock_file, settings_folder, write_whole};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::sync::Mutex;
 use tauri::utils::config::WindowConfig;
 use tauri::window::Color;
 use tauri::{AppHandle, LogicalSize, Webview, WebviewWindowBuilder};
@@ -34,10 +33,6 @@ const FILE_NAME: &str = "preferences.json";
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 2.0;
 const NO_ZOOM: f64 = 1.0;
-const LOCKED: &str = "The choices are locked.";
-
-// WHY a lock: Settings and a connection that opens may write the file at once
-static FILE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -253,7 +248,9 @@ pub fn save_preferences(
             MAX_ZOOM * 100.0
         ));
     }
-    let lock = FILE_LOCK.lock().map_err(|_| LOCKED.to_string())?;
+    // WHY a lock between the apps: Settings and a connection that opens (of this app or of another one in a snap) may
+    // write the file at once
+    let lock = lock_file(&settings_folder(&app)?, FILE_NAME)?;
     let preferences = with_open_connection_of(preferences, &read(&app));
     write(&app, &preferences)?;
     drop(lock);
@@ -286,7 +283,7 @@ pub fn restart_app(app: AppHandle) {
 /// The connection open now ("": none), so it opens again at the next start (app.js: rememberOpenConnection)
 #[tauri::command]
 pub fn remember_open_connection(app: AppHandle, connection_id: String) -> Result<(), String> {
-    let _lock = FILE_LOCK.lock().map_err(|_| LOCKED.to_string())?;
+    let _lock = lock_file(&settings_folder(&app)?, FILE_NAME)?;
     let mut preferences = read(&app);
     if preferences.open_connection == connection_id {
         return Ok(());
