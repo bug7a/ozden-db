@@ -63,6 +63,7 @@ use serde_json::Value as Json;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -85,6 +86,8 @@ const TUNNEL_HOST: &str = "127.0.0.1";
 const DEFAULT_DATABASE: &str = "postgres";
 const DEFAULT_USER: &str = "postgres";
 const APP_NAME: &str = "Ozden DB";
+/// The connections this app has opened: the number in the name of the next one
+static CONNECTIONS_MADE: AtomicU64 = AtomicU64::new(0);
 const PUBLIC: &str = "public";
 // WHY UPDATE, DELETE and WITH: the statements that change the rows of a table they find (WITH ... DELETE)
 const FINDING_WORDS: &[&str] = &["UPDATE", "DELETE", "WITH"];
@@ -132,8 +135,8 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct Conn {
     pub(crate) client: Client,
     notices: Notices,
-    /// The process id of the server for it (0: it did not say)
-    pid: i32,
+    /// Its application_name, its own (APP_NAME and a number): the end of the connection finds it by it
+    name: String,
 }
 
 impl Conn {
@@ -144,17 +147,17 @@ impl Conn {
     fn stopper(&self) -> Stopper {
         Stopper {
             token: self.client.cancel_token(),
-            pid: self.pid,
+            name: self.name.clone(),
         }
     }
 }
 
-/// What stops the query of a connection, and its process id. WHY the id: the end of the connection asks the server
-/// which of its queries waits for a lock of another one (pg_blocking_pids)
+/// What stops the query of a connection, and its name. WHY the name: the end of the connection asks the server which
+/// of its queries waits for a lock of another one (pg_blocking_pids), and finds them by their application_name
 #[derive(Clone)]
 struct Stopper {
     token: CancelToken,
-    pid: i32,
+    name: String,
 }
 
 /// The TLS of a connection: the certificate of the server must name the host of the settings, also through an SSH
@@ -419,18 +422,19 @@ impl PostgresDriver {
     /// server does not say it in WAITS_ASK_LIMIT
     async fn lock_waits(&self) -> Vec<(String, String)> {
         let stoppers = self.running.stoppers().into_iter();
-        let keys: HashMap<i32, String> = stoppers
-            .filter(|(_, stopper)| stopper.pid != 0)
-            .map(|(key, stopper)| (stopper.pid, key))
-            .collect();
+        let keys: HashMap<String, String> =
+            stoppers.map(|(key, stopper)| (stopper.name, key)).collect();
         if keys.len() < 2 {
             return Vec::new();
         }
-        let pids: Vec<String> = keys.keys().map(i32::to_string).collect();
+        // (the names are made here: no quote in them)
+        let names: Vec<String> = keys.keys().map(|name| format!("'{name}'")).collect();
         let sql = format!(
-            "SELECT waiter, holder FROM unnest(ARRAY[{}]::int4[]) AS waiter, \
-             unnest(pg_blocking_pids(waiter)) AS holder",
-            pids.join(", ")
+            "SELECT waiter.application_name, holder.application_name \
+             FROM pg_stat_activity waiter, unnest(pg_blocking_pids(waiter.pid)) AS held(pid) \
+             JOIN pg_stat_activity holder ON holder.pid = held.pid \
+             WHERE waiter.application_name IN ({})",
+            names.join(", ")
         );
         let asked = async {
             let conn = self.pool.get().await.ok()?;
@@ -443,7 +447,7 @@ impl PostgresDriver {
         };
         let pair = |message: &SimpleQueryMessage| match message {
             SimpleQueryMessage::Row(row) => {
-                Some((row.get(0)?.parse().ok()?, row.get(1)?.parse().ok()?))
+                Some((row.get(0)?.to_string(), row.get(1)?.to_string()))
             }
             _ => None,
         };
@@ -520,35 +524,36 @@ fn tls_config() -> DbResult<rustls::ClientConfig> {
 }
 
 async fn open_conn(target: &Target) -> DbResult<Conn> {
-    let mut conn = connect_client(target).await?;
+    let conn = connect_client(target).await?;
     if target.is_read_only {
         conn.client
             .batch_execute(READ_ONLY_SESSION)
             .await
             .map_err(describe)?;
     }
-    // (a server that does not say it: its queries are cancelled all at once)
-    let pid = conn.client.simple_query("SELECT pg_backend_pid()").await;
-    conn.pid = pid
-        .ok()
-        .and_then(|answers| first_value(&answers))
-        .and_then(|pid| pid.parse().ok())
-        .unwrap_or(0);
     Ok(conn)
 }
 
 async fn connect_client(target: &Target) -> DbResult<Conn> {
     let notices = Notices::default();
+    // WHY a name of its own and not pg_backend_pid(): it goes with the start of the connection, so opening one asks
+    // nothing more (a query at each new connection made the Windows runner reset a refused one before its error)
+    let name = format!(
+        "{APP_NAME} {}-{}",
+        std::process::id(),
+        CONNECTIONS_MADE.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut config = target.config.clone();
+    config.application_name(&name);
     let connecting = async {
         match &target.tls {
             None => {
-                let (client, connection) = target.config.connect(NoTls).await.map_err(describe)?;
+                let (client, connection) = config.connect(NoTls).await.map_err(describe)?;
                 spawn_connection(connection, notices.clone());
                 Ok::<Client, String>(client)
             }
             Some(tls) => {
-                let (client, connection) =
-                    target.config.connect(tls.clone()).await.map_err(describe)?;
+                let (client, connection) = config.connect(tls.clone()).await.map_err(describe)?;
                 spawn_connection(connection, notices.clone());
                 Ok(client)
             }
@@ -558,7 +563,7 @@ async fn connect_client(target: &Target) -> DbResult<Conn> {
         Ok(client) => Ok(Conn {
             client: client?,
             notices,
-            pid: 0,
+            name,
         }),
         Err(_) => Err(format!(
             "The server did not answer in {} s.",
