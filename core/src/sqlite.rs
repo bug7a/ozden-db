@@ -909,9 +909,7 @@ fn run_statements(
     while let Some(mut statement) = names.next(|| batch.next()).map_err(failed)? {
         // WHY here too: a small statement ends before the progress handler looks, so a script of INSERTs would be written
         // to its end
-        if stop.load(Ordering::Relaxed) {
-            return Err(Stop::Failed(STOPPED_TEXT.to_string()));
-        }
+        check_stop(stop)?;
         // WHY: SQLite gives the empty statements before a statement as a part of it (";; DELETE FROM orders")
         let text = without_empty(&statement.expanded_sql().unwrap_or_default());
         if is_asked && may_change_every_row(conn, &statement, &text) {
@@ -920,10 +918,20 @@ fn run_statements(
             let alone = results.is_empty() && matches!(next, Ok(None));
             return Err(Stop::EveryRow { alone });
         }
+        // WHY again: the plan waits while another program holds the file, and a stop that came then is no interrupt any
+        // more (SQLite clears it when the next statement starts)
+        check_stop(stop)?;
         let result = names.run(&text, || run_statement(conn, &mut statement));
         results.push(result.map_err(failed)?);
     }
     Ok(())
+}
+
+fn check_stop(stop: &AtomicBool) -> Result<(), Stop> {
+    match stop.load(Ordering::Relaxed) {
+        true => Err(Stop::Failed(STOPPED_TEXT.to_string())),
+        false => Ok(()),
+    }
 }
 
 fn run_statement(conn: &Connection, statement: &mut Statement) -> rusqlite::Result<QueryResult> {

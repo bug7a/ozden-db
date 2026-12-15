@@ -3,7 +3,7 @@
 // stops.rs - Ozden DB v0.4
 // WHAT IS STOPPED WRITES NO MORE, also when it is not alone: the scripts of all the tabs of a connection that closes
 // (the end of the app closes them all), a KILL of MySQL while pages of tables fill the pool, and a script whose SQLite
-// file is held by another program when the tab opens it.
+// file is held by another program when the tab opens it or reads the plan of a statement.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -166,17 +166,28 @@ impl Place {
     }
 }
 
-/// The script of an SQL tab, run on driver while the test goes on
+/// The script of an SQL tab, run on driver while the test goes on (a statement of every row is not asked about)
 fn run_in_tab(
     driver: &Arc<dyn Driver>,
     tab: &str,
     place: &Place,
     sql: String,
 ) -> JoinHandle<QueryRun> {
+    run_asked_in_tab(driver, tab, place, sql, true)
+}
+
+/// run_in_tab; allow_every_row false: an UPDATE or a DELETE is asked first whether it changes every row
+fn run_asked_in_tab(
+    driver: &Arc<dyn Driver>,
+    tab: &str,
+    place: &Place,
+    sql: String,
+    allow_every_row: bool,
+) -> JoinHandle<QueryRun> {
     let (driver, tab, name) = (driver.clone(), tab.to_string(), place.name.clone());
     tokio::spawn(async move {
         driver
-            .run_in_session(&tab, &name, &sql, true)
+            .run_in_session(&tab, &name, &sql, allow_every_row)
             .await
             .unwrap()
     })
@@ -288,6 +299,41 @@ async fn the_stop_at_the_end_of_the_app_does_not_wait_for_the_pool() {
     place.close().await;
 }
 
+/// Another program holds the SQLite file of place (BEGIN EXCLUSIVE: nobody reads it)
+async fn hold_the_file(place: &Place) {
+    let held = place
+        .driver
+        .run_in_session("other", "main", "BEGIN EXCLUSIVE", true);
+    assert!(held.await.unwrap().in_transaction);
+}
+
+/// Stops the script of "tab" in a way of WAYS while the file is held, and lets the file go after the stop; the answer
+/// of a Stop (a closed tab or connection says nothing)
+async fn stop_and_let_go(
+    way: &str,
+    driver: &Arc<dyn Driver>,
+    place: &Place,
+) -> Result<bool, String> {
+    let let_go = async {
+        tokio::time::sleep(HELD_AFTER_THE_STOP).await;
+        let ended = place
+            .driver
+            .run_in_session("other", "main", "ROLLBACK", true);
+        assert_eq!(ended.await.unwrap().error, None, "{way}");
+    };
+    match way {
+        "a Stop" => tokio::join!(driver.cancel_query("tab"), let_go).0,
+        "a closed tab" => {
+            tokio::join!(driver.close_session("tab"), let_go);
+            Ok(true)
+        }
+        _ => {
+            tokio::join!(driver.close(), let_go);
+            Ok(true)
+        }
+    }
+}
+
 /// The first run of a tab opens its SQLite file, and waits there while another program holds the file (BEGIN EXCLUSIVE);
 /// the script is stopped then, and the file is let go after the stop: no statement of the script may run
 #[tokio::test]
@@ -304,34 +350,54 @@ async fn a_script_that_waits_to_open_its_file_is_stopped() {
             .await;
         // (before the file is held: a connection reads the file when it opens)
         let driver: Arc<dyn Driver> = Arc::from(open(&place.settings).await);
-        let other = &place.driver;
-        let held = other.run_in_session("other", "main", "BEGIN EXCLUSIVE", true);
-        assert!(held.await.unwrap().in_transaction, "{way}");
+        hold_the_file(&place).await;
         let run = run_in_tab(&driver, "tab", &place, script.to_string());
         tokio::time::sleep(STARTING).await;
         assert!(!run.is_finished(), "{way}: the file is held");
-        let let_go = async {
-            tokio::time::sleep(HELD_AFTER_THE_STOP).await;
-            let ended = other.run_in_session("other", "main", "ROLLBACK", true);
-            assert_eq!(ended.await.unwrap().error, None, "{way}");
-        };
-        // (a closed tab or connection says nothing)
-        let answer = match *way {
-            "a Stop" => tokio::join!(driver.cancel_query("tab"), let_go).0,
-            "a closed tab" => {
-                tokio::join!(driver.close_session("tab"), let_go);
-                Ok(true)
-            }
-            _ => {
-                tokio::join!(driver.close(), let_go);
-                Ok(true)
-            }
-        };
+        let answer = stop_and_let_go(way, &driver, &place).await;
         let run = run.await.unwrap();
         let rows = place.rows("SELECT id FROM tasks").await;
         if answer != Ok(true) || rows != ["1"] || run.error.is_none() {
             wrong.push(format!(
                 "{way}: {answer:?}, the rows {rows:?}, {:?}",
+                run.error
+            ));
+        }
+        driver.close().await;
+    }
+    place.close().await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A tab whose session is open runs a DELETE, which is asked first whether it changes every row: that ask reads the plan
+/// of SQLite, and waits while another program holds the file. The script is stopped then, and the file let go after the
+/// stop: no statement of the script may run
+#[tokio::test]
+async fn a_script_stopped_while_its_plan_waits_for_the_file_runs_nothing() {
+    let mut wrong = Vec::new();
+    let place = make_place("sqlite", "stops_plan").await;
+    place
+        .run("CREATE TABLE tasks (id INTEGER PRIMARY KEY)")
+        .await;
+    let script = "DELETE FROM tasks WHERE id = 1; INSERT INTO tasks VALUES (2)";
+    for way in WAYS {
+        place
+            .run("DELETE FROM tasks; INSERT INTO tasks VALUES (1)")
+            .await;
+        let driver: Arc<dyn Driver> = Arc::from(open(&place.settings).await);
+        let opened = driver.run_in_session("tab", "main", "SELECT * FROM tasks", false);
+        assert_eq!(opened.await.unwrap().error, None, "{way}");
+        hold_the_file(&place).await;
+        let run = run_asked_in_tab(&driver, "tab", &place, script.to_string(), false);
+        tokio::time::sleep(STARTING).await;
+        assert!(!run.is_finished(), "{way}: the file is held");
+        let answer = stop_and_let_go(way, &driver, &place).await;
+        let run = run.await.unwrap();
+        let rows = place.rows("SELECT id FROM tasks").await;
+        let ran = run.results.len();
+        if answer != Ok(true) || rows != ["1"] || ran > 0 || run.error.is_none() {
+            wrong.push(format!(
+                "{way}: {answer:?}, the rows {rows:?}, {ran} statements ran, {:?}",
                 run.error
             ));
         }
