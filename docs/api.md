@@ -669,6 +669,11 @@ SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql
   connection deletes its tabs.
 - A `tabs.json` that can not be read is an error, never "no tabs": nothing is written over it, and the page writes no list
   for a connection whose saved tabs it could not read. One with a broken text is put aside as `tabs-not-read-<time>.json`.
+- Two windows of one connection (in the snap a second start is an app of its own): `save_tabs` writes the tabs of its
+  window, then the ones the other window wrote since this one loaded or saved them (a tab it does not have, or another
+  text of an SQL tab: both texts are kept). Both lists come back when the connection opens again.
+- `connections.json`, `history.json` and `tabs.json` are each written under a lock between the apps (`<file>.lock`
+  beside it): no app writes back a list without the new item of another.
 
 ### Settings
 
