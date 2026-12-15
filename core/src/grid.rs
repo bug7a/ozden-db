@@ -110,8 +110,14 @@ impl<T: Clone> Running<T> {
         self.check(key).is_err()
     }
 
-    pub(crate) fn keys(&self) -> Vec<String> {
-        self.map().keys().cloned().collect()
+    /// Marks every query stopped (its connection closes); their keys, for their cancels. WHY all before the first
+    /// cancel: a cancel that frees a lock, or one that waits, lets another script go on to its next statements
+    pub(crate) fn stop_all(&self) -> Vec<String> {
+        let mut map = self.map();
+        for query in map.values_mut() {
+            query.is_stopped = true;
+        }
+        map.keys().cloned().collect()
     }
 }
 
@@ -761,7 +767,20 @@ mod running_tests {
         assert_eq!(running.check("page-1"), Ok(()));
         running.start("page-1", 8);
         assert_eq!(running.check("page-1"), Ok(()));
-        assert_eq!(running.keys(), ["page-1"]);
+    }
+
+    #[test]
+    fn every_query_is_stopped_before_the_first_cancel() {
+        let running: Running<u32> = Running::default();
+        running.start("tab-1", 7);
+        running.wait("tab-2");
+        let mut stopped = running.stop_all();
+        stopped.sort();
+        assert_eq!(stopped, ["tab-1", "tab-2"]);
+        assert_eq!(running.check("tab-1"), Err(STOPPED_TEXT.to_string()));
+        assert_eq!(running.check("tab-2"), Err(STOPPED_TEXT.to_string()));
+        running.start("tab-2", 8);
+        assert_eq!(running.check("tab-2"), Err(STOPPED_TEXT.to_string()));
     }
 
     #[test]

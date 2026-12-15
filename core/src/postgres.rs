@@ -58,6 +58,7 @@ use crate::{
     QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
+use futures::future::join_all;
 use futures::StreamExt;
 use serde_json::Value as Json;
 use std::collections::{HashMap, HashSet};
@@ -2011,10 +2012,10 @@ impl Driver for PostgresDriver {
     }
 
     async fn close(&self) {
-        // WHY cancel_query(): one cancel may come between two statements of a script, which would be written to its end
-        for session in self.running.keys() {
-            let _ = self.cancel_query(&session).await;
-        }
+        // WHY cancel_query(): one cancel may come between two statements of a script, which would be written to its end.
+        // WHY all at once: a script must not go on while the cancel of another one is on its way
+        let sessions = self.running.stop_all();
+        join_all(sessions.iter().map(|session| self.cancel_query(session))).await;
         let slots: Vec<Slot> = lock(&self.sessions).drain().map(|(_, slot)| slot).collect();
         for slot in slots {
             slot.lock().await.conn = None;

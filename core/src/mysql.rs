@@ -61,6 +61,7 @@ use crate::{
     QUERY_ROW_LIMIT,
 };
 use async_trait::async_trait;
+use futures::future::join_all;
 use mysql_async::consts::ColumnType;
 use mysql_async::prelude::*;
 use mysql_async::{
@@ -2468,9 +2469,9 @@ impl Driver for MySqlDriver {
     }
 
     async fn close(&self) {
-        for session in self.running_queries.keys() {
-            let _ = self.cancel_query(&session).await;
-        }
+        // WHY all at once: a script must not go on while the cancel of another one is on its way
+        let queries = self.running_queries.stop_all();
+        join_all(queries.iter().map(|query| self.cancel_query(query))).await;
         for slot in self.sessions.take_all() {
             end_session(slot).await;
         }
