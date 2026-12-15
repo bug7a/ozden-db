@@ -103,6 +103,12 @@ const LOCK_WAIT_S: u32 = 5;
 const LOCK_WAIT_ERROR: u16 = 1205;
 // The error of a KILL whose connection is gone, and its query with it (a closed tab ended it first)
 const NO_SUCH_THREAD_ERROR: u16 = 1094;
+// How long a KILL of a close waits for its answer: one that does not come is sent on another connection. WHY: a server
+// that answers nothing must not hold the close
+const KILL_ANSWER_LIMIT: Duration = Duration::from_secs(1);
+// The logins of one connection of a close at most. WHY a second one: a connection that failed gave its KILL back to the
+// queue, and no other connection may be open to take it
+const KILLER_LOGINS: usize = 2;
 pub(crate) const LOCKED_TEXT: &str =
     "Another session uses it (a transaction it has not ended): Ozden DB waited 5 s, \
      and nothing is changed. End that transaction, then try again.";
@@ -155,6 +161,69 @@ const BINARY_TYPES: &[&str] = &[
     "geometrycollection",
     "geomcollection",
 ];
+
+/// The KILLs of a close not sent yet, and how many are on their way (sent, not answered yet)
+struct KillQueue {
+    jobs: std::sync::Mutex<KillJobs>,
+    changed: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct KillJobs {
+    /// (the key of the query, the id of its connection)
+    waiting: Vec<(String, u32)>,
+    on_their_way: usize,
+}
+
+impl KillQueue {
+    fn new(waiting: Vec<(String, u32)>) -> Self {
+        let jobs = KillJobs {
+            waiting,
+            on_their_way: 0,
+        };
+        Self {
+            jobs: std::sync::Mutex::new(jobs),
+            changed: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn jobs(&self) -> std::sync::MutexGuard<'_, KillJobs> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The next KILL to send; while one on its way may come back, it waits for it (None: none is left)
+    async fn take(&self) -> Option<(String, u32)> {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            // (before the look: a KILL that comes back right after it wakes this take)
+            changed.as_mut().enable();
+            {
+                let mut jobs = self.jobs();
+                if let Some(job) = jobs.waiting.pop() {
+                    jobs.on_their_way += 1;
+                    return Some(job);
+                }
+                if jobs.on_their_way == 0 {
+                    return None;
+                }
+            }
+            changed.await;
+        }
+    }
+
+    /// A KILL taken is answered (back: it did not reach the server, and another connection sends it)
+    fn answered(&self, back: Option<(String, u32)>) {
+        {
+            let mut jobs = self.jobs();
+            jobs.on_their_way -= 1;
+            jobs.waiting.extend(back);
+        }
+        self.changed.notify_waiters();
+    }
+}
 
 pub struct MySqlDriver {
     pool: Pool,
@@ -340,52 +409,34 @@ impl MySqlDriver {
     async fn kill_again(&self, conn: &mut Conn, key: &str, connection_id: u32) {
         let mut sent = 1;
         while self.running_queries.must_cancel_again(key, sent).await {
-            // (an error: the connection of the query is gone, and the query with it)
-            let _ = send_kill(conn, connection_id).await;
+            // (no answer in time: the connection is gone; an error: the connection of the query is gone with it)
+            if send_kill_in_time(conn, connection_id).await.is_none() {
+                return;
+            }
             sent += 1;
         }
     }
 
     /// The KILLs of a close of several queries, a queue: one login for each opens at once, and every connection that
-    /// opens sends the next KILL not sent yet until none is left, then sends its own again while their queries run. WHY: a
-    /// slow login must not hold the KILL of its query while another connection is open (the end of the app gives 3 s),
-    /// and a server with room for one more connection gets them all on it. A KILL is sent once; one whose connection
-    /// failed goes back to the queue for another
+    /// opens sends the next KILL not sent yet until none is left and none is on its way, then sends its own again while
+    /// their queries run. WHY: a slow login must not hold the KILL of its query while another connection is open (the end
+    /// of the app gives 3 s), and a server with room for one more connection gets them all on it. A KILL whose connection
+    /// failed, or that got no answer in KILL_ANSWER_LIMIT, goes back to the queue for another connection
     async fn kill_all(&self, running: Vec<(String, u32)>) {
         let count = running.len();
-        let queue = std::sync::Mutex::new(running);
-        let next = || {
-            queue
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .pop()
-        };
+        let queue = KillQueue::new(running);
         let (finished, mut finishing) = tokio::sync::mpsc::unbounded_channel::<()>();
         let killer = || async {
-            let Ok(mut conn) = open_alone(&self.opts).await else {
-                return;
-            };
-            let mut sent = Vec::new();
-            while let Some((key, id)) = next() {
-                match send_kill(&mut conn, id).await {
-                    Ok(true) => {
-                        let _ = finished.send(());
-                    }
-                    Ok(false) => sent.push((key, id)),
-                    Err(_) => {
-                        let mut queue = queue
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        queue.push((key, id));
-                        break;
-                    }
+            for _ in 0..KILLER_LOGINS {
+                let Ok(mut conn) = open_alone(&self.opts).await else {
+                    return;
+                };
+                let has_failed = self.serve_kills(&mut conn, &queue, &finished).await;
+                let _ = conn.disconnect().await;
+                if !has_failed {
+                    return;
                 }
             }
-            for (key, id) in sent {
-                self.kill_again(&mut conn, &key, id).await;
-                let _ = finished.send(());
-            }
-            let _ = conn.disconnect().await;
         };
         let killers = join_all((0..count).map(|_| killer()));
         // WHY not the end of every login: one still on its way when every KILL is done is not needed
@@ -398,6 +449,42 @@ impl MySqlDriver {
             _ = killers => {}
             () = all_finished => {}
         }
+    }
+
+    /// Sends the KILLs of queue on conn until none is left, then its own again while their queries run (each one done is
+    /// said on finished); true: the connection failed, and the KILL it had went back to the queue
+    async fn serve_kills(
+        &self,
+        conn: &mut Conn,
+        queue: &KillQueue,
+        finished: &tokio::sync::mpsc::UnboundedSender<()>,
+    ) -> bool {
+        let mut sent = Vec::new();
+        let mut has_failed = false;
+        while let Some((key, id)) = queue.take().await {
+            // (one that came back for a query that has ended since is not sent)
+            let answer = match self.running_queries.check(&key).is_ok() {
+                true => Some(true),
+                false => send_kill_in_time(conn, id).await,
+            };
+            let Some(is_done) = answer else {
+                queue.answered(Some((key, id)));
+                has_failed = true;
+                break;
+            };
+            queue.answered(None);
+            match is_done {
+                true => {
+                    let _ = finished.send(());
+                }
+                false => sent.push((key, id)),
+            }
+        }
+        for (key, id) in sent {
+            self.kill_again(conn, &key, id).await;
+            let _ = finished.send(());
+        }
+        has_failed
     }
 
     /// The statements of sql one by one, as the mysql client sends them. WHY not the whole text at once: a Stop
@@ -556,6 +643,12 @@ fn make_options(
         options = options.setup(vec![READ_ONLY_SESSION]);
     }
     options
+}
+
+/// send_kill() with KILL_ANSWER_LIMIT for its answer (None: none came, or the connection failed)
+async fn send_kill_in_time(conn: &mut Conn, connection_id: u32) -> Option<bool> {
+    let answer = tokio::time::timeout(KILL_ANSWER_LIMIT, send_kill(conn, connection_id)).await;
+    answer.ok()?.ok()
 }
 
 /// A KILL QUERY of the query of a connection; true: the connection is gone, and its query with it

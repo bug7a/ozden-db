@@ -55,6 +55,12 @@ const UNEVEN_LOGINS_AT_THE_END: &[Duration] =
     &[Duration::from_millis(50), Duration::from_millis(3600)];
 /// When the other session lets its rows go, after the close began
 const LET_GO_AFTER: Duration = Duration::from_millis(650);
+/// How long a connection the wire cuts waits for it: the other KILL of the close is answered, and its connection has
+/// ended, by then
+const CUT_AFTER: Duration = Duration::from_millis(300);
+/// The logins of a close whose first connection is cut: the other one comes after the end of the app, a new one at once
+const CUT_AND_SLOW_LOGINS: &[Duration] =
+    &[Duration::ZERO, Duration::from_millis(3600), Duration::ZERO];
 
 /// A routine that takes 1 s, and 2 s more after its first cancel (it catches the cancel, as a routine of a person may):
 /// the script cancelled first ends long after the other one
@@ -445,6 +451,8 @@ fn waiting_sql(place: &Place) -> String {
 struct SlowWire {
     port: u16,
     held: Arc<Mutex<Vec<u8>>>,
+    /// What the first connection that sends it is cut for, CUT_AFTER later, the bytes not passed on (cut_at)
+    cut: Arc<Mutex<Vec<u8>>>,
     /// How late the next new connections come, in turn; the last one stays for the ones after (make_logins_late)
     late: Arc<Mutex<Vec<Duration>>>,
 }
@@ -455,14 +463,16 @@ impl SlowWire {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let held: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let cut: Arc<Mutex<Vec<u8>>> = Arc::default();
         let late: Arc<Mutex<Vec<Duration>>> = Arc::default();
-        let (looked_at, late_now) = (held.clone(), late.clone());
+        let (looked_at, cut_at, late_now) = (held.clone(), cut.clone(), late.clone());
         tokio::spawn(async move {
             while let Ok((near, _)) = listener.accept().await {
                 let wire = Wire {
                     one_way,
                     hold,
                     held: looked_at.clone(),
+                    cut: cut_at.clone(),
                 };
                 let late = next_late(&mut late_now.lock().unwrap());
                 let server = server.clone();
@@ -472,11 +482,21 @@ impl SlowWire {
                 });
             }
         });
-        Self { port, held, late }
+        Self {
+            port,
+            held,
+            cut,
+            late,
+        }
     }
 
     fn hold(&self, bytes: Vec<u8>) {
         *self.held.lock().unwrap() = bytes;
+    }
+
+    /// From now on the first connection that sends bytes is cut CUT_AFTER later, and they do not reach the server
+    fn cut_at(&self, bytes: Vec<u8>) {
+        *self.cut.lock().unwrap() = bytes;
     }
 
     /// From now on the new connections come late, the first late[0], the next late[1]... and the ones after the last as
@@ -500,16 +520,30 @@ struct Wire {
     one_way: Duration,
     hold: Duration,
     held: Arc<Mutex<Vec<u8>>>,
+    cut: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Wire {
     fn is_held(&self, sent: &[u8]) -> bool {
-        let looked_for = self.held.lock().unwrap().clone();
-        !looked_for.is_empty()
-            && sent
-                .windows(looked_for.len())
-                .any(|part| part == looked_for)
+        has_bytes(sent, &self.held.lock().unwrap())
     }
+
+    /// (once: the bytes sent again on another connection go through)
+    fn is_cut(&self, sent: &[u8]) -> bool {
+        let mut cut = self.cut.lock().unwrap();
+        let is_cut = has_bytes(sent, &cut);
+        if is_cut {
+            cut.clear();
+        }
+        is_cut
+    }
+}
+
+fn has_bytes(sent: &[u8], looked_for: &[u8]) -> bool {
+    !looked_for.is_empty()
+        && sent
+            .windows(looked_for.len())
+            .any(|part| part == looked_for)
 }
 
 async fn carry_slowly(near: TcpStream, server: String, wire: Wire) {
@@ -539,6 +573,10 @@ async fn carry_slowly(near: TcpStream, server: String, wire: Wire) {
                 return;
             }
             let sent = &bytes[..size];
+            if wire.is_cut(sent) {
+                tokio::time::sleep(CUT_AFTER).await;
+                return;
+            }
             if wire.is_held(sent) {
                 tokio::time::sleep(wire.hold).await;
             }
@@ -823,4 +861,61 @@ async fn the_end_of_the_app_does_not_wait_for_a_slow_login_of_one_kill() {
     let errors: Vec<_> = runs.iter().map(|run| &run.error).collect();
     assert_eq!(values, ["0", "0"], "{errors:?}");
     place.close().await;
+}
+
+/// What a KILL QUERY of the connection id sends: a COM_QUERY packet of its own (its length, sequence 0, the command 3)
+fn mysql_kill_bytes(id: u32) -> Vec<u8> {
+    let text = format!("KILL QUERY {id}");
+    let length = (text.len() + 1) as u32;
+    let mut packet = length.to_le_bytes()[..3].to_vec();
+    packet.extend([0, 3]);
+    packet.extend(text.as_bytes());
+    packet
+}
+
+/// Two tabs run a long UPDATE each, and the connection closes; the connection that sends the KILL of one is cut before it
+/// reaches the server, after the other KILL was answered. WHY: that KILL goes back to the queue, and a connection of the
+/// close must send it, also one that has sent its own already
+#[tokio::test]
+async fn a_kill_whose_connection_is_cut_is_sent_by_another() {
+    assert_eq!(
+        close_while_one_kill_is_cut("stops_cut", &[]).await,
+        ["0", "0"]
+    );
+}
+
+/// a_kill_whose_connection_is_cut_is_sent_by_another while the login of the other KILL is slower than the end of the app:
+/// the connection that was cut logs in again for the KILL it gave back
+#[tokio::test]
+async fn a_kill_whose_connection_is_cut_is_sent_again_while_the_other_login_is_slow() {
+    let late = close_while_one_kill_is_cut("stops_cut_slow", CUT_AND_SLOW_LOGINS).await;
+    assert_eq!(late, ["0", "0"]);
+}
+
+/// Two long UPDATEs, the logins of the close late (logins_late), the connection that sends the KILL of the first one cut:
+/// the values of the two rows after them
+async fn close_while_one_kill_is_cut(test: &str, logins_late: &[Duration]) -> Vec<String> {
+    let place = make_place("mysql", test).await;
+    place
+        .run("CREATE TABLE tasks (id INT PRIMARY KEY, v INT); INSERT INTO tasks VALUES (1, 0), (2, 0)")
+        .await;
+    let (wire, driver) = open_by_wire(&place).await;
+    let update = |id: u32| format!("UPDATE tasks SET v = 99 + SLEEP(5) WHERE id = {id}");
+    let first = run_in_tab(&driver, "tab-1", &place, update(1));
+    let second = run_in_tab(&driver, "tab-2", &place, update(2));
+    tokio::time::sleep(STARTING).await;
+    let first_id = format!(
+        "SELECT ID FROM information_schema.PROCESSLIST WHERE DB = '{}' AND INFO = '{}'",
+        place.name,
+        update(1)
+    );
+    let first_id: u32 = place.rows(&first_id).await[0].parse().unwrap();
+    wire.cut_at(mysql_kill_bytes(first_id));
+    wire.make_logins_late(logins_late);
+    // (what is not done at the limit is dropped: the app ends)
+    let _ = tokio::time::timeout(END_LIMIT, driver.close()).await;
+    let _ = (first.await.unwrap(), second.await.unwrap());
+    let values = place.rows("SELECT v FROM tasks ORDER BY id").await;
+    place.close().await;
+    values
 }
