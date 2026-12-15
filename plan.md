@@ -842,7 +842,10 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       bağlanma testinde düştü: runner'ın PostgreSQL'i reddettiği bağlantıyı hata okunmadan sıfırlıyordu (10054). winpc'de
       (PostgreSQL 18.7) 5'te 0. GitHub'da geçici dallarla: önceki commit 2'de 2 yeşil, `557422c` 2'de 1 kırmızı, bugünkü kod
       her yeni bağlantıdaki `SELECT pg_backend_pid()` olmadan 3'te 3 yeşil. Bağlantılar artık kendi `application_name`'leriyle
-      bulunur, açılırken hiçbir şey sorulmaz (`24f7dca`); Windows yeşil. (Sıfırlanan bağlantıyı bir kez daha denemek işe
+      bulunur, açılırken hiçbir şey sorulmaz (`24f7dca`); Windows yeşil. **Düzeltme (aynı gece):** bu sonuç yanlıştı; aynı test,
+      bağlantı adları da kaldırılıp kod `557422c`'den önceki hâline dönünce de (`51badc5`) Windows'ta düştü. Denemelerdeki
+      fark rastlantıydı. Neden runner'ın eski PostgreSQL'i: Windows'ta reddettiği bağlantıyı hata okunmadan kapatabiliyor.
+      Etkisi yalnız mesaj (Windows'ta, olmayan bir veritabanı adında). Test Windows'ta bu sıfırlamayı da ret sayar. (Sıfırlanan bağlantıyı bir kez daha denemek işe
       yaramamıştı, geri alındı.) Aynı gün MariaDB 10.11'de iki bekleme testi birbirinin kapanışını bozuyordu (aynı anda iki
       kapanış, bilinen sınır): testler sunucuyu sırayla kullanır (`49725fb`). Uzak sunucu testi yine de 11.4'te düştü: MariaDB
       beklemeleri yalnız 100 ms'de bir yeniden yapılan kopyadan söylediği için uzaktaki bir MariaDB'de de bekleme kaçabilir

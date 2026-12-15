@@ -238,7 +238,13 @@ async fn the_tree_shows_the_schemas_and_their_tables() {
     )
     .await;
     let error = missing.err().expect("a database that is not there");
-    assert!(error.contains("no_such_database"), "{error}");
+    // WHY the reset too on Windows: an older PostgreSQL there (the runner of tests.yml) may close a connection it refused
+    // before its error is read (os error 10054); it failed in some runs, with and without the code of that day
+    let is_reset_on_windows = cfg!(windows) && error.contains("10054");
+    assert!(
+        error.contains("no_such_database") || is_reset_on_windows,
+        "{error}"
+    );
     let mut with_tls = settings("shop");
     with_tls.use_tls = true;
     let error = connect(&with_tls, &Secrets::default(), &SshTrust::default())
