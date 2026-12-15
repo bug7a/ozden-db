@@ -1,82 +1,84 @@
 # Ozden DB hata raporu
 
-**2026-12-12 · v0.4.2 · İncelenen commit `bac6da6`**
+2026-12-15 · Sürüm 0.4.5 · İncelenen commit `8d87123` · Aralık `566d5b9..8d87123`
 
-**Durum (12 Aralık 2026):** sekiz bulgunun sekizi de doğrulandı ve düzeltildi. Sürücüdekilerin test sunucusunda testi var, sayfadakilerin pencere kontrolünde adımı; hepsi eski kodda kırmızı. Aynı kayıpların başka yolları da kapandı (Save'de `SET` ve çift anahtarlı JSON, PostgreSQL `jsonb`, sonradan AUTO_INCREMENT yapılan sütun, büyük PostgreSQL tablosunda sıralamasız sayfalar). Ne yapıldığı: [plan.md](plan.md), "Codex'in sekizinci hata raporu". Aşağıdaki satır numaraları incelenen commit'e aittir.
+**Durum (15 Aralık 2026):** dokuz bulgunun dokuzu da doğrulandı (her biri önce burada kırmızı bir testle) ve düzeltildi. Ne yapıldığı: [plan.md](plan.md), "Veri kaybettiren hatalar", 20. tur. Codex'in son ayıklaması yapılmadı: tur, OpenAI'nin siber filtresine takılıp sonda kesildi. Aşağıdaki satır numaraları incelenen commit'e aittir.
 
-Yapı değişikliği, CSV içe aktarma ve tablo sayfalarında dört P0 ve dört P1 hata doğrulandı. En ciddi bulgu, SQLite'ta bir tablo silinirken uygulamanın korumasının bağlı tablodaki kayıt kaybını engelleyememesi.
+Kilit bekleyen betikler, kapanış onayından sonra da satır silebiliyor. Her iki motorda da sonucu ayrı bir bağlantıdan okudum.
 
 ## P0 — İlk düzeltilmesi gerekenler
 
-### 1. SQLite · Tablo silme bağlı satış kayıtlarını da siliyor
+### 1. PostgreSQL ve MySQL · Pencere kapanırken kilidi bekleyen betik silme işlemini kaydedebiliyor
 
-- **Nasıl oluşur** Aynı SQLite dosyasında `Ürün` ve `ürün` tabloları olsun. `sales.product_id`, `Ürün.id` sütununa `ON DELETE CASCADE` ile bağlıyken ağaçtan `Ürün` tablosunu sil.
-- **Ne sıklıkla** Yalnız SQLite'ın ayrı saydığı, ASCII dışı büyük ve küçük harfle ayrılan tablo adları aynı dosyadayken ve silinen tabloya kayıtlar bağlıyken olur.
-- **Doğrulama** SQLite 3.50.2'de iki tabloya da birer ürün, `sales` tablosuna da `Ürün` tablosuna bağlı bir satış ekledim. `table_structure` bağlantıyı yanlışlıkla `ürün` olarak gösterdi. Önizleme `DROP TABLE "main"."Ürün"` gösterdi. İşlem başarılı döndü ve satış sayısı 1'den 0'a indi.
-- **Neden** Tablo adları haritaya Unicode küçük harfle yazıldığı için iki ayrı ad aynı anahtara dönüşüyor. Bağlı tablo denetimi bu yanlış eşleşmeyi alınca silmeyi engellemiyor. [sqlite_schema.rs, tablo adları](core/src/sqlite_schema.rs#L328), [gelen anahtarlar](core/src/sqlite_schema.rs#L368), [silme denetimi](core/src/sqlite_schema.rs#L529)
-- **Düzeltme** Tablo adlarını SQLite'ın ASCII harf eşleştirmesiyle karşılaştır. Test, yabancı anahtarın `Ürün` olarak gösterildiğini, silmenin reddedildiğini ve satış satırının korunduğunu kontrol etmeli.
+- **Nasıl oluşur** — Bir sekmede uzun bir UPDATE çalışırken ikinci sekmede aynı satırı güncelleyen, başka bir satırı silen ve COMMIT ile biten bir transaction başlatın. İki sorgu da sürerken pencereyi kapatıp durdurmayı onaylayın.
+- **Ne sıklıkla** — İki sekme aynı kaydı kullanırken kapanış önce kilidi tutan sorguyu iptal ederse olur.
+- **Doğrulama** — `ozden-db-core` ile ilk UPDATE'i PostgreSQL'de `RETURNING pg_sleep(6)`, MySQL'de ikinci satırda `SLEEP(6)` ile uzattım. İki sorgu da bitmeden `Driver::close` çağırdım. PostgreSQL'de 8 denemenin 3'ünde, MySQL'de 6 denemenin 3'ünde ikinci sekme dört deyimi de tamamladı. Öncesinde `(1,0), (2,0)` olan tabloda yalnız `(1,1)` kaldı.
+- **Neden** — [Pencere çıkışı](src-tauri/src/main.rs#L147) [her sürücüyü kapatıyor](src-tauri/src/connections.rs#L81). [PostgreSQL](core/src/postgres.rs#L2015) ve [MySQL](core/src/mysql.rs#L2471) sekmeleri sırayla iptal ediyor. İlk iptal kilidi bırakınca [100 ms beklerken](core/src/grid.rs#L109) ikinci betik henüz durdurma işareti almadığı için DELETE ve COMMIT'e geçebiliyor.
+- **Düzeltme** — İlk iptali göndermeden bütün çalışan sorguları durduruldu olarak işaretleyin ve iptalleri paralel gönderin. Test her iki iptal sıralamasında da ikinci sekmenin DELETE ve COMMIT'e geçmediğini ve iki satırın korunduğunu denetlesin.
 
-### 2. MySQL · Save, yeni satıra girilen 0 kimliğini değiştiriyor
+### 2. SQLite · Dosya açılırken bekleyen betik bağlantı kapatılırken çalışabiliyor
 
-- **Nasıl oluşur** `AUTO_INCREMENT` kimlikli bir tabloda **Add row** ile yeni satır aç, kimliğe açıkça `0` gir ve **Save**'e bas.
-- **Ne sıklıkla** Eski bir kaydı elle taşırken veya numaralandırmayı 0'dan başlatan bir kaynağın kimliğini korumak isterken görülür.
-- **Doğrulama** MySQL 8.4.11'de son kimlik 17 iken `save_changes` ile açıkça `id=0` gönderdim. Bir satır kaydedildi yanıtı geldi, ızgaranın yeniden okuduğu kimlik 18 oldu. Izgaranın 0 girişini kabul ettiğini Node'da da doğruladım.
-- **Neden** Save'in oturumu katı modu açıyor. Aynı sürücünün CSV içe aktarmada kullandığı `NO_AUTO_VALUE_ON_ZERO` Save'de etkinleştirilmiyor. [mysql.rs, Save](core/src/mysql.rs#L1670), [CSV oturum ayarı](core/src/mysql.rs#L1850)
-- **Düzeltme** Save ve Show SQL'de açıkça verilen 0'ı koru. Test, 0'ın 0 kaldığını ve kimlik boş bırakıldığında sıradaki sayının verildiğini kontrol etmeli.
+- **Nasıl oluşur** — Başka bir bağlantı dosyayı `BEGIN EXCLUSIVE` ile tutarken yeni bir SQL sekmesinde silme ve ekleme içeren bir betik çalıştırın. Bağlantıyı kapatıp durdurmayı onaylayın. Dosya kilidi kısa süre sonra kalksın.
+- **Ne sıklıkla** — Başka bir programın yazdığı dosyada yeni sekmenin ilk sorgusu kilit beklerken bağlantıyı kapatan kişi yaşayabilir.
+- **Doğrulama** — Geçici dosyada `ozden-db-core` ile `BEGIN`, 1'i silme, 2'yi ekleme ve `COMMIT` çalıştırdım. 260 ms sonra iptal `false` döndü. `close` başladıktan 210 ms sonra kilidi bıraktım. Dört deyim hatasız bitti, yeniden okuyunca 1 yerine 2 vardı.
+- **Neden** — [İlk açılış](core/src/sqlite.rs#L1447) [şemayı okurken](core/src/sqlite.rs#L198) bekliyor. Sorgu [durdurulabilecekler listesine](core/src/sqlite.rs#L1045) henüz girmediğinden [kapanış](core/src/sqlite.rs#L1660) onu atlıyor. [Arayüz](ui/app.js#L1781) bağlantıyı bırakınca [iptal denemeleri](ui/query-tab.js#L433) de bitiyor.
+- **Düzeltme** — Oturumu dosyayı açmadan önce iptal edilebilir yapın ve açılış sırasında gelen kapatma isteğini ilk deyimden önce kontrol edin. Testte kilit kapanış başladıktan sonra kalksın, hiçbir deyim çalışmasın ve ilk satır kalsın.
 
-### 3. MySQL · CSV'deki sayısal durum kodu başka bir değer olarak yazılıyor
+### 3. MySQL · Pencere kapandıktan sonra durdurulan UPDATE kaydedilebiliyor
 
-- **Nasıl oluşur** Durum sütunu `ENUM('new','done')` olan tabloya, bu sütunda `2` bulunan bir CSV içe aktar.
-- **Ne sıklıkla** Kaynak sistem durumları sayı kodlarıyla, hedef tablo metin etiketleriyle tuttuğunda görülür.
-- **Doğrulama** MySQL 8.4.11'de `id,status` başlıklı ve `1,2` satırlı dosyayı `import_csv` ile aktardım. İşlem bir satır bildirdi ve `table_page` durum hücresini `done` olarak okudu.
-- **Neden** Sürücü izin verilen ENUM etiketlerini okuyor. İçe aktarma değerin bu etiketlerden biri olduğunu denetlemeden metni sunucuya veriyor. MySQL, katı modda da `2` metnini ikinci etiket olarak yorumluyor. [mysql.rs, ENUM etiketleri](core/src/mysql.rs#L1384), [mysql_import.rs, değer denetimi](core/src/mysql_import.rs#L116)
-- **Düzeltme** CSV değerini ENUM etiketleriyle eşleştir ve bilinmeyen etikette dosya satırını bildir. Test, `2` etiketi varsa aynen yazıldığını, yalnız `new` ve `done` varsa işlemin geri alındığını doğrulamalı.
+- **Nasıl oluşur** — Uzun bir UPDATE çalışırken dört tablo sekmesi de yavaş sayfalar okuyor olsun. Pencereyi kapatıp sorguyu durdurmayı onaylayın.
+- **Ne sıklıkla** — Birkaç büyük tablo aynı anda yüklenirken, özellikle eski sekmeler yeniden açıldığında, havuz üç saniyeden uzun süre dolu kalırsa olur.
+- **Doğrulama** — Ayrı bir test sürecinde `ozden-db-core` ile 60 satırlık UPDATE'i satır başına 80 ms, dört `table_page` okumasını altışar saniye beklettim. `close_all` gövdesini Tokio ile çalıştırdım. 3,005 saniyede döndü, beş iş de sürüyordu. Süreç çıktığında diğer bağlantıda 60 değer de 0 idi. 2,5 saniye sonra 60'ı da 7 olmuştu.
+- **Neden** — [Dört bağlantılık havuzu](core/src/mysql.rs#L80) [sayfalar](core/src/mysql.rs#L2172) doldurunca [iptal de aynı havuzda sıra bekliyor](core/src/mysql.rs#L2458). [Çıkışta üç saniye dolduğunda](src-tauri/src/connections.rs#L90) iptal henüz sunucuya ulaşmamış oluyor.
+- **Düzeltme** — İptal için sayfa okumalarından bağımsız bağlantı kullanın. Testte havuz doluyken süreci kapatıp UPDATE'in normal bitiş süresinden sonra başka bağlantıdan hiçbir satırın değişmediğini doğrulayın.
 
-### 4. MySQL · TEXT sütunu JSON'a çevrilince aynı adlı alanlardan biri kayboluyor
+### 4. Snap · İkinci pencere ilkinde yazılan SQL taslağını silebiliyor
 
-- **Nasıl oluşur** Bir `TEXT` sütununda `{"status":"pending","status":"shipped"}` bulunan tabloyu aç. Structure'dan sütunu `JSON` türüne çevir.
-- **Ne sıklıkla** Birleştirilmiş JSON kayıtlarında aynı nesne alanı iki kez geçiyorsa tür dönüşümünde yaşanır.
-- **Doğrulama** MySQL 8.4.11'de örneği `change_schema` ile dönüştürdüm. Başarı yanıtından sonra `table_page` yalnız `{"status": "shipped"}` döndürdü. İlk değer artık sütunda yoktu.
-- **Neden** Metinden MySQL JSON türüne geçişin ön denetimi, yuvarlanabilecek sayıları arıyor. MySQL aynı adlı alanlardan yalnız sonuncusunu sakladığı halde denetim bu kaybı görmüyor. [mysql_type.rs, JSON denetimi](core/src/mysql_type.rs#L176), [sayı taraması](core/src/mysql_type.rs#L224), [mysql.rs, ALTER'ın çalışması](core/src/mysql.rs#L1622)
-- **Düzeltme** Dönüşümden önce aynı nesnede tekrarlanan alanları denetle ve satırı belirterek işlemi durdur. Test, kısa örnek ile iç içe nesnedeki tekrarın reddedildiğini ve özgün metnin kaldığını doğrulamalı.
+- **Nasıl oluşur** — Aynı kayıtlı bağlantıyı iki pencerede açın. İlkinde SQL metnini değiştirip sekmelerin kaydedilmesini bekleyin. İkincide yalnız bir tablo açın. İlk pencereyi başka değişiklik yapmadan kapatın ve bağlantıyı yeniden açın.
+- **Ne sıklıkla** — İki pencere aynı bağlantıyı kullanıyorsa yazımlar farklı zamanlarda bile olsa son kaydedilen sekme listesi geçerli oluyor.
+- **Doğrulama** — Geçici klasörde iki Rust süreciyle gerçek `load_tabs` ve `save_tabs` gövdelerini çalıştırdım. İkisi de `SELECT 0` okudu. İlk süreç `SELECT 123 AS draft` yazdıktan sonra ikincisi tablo ekledi. İki yazım da kayıp bildirmedi. Dosyada tabloyla birlikte yalnız eski `SELECT 0` kaldı.
+- **Neden** — [Snap ikinci süreci açıyor](src-tauri/src/main.rs#L48). [Her pencere kendi sekmelerinin tamamını gönderiyor](ui/app.js#L1259). [Dosya yeniden okunsa da](src-tauri/src/tabs.rs#L165) aynı bağlantının bütün sekmeleri değiştiriliyor. [Değişiklik kalmadıysa](ui/app.js#L1872) kapanış tekrar yazmıyor.
+- **Düzeltme** — Bağlantı başına son okunan sürümü karşılaştırın. Çakışmada iki taslağı da koruyun. Testte ikinci pencere yalnız bir tablo açtığında ilk pencerenin yeni SQL metni geri gelmeli.
+
+### 5. Snap · Farklı bağlantıların eşzamanlı kayıtlarından biri sessizce kaybolabiliyor
+
+- **Nasıl oluşur** — İki pencerede farklı bağlantılarla çalışırken sekmelerin otomatik kaydı veya sorgu geçmişine ekleme aynı ana denk gelsin. İki bağlantı kaydı da çakışabilir.
+- **Ne sıklıkla** — Aynı dosyaya yazan iki pencere de ilk yazım bitmeden eski listeyi okursa olur.
+- **Doğrulama** — İki ayrı Rust sürecinde geçici ayar klasörüne 16'şar farklı kimlikle `change_list`, `add_history` ve `save_tabs` çalıştırdım. Tüm çağrılar başarılıydı. 32 yeni kayıttan bağlantı, geçmiş ve sekme dosyalarının her birinde 16'sı kaldı.
+- **Neden** — [Bağlantı](src-tauri/src/settings.rs#L116), [geçmiş](src-tauri/src/history.rs#L95) ve [sekme](src-tauri/src/tabs.rs#L162) kilitleri yalnız kendi süreçlerinde geçerli. [Dosyanın tek seferde değiştirilmesi](src-tauri/src/settings.rs#L104) eski listeyi yazan ikinci süreci engellemiyor.
+- **Düzeltme** — Dosya başına süreçler arası kilidi okumadan önce alın ve yeni dosya yerine geçene kadar tutun. Test iki süreçte farklı kimliklerle başarılı olan yazımların tamamını geri okumalı.
+
+### 6. SQL sekmesi · SELECT durdurulurken önceki çalıştırmanın da geri alınacağı söylenmiyor
+
+- **Nasıl oluşur** — Bir sekmede `BEGIN` ve INSERT çalıştırın. Kaydetmeden aynı sekmede uzun bir SELECT başlatın. Sekmeyi veya pencereyi kapatıp sorguyu durdurmayı kabul edin. İlk çalıştırmadaki INSERT de gider.
+- **Ne sıklıkla** — Bir transaction içinde değişikliklerini sorguyla kontrol ederken sorgu bitmeden çıkan kişi yaşayabilir.
+- **Doğrulama** — Node'da gerçek `QueryTab.run`, `askToCloseTab` ve `onWindowClose` işlevlerini çalıştırdım. Hem `inTransaction` hem `isRunning` doğruyken iki soru da yalnız “Stop the running query?” dedi. Açıklama yalnız çalışan sorgunun değişikliklerinden söz etti. Geçici SQLite dosyasında `ozden-db-core` ile ilk çalıştırma 3 satır gördü. SELECT sırasında `close_session` sonrası 2 satır kaldı. Aynı SELECT'i yalnız Stop ile kesince işlem açık kaldı ve önceki ekleme kaydedilebildi.
+- **Neden** — [Sekme](ui/query-tab.js#L506) sorgu sürüyorsa durdurma onayını yeterli görüyor. [Pencere ve bağlantı](ui/app.js#L1344) çalışan sekmeyi açık transaction sayısına katmıyor. [Soru](ui/app.js#L1378) önceki çalıştırmaların kaybını belirtmiyor.
+- **Düzeltme** — Sorgu sürerken bu sekmede önceden açılmış transaction varsa onun da hâlâ açıksa geri alınacağını açıkça söyleyin. Testte önceki INSERT ile sonraki SELECT ayrı çalıştırılsın. Sekme ve pencere soruları kaybı bildirsin, betiğin o sırada tamamladığı COMMIT için geri alma sözü vermesin.
 
 ## P1 — Sonraki sürümden önce düzeltilmesi gerekenler
 
-### 5. MySQL ve PostgreSQL · Anahtarsız tabloda bazı satırlar iki kez görünürken bazıları atlanıyor
+### 7. SQLite · Başvurulan tamsayı anahtarında özel sıralama varsa liste açılamıyor
 
-- **Nasıl oluşur** Birincil anahtarı olmayan birkaç bin satırlık bir içe aktarma tablosunu aç. Çok tekrarlanan bir sütuna göre sırala ve 500'er satırlık sayfaları gez.
-- **Ne sıklıkla** Anahtarsız hazırlık tablolarında, örneğin tek bir partinin kayıtları aynı durum değerini taşıdığında görülür.
-- **Doğrulama** `table_page` ile değişmeyen tabloları baştan sona okudum. MySQL 8.4.11'de sayaç 12.501 gösterirken 11.501 farklı kimlik geldi ve 1.000 kayıt ikinci kez göründü. PostgreSQL 18.7'de sayaç 2.501 gösterirken 2.500 farklı kimlik geldi. Aynı denemede birincil anahtarlı tabloda her kimlik bir kez geldi.
-- **Neden** Sayfa sorgusu, eşit sıralama değerlerini birincil anahtarla ayırıyor. Anahtarsız tabloda ek sıra ölçütü kalmadığı için ayrı `LIMIT/OFFSET` sorgularında eşit kayıtların sırası değişebiliyor. [grid.rs, sayfa sırası](core/src/grid.rs#L174), [mysql.rs, sayfa sorgusu](core/src/mysql.rs#L608), [postgres.rs, sayfa sorgusu](core/src/postgres.rs#L870)
-- **Düzeltme** Önce varsa benzersiz ve NULL kabul etmeyen bir anahtarla eşitlikleri çöz. Diğer tablolara motorun desteklediği kararlı bir okuma sırası ver. Test, yazma yapılmadan gezilen sayfalarda her kaydın tam bir kez göründüğünü ve toplamın doğru kaldığını kontrol etmeli.
+- **Nasıl oluşur** — Başka uygulamadan gelen bir dosyada `id INTEGER PRIMARY KEY COLLATE LOCALIZED` sütununu gösteren bir yabancı anahtar hücresini açın.
+- **Ne sıklıkla** — Özel sıralama kuralının tamsayı anahtarına da yazıldığı dosyalarda bu listenin her açılışında olur.
+- **Doğrulama** — Geçici SQLite dosyasında projenin testi gibi şema metnine `COLLATE LOCALIZED` ekledim. `ozden-db-core` ile düz sayfa 11 numaralı Ankara satırını okudu. Aynı sayfa `listedFor` ile `no such collation sequence: LOCALIZED` verdi. Aynı anahtarı `save_changes` ile kaydedince bir satır yazıldı.
+- **Neden** — [Bellekteki denemede](core/src/sqlite_reach.rs#L85) yalnız gösteren sütunun sıralaması kaldırılıyor. SQLite gerçek tabloda bu tamsayıyı rowid ile bulabiliyor. [Deneme tablosu](core/src/sqlite_reach.rs#L62) anahtarı sıradan bir sütun olarak oluştururken tanımadığı sıralamayı istiyor.
+- **Düzeltme** — Gerçekten rowid olan hedeflerde gereksiz sıralamayı taşımayın. Testte listenin açıldığını ve seçilen anahtarın aynı satırı bulduğunu doğrulayın. Metin anahtarlarının karşılaştırmasını değiştirmeyin.
 
-### 6. PostgreSQL · Sütun daraltma başarılı görünüyor ama tablonun varsayılanıyla yeni satır eklenemiyor
+### 8. MySQL · Vardiya saatini okuyan trigger'ın kullandığı sütun silinebiliyor
 
-- **Nasıl oluşur** Varsayılanı `ABCDEFGHIJ` olan `varchar(10)` sütununda, mevcut bütün metinler 5 karaktere sığıyorken türü `varchar(5)` yap. Sonra o sütunu boş bırakarak yeni satır ekle.
-- **Ne sıklıkla** Bir metin sütununun uzunluğu azaltılırken mevcut satırlar sığıyor ama varsayılan metin uzun kalıyorsa görülür.
-- **Doğrulama** PostgreSQL 18.7'de mevcut değer `okay` iken `change_schema` başarılı döndü. Structure, `varchar(5)` sütununda eski varsayılanı göstermeye devam etti. Sütunu atlayan sonraki `INSERT`, `22001` hatası verdi.
-- **Neden** Tür denetimi mevcut satırları tarıyor. Varsayılan için yalnız sayısal ve zamansal yuvarlama denetimi çağrılıyor. Değiştirilmemiş uzun metin varsayılanı yeni tanımda kalıyor. [pg_schema.rs, tür ve varsayılan denetimi](core/src/pg_schema.rs#L1013), [varsayılanın yazılması](core/src/pg_schema.rs#L1047)
-- **Düzeltme** Tür değişirken varsayılanın da yeni sütuna sığdığını doğrula. Test, uzun varsayılanla yapı değişikliğinin durduğunu ve aynı işlemde kısa bir varsayılan verildiğinde sonraki satırın yazılabildiğini kontrol etmeli.
+- **Nasıl oluşur** — Vardiya tablosunda `hour` sütununda `08:30` tutun. Rezervasyon eklendiğinde hatırlatma saatini `SELECT DATE_ADD(NEW.work_date, INTERVAL hour HOUR_MINUTE) FROM shifts WHERE id=NEW.shift_id` ile hesaplayan bir trigger kullanın. Yapı ekranından `shifts.hour` sütununu silin.
+- **Ne sıklıkla** — Saati ve dakikayı aynı alanda tutan bir uygulama bu alanı `hour` diye adlandırıp MySQL'in `HOUR_MINUTE` birimiyle kullandığında olur.
+- **Doğrulama** — `ozden-db-core` ile ilk rezervasyon 08.30 için hatırlatma oluşturdu. `schema_sql` ve `change_schema` silmeye izin verdi. Sonraki rezervasyon `1054 Unknown column 'hour'` hatasıyla durdu.
+- **Neden** — [Birim listesi](core/src/trigger_text.rs#L161) yalnız tek sözcüklü zaman birimlerini içeriyor. [İleriye bakan denetim](core/src/trigger_text.rs#L702) `HOUR_MINUTE` birimini tanımayınca [INTERVAL'dan hemen sonraki](core/src/trigger_text.rs#L677) `hour` sütununu birim sayıyor.
+- **Düzeltme** — Birleşik MySQL birimlerini de tanıyın. Test bu sorgunun kullandığı sütunu silmeyi ve yeniden adlandırmayı reddetmeli, trigger sonraki rezervasyonu kaydedebilmeli.
 
-### 7. CSV · Geçerli bir dosya ayraç seçimine ulaşmadan reddediliyor
+### 9. Kapanış sorusu · Sonucu belirsiz kalan Save için “kaydedilmedi” deniyor
 
-- **Nasıl oluşur** Başında boş satır bulunan, noktalı virgülle ayrılmış ve `"id";"c1"` gibi tırnaklı başlıkları olan bir CSV'yi **Import** ile seç. İlk tırnaklı alanı 8 KiB'ı aşan başlıksız bir dosyada da aynı sorun oluşabiliyor.
-- **Ne sıklıkla** Ayraç ilk fiziksel satırda ya da okunan ilk tamponda yer almadığında görülür.
-- **Doğrulama** `csv_preview` ilk örnekte 2. satırda, 9.000 karakterlik tırnaklı örnekte 1. satırda hata verdi. Aynı dosyaları açıkça `;` ile önizleyince sütunlar doğru okundu. Node'da gerçek `ImportDialog.start` kodunu ilk önizlemenin hata yanıtıyla çalıştırdım. Ayraç seçiminin bulunduğu pencere açılmadı.
-- **Neden** Otomatik algılama yalnız ilk tamponun ilk fiziksel satırını inceliyor ve ayraç bulamazsa virgül seçiyor. İlk önizleme hata verince arayüz, kullanıcının ayracı seçebileceği pencereyi açmadan çıkıyor. [import.rs, ayraç algılama](core/src/import.rs#L245), [import-dialog.js, pencerenin açılması](ui/import-dialog.js#L37)
-- **Düzeltme** İlk dolu mantıksal kaydı tırnakları hesaba katarak oku ve otomatik önizleme başarısızsa ayraç seçimini aç. Test, baştaki boş satır, BOM ve 8 KiB'ı aşan ilk tırnaklı alanla geçerli dosyanın aktarılabildiğini doğrulamalı.
+- **Nasıl oluşur** — MySQL'de bir işin anahtarı numara ve durum olsun. Save'in COMMIT cevabı kaybolsun. Başka bir oturum işi alıp durumunu değiştirdikten sonra Save ile yeniden kontrol edin. Sonuç hâlâ belirsizken pencereyi kapatmayı deneyin.
+- **Ne sıklıkla** — Bağlantı koptuktan sonra sunucuya ulaşılabildiği hâlde satır değiştiği için kaydın sonucu belirlenemediğinde olur.
+- **Doğrulama** — `ozden-db-core` ve testteki `Cable` ile `-0007` numaralı iş yazıldıktan sonra cevabı kestim. Yeniden kontrolde Rust doğru biçimde belirsizlik uyarısı verdi. İki yanıtı Node'da `TableTab.saveChanges` ve `onWindowClose` ile işledim. İlk soru belirsizliği bildirdi, ikincisi “They are not saved to the database” dedi. Bu son soruya güvenip kapanışı iptal ederek tekrar Save yapınca `isAgain=false` gitti. Çekirdekte bu çağrı aynı işi hem `running` hem `ready` olarak bıraktı.
+- **Neden** — [Sonuç belirlenemeyince](core/src/doubt.rs#L148) hata `SAVE_IN_DOUBT` işareti taşımıyor. [Sayfa](ui/table-tab.js#L2254) belirsizliği kaldırdığı için [kapanış sorusu](ui/app.js#L1374) kaydın yapılmadığını söylüyor.
+- **Düzeltme** — Sunucuya erişilemeyen durumla artık doğrulanamayan kaydı ayrı tutun. İkincisinde de kapanış belirsizliği söylemeli. Testte yeniden kontrol sonrası kapanış sorusu ilk uyarıyla çelişmemeli ve aynı ekleme kontrolsüz tekrarlanmamalı.
 
-### 8. Yapı penceresi · Tablo yeniden adlandırılınca açık bağlı sekme eski adı kullanıyor
-
-- **Nasıl oluşur** `orders` sekmesi açıkken ağaçtan, siparişlerin yabancı anahtarla işaret ettiği `customers` tablosunu `clients` yap. Sipariş satırının menüsünden bağlı müşteriyi aç.
-- **Ne sıklıkla** Bir tablo yeniden adlandırılırken ona bağlı bir tablonun sekmesi zaten açıksa görülür.
-- **Doğrulama** Üç motorda `change_schema` sonrasında taze `table_page` çağrısı, hedefi yeni adla döndürdü ve eski adla okuma başarısız oldu. Node'da gerçek `onSchemaChanged`, `findRowLinks` ve `openLink` kodunu çalıştırdım. Ağaç ve yeniden adlandırılan sekme yenilendi, açık sipariş sekmesinin bağlantısı hâlâ `customers` tablosunu istedi.
-- **Neden** Yapı değişikliği yalnız adı değiştirilen tablonun sekmelerini yeniliyor. Sipariş menüsü, sekmenin belleğinde kalan yabancı anahtar hedefini kullanıyor. [app.js, yapı değişikliğinden sonra yenileme](ui/app.js#L817), [table-tab.js, bağlantının hedefi](ui/table-tab.js#L2009)
-- **Düzeltme** Yeniden adlandırmada etkilenen yabancı anahtar bilgilerini açık Rows ve Structure sekmelerinde yenile. Test, açık bir bağlı sekmenin kaydedilmemiş hücrelerini korurken menünün yeni tabloyu açtığını doğrulamalı.
-
-## Doğrulama kapsamı
-
-- Geçici `ozden-db-core` örneğiyle MySQL 8.4.11 (3307), PostgreSQL 18.7 (5433) ve SQLite 3.50.2 çalıştırıldı. Tablo oluşturma, sütun ve indeks ekleme/silme, sütun adı ve desteklenen tür/varsayılan değişiklikleri, tablo adı ve ağaç kontrolleri denendi. Yabancı anahtar ekleme/silme MySQL ve PostgreSQL'de SQL ile, SQLite'ta tablo tanımıyla denendi.
-- 25 sütunlu, 219,6 MB'lık CSV'de BOM, CRLF, boş satırlar, 2.048 karakterlik hücreler ve satır sonu olmayan son kayıt kullanıldı. Üç motor da 100.003 satır yazdı. Ayrı denemede 30.001'inci veri satırındaki birincil anahtar çakışmasından sonra yalnız önceden eklenen satır kaldı. Başarılı aktarımlar yerel hata ayıklama derlemesinde yaklaşık 11–20 saniye sürdü. İkinci denemede örnek işleminin tepe bellek kullanımı MySQL için 42, PostgreSQL için 12, SQLite için 16 MiB oldu.
-- `WHERE`, sıralama, toplam, son sayfa ve farklı sayfalarda değiştirip kaydetme, satır ekleme/silme ile SQLite'ın anahtarsız `rowid` yolu denendi. Kaydedilmemiş değişiklik varken sayfa, sıra ve filtre değişikliklerinin iptali Node'da çalıştırıldı. SQLite'ta NULL birincil anahtarlı satırın Save işlemi açık hatayla ve veri değişmeden durdu.
-- MariaDB'nin `CHECK` ve JSON dalları ile PostgreSQL 14'ü etkileyen yapı yolları koddan incelendi. Bu sürümler ve uygulama penceresi çalıştırılmadı. Bu nedenle pencerenin gerçek tepkisi ve ilerleme göstergesinin görünümü ölçülmedi. Sürücülerin sayfa sorgularında `LIMIT/OFFSET` kullanımı ve toplamı yeniden sayma koşulları koddan izlendi. CSV'nin bitişinde raporlanan satır sayısının durum çubuğuna aynen geldiği Node'da doğrulandı.

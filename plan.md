@@ -747,6 +747,31 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       satırın 60'ı), soru ise "geri alınır" diyordu. Dördüncüsü 18. turun düzeltmesinden: `COLLATE LOCALIZED` sütunlu bir
       anahtarın listesi (Android'in dosyaları) açılmıyordu. Temiz çıkanlar: anahtar listesi 2000 rastgele tür çiftinde (36.000
       değer), durdurulan 1200 betikte söylenen sayı = yazılan, salt okunur bağlantıda 112 yol, 300 tohumluk SQL sekmesi.
+    - 20. tur Codex'in (gpt-6.3-astra xhigh, 2026-12-15, Buğra: "Astra 6.3'e ver ... sen düzelt"; kapsam `566d5b9..8d87123`:
+      18. ve 19. turların düzeltmeleri ve snap'in tek uygulama eklentisiz çalışması). 9 bulgu (6 P0, 3 P1); dokuzu da burada
+      önce kırmızı bir testle gösterildi, sonra düzeltildi. Yedisi önceki düzeltmelerden çıktı, beşi 19. turunkilerden:
+      "Daha sonra" 11'in dediği oldu. Tur, OpenAI'nin siber filtresine takılıp sonda kesildi; rapor bulgular doğrulandıkça
+      yazıldığı için tamamdı, yalnız son ayıklaması yapılmadı. Rapor: `hata-rapor-codex.md`.
+      - Durdurma tek başına değilken: kapanan bir bağlantıda iptaller sırayla gidiyordu, ilk iptal bir kilidi bırakınca
+        onu bekleyen ikinci betik DELETE ve COMMIT'e geçiyordu (PostgreSQL, MySQL: artık hepsi ilk iptalden önce
+        durduruldu sayılır, `Running::stop_all`, iptaller birlikte gider); SQLite'ta dosyası başka bir programca
+        tutulurken açılan sekmenin betiği durdurulamıyordu (artık dosya açılmadan önce izlenir); MySQL'de uygulamanın
+        sonundaki KILL yavaş sayfalarla dolu havuzda bekliyor, üç saniye bitince UPDATE kaydediliyordu (60 satırın 60'ı;
+        KILL'in artık havuz dışında kendi bağlantısı var). `core/tests/stops.rs`.
+      - Snap'te iki uygulama: ayar dosyalarının kilidi tek sürecindi, aynı anda yazan iki uygulamadan birinin kaydı
+        kayboluyordu (80 bağlantıdan 44'ü kaldı; artık dosya başına uygulamalar arası kilit, `lock_file`,
+        `preferences.json` da); aynı bağlantı iki pencerede açıkken birinin SQL taslağını ötekinin sekme listesi
+        siliyordu (`SEEN_TABS`: iki pencerenin sekmeleri de kalır).
+      - SQL sekmesi: önceki bir çalıştırmanın açtığı transaction'da çalışan sorgu durdurulunca transaction da geri
+        alınıyordu, sorular yalnız sorgudan söz ediyordu.
+      - Cevabı kaybolan Save'in sonucunu artık hiçbir şey söyleyemeyince hata düz bir hataydı: sayfa şüpheyi bitiriyor,
+        kapanış sorusu "kaydedilmedi" diyor, sonraki Save yeni satırı ikinci kez yazıyordu (artık o da `SAVE_IN_DOUBT`).
+      - SQLite'ta başka bir uygulamanın collation'ı yazılmış rowid anahtarının (`INTEGER PRIMARY KEY COLLATE LOCALIZED`)
+        listesi açılmıyordu; MySQL'de `INTERVAL hour HOUR_MINUTE` gibi iki parçalı bir birimin önündeki sütun birim
+        sanılıyordu (hakemde LOST: silme ve ad değiştirme geçiyordu).
+      - Bilinen sınırlar: MySQL'de bir Stop artık bir giriş kadar sürer (yeni bir bağlantı), bağlantının ayarındaki
+        veritabanı silinmişse iptal açılamaz; SQLite kilitli bir dosyayı beklerken (en çok 5 s) kesilemez, bağlantının
+        kapanması onu bekler (uygulamanın sonunda üç saniye önce biter, süreç de onunla gider).
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
@@ -851,7 +876,9 @@ satır, sayfa 4.700; uygulama için kitte yalnız 3 değişiklik gerekti; emeği
     (kendiliğinden güncellenir, imza uyarısı yok); README'de "Download" yanında. Site js-components
     `__projects/webpage-ozden-db/` (`js/texts.js` EN ve TR), README bu depoda. Yayınlandığını Buğra haber verir.
 11. **Codex'in bir sonraki turu** (Buğra, 2026-12-13: "artık codex kullanma ... plan.md'ye ekle, daha sonra çalıştırırız").
-    Buğra söylemeden çalıştırılmaz. Neden yine de gerekli: düzeltmeleri yazan ve deneyen aynı göz, kendi varsayımını ikinci
+    Buğra söylemeden çalıştırılmaz. 20. tur yapıldı (2026-12-15, 9 bulgu: "Veri kaybettiren hatalar"); Buğra'nın kararı
+    ("1A yap"): 21. tur yalnız onun düzeltmelerine bakar, sonra rastgele bir durdurma / kapatma testi kurulur ve turlar
+    yalnız sürümden önceye kalır. Neden yine de gerekli: düzeltmeleri yazan ve deneyen aynı göz, kendi varsayımını ikinci
     kez de doğru sanır; 14 – 18. turların her biri bir öncekinin düzeltmelerinde, testler yeşilken, yeni hata buldu (13, 13,
     9, 5, 6). Kendi denemelerim de Codex'in görmediğini buldu (`EXTRACT(... FROM date)`), biri ötekinin yerini tutmaz.
     - Kapsam: `566d5b9` sonrasındaki commit'ler (18. turun düzeltmeleri ve ondan sonrakiler), her biri için iki soru:
