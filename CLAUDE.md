@@ -185,7 +185,8 @@ core/tests/sessions.rs   the session of an SQL tab: a transaction over two runs,
 core/tests/saves.rs      a Save that meets another session or a cut network: nothing twice, nothing lost without a word (a new
                          way a lost answer may be told wrong gets its case there); a script that is stopped writes no more
 core/tests/stops.rs      what is stopped writes no more when it is not alone: the scripts of a closing connection, a KILL
-                         while the pool is full, a SQLite file held by another program when a tab opens it
+                         while the pool is full or behind a slow login, a SQLite file held by another program when a tab
+                         opens it or reads a plan, the order of the cancels of PostgreSQL (a slow wire holds one back)
 core/tests/random_stops/ A RANDOM STOP of each kind: a script nobody chose is ended at a random moment (Stop, a closed
                          tab, a closed connection, the end of the app), sometimes while a second tab waits for a row it
                          holds; the table read past the app (outside.rs) must be what the answers said. acts.rs: a new
@@ -335,14 +336,11 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   page shows it, and is asked about before the tab, the connection or the window closes; whatever ends a session
   takes it back, never commits it, and a lost one is said (`mysql_sessions.rs`); what is stopped (Stop, a closed tab, a closed
   connection, the end of the app: `OpenConnections.close_all`) writes no more, also between two statements of a script
-  (every running query of a closing connection is marked before the first cancel, `Running::stop_all`, and a holder is
-  cancelled after the queries that wait for its lock, `Running::cancel_all`: `pg_blocking_pids` / MySQL 8's performance_schema; MariaDB and MySQL 5.7 say no waits as they
-  are now, so there the cancels go at once, a limit;
-  a PG connection is known by its own application_name, `Ozden DB <process>-<number>`, never by a query when it opens; MySQL 8 asks performance_schema, `data_lock_waits` and `metadata_locks`, not sys / `INNODB_TRX`,
-  a copy InnoDB rebuilds only after 100 ms without a read; one query asked on the first login of the close, the KILLs sharing the connections of the close, its answer within `WAITS_ASK_LIMIT`;
-  one running query takes the plain Stop path;
-  a MySQL KILL has a connection outside the pool, and one that finds the connection gone
-  is a done Stop; a SQLite run is watched before its file is opened and reads the stop again right before each statement,
+  (every running query of a closing connection is marked before the first cancel, `Running::stop_all`; on PostgreSQL a
+  holder is cancelled after the queries that wait for its lock, `Running::cancel_all` with `pg_blocking_pids`, a connection
+  known by its own application_name, `Ozden DB <process>-<number>`, never by a query when it opens, the answer within
+  `WAITS_ASK_LIMIT`; on MySQL and MariaDB the KILLs go at once, each on a login of its own outside the pool, in no order
+  (a limit, plan.md), and one that finds the connection gone is a done Stop; a SQLite run is watched before its file is opened and reads the stop again right before each statement,
   and a stopped write that took its transaction back says so, `TAKEN_BACK_TEXT`); a table that can
   not take changes back (MyISAM) is asked about. SQLite keeps the same rules its own way (`sqlite_save.rs`: `BEGIN
   IMMEDIATE`, exactly one row a statement, the old value compared as a value and as a text, a value bound by the type of its

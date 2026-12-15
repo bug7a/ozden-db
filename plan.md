@@ -853,6 +853,16 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       gibi hemen ve birlikte gider (`information_schema.INNODB_LOCK_WAITS` sorusu kalktı). Bilinen sınır: orada aynı
       bağlantının iki sekmesi aynı satırda beklerken bağlantı kapanırsa bekleyen deyim yazılabilir. Testler bu aileyi
       MariaDB'de denemez, rastgele durdurma orada sıranın sözünü aramaz (cevabın doğruluğunu yine arar).
+    - 25. tur Codex'in (`37c8d92`, `24f7dca`, `23883e7`): 2 P0, ikisi de MySQL 8'de `37c8d92`'nin gerilemesi: "kim kimi
+      bekliyor" sorusunun cevabı 500 ms'yi aşınca iptaller tek bağlantıdan, sırasız gidiyor, kilit bekleyen DELETE yazılıyordu
+      (5'te 4; öncesinde 0); tek boş bağlantı yerinde, birbirini beklemeyen iki UPDATE'ten biri hiç durdurulmuyordu. Aynı gün
+      `4af8d98`'de CI'ın altı işi de ilk kez yeşil.
+    - Karar (Buğra, aynı gün: "1A yap"): MySQL 8'in sırası 23., 24. ve 25. turların her birinde bir gerileme verdi; koruduğu durum
+      nadir. Kapanışta iptallerin sırası yalnız PostgreSQL'de kalır (sorusu açık bir havuz bağlantısından, iptalleri giriş
+      istemez). MySQL 8, 5.7 ve MariaDB'de iptaller hemen ve birlikte, her biri kendi girişiyle gider (21. turdan önceki sade
+      yol; `stop_all`, havuz dışındaki KILL ve 1094 kalır). Bilinen sınırlar: MySQL ve MariaDB'de aynı bağlantının iki sekmesi
+      aynı satırda beklerken bağlantı kapanırsa bekleyen deyim yazılabilir; bağlantı kotası dolu bir sunucuda bir iptal
+      bağlantı bulamayabilir.
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
