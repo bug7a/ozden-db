@@ -72,6 +72,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io::{BufRead, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::time::{Duration, Instant};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -131,6 +132,9 @@ const INFORMATION_SCHEMA_LOCK_WAITS_SQL: &str =
      JOIN information_schema.INNODB_TRX holding ON holding.trx_id = wait.blocking_trx_id";
 // The start of the version of MySQL 5.7, whose lock waits are in information_schema
 const MYSQL_5_START: &str = "5.";
+// What a KILL of a close says when no connection of the close is open (it opens one of its own then)
+const NO_CLOSING_CONNECTION_TEXT: &str = "No connection of the close is open.";
+
 // WHY its own text: the statement that ran when Stop came ended (a SLEEP with no error), the ones after it were not sent
 const STOPPED_BEFORE_TEXT: &str = "The query was stopped: the statements after it were not run.";
 // WHY our own text: the one of the server tells to change a setting of MySQL Workbench
@@ -180,6 +184,76 @@ const BINARY_TYPES: &[&str] = &[
     "geometrycollection",
     "geomcollection",
 ];
+
+/// The connections the close of a connection asks on and sends its KILLs on: opened at once, each taken for one statement
+/// and given back. WHY shared: a login may take seconds (an SSH tunnel, a slow TLS), and a server near its quota of
+/// connections may have room for one more only: the question takes the first one that opens, and no KILL waits for a
+/// login of its own
+struct Closing {
+    free: std::sync::Mutex<Vec<Conn>>,
+    /// The logins not ended and the connections taken: while there is one, take() waits for it
+    coming: AtomicUsize,
+    changed: tokio::sync::Notify,
+}
+
+impl Closing {
+    fn new(logins: usize) -> Self {
+        Self {
+            free: std::sync::Mutex::default(),
+            coming: AtomicUsize::new(logins),
+            changed: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn free(&self) -> std::sync::MutexGuard<'_, Vec<Conn>> {
+        self.free
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// A free connection as soon as there is one (None: none is open, and none will be)
+    async fn take(&self) -> Option<Conn> {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            // (before the look: a connection given back right after it wakes this take)
+            changed.as_mut().enable();
+            if let Some(conn) = self.free().pop() {
+                self.coming.fetch_add(1, AtomicOrdering::SeqCst);
+                return Some(conn);
+            }
+            if self.coming.load(AtomicOrdering::SeqCst) == 0 {
+                return None;
+            }
+            changed.await;
+        }
+    }
+
+    /// A login or a taken connection has ended (None: no connection comes of it)
+    fn give_back(&self, conn: Option<Conn>) {
+        if let Some(conn) = conn {
+            self.free().push(conn);
+        }
+        self.coming.fetch_sub(1, AtomicOrdering::SeqCst);
+        self.changed.notify_waiters();
+    }
+
+    /// One statement on a free connection
+    async fn send(&self, sql: &str) -> mysql_async::Result<()> {
+        let Some(mut conn) = self.take().await else {
+            return Err(mysql_async::Error::Other(NO_CLOSING_CONNECTION_TEXT.into()));
+        };
+        let sent = conn.query_drop(sql).await;
+        // (a connection that failed is not given out again)
+        let is_usable = matches!(&sent, Ok(()) | Err(mysql_async::Error::Server(_)));
+        self.give_back(is_usable.then_some(conn));
+        sent
+    }
+
+    fn take_all(&self) -> Vec<Conn> {
+        std::mem::take(&mut *self.free())
+    }
+}
 
 pub struct MySqlDriver {
     pool: Pool,
@@ -354,26 +428,28 @@ impl MySqlDriver {
 
     /// Which running query waits for a lock another one holds: (its key, the key of the holder). None are known when the
     /// server does not say it in WAITS_ASK_LIMIT
-    async fn lock_waits(&self, running: &[(String, u32)]) -> Vec<(String, String)> {
+    async fn lock_waits(
+        &self,
+        closing: &Closing,
+        running: &[(String, u32)],
+    ) -> Vec<(String, String)> {
         let keys: HashMap<u64, String> = running
             .iter()
             .map(|(key, id)| (u64::from(*id), key.clone()))
             .collect();
-        if keys.len() < 2 {
-            return Vec::new();
-        }
         let sql = match self.is_mariadb() || self.version.starts_with(MYSQL_5_START) {
             true => INFORMATION_SCHEMA_LOCK_WAITS_SQL,
             false => MYSQL_LOCK_WAITS_SQL,
         };
-        let asked = async {
-            // WHY outside the pool: pages of tables may fill it
-            let mut conn = open_alone(&self.opts).await.ok()?;
-            let waits = conn.query::<(Option<u64>, Option<u64>), _>(sql).await;
-            let _ = conn.disconnect().await;
-            waits.ok()
+        let Some(mut conn) = closing.take().await else {
+            return Vec::new();
         };
-        let Ok(Some(ids)) = tokio::time::timeout(WAITS_ASK_LIMIT, asked).await else {
+        let asked = conn.query::<(Option<u64>, Option<u64>), _>(sql);
+        let asked = tokio::time::timeout(WAITS_ASK_LIMIT, asked).await;
+        // (an answer cut by the limit leaves the connection in the middle of it: it is not used again)
+        let is_usable = matches!(&asked, Ok(Ok(_)) | Ok(Err(mysql_async::Error::Server(_))));
+        closing.give_back(is_usable.then_some(conn));
+        let Ok(Ok(ids)) = asked else {
             return Vec::new();
         };
         let known = ids
@@ -382,45 +458,70 @@ impl MySqlDriver {
         waits_of(&keys, known)
     }
 
-    /// The connections of the KILLs of a close, opened at once, by the key of their query (a login that does not end in
-    /// WAITS_ASK_LIMIT is left to the KILL). WHY before the order is known: on a server far away a login takes a few
-    /// round trips, and the KILLs must reach it in the time the end of the app gives
-    async fn open_killers(&self, running: &[(String, u32)]) -> HashMap<String, Conn> {
-        let login = |key: String| async move {
-            let opened = tokio::time::timeout(WAITS_ASK_LIMIT, open_alone(&self.opts)).await;
-            Some((key, opened.ok()?.ok()?))
+    /// The cancels of a close of several queries in their order (cancel_all): the logins of their KILLs open at once, the
+    /// question who waits for whom takes the first that opens, and the KILLs share them
+    async fn cancel_in_order(&self, queries: &[String], running: &[(String, u32)]) {
+        let closing = Closing::new(running.len());
+        let login = || async { closing.give_back(open_alone(&self.opts).await.ok()) };
+        let logins = join_all(running.iter().map(|_| login()));
+        let cancels = async {
+            let waits = self.lock_waits(&closing, running).await;
+            let cancel = |query| self.cancel_on(query, Some(&closing));
+            self.running_queries
+                .cancel_all(queries, &waits, cancel)
+                .await;
         };
-        let logins = join_all(running.iter().map(|(key, _)| login(key.clone()))).await;
-        logins.into_iter().flatten().collect()
+        // WHY the logins do not hold the close: one still on its way when the KILLs are done is not needed
+        let logging_in = async {
+            logins.await;
+            std::future::pending::<()>().await
+        };
+        tokio::select! {
+            () = cancels => {}
+            () = logging_in => {}
+        }
+        for conn in closing.take_all() {
+            let _ = conn.disconnect().await;
+        }
     }
 
-    /// cancel_query() on a connection opened already (None: it opens one)
-    async fn cancel_on(&self, session: &str, opened: Option<Conn>) -> DbResult<bool> {
+    /// cancel_query(), its KILL sent on a connection of the close when there is one (else on one of its own)
+    async fn cancel_on(&self, session: &str, closing: Option<&Closing>) -> DbResult<bool> {
         let connection_id = match self.running_queries.stop(session) {
+            None => return Ok(false),
+            // (its connection is not open yet: the run sees the mark)
+            Some(None) => return Ok(true),
             Some(Some(id)) => id,
-            done => {
-                if let Some(conn) = opened {
-                    let _ = conn.disconnect().await;
-                }
-                // (None: nothing runs; Some(None): its connection is not open yet, the run sees the mark)
-                return Ok(done.is_some());
-            }
         };
+        if let Some(closing) = closing {
+            let send = |sql: String| async move { closing.send(&sql).await };
+            if self.kill_query(session, connection_id, send).await.is_ok() {
+                return Ok(true);
+            }
+            // (no connection of the close could send it: one of its own, as a Stop)
+        }
         // WHY a connection outside the pool: pages of tables that are read for long may fill it, and the KILL would wait
         // behind them (the end of the app gives its servers a few seconds)
-        let mut conn = match opened {
-            Some(conn) => conn,
-            None => open_alone(&self.opts).await?,
+        let conn = tokio::sync::Mutex::new(open_alone(&self.opts).await?);
+        let send = |sql: String| {
+            let conn = &conn;
+            async move { conn.lock().await.query_drop(sql).await }
         };
-        let killed = self.kill_query(&mut conn, session, connection_id).await;
-        let _ = conn.disconnect().await;
+        let killed = self.kill_query(session, connection_id, send).await;
+        let _ = conn.into_inner().disconnect().await;
         killed.map(|()| true)
     }
 
-    /// KILL QUERY of the query of key, sent again while it runs on (must_cancel_again)
-    async fn kill_query(&self, conn: &mut Conn, key: &str, connection_id: u32) -> DbResult<()> {
+    /// KILL QUERY of the query of key, sent again while it runs on (must_cancel_again); send: one statement on a
+    /// connection
+    async fn kill_query<Sent: Future<Output = mysql_async::Result<()>>>(
+        &self,
+        key: &str,
+        connection_id: u32,
+        send: impl Fn(String) -> Sent,
+    ) -> DbResult<()> {
         let cancel = format!("KILL QUERY {connection_id}");
-        match conn.query_drop(&cancel).await {
+        match send(cancel.clone()).await {
             Ok(()) => {}
             // WHY no error: the query is stopped, with its connection
             Err(mysql_async::Error::Server(server)) if server.code == NO_SUCH_THREAD_ERROR => {
@@ -431,7 +532,7 @@ impl MySqlDriver {
         let mut sent = 1;
         while self.running_queries.must_cancel_again(key, sent).await {
             // (an error: the connection of the query is gone, and the query with it)
-            let _ = conn.query_drop(&cancel).await;
+            let _ = send(cancel.clone()).await;
             sent += 1;
         }
         Ok(())
@@ -2569,25 +2670,12 @@ impl Driver for MySqlDriver {
         // WHY all stopped at once: a script must not go on while the cancel of another one is on its way
         let queries = self.running_queries.stop_all();
         let running = self.running_queries.stoppers();
-        let (waits, killers) = tokio::join!(self.lock_waits(&running), self.open_killers(&running));
-        let killers = std::sync::Mutex::new(killers);
-        let take_killer = |query: &str| {
-            let mut killers = killers
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            killers.remove(query)
-        };
-        self.running_queries
-            .cancel_all(&queries, &waits, |query| {
-                self.cancel_on(query, take_killer(query))
-            })
-            .await;
-        // (a query that began after stop_all() has no cancel here: its connection ends below)
-        let unused = killers
-            .into_inner()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for conn in unused.into_values() {
-            let _ = conn.disconnect().await;
+        if running.len() < 2 {
+            // (one query waits for no other: its KILL goes as the one of a Stop)
+            let cancel = |query| self.cancel_query(query);
+            self.running_queries.cancel_all(&queries, &[], cancel).await;
+        } else {
+            self.cancel_in_order(&queries, &running).await;
         }
         for slot in self.sessions.take_all() {
             end_session(slot).await;
