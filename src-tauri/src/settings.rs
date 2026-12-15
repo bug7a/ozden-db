@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
@@ -30,9 +29,9 @@ const KNOWN_HOSTS_NAME: &str = "known_hosts";
 const SSH_SECRET_SUFFIX: &str = ":ssh";
 // The name of the passwords of the app in the store of the system
 const KEYCHAIN_SERVICE: &str = "io.github.bug7a.ozden-db";
+// The end of the name of the lock of a file of the settings (connections.json.lock)
+const LOCK_SUFFIX: &str = ".lock";
 
-// WHY a lock: two connections saved at once would both read the list, and the second would write over the first
-static FILE_LOCK: Mutex<()> = Mutex::new(());
 /// A connection in the list of the app
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,7 +77,11 @@ fn ssh_entry_name(id: &str) -> String {
 }
 
 fn read_list(app: &AppHandle) -> Result<Vec<SavedConnection>, String> {
-    let path = settings_folder(app)?.join(FILE_NAME);
+    read_list_in(&settings_folder(app)?)
+}
+
+fn read_list_in(folder: &Path) -> Result<Vec<SavedConnection>, String> {
+    let path = folder.join(FILE_NAME);
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -86,9 +89,8 @@ fn read_list(app: &AppHandle) -> Result<Vec<SavedConnection>, String> {
     serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn write_list(app: &AppHandle, list: &[SavedConnection]) -> Result<(), String> {
-    let folder = settings_folder(app)?;
-    fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+fn write_list(folder: &Path, list: &[SavedConnection]) -> Result<(), String> {
+    fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     let path = folder.join(FILE_NAME);
     let text = serde_json::to_string_pretty(list).map_err(|error| error.to_string())?;
     write_whole(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
@@ -108,17 +110,40 @@ pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     moved
 }
 
-/// Reads the list, changes it and writes it again
 fn change_list(
     app: &AppHandle,
     change: impl FnOnce(&mut Vec<SavedConnection>),
 ) -> Result<(), String> {
-    let _lock = FILE_LOCK
-        .lock()
-        .map_err(|_| "The connections are locked.".to_string())?;
-    let mut list = read_list(app)?;
+    change_list_in(&settings_folder(app)?, change)
+}
+
+/// Locks the file `name` of the folder of the settings for every thread of every app that runs (in a snap a second start
+/// is an app of its own) until the answer is dropped: taken before the file is read and held until its new text has
+/// taken its place, so no writer puts back a list without the new item of another.
+// WHY a file of its own: the file of the data is replaced (write_whole), and on Windows a file held open is not replaced
+pub fn lock_file(folder: &Path, name: &str) -> Result<fs::File, String> {
+    fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    let path = folder.join(format!("{name}{LOCK_SUFFIX}"));
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    file.lock()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(file)
+}
+
+/// Reads the list, changes it and writes it again
+fn change_list_in(
+    folder: &Path,
+    change: impl FnOnce(&mut Vec<SavedConnection>),
+) -> Result<(), String> {
+    let _lock = lock_file(folder, FILE_NAME)?;
+    let mut list = read_list_in(folder)?;
     change(&mut list);
-    write_list(app, &list)
+    write_list(folder, &list)
 }
 
 /// true: the passwords of the connection are in the store of the system
@@ -296,10 +321,161 @@ pub fn delete_connection(app: AppHandle, id: String) -> Result<(), String> {
     secrets.and(tabs).and(history)
 }
 
+/// TWO APPS AT ONCE (a second start in a snap runs as an app of its own): the test program started again, twice, each
+/// time running only one test of it, as an app with a name and the folder of the settings of both
+#[cfg(test)]
+pub(crate) mod two_apps {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command};
+    use std::time::{Duration, Instant};
+
+    pub const FIRST: &str = "first";
+    pub const SECOND: &str = "second";
+    const FOLDER_VARIABLE: &str = "OZDEN_DB_TEST_APP_FOLDER";
+    const NAME_VARIABLE: &str = "OZDEN_DB_TEST_APP_NAME";
+    // WHY a limit: an app that never reaches its mark must fail the test, not hold it
+    const MARK_WAIT: Duration = Duration::from_secs(30);
+    const MARK_LOOK_EVERY: Duration = Duration::from_millis(1);
+
+    /// A new empty folder of the settings in the folder for temporary files
+    pub fn new_folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// Starts the two apps, each running the test `worker` (its whole name), and waits for their ends
+    pub fn run_both(worker: &str, folder: &Path) {
+        let apps: Vec<Child> = [FIRST, SECOND]
+            .iter()
+            .map(|name| start(worker, name, folder))
+            .collect();
+        for mut app in apps {
+            assert!(app.wait().unwrap().success(), "an app failed");
+        }
+    }
+
+    fn start(worker: &str, name: &str, folder: &Path) -> Child {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", worker, "--quiet"])
+            .env(FOLDER_VARIABLE, folder)
+            .env(NAME_VARIABLE, name)
+            .spawn()
+            .unwrap()
+    }
+
+    /// The folder and the name of the app this test runs as; None: it was not started as an app (it does nothing then)
+    pub fn this_app() -> Option<(PathBuf, String)> {
+        let folder = std::env::var_os(FOLDER_VARIABLE)?;
+        Some((PathBuf::from(folder), std::env::var(NAME_VARIABLE).ok()?))
+    }
+
+    /// The app says it reached the mark, then waits until the other one reached it too
+    pub fn meet(folder: &Path, name: &str, mark: &str) {
+        let other = if name == FIRST { SECOND } else { FIRST };
+        set_mark(folder, &format!("{name}-{mark}"));
+        wait_for_mark(folder, &format!("{other}-{mark}"));
+    }
+
+    pub fn set_mark(folder: &Path, mark: &str) {
+        fs::write(folder.join(mark), "").unwrap();
+    }
+
+    pub fn wait_for_mark(folder: &Path, mark: &str) {
+        let start = Instant::now();
+        while !folder.join(mark).exists() {
+            assert!(start.elapsed() < MARK_WAIT, "{mark} never came");
+            std::thread::sleep(MARK_LOOK_EVERY);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::two_apps::{meet, new_folder, run_both, this_app, FIRST, SECOND};
     use super::*;
+    use crate::history::{add_history_in, HistoryItem};
+    use crate::tabs::{save_tabs_in, SavedTab, SavedTabs};
     use keyring::credential::{Credential, CredentialBuilderApi};
+    use std::collections::BTreeMap;
+
+    // What each thread of each app writes at once: a connection, a query of the history and the tabs of a connection
+    const WRITES: usize = 20;
+    const THREADS: usize = 2;
+    const WRITER: &str = "settings::tests::an_app_that_writes_the_three_files";
+
+    #[test]
+    fn two_apps_that_write_at_once_lose_nothing() {
+        let folder = new_folder("ozden-db-two-apps");
+        run_both(WRITER, &folder);
+        let written = |name: &str| fs::read(folder.join(name)).unwrap();
+        let history: Vec<HistoryItem> = serde_json::from_slice(&written("history.json")).unwrap();
+        let tabs: BTreeMap<String, SavedTabs> =
+            serde_json::from_slice(&written("tabs.json")).unwrap();
+        let connections = read_list_in(&folder).unwrap();
+        let expected =
+            sorted([FIRST, SECOND].iter().flat_map(|name| {
+                (0..THREADS * WRITES).map(move |number| format!("{name}{number}"))
+            }));
+        assert_eq!(
+            sorted(connections.into_iter().map(|item| item.id)),
+            expected
+        );
+        assert_eq!(
+            sorted(history.into_iter().map(|item| item.connection_id)),
+            expected
+        );
+        assert_eq!(sorted(tabs.into_keys()), expected);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    fn sorted(ids: impl Iterator<Item = String>) -> Vec<String> {
+        let mut ids: Vec<String> = ids.collect();
+        ids.sort();
+        ids
+    }
+
+    /// One of the two apps of two_apps_that_write_at_once_lose_nothing (alone it does nothing)
+    #[test]
+    fn an_app_that_writes_the_three_files() {
+        let Some((folder, name)) = this_app() else {
+            return;
+        };
+        meet(&folder, &name, "ready");
+        std::thread::scope(|scope| {
+            for thread in 0..THREADS {
+                let (folder, name) = (&folder, &name);
+                scope.spawn(move || {
+                    for write in 0..WRITES {
+                        let id = format!("{name}{}", thread * WRITES + write);
+                        write_the_three_files(folder, &id);
+                    }
+                });
+            }
+        });
+    }
+
+    fn write_the_three_files(folder: &Path, id: &str) {
+        let saved = SavedConnection {
+            id: id.to_string(),
+            ..connection("sqlite", false)
+        };
+        change_list_in(folder, |list| list.push(saved)).unwrap();
+        let sql = "SELECT 1".to_string();
+        assert!(add_history_in(folder, id.into(), String::new(), sql.clone()).unwrap());
+        let tab = SavedTab {
+            kind: "query".to_string(),
+            sql,
+            ..SavedTab::default()
+        };
+        let tabs = SavedTabs {
+            tabs: vec![tab],
+            active: 0,
+        };
+        assert_eq!(save_tabs_in(folder, id.into(), tabs), Ok(Vec::new()));
+    }
 
     /// A computer without a store of passwords (Linux with no Secret Service running)
     struct NoStore;

@@ -14,13 +14,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::history::may_hold_password;
-use crate::settings::{settings_folder, write_whole};
+use crate::settings::{lock_file, settings_folder, write_whole};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 
@@ -28,9 +27,6 @@ const FILE_NAME: &str = "tabs.json";
 const MAX_TABS: usize = 40;
 // The bytes of the text of an SQL tab (a bigger one is a file, not a tab to bring back)
 const MAX_TEXT_BYTES: usize = 200_000;
-
-// WHY a lock: the tabs of two connections may be written at once (one closes, the other opens)
-static FILE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,8 +71,8 @@ pub struct TextNotKept {
 /// The id of a connection -> its tabs
 type TabsFile = BTreeMap<String, SavedTabs>;
 
-fn read_file(app: &AppHandle) -> Result<TabsFile, String> {
-    read_tabs(&settings_folder(app)?.join(FILE_NAME))
+fn read_file(folder: &Path) -> Result<TabsFile, String> {
+    read_tabs(&folder.join(FILE_NAME))
 }
 
 /// The tabs of every connection. WHY an error is not "no tabs": the next write would put the tabs of one connection in
@@ -99,9 +95,8 @@ fn read_tabs(path: &Path) -> Result<TabsFile, String> {
     Ok(TabsFile::new())
 }
 
-fn write_file(app: &AppHandle, file: &TabsFile) -> Result<(), String> {
-    let folder = settings_folder(app)?;
-    fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+fn write_file(folder: &Path, file: &TabsFile) -> Result<(), String> {
+    fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     let path = folder.join(FILE_NAME);
     let text = serde_json::to_string_pretty(file).map_err(|error| error.to_string())?;
     write_whole(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
@@ -146,10 +141,12 @@ fn kept_tabs(saved: SavedTabs) -> (SavedTabs, Vec<TextNotKept>) {
 /// The tabs of a connection as they were when it was closed (none: the first time)
 #[tauri::command]
 pub fn load_tabs(app: AppHandle, connection_id: String) -> Result<SavedTabs, String> {
-    let _lock = FILE_LOCK
-        .lock()
-        .map_err(|_| "The tabs are locked.".to_string())?;
-    Ok(read_file(&app)?.remove(&connection_id).unwrap_or_default())
+    load_tabs_in(&settings_folder(&app)?, &connection_id)
+}
+
+fn load_tabs_in(folder: &Path, connection_id: &str) -> Result<SavedTabs, String> {
+    let _lock = lock_file(folder, FILE_NAME)?;
+    Ok(read_file(folder)?.remove(connection_id).unwrap_or_default())
 }
 
 /// The answer: the SQL tabs whose text is not written
@@ -159,10 +156,16 @@ pub fn save_tabs(
     connection_id: String,
     saved: SavedTabs,
 ) -> Result<Vec<TextNotKept>, String> {
-    let _lock = FILE_LOCK
-        .lock()
-        .map_err(|_| "The tabs are locked.".to_string())?;
-    let mut file = read_file(&app)?;
+    save_tabs_in(&settings_folder(&app)?, connection_id, saved)
+}
+
+pub(crate) fn save_tabs_in(
+    folder: &Path,
+    connection_id: String,
+    saved: SavedTabs,
+) -> Result<Vec<TextNotKept>, String> {
+    let _lock = lock_file(folder, FILE_NAME)?;
+    let mut file = read_file(folder)?;
     let (kept, not_kept) = kept_tabs(saved);
     if kept.tabs.is_empty() {
         if file.remove(&connection_id).is_none() {
@@ -171,20 +174,19 @@ pub fn save_tabs(
     } else {
         file.insert(connection_id, kept);
     }
-    write_file(&app, &file)?;
+    write_file(folder, &file)?;
     Ok(not_kept)
 }
 
 /// A deleted connection leaves no tabs behind
 pub fn forget_tabs(app: &AppHandle, connection_id: &str) -> Result<(), String> {
-    let _lock = FILE_LOCK
-        .lock()
-        .map_err(|_| "The tabs are locked.".to_string())?;
-    let mut file = read_file(app)?;
+    let folder = settings_folder(app)?;
+    let _lock = lock_file(&folder, FILE_NAME)?;
+    let mut file = read_file(&folder)?;
     if file.remove(connection_id).is_none() {
         return Ok(());
     }
-    write_file(app, &file)
+    write_file(&folder, &file)
 }
 
 #[cfg(test)]
