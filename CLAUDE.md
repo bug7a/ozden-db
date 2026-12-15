@@ -156,8 +156,9 @@ core/src/tunnel.rs       the SSH tunnel (russh): the key of the server, the logi
 core/src/ssh_test_server.rs  an SSH server and an SSH agent (Unix) for the tests and the window check only (feature
                          test-ssh-server)
 src-tauri/src/           main.rs (the commands in generate_handler!), connections.rs (the open connections and
-                         their commands, export), settings.rs (connections.json, the passwords, known_hosts),
-                         history.rs (history.json), tabs.rs (tabs.json: the open tabs of each connection),
+                         their commands, export), settings.rs (connections.json, the passwords, known_hosts,
+                         the lock of the files of the settings), history.rs (history.json), tabs.rs (tabs.json:
+                         the open tabs of each connection),
                          menu.rs (macOS: the menu of the app, its Quit asks the page first), preferences.rs
                          (preferences.json: the choices of Settings; it makes the window, so its page gets them
                          before its scripts, and it has the ground of a dark theme before the page is drawn),
@@ -300,8 +301,12 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
 - **One app at a time** (`tauri-plugin-single-instance`): a second start gives its files to the open app and ends.
   The window check does not add the plugin: an installed Ozden DB of the same identifier would take its start. The
   snap does not either (`is_in_snap` of `main.rs`): it would need a dbus slot, which the store gives only after a
-  review by people; there a second start opens its own window. A file is read again at every change of the settings,
-  so two apps do not write over each other.
+  review by people; there a second start opens its own window. So a file of the settings may have two writers:
+  `connections.json`, `history.json`, `tabs.json` and `preferences.json` are read again at every change under a lock
+  between the apps (`lock_file` of `settings.rs`: `<file>.lock` beside the file, taken before the read and held until
+  the new file has taken its place); a new file of the settings that is read, changed and written takes it too. One
+  connection open in two windows: `save_tabs` writes the tabs of its window, then the ones the other window wrote since
+  (`SEEN_TABS` of `tabs.rs`), so a draft of either window comes back.
 - **The bytes of a file chosen for a cell stay in Rust** (`src-tauri/src/cell_files.rs`): the page gets a token, the
   size and the first bytes. A Save compares an old value of bytes by its size and first bytes, as every other cell.
 - **Text from the server or from the person goes in with `plainText`**, never `text` (that is HTML): the names of
