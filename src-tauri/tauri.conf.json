@@ -43,7 +43,7 @@
         "description": "SQLite database",
         "role": "Editor",
         "mimeType": "application/vnd.sqlite3",
-        "rank": "Default"
+        "rank": "Alternate"
       }
     ],
     "macOS": {
