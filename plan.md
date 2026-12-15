@@ -863,6 +863,13 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       yol; `stop_all`, havuz dışındaki KILL ve 1094 kalır). Bilinen sınırlar: MySQL ve MariaDB'de aynı bağlantının iki sekmesi
       aynı satırda beklerken bağlantı kapanırsa bekleyen deyim yazılabilir; bağlantı kotası dolu bir sunucuda bir iptal
       bağlantı bulamayabilir.
+    - 26. tur Codex'in (yalnız `bd1556f`): 1 P0, kaldırmanın gerilemesi: her KILL kendi girişini bekliyordu, bir giriş öbüründen
+      çok yavaş açılınca (50 ms'ye karşı 1,2 – 3,6 s) o sorgu durmadan sürüyordu (bir DELETE yazıldı; uygulamanın sonunda bir
+      UPDATE çıkıştan sonra yazıldı). Düzeltme (`6287e46`): kapanışın KILL'leri ortak bir kuyruk; açılan her bağlantı gönderilmemiş
+      bir sonrakini alır, biri gönderilir gönderilmez öbürü; başarısız bir girişin KILL'i başkasına kalır; sıra yok. Tek boş
+      bağlantı yerinde o bağlantı hepsini sırayla gönderir. Bir giriş 2 s geç kalınca kapanış 0,22 s. Ayrıca görüldü, önceden
+      de vardı: gecikmeli bir Stop, aynı sekmede hemen başlatılan yeni betiğin ilk deyimini kesebiliyor (sayfa Stop'un cevabını
+      beklemeden yeni sorguyu başlatıyor).
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz

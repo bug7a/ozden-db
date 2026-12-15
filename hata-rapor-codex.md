@@ -1,27 +1,26 @@
 # Ozden DB hata raporu
 
-2026-12-15 · Sürüm 0.4.5 ve sonrası · 25. tur · `4af8d98` üzerinde `37c8d92`, `24f7dca`, `23883e7`
+2026-12-15 · Sürüm 0.4.5 ve sonrası · 26. tur · İncelenen commit `bd1556f`
 
-**Durum (15 Aralık 2026):** iki bulgu da `37c8d92`'nin gerilemesiydi. Düzeltilmedi, düzenek kaldırıldı (Buğra: "1A yap"): MySQL ve MariaDB'de kapanışta sıra yok, iptaller hemen ve birlikte gider; sıra yalnız PostgreSQL'de. Ne yapıldığı: [plan.md](plan.md), "Veri kaybettiren hatalar", 25. tur.
+**Durum (15 Aralık 2026):** bulgu `bd1556f`'nin gerilemesiydi; doğrulandı (önce burada kırmızı testle) ve düzeltildi (`6287e46`): kapanışın KILL'leri ortak bir kuyruktan gider, açılan her bağlantı bekleyen bir sonrakini gönderir; sıra yok. "Doğrulama kapsamı"ndaki gecikmeli Stop'un aynı sekmenin yeni betiğini kesmesi önceki sürümlerde de vardı. Ne yapıldığı: [plan.md](plan.md), "Veri kaybettiren hatalar", 26. tur.
 
-MySQL 8'de kilit listesinin yanıtı gecikince kapanışta bekleyen DELETE satırı silebiliyor. Kaybı ayrı bağlantıdan doğruladım.
+MySQL 8’de bir P0 gerilemesi doğruladım. Kapanışta bir iptal bağlantısı geç açılırsa iki sorgudan biri yazmaya devam edebiliyor. Sekmeler farklı satırlarda çalışıyordu ve sunucu iki girişi de kabul etti.
 
 ## P0 — İlk düzeltilmesi gerekenler
 
-### 1. MySQL 8 · Kilit listesi gecikince kapanışta satır siliniyor
+### 1. MySQL 8 · Bağlantıyı kapatıp durdurmayı onayladıktan sonra bir satır silinebiliyor
 
-- **Nasıl oluşur** — Bir SQL sekmesinde 1 numaralı satırı uzun bir UPDATE ile kilitleyin. İkincide aynı satırı silin. DELETE beklerken bağlantıyı kapatın. Kilit listesinin cevabı yarım saniyeyi aşarsa UPDATE önce durabiliyor ve DELETE kaydediliyor.
-- **Ne sıklıkla** — İki sekme aynı satırda takılmışken bağlantı değiştiren kullanıcı, o sırada sunucu ya da ağ kısa süre yavaşlarsa bu kaybı yaşayabilir.
-- **Doğrulama** — Geçici `ozden-db-core` testi `codex25::close_case` ile MySQL 8.4.11'de `UPDATE orders SET qty=99+SLEEP(5) WHERE id=1` çalıştırdım. Diğer sekmenin DELETE'inin bu kilidi beklediğini sunucudan gördüm. Yalnız kilit listesinin cevabını 620 ms geciktirdim. İki KILL aynı bağlantıdan gitti. UPDATE'in önce durduğu **5 denemenin 4'ünde** başka bağlantıdan yalnız 2 numaralı satırı okuyabildim. Aynı denemede `37c8d92` öncesinde (`e5a2a81`) kayıp 0/5 oldu.
-- **Neden** — [500 ms sınırı](core/src/grid.rs#L40) dolunca [kilit listesi boş sayılıyor ve sorunun bağlantısı bırakılıyor](core/src/mysql.rs#L441). [İptaller](core/src/grid.rs#L142) kalan tek bağlantıdan [sırayla gidiyor](core/src/mysql.rs#L235). İlkini kilit ilişkisi yerine anahtarların sırası belirliyor.
-- **Düzeltme** — Giriş kısa sürdüyse üç saniyelik çıkış süresinden kilit bilgisine daha fazla pay verin. Testte yanıt 620 ms sürse de önce DELETE durmalı ve iki satır da kalmalı.
-- **Riski** — Yanıt hiç gelmezse KILL için süre kalmayabilir. Tek boş bağlantı, yavaş giriş ve tek sekmeyle çıkışı da sınayın.
+- **Nasıl oluşur** — Başka bir oturum 1 ve 2 numaralı satırları kilitli tutsun. Otomatik kaydetme açıkken bir SQL sekmesinde 1’i, diğerinde 2’yi silin. İkisi de beklerken bağlantıyı kapatıp durdurmayı onaylayın. Dışarıdaki oturum iki iptal arasında kilitleri bırakırsa bir satır siliniyor.
+- **Ne sıklıkla** — Uzak sunucuda birkaç uzun sorguyu birlikte durduran kullanıcı, iptal bağlantılarından biri diğerinden yavaş açıldığında bu kaybı yaşayabilir.
+- **Doğrulama** — MySQL 8.4.11’de geçici `ozden-db-core` testi `two_deletes` ile girişleri 50 ve 1.200 ms geciktirdim. 650 ms sonra dışarıdaki oturumda ROLLBACK yaptım. Ayrı bağlantıdan **yalnız 1 ve 3 numaralı satırları** okudum. Önceki kodda (`4af8d98`) kapanış 215 ms sürdü ve üç satır da kaldı. `uneven_login` testinde kilit beklemeyen iki UPDATE 1,3 saniye sürüyordu. Girişleri 50 ve 1.900 ms geciktirince **üç denemede de** 5 veya 6 olan miktarlardan biri 99’a değişti. Önceki kod iki değeri de her seferinde korudu.
+- **Neden** — [Kapanış](core/src/mysql.rs#L2492) tüm betiklere durdurma işareti koyuyor. [Her KILL kendi bağlantısını bekliyor](core/src/mysql.rs#L2483). İlk açılan bağlantı yalnız kendi sorgusunu durduruyor. [İşaret](core/src/mysql.rs#L366) betiğin sonraki deyimini engelliyor. Sunucuya ulaşmış DELETE ise kilit kalkınca çalışıyor.
+- **Düzeltme** — Kilit sırasını geri getirmeden, açılan her iptal bağlantısı kendi KILL’inden sonra hâlâ giriş bekleyen bir sorgunun iptalini de üstlenebilsin. Testte her iki satır korunmalı ve tek yavaş giriş uygulamanın çıkışını üç saniyenin ötesine taşımamalı.
+- **Riski** — Bir KILL’in yanıtı gecikirse diğer hazır bağlantılar onu beklememeli. Geç açılan bağlantı aynı iptali tekrarlamamalı. Sunucuya ulaşılamadığında çıkış süresini, tek sekmede Stop’u ve MariaDB’de bağlantıların kapandığını da sınayın.
 
-### 2. MySQL 8 · Tek boş bağlantı varken iki bağımsız güncellemeden biri durmuyor
+## Doğrulama kapsamı
 
-- **Nasıl oluşur** — Sunucu bir bağlantı daha kabul edebiliyorken iki sekmede farklı satırları güncelleyin. İki UPDATE de sürerken bağlantıyı kapatın. Kilit sorgusu zaman aşımına uğrarsa iptallerden biri sunucuya ulaşmayabiliyor.
-- **Ne sıklıkla** — Bağlantı kotasına yaklaşmış, yoğun bir sunucuda uzun işlemleri birlikte durdururken satırlar birbirini beklemese bile görülebilir.
-- **Doğrulama** — MySQL 8.4.11'de `close_case` ile iki satırda dört saniyelik UPDATE çalıştırdım. Test aracısı tek yeni bağlantıya izin verdi ve kilit cevabını 620 ms geciktirdi. Dört giriş denemesinden yalnız bir KILL çıktı. Kapanış 3,85 saniye sürdü. Ayrı bağlantıdan okuduğum ikinci miktar **6 yerine 99** oldu.
-- **Neden** — [Süre dolunca tek ortak bağlantı bırakılıyor](core/src/mysql.rs#L445). [Ortak bağlantı kalmayınca](core/src/mysql.rs#L236) her iptal [kendi girişini yapıyor](core/src/mysql.rs#L493). İlk açılanı paylaşmıyorlar. Diğer giriş reddedilince [kapanış iptal hatasını dikkate almıyor](core/src/grid.rs#L151).
-- **Düzeltme** — Yedek girişi de kapanışın ortak bağlantılarına katın. Testte bir boş yerle iki farklı sorgunun da KILL almasını ve iki değerin de değişmemesini kontrol edin.
-- **Riski** — Yarım kalan cevabı taşıyan bağlantıyı yeniden kullanmayın. Sunucu hiç yer açmazsa veya bağlantının veritabanı silinmişse yedek girişlerin çıkışı uzatmadığını sınayın.
+- **Uygulamadan çıkış** — `end_of_app` testinde iki UPDATE 4,2 saniyelikti. Bir girişe 50 ms, diğerine 3.600 ms gecikme verdim. [Üç saniyelik sınırda](src-tauri/src/connections.rs#L34) test süreci çıktıktan sonra sunucuda bir UPDATE hâlâ çalışıyordu ve 6’yı 99 yaptı. Önceki kod iki sorguyu 167 ms’de durdurdu.
+- **Tek sekme ve havuz** — Giriş sırasında Stop, açık işlemde Stop ve sekme kapatmayla çakışan Stop’u denedim. Sunucunun 1094 yanıtını sürücü başarı saydı. Dört sayfa havuzu doldururken iki SQL sekmesiyle birlikte altı iptal girişi ikişer saniye gecikti. Kapanış 2,11 saniye sürdü. Satırlar korundu, açık bağlantı kalmadı.
+- **Yanlış hedef** — `next_sql` testinde [1,8 saniye geciken Stop](core/src/mysql.rs#L2475), aynı sekmedeki yeni betiğin INSERT’ini 1317 hatasıyla kesti. Betiğin DELETE’i kaydedilmişti. Node ile [sekmenin Stop yanıtını beklemeden yeni sorguyu başlattığını](ui/query-tab.js#L406) doğruladım. Sorun `4af8d98` üzerinde de vardı, bu yüzden bu tura ait bir gerileme saymadım.
+- **PostgreSQL 18.7** — Zincir halinde birbirini bekleyen üç sekmenin sorguları 149 ms’de durdu. Üçü de 57014 döndürdü, üç satır korundu. [Ortak koddaki değişiklik](core/src/grid.rs#L37) yalnız açıklama satırlarında.
+- MySQL 5.7 ve MariaDB’de çalıştıramadım. Giriş gecikmelerini yerel bir aracıyla verdim. Uygulama penceresini açmadım.
