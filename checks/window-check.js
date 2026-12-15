@@ -1869,6 +1869,7 @@ WindowCheck.run = async function () {
     openQueryTab("shop").view.editor.setValue("SELECT COUNT(*) FROM orders;");
     openQueryTab("shop").view.editor.setValue("CREATE USER 'check' IDENTIFIED BY 'not kept';");
     bringTab(App.tabs[1]);
+    const writtenTabs = App.tabs.slice(0, 2);
     const notKeptTitle = App.tabs[2].title;
     const answerNotKept = async function (button) {
         await WindowCheck.until(function () { return WindowCheck.dialogText().includes("Close without the text of " + notKeptTitle + "?"); }, "the question of the text not kept");
@@ -1894,6 +1895,9 @@ WindowCheck.run = async function () {
     const isTableBack = tabsBack[0].view.table == "customers" && tabsBack[0].view.filter == "city = 'İzmir'" && tabsBack[0].view.total == WindowCheck.IZMIR_COUNT;
     const isQueryBack = tabsBack[1].kind == "query" && tabsBack[1].view.editor.getValue() == "SELECT COUNT(*) FROM orders;";
     WindowCheck.expect(isTableBack && isQueryBack && App.activeTab == tabsBack[1], "Tabs: customers with its condition (" + tabsBack[0].view.total + " rows) and the SQL tab come back, the shown one shown; the one with a password is not kept");
+    const idsWritten = writtenTabs.map(function (tab) { return tab.savedId; });
+    const idsBack = tabsBack.map(function (tab) { return tab.savedId; });
+    WindowCheck.expect(idsWritten.every(Boolean) && idsBack.join() == idsWritten.join(), "Tabs: each comes back with the id it was written with (another window tells its tabs apart by it): " + idsBack.join(", "));
     // WHY the column, not the title: the table tab is not the shown one (a hidden title is 0 px wide)
     const cityBack = tabsBack[0].view.dataTable.columns.find(function (column) { return column.key == "city"; });
     WindowCheck.expect(cityBack.width == keptWidth, "Tabs: the width a drag gave to city comes back with the tab (" + cityBack.width + " px)");

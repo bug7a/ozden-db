@@ -38,6 +38,10 @@ static SEEN_TABS: Mutex<BTreeMap<String, Vec<SavedTab>>> = Mutex::new(BTreeMap::
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedTab {
+    /// The id the page gave the tab at its first write, kept with it: two tabs of one text in two windows stay two tabs
+    /// ("": a tab of a file of v0.4.5, which gets one at its next write)
+    #[serde(default)]
+    pub id: String,
     /// "table" or "query"
     pub kind: String,
     /// The database of the table, or of the SQL tab ("": the default of the connection)
@@ -199,7 +203,7 @@ fn seen_tabs() -> MutexGuard<'static, BTreeMap<String, Vec<SavedTab>>> {
 }
 
 /// The tabs of this window, then the ones another window wrote into the file since this one saw it (a tab this window
-/// does not have, or another text of one: both texts are kept)
+/// does not have, also one with the same text, or another text of one of its tabs: both texts are kept)
 fn with_tabs_of_another_window(
     kept: &SavedTabs,
     in_file: Vec<SavedTab>,
@@ -217,9 +221,11 @@ fn with_tabs_of_another_window(
     }
 }
 
-/// The same tab, whatever the widths of its columns: a drag in one window does not make it a second tab
+/// The same tab with the same content, whatever the widths of its columns: a drag in one window does not make it a second
+/// tab. WHY the id: a query pasted into a new tab of another window has the same text, and is another tab
 fn is_same_tab(tab: &SavedTab, other: &SavedTab) -> bool {
-    tab.kind == other.kind
+    tab.id == other.id
+        && tab.kind == other.kind
         && tab.database == other.database
         && tab.table == other.table
         && tab.filter == other.filter
@@ -254,6 +260,9 @@ mod tests {
     const WINDOW: &str = "tabs::tests::a_window_of_the_shared_connection";
     // A copy of the file before the last write of the first window
     const BEFORE_LAST: &str = "tabs-before-last.json";
+    // The connection of two windows with one query each, one of them a copy of the other
+    const COPIED: &str = "c-of-two-copies";
+    const COPY_WINDOW: &str = "tabs::tests::a_window_with_a_copy_of_a_query";
 
     fn query(sql: &str) -> SavedTab {
         SavedTab {
@@ -410,6 +419,83 @@ mod tests {
         write(vec![customers.clone()]).unwrap();
         assert_eq!(load_tabs_in(&folder, id).unwrap().tabs, vec![customers]);
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_tabs_of_a_file_without_ids_are_not_doubled_when_they_get_them() {
+        let folder = new_folder("ozden-db-tabs-of-v045");
+        let id = "c-of-v045";
+        let older = r#"{ "c-of-v045": { "tabs": [{ "kind": "query", "sql": "SELECT 1" }, { "kind": "table", "database": "shop", "table": "orders" }], "active": 0 } }"#;
+        fs::write(folder.join(FILE_NAME), older).unwrap();
+        let read = load_tabs_in(&folder, id).unwrap().tabs;
+        assert!(read.iter().all(|tab| tab.id.is_empty()));
+        let with_ids = vec![with_id(read[0].clone(), "a"), with_id(read[1].clone(), "b")];
+        let saved = SavedTabs {
+            tabs: with_ids.clone(),
+            active: 0,
+        };
+        save_tabs_in(&folder, id.into(), saved).unwrap();
+        assert_eq!(load_tabs_in(&folder, id).unwrap().tabs, with_ids);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    fn with_id(tab: SavedTab, id: &str) -> SavedTab {
+        SavedTab {
+            id: id.to_string(),
+            ..tab
+        }
+    }
+
+    /// Two windows (two apps) show one connection. The first writes a query, the second pastes it into an SQL tab of its
+    /// own, the first opens a table, the second changes its copy; then both close (the first writes nothing more)
+    #[test]
+    fn a_copy_of_a_query_in_another_window_is_a_tab_of_its_own() {
+        let folder = new_folder("ozden-db-two-copies");
+        run_both(COPY_WINDOW, &folder);
+        let last = read_file(&folder).unwrap().remove(COPIED).unwrap().tabs;
+        let [first, copy, changed_copy, orders] = copy_window_tabs();
+        assert!(first.sql == copy.sql && first.id != copy.id);
+        assert_eq!(last, vec![changed_copy, first, orders]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The tabs of a_copy_of_a_query_in_another_window_is_a_tab_of_its_own, with the ids their pages gave them
+    fn copy_window_tabs() -> [SavedTab; 4] {
+        let query_2025 = "SELECT * FROM orders WHERE year = 2025";
+        [
+            with_id(query(query_2025), "first-1"),
+            with_id(query(query_2025), "second-1"),
+            with_id(query("SELECT * FROM orders WHERE year = 2026"), "second-1"),
+            with_id(table("orders", ""), "first-2"),
+        ]
+    }
+
+    /// One of the two windows of a_copy_of_a_query_in_another_window_is_a_tab_of_its_own (alone it does nothing)
+    #[test]
+    fn a_window_with_a_copy_of_a_query() {
+        let Some((folder, name)) = this_app() else {
+            return;
+        };
+        let [first, copy, changed_copy, orders] = copy_window_tabs();
+        let save = |tabs: Vec<SavedTab>| {
+            let saved = SavedTabs { tabs, active: 0 };
+            assert_eq!(save_tabs_in(&folder, COPIED.into(), saved), Ok(Vec::new()));
+        };
+        load_tabs_in(&folder, COPIED).unwrap();
+        meet(&folder, &name, "opened");
+        if name == FIRST {
+            save(vec![first.clone()]);
+            set_mark(&folder, "query written");
+            wait_for_mark(&folder, "copy written");
+            save(vec![first, orders]);
+            set_mark(&folder, "table written");
+            return;
+        }
+        wait_for_mark(&folder, "query written");
+        save(vec![copy]);
+        set_mark(&folder, "copy written");
+        wait_for_mark(&folder, "table written");
+        save(vec![changed_copy]);
     }
 
     /// One of the two windows of a_window_keeps_the_tabs_another_window_wrote (alone it does nothing)

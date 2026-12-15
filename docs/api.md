@@ -658,7 +658,8 @@ The same commands and shapes; what is not the same as MySQL:
 | `save_tabs` | `connectionId`, `saved: SavedTabs` | `[{ place, reason }]`: the SQL tabs whose text is not written (`"password"`, `"long"`, `"many"`) |
 
 ```text
-SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql, isLink, widths }], active }
+SavedTabs       { tabs: [{ id, kind: "table" | "query", database, table, filter, sql, isLink, widths }], active }
+                  id: made by the page at the first write of the tab and kept with it ("": a file of v0.4.5)
                   filter: the condition of a table; sql: the text of an SQL tab; active: the place of the shown tab
                   widths: the widths a drag gave to the columns of a table, { name: px } ({}: none)
 ```
@@ -671,8 +672,10 @@ SavedTabs       { tabs: [{ kind: "table" | "query", database, table, filter, sql
 - A `tabs.json` that can not be read is an error, never "no tabs": nothing is written over it, and the page writes no list
   for a connection whose saved tabs it could not read. One with a broken text is put aside as `tabs-not-read-<time>.json`.
 - Two windows of one connection (in the snap a second start is an app of its own): `save_tabs` writes the tabs of its
-  window, then the ones the other window wrote since this one loaded or saved them (a tab it does not have, or another
-  text of an SQL tab: both texts are kept). Both lists come back when the connection opens again.
+  window, then the ones the other window wrote since this one loaded or saved them (a tab it does not have, also one
+  with the same text, or another text of one of its tabs: both texts are kept). A tab is known by its `id` and its
+  content: a query pasted into a new tab of another window is a tab of its own. Both lists come back when the
+  connection opens again.
 - `connections.json`, `history.json` and `tabs.json` are each written under a lock between the apps (`<file>.lock`
   beside it): no app writes back a list without the new item of another.
 
