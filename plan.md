@@ -885,6 +885,14 @@ penceresi (12–17), 18, 19, 20. Salt okunur bağlantı silmeden önce, yeni ver
       olduğu bir deyim yine de bitip kaydedilebilir; ne yaptığını görmek için önce Stop'a basıp cevabını bekleyin". Bilinen
       sınır: aynı satırda bekleyen iki sekme, yavaş ya da kopan bir giriş, dolu bir bağlantı kotası, bir deyimin kapanıştan
       sonra bitmesine yol açabilir. Bugünün düzeltmelerinden bu aileye ait olmayanlar kaldı.
+    - 28. tur Codex'in (sökme `ee28dc9` ve sorular `28819f2`): 3 P0, 2 P1; P0'ların üçü de tutulan sözü ("durdurulan betik
+      sonraki deyimini göndermez") bozuyordu ve sökmeden önce de vardı: PostgreSQL transaction'ın durumunu sorarken gelen
+      Stop'tan sonra COMMIT gönderiyordu; MySQL ilk deyimden önce `sql_mode`'u sorarken gelen Stop'tan sonra ilk UPDATE'i
+      gönderiyordu; iki sunucuda da hazırlanan bir deyim, hazırlık sırasında gelen Stop'tan sonra çalıştırılıyordu. Düzeltme
+      (`41351ce`): durdurma işaretine sürücünün gönderdiği her deyimden hemen önce bakılır (ilk deyim, hazırlanmış deyim,
+      sürücünün kendi COMMIT'i dahil). P1: kapanışta cevabı yolda kalan bir KILL bağlantı değişimini bekletiyordu (KILL'in
+      cevabı artık en çok 1 s beklenir, `KILL_ANSWER_LIMIT`; Stop düğmesi de); transaction'daki sekmenin sorusu eski kesin dili
+      kullanıyordu (`fbe0ab7`).
     - Bu yüzden beşinci yol: **sunucu hakem** (`core/tests/trigger_judge.rs`). 113 trigger, her biri yapının her
       değişikliğiyle karşılaşır; uygulama "olur" dediyse trigger aynı şeyi yazmalı, "olmaz" dediyse değişiklik
       uygulamanın dışından yapılır ve trigger gerçekten bozulmalı. İlk çalışmada, 16. turdan sonra bile, 13 sessiz
