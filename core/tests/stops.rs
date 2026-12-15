@@ -2,7 +2,8 @@
 //
 // stops.rs - Ozden DB v0.4
 // WHAT IS STOPPED WRITES NO MORE, also when it is not alone: the scripts of all the tabs of a connection that closes
-// (the end of the app closes them all), and a KILL of MySQL while pages of tables fill the pool.
+// (the end of the app closes them all), a KILL of MySQL while pages of tables fill the pool, and a script whose SQLite
+// file is held by another program when the tab opens it.
 //
 // Started Date: December 2026
 // Webpage: https://bug7a.github.io/
@@ -11,8 +12,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use ozden_db_core::{
-    connect, CellValue, ConnectionSettings, Driver, PageRequest, QueryRun, Secrets, SshTrust,
-    TablePage,
+    connect, create_sqlite_file, CellValue, ConnectionSettings, Driver, PageRequest, QueryRun,
+    Secrets, SshTrust, TablePage,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +32,10 @@ const END_LIMIT: Duration = Duration::from_secs(3);
 /// An UPDATE of 60 rows that takes 4.8 s
 const LONG_UPDATE: &str = "UPDATE tasks SET v = 7 + SLEEP(0.08)";
 const UPDATE_ROWS: u32 = 60;
+/// The ways a script is stopped
+const WAYS: &[&str] = &["a Stop", "a closed tab", "a closed connection"];
+/// How long another program holds the SQLite file after the stop of a script that waits for it
+const HELD_AFTER_THE_STOP: Duration = Duration::from_millis(200);
 
 /// A routine that takes 1 s, and 2 s more after its first cancel (it catches the cancel, as a routine of a person may):
 /// the script cancelled first ends long after the other one
@@ -49,7 +54,7 @@ const SLOW_WHEN_STOPPED_POSTGRES: &str = "CREATE FUNCTION slow_when_stopped() RE
 struct Place {
     settings: ConnectionSettings,
     driver: Box<dyn Driver>,
-    /// The database (MySQL) or the schema (PostgreSQL)
+    /// The database (MySQL), the schema (PostgreSQL) or "main"
     name: String,
 }
 
@@ -63,20 +68,22 @@ async fn open(settings: &ConnectionSettings) -> Box<dyn Driver> {
     }
 }
 
-/// A place of its own for a test, empty: a database of the test server of MySQL, a schema of the one of PostgreSQL
+/// A place of its own for a test, empty: a database of the test server of MySQL, a schema of the one of PostgreSQL, a
+/// SQLite file in the folder for temporary files
 async fn make_place(kind: &str, test: &str) -> Place {
     let (variable, server, user, database) = match kind {
         "mysql" => ("OZDEN_DB_TEST_MYSQL", "127.0.0.1:3307", "root", ""),
-        _ => (
+        "postgres" => (
             "OZDEN_DB_TEST_POSTGRES",
             "127.0.0.1:5433",
             "postgres",
             "ozden_test",
         ),
+        _ => ("", "127.0.0.1:0", "", ""),
     };
     let server = std::env::var(variable).unwrap_or_else(|_| server.to_string());
     let (host, port) = server.split_once(':').expect("host:port");
-    let settings = ConnectionSettings {
+    let mut settings = ConnectionSettings {
         kind: kind.to_string(),
         host: host.to_string(),
         port: port.parse().expect("a port number"),
@@ -87,6 +94,18 @@ async fn make_place(kind: &str, test: &str) -> Place {
         ssh: None,
         read_only: false,
     };
+    if kind == "sqlite" {
+        let file = std::env::temp_dir().join(format!("ozden-db-test-{test}.sqlite"));
+        let _ = std::fs::remove_file(&file);
+        settings.file = file.to_string_lossy().to_string();
+        create_sqlite_file(&settings.file).expect("a new file");
+        let driver = open(&settings).await;
+        return Place {
+            settings,
+            driver,
+            name: "main".to_string(),
+        };
+    }
     if kind == "postgres" {
         // WHY its error is not looked at: the database is there already, or the next line says it is not
         let server = ConnectionSettings {
@@ -134,12 +153,16 @@ impl Place {
     async fn close(self) {
         match self.settings.kind.as_str() {
             "mysql" => self.run(&format!("DROP DATABASE {}", self.name)).await,
-            _ => {
+            "postgres" => {
                 self.run(&format!("DROP SCHEMA {} CASCADE", self.name))
                     .await
             }
+            _ => {}
         }
         self.driver.close().await;
+        if !self.settings.file.is_empty() {
+            let _ = std::fs::remove_file(&self.settings.file);
+        }
     }
 }
 
@@ -263,4 +286,57 @@ async fn the_stop_at_the_end_of_the_app_does_not_wait_for_the_pool() {
         let _ = page.await;
     }
     place.close().await;
+}
+
+/// The first run of a tab opens its SQLite file, and waits there while another program holds the file (BEGIN EXCLUSIVE);
+/// the script is stopped then, and the file is let go after the stop: no statement of the script may run
+#[tokio::test]
+async fn a_script_that_waits_to_open_its_file_is_stopped() {
+    let mut wrong = Vec::new();
+    let place = make_place("sqlite", "stops_opening").await;
+    place
+        .run("CREATE TABLE tasks (id INTEGER PRIMARY KEY)")
+        .await;
+    let script = "BEGIN; DELETE FROM tasks WHERE id = 1; INSERT INTO tasks VALUES (2); COMMIT";
+    for way in WAYS {
+        place
+            .run("DELETE FROM tasks; INSERT INTO tasks VALUES (1)")
+            .await;
+        // (before the file is held: a connection reads the file when it opens)
+        let driver: Arc<dyn Driver> = Arc::from(open(&place.settings).await);
+        let other = &place.driver;
+        let held = other.run_in_session("other", "main", "BEGIN EXCLUSIVE", true);
+        assert!(held.await.unwrap().in_transaction, "{way}");
+        let run = run_in_tab(&driver, "tab", &place, script.to_string());
+        tokio::time::sleep(STARTING).await;
+        assert!(!run.is_finished(), "{way}: the file is held");
+        let let_go = async {
+            tokio::time::sleep(HELD_AFTER_THE_STOP).await;
+            let ended = other.run_in_session("other", "main", "ROLLBACK", true);
+            assert_eq!(ended.await.unwrap().error, None, "{way}");
+        };
+        // (a closed tab or connection says nothing)
+        let answer = match *way {
+            "a Stop" => tokio::join!(driver.cancel_query("tab"), let_go).0,
+            "a closed tab" => {
+                tokio::join!(driver.close_session("tab"), let_go);
+                Ok(true)
+            }
+            _ => {
+                tokio::join!(driver.close(), let_go);
+                Ok(true)
+            }
+        };
+        let run = run.await.unwrap();
+        let rows = place.rows("SELECT id FROM tasks").await;
+        if answer != Ok(true) || rows != ["1"] || run.error.is_none() {
+            wrong.push(format!(
+                "{way}: {answer:?}, the rows {rows:?}, {:?}",
+                run.error
+            ));
+        }
+        driver.close().await;
+    }
+    place.close().await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

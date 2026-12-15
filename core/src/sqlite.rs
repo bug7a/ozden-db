@@ -95,8 +95,8 @@ type Shared = Arc<Mutex<Connection>>;
 type Slot = Arc<Mutex<Option<Connection>>>;
 /// What stops a run or a page while it runs, by its session or its key ("": a run_query): cancel_query()
 struct Watch {
-    /// Stops the statement that runs now
-    handle: InterruptHandle,
+    /// Stops the statement that runs now (None: the connection of a session is being opened, the stop is enough)
+    handle: Option<InterruptHandle>,
     /// Stops the statements after it too (the progress handler of the connection and run_statements read it)
     stop: Arc<AtomicBool>,
 }
@@ -1037,12 +1037,20 @@ fn watched_script<T>(
     conn: &Connection,
     work: impl FnOnce(&AtomicBool) -> T,
 ) -> T {
-    let stop = Arc::new(AtomicBool::new(false));
-    let watch = Watch {
-        handle: conn.get_interrupt_handle(),
-        stop: stop.clone(),
+    let stop = {
+        let mut running = lock(running);
+        // WHY the stop of watch_opening() is kept: a Stop that came while the file was opened
+        let stop = match running.get(session) {
+            Some(watch) if watch.handle.is_none() => watch.stop.clone(),
+            _ => Arc::new(AtomicBool::new(false)),
+        };
+        let watch = Watch {
+            handle: Some(conn.get_interrupt_handle()),
+            stop: stop.clone(),
+        };
+        running.insert(session.to_string(), watch);
+        stop
     };
-    lock(running).insert(session.to_string(), watch);
     let looked_at = stop.clone();
     conn.progress_handler(
         STOP_LOOK_STEPS,
@@ -1054,15 +1062,31 @@ fn watched_script<T>(
     done
 }
 
+/// A session whose connection is being opened: cancel_query() finds it, and its first statement sees the stop.
+// WHY: the first run of a tab opens its file and reads it, and waits there while another program holds the file
+fn watch_opening(running: &Running, session: &str) {
+    let watch = Watch {
+        handle: None,
+        stop: Arc::new(AtomicBool::new(false)),
+    };
+    lock(running).insert(session.to_string(), watch);
+}
+
 /// Stops the watched work of a session (false: none runs)
 fn stop_watched(running: &Running, session: &str) -> bool {
     let running = lock(running);
     let Some(watch) = running.get(session) else {
         return false;
     };
-    watch.stop.store(true, Ordering::Relaxed);
-    watch.handle.interrupt();
+    stop_watch(watch);
     true
+}
+
+fn stop_watch(watch: &Watch) {
+    watch.stop.store(true, Ordering::Relaxed);
+    if let Some(handle) = &watch.handle {
+        handle.interrupt();
+    }
 }
 
 /// run_on, stopped by cancel_query()
@@ -1442,21 +1466,22 @@ impl Driver for SqliteDriver {
         let (place, running) = (self.place.clone(), self.running.clone());
         let (session, sql) = (session.to_string(), sql.to_string());
         blocking(move || {
+            watch_opening(&running, &session);
             let mut held = lock(&slot);
-            if held.is_none() {
-                match open(&place) {
-                    Ok(conn) => *held = Some(conn),
+            let conn = match held.take() {
+                Some(conn) => conn,
+                None => match open(&place) {
+                    Ok(conn) => conn,
                     Err(error) => {
+                        lock(&running).remove(&session);
                         return Ok(QueryRun {
                             error: Some(error),
                             ..QueryRun::default()
-                        })
+                        });
                     }
-                }
-            }
-            let Some(conn) = held.as_ref() else {
-                return Err("The session of this tab could not be opened.".to_string());
+                },
             };
+            let conn = held.insert(conn);
             let mut run = run_watched(&running, &session, conn, &sql, allow_every_row);
             run.in_transaction = !conn.is_autocommit();
             Ok(run)
@@ -1659,8 +1684,7 @@ impl Driver for SqliteDriver {
 
     async fn close(&self) {
         for watch in lock(&self.running).values() {
-            watch.stop.store(true, Ordering::Relaxed);
-            watch.handle.interrupt();
+            stop_watch(watch);
         }
         let slots: Vec<Slot> = lock(&self.sessions).drain().map(|(_, slot)| slot).collect();
         let _ = blocking(move || {
