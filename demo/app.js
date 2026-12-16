@@ -1227,6 +1227,7 @@ const closeAllTabs = function () {
 // *** THE TABS OF A CONNECTION: written when they change (tabs.rs), back when the connection is opened again
 
 const TABS_WRITE_MS = 800; // the tabs are written when the changes rest
+const TAB_ID_BYTES = 8; // the random bytes of the id of a tab in the file
 
 // Why Rust leaves the text of an SQL tab out of the file (tabs.rs)
 const TEXT_NOT_KEPT_REASONS = {
@@ -1271,12 +1272,21 @@ const writeTabs = async function (connectionId) {
 const describeTabs = function () {
     const tabs = App.tabs.map(function (tab) {
         const view = tab.view;
+        // WHY an id made at its first write and kept with it: another window of the connection (in a snap a second
+        // start is an app of its own) may have a tab of the same text, and tabs.rs keeps both only when it tells them apart
+        if (!tab.savedId) tab.savedId = newTabId();
         if (tab.kind == "table") {
-            return { kind: "table", database: view.database, table: view.table, filter: view.filter, sql: "", isLink: tab.isLink, widths: view.columnWidths };
+            return { id: tab.savedId, kind: "table", database: view.database, table: view.table, filter: view.filter, sql: "", isLink: tab.isLink, widths: view.columnWidths };
         }
-        return { kind: "query", database: view.database, table: "", filter: "", sql: view.editor.getValue(), isLink: false, widths: {} };
+        return { id: tab.savedId, kind: "query", database: view.database, table: "", filter: "", sql: view.editor.getValue(), isLink: false, widths: {} };
     });
     return { tabs: tabs, active: Math.max(0, App.tabs.indexOf(App.activeTab)) };
+};
+
+// WHY random: two windows make their ids at once, each in an app of its own
+const newTabId = function () {
+    const bytes = crypto.getRandomValues(new Uint8Array(TAB_ID_BYTES));
+    return Array.from(bytes, function (byte) { return byte.toString(16).padStart(2, "0"); }).join("");
 };
 
 const restoreTabs = async function (handle, connectionId) {
@@ -1300,16 +1310,20 @@ const restoreTabs = async function (handle, connectionId) {
     if (shown) bringTab(shown);
 };
 
+// WHY the id of the file kept ("" in a file of v0.4.5: made at the next write): tabs.rs knows the tab by it
 const restoreTab = function (item) {
     if (item.kind == "table") {
         const tab = addTab("table", item.table, function () { return TableTab(item.database, item.table, item.filter); });
         tab.isLink = item.isLink;
+        tab.savedId = item.id || "";
         // WHY here: the rows of the table come later, and their grid takes the widths then
         tab.view.columnWidths = item.widths || {};
         return;
     }
     const tab = openQueryTab(item.database);
-    if (tab) tab.view.editor.setValue(item.sql, 1);
+    if (!tab) return;
+    tab.savedId = item.id || "";
+    tab.view.editor.setValue(item.sql, 1);
 };
 
 // The empty views, the bar of the tabs and Run as the tabs are now
@@ -1375,7 +1389,10 @@ const confirmLeave = function (tabs) {
     if (!acts.length && !lost.inDoubt.length) return confirmLeaveSave();
     if (!acts.length && !lost.waiting.length) return TableTab.confirmLetGo(lost.inDoubt[0].view);
     const messages = [];
-    if (lost.running.length) messages.push("A query that still runs is stopped: what it has committed stays saved, its other changes are taken back.");
+    // WHY "unless": a query of the tab may have ended its transaction (a COMMIT, CREATE TABLE of MySQL), and nobody knows it until its answer comes
+    const runsInTransaction = lost.running.some(function (tab) { return tab.view.inTransaction; });
+    const inTransactionText = runsInTransaction ? "; the transaction it runs in is taken back with it unless the query has ended it already" : "";
+    if (lost.running.length) messages.push("A query that still runs is asked to stop: what it has committed stays saved, the rest is taken back, but a statement the server has already started may still finish and be saved" + inTransactionText + ".");
     if (lost.transactions.length) messages.push("The changes of an open transaction are not saved until COMMIT in its SQL tab.");
     if (cellCount) messages.push("The changed cells are not saved to the database" + (messages.length ? " either." : "."));
     if (lost.waiting.length) messages.push("The server has not answered a Save or a COMMIT of " + (acts.length ? "another tab" : "a tab") + " yet: its changes may be written or not.");
@@ -1869,8 +1886,11 @@ const onWindowClose = async function () {
 // keeps it open
 const confirmTabsWritten = async function (what) {
     if (!App.open) return true;
-    const error = App.hasTabsToWrite ? await writeTabs(App.open.connection.id) : "";
-    return error ? confirmTabsLost(error, what) : confirmTextsNotKept(what);
+    const hasChanges = App.hasTabsToWrite;
+    // WHY also with no change: another window of the connection (in a snap a second start is an app of its own) may have
+    // closed a tab this one still shows, and only a write of this one keeps it
+    const error = (hasChanges || !App.tabsNotRead) ? await writeTabs(App.open.connection.id) : "";
+    return (error && hasChanges) ? confirmTabsLost(error, what) : confirmTextsNotKept(what);
 };
 
 // A value written in its own window, not applied to its cell yet

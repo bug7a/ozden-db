@@ -26,7 +26,7 @@ SPDX-License-Identifier: Apache-2.0
 // *** THE SETTINGS
 
 const SITE_CONFIG = {
-    version: "0.4.5",
+    version: "0.4.6",
     // The window of the app, for the demo. tools/make-site.sh copies it into demo/ of the copy that works alone and
     // writes "demo/" here: keep this line as it is.
     demoFolder: "demo/",
@@ -41,7 +41,7 @@ const SITE_CONFIG = {
     licenseURL: "https://github.com/bug7a/ozden-db/blob/main/LICENSE",
     authorURL: "https://bug7a.github.io/",
     claudeCodeURL: "https://claude.com/product/claude-code",
-    // The files of a release (the names tauri-action gives them; the sizes of v0.4.5, in MB of 1000 kB). A new version: the version,
+    // The files of a release (the names tauri-action gives them; the sizes of v0.4.6, in MB of 1000 kB). A new version: the version,
     // then the sizes from `gh release view vX.Y.Z --json assets`.
     downloads: {
         mac: [
@@ -53,8 +53,8 @@ const SITE_CONFIG = {
             { key: "windowsMsi", type: ".msi", file: "Ozden.DB_{version}_x64_en-US.msi", size: "6.0 MB" },
         ],
         linux: [
-            { key: "linuxDeb", type: ".deb", file: "Ozden.DB_{version}_amd64.deb", size: "7.0 MB" },
-            { key: "linuxRpm", type: ".rpm", file: "Ozden.DB-{version}-1.x86_64.rpm", size: "7.0 MB" },
+            { key: "linuxDeb", type: ".deb", file: "Ozden.DB_{version}_amd64.deb", size: "7.1 MB" },
+            { key: "linuxRpm", type: ".rpm", file: "Ozden.DB-{version}-1.x86_64.rpm", size: "7.1 MB" },
             { key: "linuxAppImage", type: "", file: "Ozden.DB_{version}_amd64.AppImage", size: "85 MB" },
         ],
     },
