@@ -66,6 +66,8 @@ start() {
     [ -d "$DATA" ] || is_new=1
     initialize
     mkdir -p "$SOCKET_DIR"
+    # WHY: pg_ctl only adds to the log, and the tests make thousands of errors on purpose: it grew to 1 GB
+    rm -f "$LOG"
     # WHY on macOS: without a valid locale the server stops at its start ("postmaster became multithreaded")
     if [ "$(uname)" = "Darwin" ]; then export LC_ALL="en_US.UTF-8"; fi
     "$BIN/pg_ctl" -D "$DATA" -l "$LOG" -w -t "$START_WAIT" \

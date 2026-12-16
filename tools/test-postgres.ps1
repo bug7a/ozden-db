@@ -70,6 +70,8 @@ function Start-Server {
     if (Test-Running) { Write-Output "The test server runs (port $Port)."; return }
     $isNew = -not (Test-Path $Data)
     Initialize-Data
+    # WHY: pg_ctl only adds to the log, and the tests make thousands of errors on purpose: it grew to 1 GB
+    Remove-Item $Log -ErrorAction SilentlyContinue
     $line = "`"$Bin\pg_ctl.exe`" start -D `"$Data`" -l `"$Log`" -o `"-p $Port -h 127.0.0.1`""
     # WHY Win32_Process and not pg_ctl here: a program started in an SSH session ends with that session, and the
     # server must keep running after it; ShowWindow 0: no console window on the screen. pg_ctl (not postgres.exe):
