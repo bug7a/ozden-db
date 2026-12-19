@@ -165,8 +165,8 @@ a copy first. The app is given as it is, without a warranty (the Apache License 
 
 ## Getting it
 
-Download the file of your system from [the latest release](https://github.com/bug7a/ozden-db/releases/latest) (3 to
-5 MB): macOS the `.dmg` (`aarch64`: Apple Silicon, `x64`: Intel), Windows the `-setup.exe` or the `.msi`, Linux the
+Download the file of your system from [the latest release](https://github.com/bug7a/ozden-db/releases/latest) (4 to
+7 MB): macOS the `.dmg` (`aarch64`: Apple Silicon, `x64`: Intel), Windows the `-setup.exe` or the `.msi`, Linux the
 `.deb`, the `.rpm` or the `.AppImage`.
 
 On Windows it is in the [Microsoft Store](https://apps.microsoft.com/detail/9PLJ5MVM6JXT) too: installed from there, it
