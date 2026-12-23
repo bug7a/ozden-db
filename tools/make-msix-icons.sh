@@ -27,9 +27,9 @@ trap 'rm -rf "$WORK"' EXIT
 
 cp src-tauri/app-icon.png "$WORK/full.png"
 
-# WHY a tighter square for the small icons: the logo keeps the room of the macOS icon grid (100 px of 1024 on each
-# side); Windows draws its small icons without such room, so at 16 px the mark would be 13 px
-magick "$WORK/full.png" -crop 864x864+80+80 +repage "$WORK/tight.png"
+# WHY only the square for the small icons: the logo keeps the room of the macOS icon grid (100 px of 1024 on each side);
+# Windows draws its small icons without such room, so at 16 px the mark would be 13 px (tools/make-icons.sh does the same)
+magick "$WORK/full.png" -crop 824x824+100+100 +repage "$WORK/tight.png"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"

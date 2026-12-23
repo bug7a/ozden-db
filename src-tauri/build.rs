@@ -11,5 +11,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 fn main() {
+    // WHY: the icons are read while compiling, but cargo does not watch them: without this line a new icon stays out of
+    // the app until a file of the code changes
+    println!("cargo:rerun-if-changed=icons");
     tauri_build::build()
 }
