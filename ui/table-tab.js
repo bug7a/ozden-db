@@ -1003,7 +1003,9 @@ TableTab.onSort = async function (view, dataTable) {
 TableTab.showError = function (view, error) {
     view.lblError.plainText = String(error);
     view.lblError.visible = (error && view.mode == "rows") ? 1 : 0;
-    if (error) setStatus("The rows of " + view.table + " could not be read", "error");
+    const statusText = "The rows of " + view.table + " could not be read";
+    if (error) setStatus(statusText, "error");
+    else endStatusError(statusText);
 };
 
 // In a narrow tab Open as SQL, Add row, Show SQL, Import and Export show only their icons (setLabelText("")), their names in a bubble

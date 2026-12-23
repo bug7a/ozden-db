@@ -246,6 +246,7 @@ const App = {
     notOpened: null, // the chosen connection that did not open: { id, error, isCanceled } (isCanceled: the person closed its question)
     passwords: new Map(), // id -> a password given in this run (never written anywhere)
     sshSecrets: new Map(), // id -> an SSH password or key passphrase given in this run (never written anywhere)
+    statusError: "", // the error that stays in the status bar ("": none)
     databases: [], // the names under the connection
     tablesOf: new Map(), // database -> its tables and views ([{ name, kind }]), once they were read (it was opened, or the filter looked into it)
     filterReadOf: null, // the handle whose tables are read for the filter now (readTablesForFilter)
@@ -1823,16 +1824,21 @@ const paintConnectionState = function () {
     App.btnNewQuery.setEnabled(isOpen ? 1 : 0);
     App.btnHistory.setEnabled(isOpen ? 1 : 0);
     App.sideTop.visible = isOpen ? 1 : 0;
+    showConnectionText();
+    paintViews();
+};
+
+// The lasting message of the status bar: what the connection is now
+const showConnectionText = function () {
     if (App.notOpened && App.notOpened.error) {
         setStatus(App.notOpened.error, "error");
-    } else if (isOpen) {
+    } else if (App.open) {
         const kindName = ConnectionDialog.kindName(App.open.connection.kind);
         const lockText = isReadOnlyConnection() ? "read only · " : "";
         setStatus("Connected · " + kindName + " " + App.open.serverVersion + " · " + lockText + describeConnection(App.open.connection), "success");
     } else {
         setStatus("Not connected", "");
     }
-    paintViews();
 };
 
 // The connection the pencil edits: the one the tool bar shows, else the only one there is. WHY never the first of
@@ -1979,6 +1985,7 @@ const onConnectionDeleted = async function (id) {
 
 const refreshAll = function () {
     if (!App.open) return;
+    endStatusError();
     App.tablesOf.clear();
     loadDatabases();
     if (App.activeTab) App.activeTab.view.refresh();
@@ -1986,7 +1993,15 @@ const refreshAll = function () {
 
 // tone: "", "success", "warn", "error", "info". ms: the message goes back to the lasting one after it
 const setStatus = function (text, tone = "", ms = 0) {
+    // WHY: an error stays until something comes after it. Without this the error of the first try came back after "Saved"
+    if (ms > 0) endStatusError();
+    else App.statusError = (tone == "error") ? text : "";
     App.statusBar.setMessageText(text, tone, ms);
+};
+
+// The error that stays in the status bar is over: the bar says the connection again. text: only when it is that error
+const endStatusError = function (text = App.statusError) {
+    if (App.statusError && App.statusError == text) showConnectionText();
 };
 
 const setNumbers = function (text) {
