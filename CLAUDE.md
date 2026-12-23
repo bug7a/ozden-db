@@ -100,6 +100,8 @@ core/src/dump.rs         A DATABASE AS A FILE: its form (each statement under a 
 core/src/restore.rs      THE FILE READ BACK: read whole and checked before a statement runs (a new part of a file gets its line in
                          the RULES of its kind), the columns of only the rows compared; mysql_restore.rs, pg_restore.rs,
                          sqlite_restore.rs: an error or a Stop leaves nothing, each kind its own way
+core/src/name_sql.rs     a name as a query must write it (in quotes only when it needs them), for the list of the SQL editor; its test takes every
+                         keyword of the server as a name (core/tests/common/offered.rs)
 core/src/new_file.rs     a file of the app is written under a name no other file has, and no SQLite file beside an old log
 core/src/mysql_kept.rs   what MySQL does not give as it is for a file: the exact default of a FLOAT, the rows that will differ counted
 core/src/import.rs       a CSV file read row by row (RFC 4180, UTF-8), its preview; a file changed after its preview is refused (its
