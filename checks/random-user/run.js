@@ -29,6 +29,7 @@ SPDX-License-Identifier: Apache-2.0
 
 const fs = require("fs");
 const net = require("net");
+const os = require("os");
 const path = require("path");
 const { spawn } = require("child_process");
 const { PAGE_SIZE } = require("./model.js");
@@ -65,7 +66,16 @@ const startBridge = async function () {
     const port = await findFreePort();
     const child = spawn(BRIDGE, [String(port), String(PAGE_SIZE)], { stdio: ["ignore", "pipe", "inherit"] });
     await new Promise(function (resolve) { child.stdout.once("data", resolve); });
-    return { port: port, stop: function () { child.kill(); } };
+    const ended = new Promise(function (resolve) { child.once("exit", resolve); });
+    return { port: port, stop: function () { child.kill(); return ended; } };
+};
+
+// The SQLite files of this run that are left
+const removeFiles = function () {
+    const mine = "ozden-db-random-user-" + process.pid + "-";
+    fs.readdirSync(os.tmpdir()).filter(function (name) { return name.startsWith(mine); }).forEach(function (name) {
+        fs.rmSync(path.join(os.tmpdir(), name), { force: true });
+    });
 };
 
 // "7,30-32" → [7, 30, 31, 32]
@@ -139,7 +149,9 @@ const main = async function () {
         }
     } finally {
         await browser.close();
-        bridge.stop();
+        await bridge.stop();
+        // WHY here too: Windows does not delete the file of a seed while the bridge has it open
+        removeFiles();
     }
     const acts = Object.keys(stats).sort().map(function (name) { return name + " " + stats[name]; }).join(", ");
     console.log("Acts: " + acts);

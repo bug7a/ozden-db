@@ -165,7 +165,7 @@ const User = class {
         const kind = KINDS[this.kindName];
         const settings = { name: "Random", ...kind.settings };
         this.place = (this.kindName == "sqlite") ? "main" : PLACE;
-        if (this.kindName == "sqlite") settings.file = await post(this.port, "bridge_new_file", { name: "ozden-db-random-user-" + process.pid + ".sqlite" });
+        if (this.kindName == "sqlite") settings.file = await post(this.port, "bridge_new_file", { name: "ozden-db-random-user-" + process.pid + "-" + this.seed + ".sqlite" });
         this.handle = (await post(this.port, "bridge_open", { settings: settings })).handle;
         if (kind.makePlace) await this.runOnServer(kind.dropPlace + "; " + kind.makePlace);
         for (const name of Object.keys(TABLES)) {
