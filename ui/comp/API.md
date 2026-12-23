@@ -12,7 +12,7 @@ examples and the details are in the header of its source (`comp/<name>.js` of js
 Params:
 
 - `key: "0"`
-- `styleName: "ozden"`: the template (SmartButton.styles): "ozden" (the default) ... "ozden4", "pill", "outlined", "ozdenDark" ... "ozden4Dark", "minimal", "minimalDark", "minimalDanger", "minimalDangerDark"
+- `styleName: "ozden"`: the template (SmartButton.styles): "ozden" (the default) ... "ozden4", "pill", "outlined", "ozdenDark" ... "ozden4Dark", "light" (ozden2), "dark" (ozden2Dark), "minimal", "minimalDark", "minimalDanger", "minimalDangerDark"
 - `tone: ""`: a color of the kit (SmartButton.tones): "white", "cyan", "orange", "yellow", "green", "blue", "cyanDark"..., "ink" / "inkDark" (minimal). "": the gray of the template. setTone()
 - `width: "auto"`: an icon button (labelText: "") is a square
 - `height: 44`: "auto": as high as its padding and content (an icon on top of a text is "auto")
@@ -34,7 +34,7 @@ Params:
 
 Functions: `setLabelText(text)`, `setIcon(file)`, `setAnimated(value)`, `setRipple(value)`, `setEnabled(value)`, `cancelAsk()`, `setAsk(text)`, `press()`, `setStyle(style)`, `setTone(toneName)`, `setWaiting(value, delay = 0)`
 
-Style packages: `ozden`, `ozden2`, `ozden3`, `ozden4`, `pill`, `outlined`, `ozdenDark`, `ozden2Dark`, `ozden3Dark`, `ozden4Dark`, `minimal`, `minimalDark`, `minimalDanger`, `minimalDangerDark`
+Style packages: `ozden`, `ozden2`, `ozden3`, `ozden4`, `pill`, `outlined`, `ozdenDark`, `ozden2Dark`, `ozden3Dark`, `ozden4Dark`, `light`, `dark`, `minimal`, `minimalDark`, `minimalDanger`, `minimalDangerDark`
 
 Of the component: `SmartButton.createClockSvg(clockStyle)`
 
@@ -95,6 +95,7 @@ Params:
 - `borderBottomStyle: "2px solid rgba(0, 0, 0, 0.06)"`
 - `focusBorderColor: ""`: the edge while typing: 2 px of this color ("": it does not change)
 - `focusBorderWidth: 2`: px of the edge while typing: 2 the edge and a 1 px line inside it, 1 only the edge
+- `keyFocusColor: "#3D7A6B"`: with no focusBorderColor: a 2 px line when the keyboard (Tab), not a click, came to the field. "": none
 - `round: 6`
 - `fontSize: 20`
 - `textOffsetY: 0`: px: the text up (-) or down (+) from the middle of the box (the ozden packages: -2)
@@ -135,7 +136,7 @@ Params:
 - `onSideKey: function (self, direction)`: ArrowRight (1) / ArrowLeft (-1) that no submenu takes (MenuBar: the next menu)
 - `parentMenu: null`: (inside) The menu of a submenu: it handles the keys and the clicks outside for it.
 - `styleName: "light"`: "light" ("classic": its old name), "dark", "minimal", "minimalDark" or a name added to ContextMenu.styles
-- `style: { menu, item, itemHover, disabled, icon, submenu, shortcut, separator }`: Light style package (default)
+- `style: { menu, item, itemHover, confirm, disabled, icon, submenu, shortcut, separator }`: Light style package (default)
 
 Functions: `setItems(items)`, `getItems()`, `getItemByKey(key)`, `setItemEnabled(key, enabled)`, `setItemChecked(key, checked)`, `openAt(x, y, source = null)`, `openWithEvent(event, source = null)`, `openBelow(obj)`, `close()`, `isOpen()`, `clickItem(index)`, `attachTo(obj, trigger)`, `detach(obj)`, `setEnabled(enabled)`, `closeSubmenu()`, `openBeside(rect)`, `hasActive()`, `activateFirst()`
 
@@ -201,9 +202,10 @@ Params:
 - `focusBackgroundColor: "#F3F4E0"`
 - `hoverBackgroundColor: ""`: the field under the mouse (not while it is selected). "": no change
 - `lineColor: "#373836"`
-- `focusLineColor: "#65A293"`
+- `focusLineColor: "#3D7A6B"`: the accent of the kit (#65A293 was 2.7 : 1 on the field)
 - `backBorderColor: Black(0)`
 - `focusBackBorderColor: Black(0)`
+- `focusBackBorderWidth: 1`: px of the edge while the field is selected: 1 only the edge, 2 the edge and a 1 px line inside it
 - `hoverBackBorderColor: ""`: the edge under the mouse (not while it is selected). "": no change
 - `backBorderTopRound: 2`
 - `backBorderBottomRound: 0`
@@ -379,7 +381,7 @@ Params:
 - `onClose: function (self)`
 - `onSearch: null`: function (self, text) { } The page searches (a server, a big list): called when the list opens and when its search text changes; the box shows self.options as they are (no search of its own) and the page gives the matches with setOptions(). Searchable then.
 - `styleName: "light"`: "light" ("classic": its old name), "dark", "ozden", "ozdenDark", "minimal", "minimalDark" or a name added to SelectBox.styles
-- `style: { field, fieldHover, fieldFocus, fieldText, fieldOption, placeholder, arrow, panel, searchInput, search, option, optionActive, optionSelected, optionDisabled, description, group, highlight, empty, footerButton, divider, disabled, itemListStyleName, itemList, scrollBar }`: Light style package (default)
+- `style: { field, fieldHover, fieldFocus, focus, fieldText, fieldOption, placeholder, arrow, panel, searchInput, search, option, optionActive, optionSelected, optionDisabled, description, group, highlight, empty, footerButton, divider, disabled, itemListStyleName, itemList, scrollBar }`: Light style package (default)
 
 Functions: `open(startText = "")`, `close()`, `toggle()`, `isOpen()`, `setValue(value, silent = 0)`, `getValue()`, `getSelectedOptions()`, `setOptions(options, silent = 1)`, `clear(silent = 0)`, `setEnabled(enabled)`, `setPlaceholder(text)`, `focus()`, `setFullHeightList(value)`
 
@@ -411,7 +413,7 @@ Params:
 - `onOpen: function (self)`
 - `onClose: function (self)`
 - `styleName: "light"`: "light" ("classic": its old name), "dark", "minimal", "minimalDark" or a name added to DatePicker.styles
-- `style: { field, fieldHover, fieldFocus, fieldText, placeholder, icon, panel, title, arrow, weekDay, day, today, selectedDay, disabledDay, footerButton, divider, disabled }`: Light style package (default)
+- `style: { field, fieldHover, fieldFocus, focus, fieldText, placeholder, icon, panel, title, arrow, weekDay, day, today, selectedDay, disabledDay, footerButton, divider, disabled }`: Light style package (default)
 
 Functions: `setDate(date, silent = 0)`, `getDate()`, `open()`, `close()`, `toggle()`, `isOpen()`, `setEnabled(enabled)`, `setMinDate(date)`, `setMaxDate(date)`, `refresh()`
 
@@ -428,7 +430,7 @@ Params:
 - `titleText: ""`
 - `messageText: ""`
 - `allowHtml: 0`: 1: the title and the message are HTML (only for your own texts)
-- `fields: []`: [{ key, titleText, placeholder, value, required, validate }]
+- `fields: []`: [{ key, titleText, placeholder, value, required, maxLength, validate }]
 - `content: null`: function (dialog) {}: objects in the body
 - `buttons: []`: [{ text, type, key, iconFile, align, ask, ariaLabel, onClick }]
 - `closeOnCover: 1`: a click on the cover closes it
@@ -443,12 +445,12 @@ Params:
 - `scale: null`: every size multiplied (Ex: 1.5). null: basic.uiScale (1 / page.zoom on a page fitted with page.fit())
 - `onOpen: function (self)`
 - `onClose: function (self, reason, buttonKey)`: reason: "button", "escape", "cover", "api"
-- `styleName: "ozden"`: "ozden", "ozdenDark", "minimal", "minimalDark" or a name added to Dialog.styles
+- `styleName: "ozden"`: "ozden", "ozdenDark", "light", "dark", "minimal", "minimalDark" or a name added to Dialog.styles
 - `style: { cover, card, title, message, status, footer, fieldStyleName, centered, buttons, scrollBar }`: The ozden style package (default): the first dialog of smart-button-3-ozden.htm
 
 Functions: `open()`, `close(reason = "api", buttonKey = "")`, `isOpen()`, `setBusy(busy, buttonKey = "")`, `isBusy()`, `setStatus(text, type = "info")`, `setTitleText(text)`, `setMessageText(text)`, `getValues()`, `getButton(key)`
 
-Style packages: `ozden`, `ozdenDark`, `minimal`, `minimalDark`
+Style packages: `ozden`, `ozdenDark`, `light`, `dark`, `minimal`, `minimalDark`
 
 Of the component: `Dialog.confirm(params = {})`, `Dialog.alert(params = {})`, `Dialog.prompt(params = {})`
 
@@ -477,6 +479,7 @@ Params:
 - `enabled: 1`
 - `ariaLabel: "Tabs"`
 - `onChange: function (self)`: self.value, self.previousValue, self.getActiveTab()
+- `onReselect: function (self)`: A click (or Enter / Space) on the active tab: self.value
 - `onClose: function (self, tab)`: Return false to keep the tab.
 - `onAdd: function (self)`
 - `styleName: "light"`: "light" ("classic": its old name), "modern", "dark", "minimal", "minimalDark" or a name added to Tabs.styles
@@ -541,6 +544,7 @@ Params:
 - `noResultText: "No records found."`
 - `sortIconFile: "data:image/svg+xml;utf8," + encodeURIComponent…`
 - `useScrollBar: 1`: basic/scroll-bar.js ScrollBar
+- `bottomSpace: 0`: px of empty room under the last row (something of the page covers the lower edge). setBottomSpace()
 - `multiple: 0`: 1: more rows can be selected (Shift, Cmd / Ctrl + a click or an arrow, Cmd / Ctrl + A)
 - `canSelectCell: 0`: 1: a cell of the selected row is selected too: Left / Right, Tab go from cell to cell
 - `onRowClick: function (self, row)`: A click on a row, or Enter on the selected row
@@ -551,9 +555,9 @@ Params:
 - `onRowDoubleClick: function (self, row, column, event)`: column: the column of the cell under the mouse, or null
 - `onContextMenu: null`: function (self, row, column, x, y, event): a right click on a row, or the menu key on the selected one; open your menu at x, y (px of the window). null: the menu of the browser
 - `styleName: "light"`: "light" ("classic": its old name), "plain", "dark", "minimal", "minimalDark" or a name added to DataTable.styles
-- `style: { box, focus, header, headerTitle, search, searchStyleName, titleHintStyleName, titleRow, titleCell, titleIcon, sortIcon, row, empty, scrollBar }`: Light style package (default)
+- `style: { box, focus, selectedCell, header, headerTitle, search, searchStyleName, titleHintStyleName, titleRow, titleCell, titleIcon, sortIcon, row, empty, scrollBar }`: Light style package (default)
 
-Functions: `setRows(rows)`, `updateRows(rows)`, `addRow(data)`, `updateRow(data)`, `removeRow(id)`, `clearRows()`, `getRows()`, `getRow(id)`, `sortBy(key, direction = "asc")`, `clearSort()`, `search(text, key = "")`, `setRowFilter(fn)`, `select(id, silent = 0)`, `selectCell(id, key, silent = 0)`, `selectAll(silent = 0)`, `clearSelection(silent = 0)`, `getSelectedId()`, `getSelectedData()`, `getSelectedIds()`, `getSelectedText(withTitles = 0)`, `copySelection(withTitles = 0)`, `getCellOfEvent(event)`, `paintCells()`, `scrollToRow(id)`, `setColumnWidth(key, width)`, `setTitleText(text)`, `getBiggestId()`
+Functions: `setRows(rows)`, `updateRows(rows)`, `addRow(data)`, `updateRow(data)`, `removeRow(id)`, `clearRows()`, `getRows()`, `getRow(id)`, `sortBy(key, direction = "asc")`, `clearSort()`, `search(text, key = "")`, `setRowFilter(fn)`, `setBottomSpace(px)`, `select(id, silent = 0)`, `selectCell(id, key, silent = 0)`, `selectIds(ids, silent = 0)`, `selectAll(silent = 0)`, `clearSelection(silent = 0)`, `getSelectedId()`, `getSelectedData()`, `getSelectedIds()`, `getSelectedText(withTitles = 0)`, `copySelection(withTitles = 0)`, `getCellOfEvent(event)`, `paintCells()`, `scrollToRow(id)`, `setColumnWidth(key, width)`, `setTitleText(text)`, `getBiggestId()`
 
 Style packages: `light`, `plain`, `dark`, `classic`, `minimal`, `minimalDark`
 
@@ -622,6 +626,7 @@ Params:
 - `tabSize: 4`: The spaces of one level
 - `readOnly: 0`
 - `showLineNumbers: 1`
+- `wrapLines: 0`: 1: a long line goes on in the next row (0: the view scrolls sideways)
 - `placeholder: ""`
 - `changeDelay: 0`: ms: onChange waits for the typing to rest
 - `ariaLabel: "Code"`
@@ -629,12 +634,14 @@ Params:
 - `completeKeywords: 1`: The keywords of the language are in the list too, after the items
 - `completeWhileTyping: 1`: The list opens by itself while typing. 0: only with Ctrl + Space
 - `minCompletionLetters: 2`: The letters of a word that open it while typing
+- `searchable: 1`: Ctrl (macOS: Cmd) + F opens the bar of find and replace. 0: the key is left to the page
+- `findTexts: { find, replace, matchCase, wholeWord, previous,… }`: The texts of the bar of find and replace
 - `onChange: function (self)`: self.value changed. (Not at create time, not with silent: 1)
 - `onCursorChange: function (self)`: self.cursorLine, self.cursorColumn (from 1)
 - `styleName: "light"`: "light", "dark", "minimal", "minimalDark" or a name added to CodeEditor.styles
-- `style: { box, text, gutter, activeLine, selection, placeholder, scrollBar, completionList, completionRow, completionActive, completionMatch, completionNote, kinds }`: Light style package (default)
+- `style: { box, text, gutter, activeLine, selection, placeholder, scrollBar, completionList, completionRow, completionActive, completionMatch, completionNote, findBar, findField, findButton, findCount, found, kinds }`: Light style package (default)
 
-Functions: `setValue(value, silent = 0)`, `getValue()`, `insertText(text)`, `getSelectedText()`, `setLanguage(language)`, `setReadOnly(value)`, `setShowLineNumbers(value)`, `setTabSize(size)`, `goToLine(lineNumber)`, `focusEditor()`, `setTheme(styleName)`, `setCompletionItems(items)`, `openCompletion()`, `closeCompletion()`, `isCompletionOpen()`
+Functions: `setValue(value, silent = 0)`, `getValue()`, `insertText(text)`, `getSelectedText()`, `setLanguage(language)`, `setReadOnly(value)`, `setShowLineNumbers(value)`, `setWrapLines(value)`, `getTopLine()`, `scrollToLine(lineNumber)`, `setTabSize(size)`, `goToLine(lineNumber)`, `focusEditor()`, `setTheme(styleName)`, `setCompletionItems(items)`, `openCompletion()`, `closeCompletion()`, `isCompletionOpen()`, `openFind(withReplace = 0)`, `closeFind()`, `isFindOpen()`, `setFindText(text)`, `findNext()`, `findPrevious()`, `replaceFound(text = null)`, `replaceAllFound(text = null)`, `setSearchable(value)`
 
 Style packages: `light`, `dark`, `minimal`, `minimalDark`
 
