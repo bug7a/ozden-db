@@ -415,7 +415,7 @@ pushed, and `tests.yml` (Linux with the window check, macOS, Windows) and `serve
 every push to `main`: watch both (`gh run list --commit <sha>`), a test of a new feature of a server may fail only
 on the older one; a tag `v*` starts
 `build.yml`, which makes a draft release: a tag only when the person asks, and when the release bar of `plan.md` holds
-(2026-12-15: a narrow round of Codex, or of an independent Claude agent when Codex can not run, finds no P0 outside the known limits of `plan.md`, the random tests pass many seeds, both jobs of CI are green). Before the person publishes it,
+(2026-12-15: a narrow round of an independent Claude agent that did not write the fixes, `checks/codex-round.md`, finds no P0 outside the known limits of `plan.md`, the random tests pass many seeds, both jobs of CI are green). Before the person publishes it,
 `gh workflow run try-deb.yml -f from=vX.Y.Z` (or the number of a run of `build.yml`) installs its `.deb` on a clean Ubuntu 24.04 and 22.04 (x86_64: the Linux
 machine of the Mac is arm64) and starts it on a virtual screen: it must still run after 15 s.
 

@@ -1,8 +1,12 @@
-# Codex'in hata turu: istem
+# Hata turu: istem
 
 Ozden DB'nin hata turlarının istemi (`plan.md`, "Daha sonra" 11: Buğra söylemeden çalıştırılmaz). `{...}` yerleri her tur
 doldurulur; gerisi her turda aynı kalır. Bir turun raporu `hata-rapor-codex.md`'ye girer, her bulgu önce burada kırmızı bir
 testle gösterilir, sonra düzeltilir.
+
+**Turu kim yapar:** 2026-12-23'ten beri düzeltmeleri yazmamış bağımsız bir Claude ajanı (Buğra: "3A yap"; `gpt-6.3-astra` artık
+ChatGPT hesabıyla çalışmıyor). 1. ve 2. adım aynı; 3. adımın yerine ajan aşağıdaki istemi alır: yalnız kopyanın içinde
+çalışır, filtreyle ilgili satırlar onun için geçmez. Codex komutu, bir gün yeniden kullanılırsa diye duruyor.
 
 **Nasıl çalıştırılır**
 
@@ -11,7 +15,7 @@ testle gösterilir, sonra düzeltilir.
 2. Derleme klasörü klonla (macOS, APFS: yer kaplamaz): `cp -c -R <repo>/target/debug <kopya>/target/`, sonra
    `incremental/` ve `bundle/` silinir; testler bir kez `--no-run` ile derlenir (`-p ozden-db-core`, `-p ozden-db --bin
    ozden-db`). Diskte en az 3 GB boş yer olmalı.
-3. Kopyanın içinde, aşağıdaki istem stdin'den:
+3. (Yalnız Codex'le) Kopyanın içinde, aşağıdaki istem stdin'den:
 
 ```sh
 codex exec --ignore-user-config -m gpt-6.3-astra -c 'model_reasoning_effort="xhigh"' --enable network_proxy \
