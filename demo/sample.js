@@ -987,7 +987,7 @@ Sample.commands = {
         const columns = [];
         Sample.tableNamesOf(args.database).forEach(function (name) {
             Sample.columnsOfKind(Sample.tables[name]).forEach(function (column) {
-                columns.push({ table: name, name: column.name, typeName: column.typeName });
+                columns.push({ table: name, tableSql: name, name: column.name, nameSql: column.name, typeName: column.typeName });
             });
         });
         return Sample.later(columns);

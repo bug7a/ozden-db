@@ -26,7 +26,7 @@ SPDX-License-Identifier: Apache-2.0
 // *** THE SETTINGS
 
 const SITE_CONFIG = {
-    version: "0.4.6",
+    version: "0.4.7",
     // The window of the app, for the demo. tools/make-site.sh copies it into demo/ of the copy that works alone and
     // writes "demo/" here: keep this line as it is.
     demoFolder: "demo/",
@@ -41,7 +41,7 @@ const SITE_CONFIG = {
     licenseURL: "https://github.com/bug7a/ozden-db/blob/main/LICENSE",
     authorURL: "https://bug7a.github.io/",
     claudeCodeURL: "https://claude.com/product/claude-code",
-    // The files of a release (the names tauri-action gives them; the sizes of v0.4.6, in MB of 1000 kB). A new version: the version,
+    // The files of a release (the names tauri-action gives them; the sizes of v0.4.7, in MB of 1000 kB). A new version: the version,
     // then the sizes from `gh release view vX.Y.Z --json assets`.
     downloads: {
         mac: [

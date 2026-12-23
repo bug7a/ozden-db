@@ -428,6 +428,8 @@ TableTab.createFooter = function (view) {
         view.btnExport = createExportButton(view.box, function (format) { TableTab.exportRows(view, format); }, function () {
             return (view.info.kind == "table") ? TABLE_EXPORT_FORMATS : EXPORT_FORMATS;
         });
+        // WHY: until the first rows come (never, for a table the person may not read) its columns and its kind are not known
+        view.btnExport.visible = 0;
 
         view.btnFirst = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronsLeft"), ariaLabel: "The first page", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, 0); } });
         view.btnPrevious = SmartButton({ styleName: STYLE_NAME, labelText: "", iconFile: lineIcon("chevronLeft"), ariaLabel: "The page before", style: { box: { borderColor: "transparent" } }, onClick: function () { TableTab.leavePage(view, view.offset - TABLE_PAGE_SIZE); } });
@@ -1001,7 +1003,9 @@ TableTab.onSort = async function (view, dataTable) {
 TableTab.showError = function (view, error) {
     view.lblError.plainText = String(error);
     view.lblError.visible = (error && view.mode == "rows") ? 1 : 0;
-    if (error) setStatus("The rows of " + view.table + " could not be read", "error");
+    const statusText = "The rows of " + view.table + " could not be read";
+    if (error) setStatus(statusText, "error");
+    else endStatusError(statusText);
 };
 
 // In a narrow tab Open as SQL, Add row, Show SQL, Import and Export show only their icons (setLabelText("")), their names in a bubble
@@ -1067,6 +1071,7 @@ TableTab.paintFooter = function (view) {
     view.readOnlyGroup.visible = view.info.canEdit ? 0 : 1;
     view.btnAddRow.visible = view.info.canEdit ? 1 : 0;
     view.btnImport.visible = (view.info.kind == "table" && !isReadOnlyConnection()) ? 1 : 0;
+    view.btnExport.visible = 1;
     view.lblReadOnly.plainText = view.info.readOnlyReason;
     const first = (view.total == 0) ? 0 : view.offset + 1;
     const last = view.offset + view.serverRowCount;

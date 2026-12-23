@@ -246,6 +246,7 @@ const App = {
     notOpened: null, // the chosen connection that did not open: { id, error, isCanceled } (isCanceled: the person closed its question)
     passwords: new Map(), // id -> a password given in this run (never written anywhere)
     sshSecrets: new Map(), // id -> an SSH password or key passphrase given in this run (never written anywhere)
+    statusError: "", // the error that stays in the status bar ("": none)
     databases: [], // the names under the connection
     tablesOf: new Map(), // database -> its tables and views ([{ name, kind }]), once they were read (it was opened, or the filter looked into it)
     filterReadOf: null, // the handle whose tables are read for the filter now (readTablesForFilter)
@@ -1823,16 +1824,21 @@ const paintConnectionState = function () {
     App.btnNewQuery.setEnabled(isOpen ? 1 : 0);
     App.btnHistory.setEnabled(isOpen ? 1 : 0);
     App.sideTop.visible = isOpen ? 1 : 0;
+    showConnectionText();
+    paintViews();
+};
+
+// The lasting message of the status bar: what the connection is now
+const showConnectionText = function () {
     if (App.notOpened && App.notOpened.error) {
         setStatus(App.notOpened.error, "error");
-    } else if (isOpen) {
+    } else if (App.open) {
         const kindName = ConnectionDialog.kindName(App.open.connection.kind);
         const lockText = isReadOnlyConnection() ? "read only · " : "";
         setStatus("Connected · " + kindName + " " + App.open.serverVersion + " · " + lockText + describeConnection(App.open.connection), "success");
     } else {
         setStatus("Not connected", "");
     }
-    paintViews();
 };
 
 // The connection the pencil edits: the one the tool bar shows, else the only one there is. WHY never the first of
@@ -1904,6 +1910,39 @@ const confirmTextLost = function () {
     });
 };
 
+// The fields of a window (a connection, a new table...) that hold what the person wrote
+const confirmFieldsLost = function () {
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Close without what you wrote?",
+        messageText: "The fields of this window were changed, and nothing of them is kept.",
+        confirmText: "Close the window",
+        danger: 1,
+    });
+};
+
+// A window with a text written in it asks before Escape or a click beside it closes it. Its own buttons do not ask: a
+// Cancel says what it does. hasText(): there is a text to lose; confirmLost(): the question, its promise true closes
+const askBeforeTextIsLost = function (dialog, hasText, confirmLost) {
+    const closeDialog = dialog.close;
+    dialog.close = async function (reason, buttonKey) {
+        const isEasyToPress = (reason == "escape" || reason == "cover");
+        if (isEasyToPress && hasText() && !(await confirmLost())) return;
+        closeDialog(reason, buttonKey);
+    };
+};
+
+// The same for a window of fields: it asks when their texts are other ones than when it opened
+const askBeforeFieldsAreLost = function (dialog) {
+    const readTexts = function () {
+        const fields = Array.from(dialog.elem.querySelectorAll("input, textarea"));
+        // WHY not the empty ones: a row of a column added and left empty is nothing written
+        return fields.map(function (field) { return field.value; }).filter(Boolean).join("\n");
+    };
+    const openedTexts = readTexts();
+    askBeforeTextIsLost(dialog, function () { return readTexts() != openedTexts; }, confirmFieldsLost);
+};
+
 // what: "window" or "connection", the one that closes
 const confirmTabsLost = function (error, what) {
     return Dialog.confirm({
@@ -1946,6 +1985,7 @@ const onConnectionDeleted = async function (id) {
 
 const refreshAll = function () {
     if (!App.open) return;
+    endStatusError();
     App.tablesOf.clear();
     loadDatabases();
     if (App.activeTab) App.activeTab.view.refresh();
@@ -1953,7 +1993,15 @@ const refreshAll = function () {
 
 // tone: "", "success", "warn", "error", "info". ms: the message goes back to the lasting one after it
 const setStatus = function (text, tone = "", ms = 0) {
+    // WHY: an error stays until something comes after it. Without this the error of the first try came back after "Saved"
+    if (ms > 0) endStatusError();
+    else App.statusError = (tone == "error") ? text : "";
     App.statusBar.setMessageText(text, tone, ms);
+};
+
+// The error that stays in the status bar is over: the bar says the connection again. text: only when it is that error
+const endStatusError = function (text = App.statusError) {
+    if (App.statusError && App.statusError == text) showConnectionText();
 };
 
 const setNumbers = function (text) {
@@ -1977,26 +2025,36 @@ const onShortcutKey = function (event) {
     const tab = App.activeTab;
     // WHY: with Caps Lock the key is "S"
     const letter = event.key.toLowerCase();
+    // WHY: an open window waits for its own answer. A second ⌘↵ under "Change every row?" asked once more, and two yeses
+    // ran the UPDATE twice; a ⌘S under the value window read the rows again, and its text could not be applied
+    const isInWindow = (Dialog.getTop() != null);
     if (event.key == "F5" || (isModKey(event) && letter == "r")) {
         event.preventDefault();
-        refreshAll();
+        if (!isInWindow) refreshAll();
         return;
     }
     if (!isModKey(event)) return;
-    if (event.key == ",") {
-        event.preventDefault();
-        SettingsDialog.open();
-        return;
-    }
     // WHY only in the app: a browser zooms the page by itself with the same keys
     if (Backend.isInApp() && SettingsDialog.changeTextSizeByKey(event.key)) {
         event.preventDefault();
         return;
     }
+    if (isInWindow) {
+        // WHY: the webview of Windows saves the page with it
+        if (letter == "s") event.preventDefault();
+        return;
+    }
+    if (event.key == ",") {
+        event.preventDefault();
+        SettingsDialog.open();
+        return;
+    }
     if (event.key == "Enter" && tab && tab.kind == "query") {
+        if (isInFindBar(tab.view.editor, event.target)) return;
         event.preventDefault();
         event.stopPropagation();
-        runActiveQuery();
+        // WHY not the repeats of a held key: each one after a short run would run the statement again
+        if (!event.repeat) runActiveQuery();
         return;
     }
     if (letter == "s" && tab && tab.kind == "table") {
@@ -2025,6 +2083,11 @@ const isUndoKey = function (event) {
 const isWritingText = function (elem) {
     if (elem.closest && elem.closest("input, textarea, [contenteditable='true'], [role='dialog']")) return true;
     return false;
+};
+
+// true: the key belongs to the bar of find and replace of an editor, where ⌘↵ changes every found text
+const isInFindBar = function (editor, elem) {
+    return Boolean(editor && editor.findBar) && editor.findBar.elem.contains(elem);
 };
 
 const runActiveQuery = function () {

@@ -309,27 +309,26 @@ QueryTab.makeJoinItems = function (view, before) {
     return items.slice(0, JOIN_ITEMS_MAX);
 };
 
-// columns: [{ table, name, typeName }]. A column comes twice: after "table." with its type, and alone (in a WHERE)
-// with the tables that have it
+// columns: [{ table, tableSql, name, nameSql, typeName }] (...Sql: the name as a query must write it, in quotes when it
+// needs them). A column comes twice: after "table." with its type, and alone (in a WHERE) with the tables that have it
 QueryTab.makeCompletionItems = function (columns) {
     const tableItems = [];
     const columnItems = [];
-    const tablesOfColumn = new Map();
+    const plainColumns = new Map(); // name -> { nameSql, tables }
     columns.forEach(function (column) {
-        if (!tablesOfColumn.has(column.name)) tablesOfColumn.set(column.name, []);
-        tablesOfColumn.get(column.name).push(column.table);
+        if (!plainColumns.has(column.name)) plainColumns.set(column.name, { nameSql: column.nameSql, tables: [] });
+        plainColumns.get(column.name).tables.push(column.table);
         const isNewTable = !tableItems.length || tableItems[tableItems.length - 1].text != column.table;
-        if (isNewTable) tableItems.push({ text: column.table, kind: "table" });
-        columnItems.push({ text: column.name, kind: "column", description: column.typeName, parent: column.table });
+        if (isNewTable) tableItems.push({ text: column.table, insertText: column.tableSql, kind: "table" });
+        columnItems.push({ text: column.name, insertText: column.nameSql, kind: "column", description: column.typeName, parent: column.table });
     });
-    const plainColumns = [];
-    tablesOfColumn.forEach(function (tables, name) {
+    const plainItems = [...plainColumns].map(function ([name, { nameSql, tables }]) {
         const shown = tables.slice(0, COLUMN_TABLES_SHOWN).join(", ") + (tables.length > COLUMN_TABLES_SHOWN ? "…" : "");
-        plainColumns.push({ text: name, kind: "column", description: shown });
+        return { text: name, insertText: nameSql, kind: "column", description: shown };
     });
     const kind = App.open ? App.open.connection.kind : "";
     const functions = (SQL_FUNCTIONS[kind] || SQL_FUNCTIONS.mysql).map(function (name) { return { text: name, kind: "function" }; });
-    return tableItems.concat(plainColumns, columnItems, functions);
+    return tableItems.concat(plainItems, columnItems, functions);
 };
 
 // GROUP: The head of the result (what happened) over the place of its table
@@ -394,6 +393,7 @@ QueryTab.run = async function (view, allowEveryRow = false, sqlToRun = "") {
     const runNumber = ++view.runNumber;
     view.isRunning = true;
     paintRunButton();
+    endStatusError();
     QueryTab.showSummary(view, "", "Running...", "");
 
     let run;
