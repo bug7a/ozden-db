@@ -33,7 +33,7 @@ mod seen;
 mod sqlite;
 mod triggers;
 
-use maker::{Maker, Rng};
+use maker::{MadeTable, Maker, Rng};
 use ozden_db_core::Driver;
 
 /// The seeds of an ordinary run: few, because each one makes a whole database
@@ -61,6 +61,22 @@ fn is_asked(kind: &str) -> bool {
     std::env::var("OZDEN_DB_KINDS").map_or(true, |kinds| kinds.split(',').any(|one| one == kind))
 }
 
+/// WHY: MySQL of Windows keeps the name of a table in small letters ("Upper 7" is "upper 7" there), and the person changes
+/// the table the server names
+async fn name_as_the_server(place: &Place, tables: &mut [MadeTable]) {
+    let nodes = place
+        .driver
+        .children(std::slice::from_ref(&place.name))
+        .await;
+    let names: Vec<String> = nodes.unwrap().into_iter().map(|node| node.name).collect();
+    for table in tables {
+        let small = table.name.to_lowercase();
+        if !names.contains(&table.name) && names.contains(&small) {
+            table.name = small;
+        }
+    }
+}
+
 /// Plays the seeds of a kind, and tells all that failed at the end
 async fn play(kind: &'static str) {
     if !is_asked(kind) {
@@ -77,8 +93,9 @@ async fn play(kind: &'static str) {
             "postgres" => postgres::make(&mut maker).await,
             _ => sqlite::make(&mut maker).await,
         }
-        let tables = std::mem::take(&mut maker.tables);
+        let mut tables = std::mem::take(&mut maker.tables);
         made = (made.0 + maker.done, made.1 + maker.refused);
+        name_as_the_server(&place, &mut tables).await;
         let say = |what: String| format!("{kind} seed {seed}: {what}");
         failures.extend(file::check(&place).await.into_iter().map(say));
         failures.extend(
