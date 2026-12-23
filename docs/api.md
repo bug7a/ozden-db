@@ -218,7 +218,7 @@ closed or unknown gives the error "The connection is closed: open it again."
 | `tree_children` | `handle`, `path` | `[TreeNode]`: `path: []` the databases, `[database]` its tables and views |
 | `table_page` | `handle`, `request: PageRequest` | `TablePage` |
 | `table_structure` | `handle`, `database`, `table` | `TableStructure` |
-| `database_columns` | `handle`, `database` | `[{ table, name, typeName }]`: every column of its tables and views (at most 20 000), the names the SQL editor offers |
+| `database_columns` | `handle`, `database` | `[{ table, tableSql, name, nameSql, typeName }]`: every column of its tables and views (at most 20 000), the names the SQL editor offers; `...Sql`: the name as a query of that kind must write it, in quotes only when it needs them (`"Users"`, `` `order` ``) |
 | `database_foreign_keys` | `handle`, `database` | `[ForeignKey]`: the foreign keys of its tables (at most 5 000), the `JOIN ... ON` the SQL editor offers |
 | `page_sql` | `handle`, `request` (as `table_page`) | the `SELECT` of the rows of that page (its condition, its order with the key, its `LIMIT` / `OFFSET`), a text for a new SQL tab: Open as SQL |
 | `row_filter` | `handle`, `link: LinkAsk` | the condition (a text) of the rows a link opens |

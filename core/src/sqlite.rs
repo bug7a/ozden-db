@@ -25,6 +25,7 @@ use crate::grid::{
     order_column, page_sql_text, read_only_reason, value_filter, values_sql, EXPORT_LOST_TEXT,
     NOT_ALONE_TEXT, STOPPED_TEXT,
 };
+use crate::name_sql;
 use crate::new_file::{check_no_log, create_part_file};
 use crate::restore::{DatabaseImport, DatabaseImported};
 use crate::sqlite_dump::{self, export_columns_of};
@@ -852,6 +853,8 @@ fn read_database_columns(conn: &Connection, database: &str) -> DbResult<Vec<Tabl
             }
             columns.push(TableColumn {
                 table: table.clone(),
+                table_sql: name_sql::of_sqlite(&table),
+                name_sql: name_sql::of_sqlite(&row.name),
                 name: row.name,
                 type_name: row.type_name,
             });

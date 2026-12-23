@@ -630,7 +630,7 @@ Params:
 - `placeholder: ""`
 - `changeDelay: 0`: ms: onChange waits for the typing to rest
 - `ariaLabel: "Code"`
-- `completionItems: []`: Code completion: [{ text, kind, description, parent }] (Ex: the tables and the columns of a database)
+- `completionItems: []`: Code completion: [{ text, insertText, kind, description, parent }] (Ex: the tables and the columns of a database)
 - `completeKeywords: 1`: The keywords of the language are in the list too, after the items
 - `completeWhileTyping: 1`: The list opens by itself while typing. 0: only with Ctrl + Space
 - `minCompletionLetters: 2`: The letters of a word that open it while typing

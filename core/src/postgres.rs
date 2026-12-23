@@ -1116,7 +1116,8 @@ async fn read_database_columns(client: &Client, schema: &str) -> DbResult<Vec<Ta
     let rows = client
         .query(
             &format!(
-                "SELECT c.relname::text, a.attname::text, format_type(a.atttypid, a.atttypmod) \
+                "SELECT c.relname::text, a.attname::text, format_type(a.atttypid, a.atttypmod), \
+               quote_ident(c.relname), quote_ident(a.attname) \
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              JOIN pg_attribute a ON a.attrelid = c.oid \
              WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') AND {SHOWN_RELATION} \
@@ -1133,6 +1134,8 @@ async fn read_database_columns(client: &Client, schema: &str) -> DbResult<Vec<Ta
             table: row.get(0),
             name: row.get(1),
             type_name: row.get(2),
+            table_sql: row.get(3),
+            name_sql: row.get(4),
         })
         .collect())
 }

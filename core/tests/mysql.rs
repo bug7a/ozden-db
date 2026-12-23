@@ -15,6 +15,8 @@
 mod common;
 #[path = "common/conditions.rs"]
 mod conditions;
+#[path = "common/offered.rs"]
+mod offered;
 
 use common::{n_of, open, run_safely, safety_table, SAFETY_DATABASE};
 use ozden_db_core::{
@@ -1432,6 +1434,33 @@ async fn a_query_gives_a_result_for_each_statement() {
         .unwrap();
     assert_eq!(many.results[0].rows.len(), 1000);
     assert_eq!(many.results[0].row_count, 6000);
+    driver.close().await;
+}
+
+#[tokio::test]
+async fn the_names_the_editor_offers_run_as_they_are_offered() {
+    let driver = open().await;
+    safety_table(&*driver, "offered_first", "InnoDB").await;
+    // (MariaDB has no column RESERVED: all its words)
+    let keywords = "SELECT DISTINCT LOWER(WORD) FROM information_schema.KEYWORDS ORDER BY 1";
+    let run = run_safely(&*driver, keywords).await;
+    assert_eq!(run.error, None);
+    let words: Vec<String> = run.results[0]
+        .rows
+        .iter()
+        .map(|row| text(&row[0]))
+        .filter(|word| {
+            word.chars()
+                .all(|letter| letter.is_ascii_alphanumeric() || letter == '_')
+        })
+        .collect();
+    assert!(
+        words.len() > 200,
+        "the words of the server: {}",
+        words.len()
+    );
+    let quote = |name: &str| format!("`{}`", name.replace('`', "``"));
+    offered::check(&*driver, SAFETY_DATABASE, quote, &words).await;
     driver.close().await;
 }
 

@@ -1333,7 +1333,15 @@ WindowCheck.run = async function () {
     const refusedWhere = view.txtWhere.value;
     const askedAfterError = TableTab.makeRequest(view).filter;
     WindowCheck.expect(askedAfterError == filterBeforeError && refusedWhere.includes("DROP TABLE") && view.btnApplyWhere.tone == INK_TONE, "a condition that fails: the rows shown keep theirs (Export takes it), the field keeps the text: " + JSON.stringify(askedAfterError));
+    // AN ERROR IN THE STATUS BAR goes when what it says is over: the rows are read, or another message comes after it
+    const statusText = function () { return App.statusBar.elem.textContent; };
+    const isErrorSaid = statusText().includes("could not be read");
     await WindowCheck.reload(view, function () { return TableTab.applyFilter(view, ""); });
+    WindowCheck.expect(isErrorSaid && statusText().includes("Connected"), "the status bar: the error of a condition goes when the rows are read again: " + statusText());
+    showError("Error of the first try");
+    setStatus("Saved", "success", 50);
+    await WindowCheck.until(function () { return !statusText().includes("Saved"); }, "the end of the message in the status bar");
+    WindowCheck.expect(statusText().includes("Connected"), "the status bar: an old error does not come back after Saved: " + statusText());
     view.dataTable.sortBy("id", "desc");
     await WindowCheck.reload(view, function () { return TableTab.onSort(view, view.dataTable); });
     WindowCheck.expect(WindowCheck.cellText(view, 0, "id") == String(WindowCheck.CUSTOMER_COUNT), "a click on id orders all the pages: the first row is " + WindowCheck.cellText(view, 0, "id"));
@@ -1367,6 +1375,13 @@ WindowCheck.run = async function () {
     WindowCheck.expect(tablesShown.includes("orders") && tablesShown.includes("order_items"), "completion: the tables of shop are offered (ord: orders, order_items)");
     const columnsShown = completionText("SELECT customers.");
     WindowCheck.expect(columnsShown.includes("city") && columnsShown.includes("varchar(60)") && !columnsShown.includes("ordered_on"), "completion: after customers. its columns with their types, not the ones of another table");
+    // A NAME THAT NEEDS QUOTES: the list shows it plain, Enter writes it in its quotes, and the statement runs
+    completionText("SELECT * FROM odd");
+    query.editor.openCompletion();
+    query.editor.textareaElem.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    const oddSql = query.editor.getValue();
+    await query.run();
+    WindowCheck.expect(oddSql == "SELECT * FROM `odd ``name`" && !query.lastRun.error, "completion: a name that needs quotes is written in them, and runs: " + oddSql + " " + (query.lastRun.error || ""));
     // JOIN ... ON: a space typed right after "JOIN customers c ON" opens the list by itself, the condition of the
     // foreign key first (both ways: from orders to customers and from order_items to orders); Enter writes it
     const typeJoinOn = function (text) {

@@ -20,6 +20,8 @@ mod cable;
 mod conditions;
 #[path = "common/locked.rs"]
 mod locked;
+#[path = "common/offered.rs"]
+mod offered;
 
 use cable::Cable;
 use ozden_db_core::{
@@ -252,6 +254,33 @@ async fn the_tree_shows_the_schemas_and_their_tables() {
         .err()
         .expect("the test server has no TLS");
     assert!(error.contains("TLS"), "{error}");
+}
+
+#[tokio::test]
+async fn the_names_the_editor_offers_run_as_they_are_offered() {
+    let driver = test_schema("offered", "").await;
+    let keywords = "SELECT word FROM pg_get_keywords() ORDER BY word";
+    let run = driver.run_query("offered", keywords, false).await.unwrap();
+    assert_eq!(run.error, None);
+    let words: Vec<String> = run.results[0]
+        .rows
+        .iter()
+        .map(|row| match &row[0] {
+            CellValue::Text(word) => word.clone(),
+            other => panic!("a word is {other:?}"),
+        })
+        .collect();
+    assert!(
+        words.len() > 300,
+        "the words of the server: {}",
+        words.len()
+    );
+    offered::check(&*driver, "offered", in_quotes, &words).await;
+    driver.close().await;
+}
+
+fn in_quotes(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 #[tokio::test]

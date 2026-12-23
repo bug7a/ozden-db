@@ -17,6 +17,8 @@
 mod conditions;
 #[path = "common/locked.rs"]
 mod locked;
+#[path = "common/offered.rs"]
+mod offered;
 
 use ozden_db_core::{
     connect, create_sqlite_file, BytesStart, CellEdit, CellRequest, CellValue, ColumnDefault,
@@ -350,6 +352,18 @@ async fn the_tree_lists_the_tables_and_the_views() {
     assert!(columns.iter().any(|column| column.table == "orders"
         && column.name == "total"
         && column.type_name == "NUMERIC"));
+}
+
+#[tokio::test]
+async fn the_names_the_editor_offers_run_as_they_are_offered() {
+    let driver = shop().await;
+    let words = "order group key index select table from where default primary check references values left natural \
+        current_date current_timestamp case when not null and or in like glob between exists limit offset join on using \
+        union all distinct as by desc asc end begin row rows first last filter window over materialized returning \
+        nothing generated always rowid oid abort action if set to is isnull notnull collate cast raise";
+    let words: Vec<String> = words.split_whitespace().map(str::to_string).collect();
+    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    offered::check(&*driver, "main", quote, &words).await;
 }
 
 #[tokio::test]

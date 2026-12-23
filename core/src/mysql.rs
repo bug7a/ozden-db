@@ -48,6 +48,7 @@ use crate::mysql_sessions::{
 use crate::mysql_sql::Script;
 use crate::mysql_type::TypeCheck;
 use crate::mysql_witness::{BeforeSave, Witness};
+use crate::name_sql;
 use crate::read_only::{check_statement, READ_ONLY_TEXT};
 use crate::restore::{DatabaseImport, DatabaseImported};
 use crate::sql::first_word;
@@ -1992,6 +1993,8 @@ impl Driver for MySqlDriver {
         Ok(rows
             .into_iter()
             .map(|(table, name, type_name)| TableColumn {
+                table_sql: name_sql::of_mysql(&table),
+                name_sql: name_sql::of_mysql(&name),
                 table,
                 name,
                 type_name,

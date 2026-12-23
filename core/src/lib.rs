@@ -36,6 +36,7 @@ mod mysql_sessions;
 mod mysql_sql;
 mod mysql_type;
 mod mysql_witness;
+mod name_sql;
 mod new_file;
 mod pg_databases;
 mod pg_dump;
@@ -413,7 +414,10 @@ pub enum SchemaChange {
 #[serde(rename_all = "camelCase")]
 pub struct TableColumn {
     pub table: String,
+    /// The name as a query must write it: in quotes only when it needs them (Ex: "Users" of PostgreSQL, `order` of MySQL)
+    pub table_sql: String,
     pub name: String,
+    pub name_sql: String,
     /// Ex: "varchar(80)"
     pub type_name: String,
 }
