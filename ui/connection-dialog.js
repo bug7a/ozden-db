@@ -100,6 +100,7 @@ ConnectionDialog.open = function (connection, errorText = "") {
             if (!isChanged) onEditCanceled();
         },
     });
+    askBeforeFieldsAreLost(dialog);
     if (errorText) dialog.setStatus("It did not open: " + errorText, "error");
     // WHY kept: the buttons of the file say there what they did
     fields.dialog = dialog;

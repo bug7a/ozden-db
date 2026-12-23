@@ -52,7 +52,7 @@ ValueDialog.open = function (params) {
     const isWritable = (typeof params.onApply == "function");
     const shownText = ValueDialog.makeShownText(params.value, params.isJson);
     // view: "text" or "table"; table: the JsonEditor (made at the first look), tableText: the text it was made from
-    const state = { dialog: null, field: null, shownText: shownText, view: "text", table: null, tableText: "", pictureUrl: "", isClosed: false, isWritable: isWritable };
+    const state = { dialog: null, field: null, shownText: shownText, view: "text", table: null, tableText: "", pictureUrl: "", isClosed: false, isWritable: isWritable, isCode: Boolean(params.isJson || params.language) };
     const hasTableView = Boolean(params.isJson) && isWritable && typeof JsonEditor == "function";
     const buttons = [{ key: "copy", text: "Copy", type: "secondary", align: "left", onClick: function (dialog) { return ValueDialog.copy(dialog, state, params); } }];
     if (isWritable) {
@@ -88,9 +88,35 @@ ValueDialog.open = function (params) {
         },
     });
     ValueDialog.current = state;
+    if (isWritable) {
+        ValueDialog.addKeys(state);
+        askBeforeTextIsLost(state.dialog, function () { return ValueDialog.isTextChanged(state); }, confirmTextLost);
+    }
     if (params.loadPicture) ValueDialog.showPicture(state, params.value, params.loadPicture);
     if (isWritable) state.field.focus();
     return state;
+};
+
+// ⌘↵ is Apply, also from an editor of code, where it is a new line. There Tab writes spaces, so the keyboard could not
+// reach the buttons: the first Escape on a changed text goes to Apply, the next one asks before the text is lost
+ValueDialog.addKeys = function (state) {
+    const dialog = state.dialog;
+    const btnApply = dialog.getButton("apply");
+    btnApply.own(Tooltip({ target: btnApply, hintText: "Apply (" + MOD_KEY_NAME + "↵)", hintPosition: "top", styleName: STYLE_NAME }));
+    // WHY the capture phase: the editor would take the key first
+    dialog.listenTo(dialog.elem, "keydown", function (self, event) {
+        if (event.key != "Enter" || !isModKey(event) || event.isComposing) return;
+        if (isInFindBar(state.field.editor, event.target)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) btnApply.press();
+    }, true);
+    dialog.listenTo(dialog.elem, "keydown", function (self, event) {
+        const isInCode = state.isCode && event.target == state.field.editor.textareaElem;
+        if (event.key != "Escape" || event.defaultPrevented || !isInCode || !ValueDialog.isTextChanged(state)) return;
+        event.preventDefault();
+        btnApply.elem.focus();
+    });
 };
 
 // A JSON value or statements: the colors of their language, with the numbers of the lines (a long line does not wrap).
@@ -335,7 +361,10 @@ ValueDialog.copiedTextOf = function (value, shownText, isJson) {
 // true: the open window holds a text that was changed and not applied
 ValueDialog.hasUnsavedText = function () {
     const state = ValueDialog.current;
-    if (!state || !state.isWritable) return false;
+    return Boolean(state) && state.isWritable && ValueDialog.isTextChanged(state);
+};
+
+ValueDialog.isTextChanged = function (state) {
     // (null: the table holds a text it can not give now, so it was changed)
     const text = ValueDialog.getText(state);
     return text === null || text !== state.shownText;

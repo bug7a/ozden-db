@@ -69,8 +69,9 @@ ui/about-dialog.js       About (the ⓘ of the tool bar): the version, what the 
                          allowed addresses), a long text slides under the mouse (ScrollingText); Licenses shows
                          THIRD-PARTY-NOTICES.txt of the package in the value window (notices.rs, no network)
 ui/images/logo.png       the logo (its source: src-tauri/app-icon.png, 1024 px, the only source of every icon: the icons of
-                         the app in src-tauri/icons/ by cargo tauri icon, msix/Assets/ by tools/make-msix-icons.sh;
-                         the paper boat of basic.js is never an icon of Ozden DB)
+                         the app in src-tauri/icons/ by tools/make-icons.sh, msix/Assets/ by tools/make-msix-icons.sh;
+                         only icon.icns keeps the room around the square, as macOS wants it: Windows and Linux draw the
+                         picture as large as it is; the paper boat of basic.js is never an icon of Ozden DB)
 ui/schema-dialog.js      the changes of the structure: a column, an index, a new table, a new name, a drop; each
                          dialog shows the statement Rust wrote (schema_sql) before it runs; a type is a free field
                          with the list of the common types of the kind beside it
@@ -254,6 +255,9 @@ cd src-tauri && cargo run --features window-check # the page in its real window 
   connections in a folder of its own (`OZDEN_DB_CONFIG_DIR`), so the person's list is not touched. A new feature gets
   a step in `checks/window-check.js`: `await WindowCheck.until(() => ..., "what it waits for")`, then
   `WindowCheck.expect(isTrue, "what it saw")`. A step must not open a dialog of the system (it would wait for a person).
+- **A window with a text written in it** (a Dialog with fields) asks before Escape or a click beside it closes it:
+  `askBeforeFieldsAreLost(dialog)` right after it is made (`app.js`), `askBeforeTextIsLost` for a text of its own. While
+  a window is open the shortcut keys of the app do nothing (`onShortcutKey`): a new key goes under that line.
 - **The random user** (`checks/random-user/`, no window: a Chrome of its own, the two test servers, a SQLite file of its
   own) is run after a change of the grid, of Save or of a load: `cargo build -p ozden-db-core --example bridge`, then
   `node checks/random-user/run.js --seeds 1-20 --steps 150` (about 5 min). A failure names its seed, which plays the same

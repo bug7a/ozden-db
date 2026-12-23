@@ -1904,6 +1904,39 @@ const confirmTextLost = function () {
     });
 };
 
+// The fields of a window (a connection, a new table...) that hold what the person wrote
+const confirmFieldsLost = function () {
+    return Dialog.confirm({
+        styleName: STYLE_NAME,
+        titleText: "Close without what you wrote?",
+        messageText: "The fields of this window were changed, and nothing of them is kept.",
+        confirmText: "Close the window",
+        danger: 1,
+    });
+};
+
+// A window with a text written in it asks before Escape or a click beside it closes it. Its own buttons do not ask: a
+// Cancel says what it does. hasText(): there is a text to lose; confirmLost(): the question, its promise true closes
+const askBeforeTextIsLost = function (dialog, hasText, confirmLost) {
+    const closeDialog = dialog.close;
+    dialog.close = async function (reason, buttonKey) {
+        const isEasyToPress = (reason == "escape" || reason == "cover");
+        if (isEasyToPress && hasText() && !(await confirmLost())) return;
+        closeDialog(reason, buttonKey);
+    };
+};
+
+// The same for a window of fields: it asks when their texts are other ones than when it opened
+const askBeforeFieldsAreLost = function (dialog) {
+    const readTexts = function () {
+        const fields = Array.from(dialog.elem.querySelectorAll("input, textarea"));
+        // WHY not the empty ones: a row of a column added and left empty is nothing written
+        return fields.map(function (field) { return field.value; }).filter(Boolean).join("\n");
+    };
+    const openedTexts = readTexts();
+    askBeforeTextIsLost(dialog, function () { return readTexts() != openedTexts; }, confirmFieldsLost);
+};
+
 // what: "window" or "connection", the one that closes
 const confirmTabsLost = function (error, what) {
     return Dialog.confirm({
@@ -1977,23 +2010,32 @@ const onShortcutKey = function (event) {
     const tab = App.activeTab;
     // WHY: with Caps Lock the key is "S"
     const letter = event.key.toLowerCase();
+    // WHY: an open window waits for its own answer. A second ⌘↵ under "Change every row?" asked once more, and two yeses
+    // ran the UPDATE twice; a ⌘S under the value window read the rows again, and its text could not be applied
+    const isInWindow = (Dialog.getTop() != null);
     if (event.key == "F5" || (isModKey(event) && letter == "r")) {
         event.preventDefault();
-        refreshAll();
+        if (!isInWindow) refreshAll();
         return;
     }
     if (!isModKey(event)) return;
-    if (event.key == ",") {
-        event.preventDefault();
-        SettingsDialog.open();
-        return;
-    }
     // WHY only in the app: a browser zooms the page by itself with the same keys
     if (Backend.isInApp() && SettingsDialog.changeTextSizeByKey(event.key)) {
         event.preventDefault();
         return;
     }
+    if (isInWindow) {
+        // WHY: the webview of Windows saves the page with it
+        if (letter == "s") event.preventDefault();
+        return;
+    }
+    if (event.key == ",") {
+        event.preventDefault();
+        SettingsDialog.open();
+        return;
+    }
     if (event.key == "Enter" && tab && tab.kind == "query") {
+        if (isInFindBar(tab.view.editor, event.target)) return;
         event.preventDefault();
         event.stopPropagation();
         runActiveQuery();
@@ -2025,6 +2067,11 @@ const isUndoKey = function (event) {
 const isWritingText = function (elem) {
     if (elem.closest && elem.closest("input, textarea, [contenteditable='true'], [role='dialog']")) return true;
     return false;
+};
+
+// true: the key belongs to the bar of find and replace of an editor, where ⌘↵ changes every found text
+const isInFindBar = function (editor, elem) {
+    return Boolean(editor && editor.findBar) && editor.findBar.elem.contains(elem);
 };
 
 const runActiveQuery = function () {

@@ -213,6 +213,17 @@ WindowCheck.dialogText = function () {
     return dialog ? dialog.elem.textContent : "";
 };
 
+// A key where the focus is, as a press sends it (it does not type). isMod: with ⌘ / Ctrl
+WindowCheck.pressKey = function (key, isMod = false) {
+    const target = document.activeElement || document.body;
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: key, metaKey: isMod && IS_MAC, ctrlKey: isMod && !IS_MAC, bubbles: true, cancelable: true }));
+};
+
+// For a thing that must NOT happen: there is nothing to wait for
+WindowCheck.waitAWhile = function () {
+    return new Promise(function (resolve) { setTimeout(resolve, WindowCheck.WAIT_STEP * 4); });
+};
+
 // Opens a dialog of the structure, writes its fields ([index, text]), waits for the statement that holds sqlPart,
 // presses button, and waits for the dialog to close
 WindowCheck.changeSchema = async function (openDialog, writes, sqlPart, button) {
@@ -237,6 +248,79 @@ WindowCheck.firstValue = function (sql) {
 WindowCheck.cellText = function (view, rowIndex, columnName) {
     const columnIndex = view.info.columns.findIndex(function (column) { return column.name == columnName; });
     return view.rows[rowIndex][columnIndex];
+};
+
+// ESCAPE ON A WRITTEN TEXT asks before it is lost, in the value window and in the windows of fields; one that was not
+// changed closes at once. In the value window ⌘↵ applies, also from the editor of a JSON, where Tab writes spaces
+WindowCheck.checkTextIsKept = async function () {
+    const view = await WindowCheck.openTable("customers");
+    const columnOf = function (name) { return view.info.columns.findIndex(function (column) { return column.name == name; }); };
+    const openCount = function () { return Dialog.stack.length; };
+    const pressEscape = async function () {
+        WindowCheck.pressKey("Escape");
+        await WindowCheck.waitAWhile();
+    };
+
+    TableTab.openValue(view, 0, columnOf("name"));
+    await pressEscape();
+    WindowCheck.expect(openCount() == 0, "Escape closes a value window with nothing changed");
+
+    TableTab.openValue(view, 0, columnOf("name"));
+    document.execCommand("insertText", false, "Written here ");
+    await pressEscape();
+    const isAsked = openCount() == 2 && WindowCheck.dialogText().includes("Close without");
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.waitAWhile();
+    const keptText = ValueDialog.current ? ValueDialog.current.field.getText() : "";
+    WindowCheck.expect(isAsked && openCount() == 1 && keptText.includes("Written here"), "Escape on a written value asks, Cancel keeps the text: " + openCount() + " open, " + keptText);
+    WindowCheck.pressKey("s", true);
+    WindowCheck.pressKey("r", true);
+    WindowCheck.pressKey("Enter", true);
+    WindowCheck.expect(openCount() == 0 && view.getChangeCount() == 1 && !view.isLoading(), "⌘S and ⌘R do nothing under it, and ⌘↵ applies: " + WindowCheck.dialogText().slice(0, 80));
+    TableTab.discardChanges(view);
+
+    TableTab.openValue(view, 0, columnOf("preferences"));
+    const jsonWindow = ValueDialog.current;
+    jsonWindow.field.editor.setValue('{"written": 1}');
+    jsonWindow.field.focus();
+    await pressEscape();
+    const btnApply = jsonWindow.dialog.getButton("apply");
+    WindowCheck.expect(openCount() == 1 && document.activeElement == btnApply.elem, "JSON: Escape on a changed text goes to Apply, Tab writes spaces there");
+    await pressEscape();
+    WindowCheck.expect(openCount() == 2, "JSON: the next Escape asks before the text is lost: " + openCount() + " open");
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.waitAWhile();
+    jsonWindow.field.focus();
+    WindowCheck.pressKey("Enter", true);
+    WindowCheck.expect(openCount() == 0 && view.getChangeCount() == 1, "JSON: ⌘↵ in the editor applies");
+    TableTab.discardChanges(view);
+
+    const windows = [
+        ["New table", function () { SchemaDialog.createTable("shop"); }],
+        ["New connection", function () { ConnectionDialog.open(null); }],
+    ];
+    for (const [name, open] of windows) {
+        open();
+        await WindowCheck.waitAWhile();
+        await pressEscape();
+        const isClosedUnchanged = openCount() == 0;
+        open();
+        await WindowCheck.waitAWhile();
+        WindowCheck.typeInDialog(0, "written_here");
+        await pressEscape();
+        const isAskedForFields = openCount() == 2;
+        WindowCheck.pressDialogButton("Cancel");
+        await WindowCheck.waitAWhile();
+        const isKept = openCount() == 1 && Dialog.getTop().elem.querySelector("input").value == "written_here";
+        WindowCheck.pressDialogButton("Cancel");
+        await WindowCheck.waitAWhile();
+        WindowCheck.expect(isClosedUnchanged && isAskedForFields && isKept && openCount() == 0, name + ": Escape asks once something is written, its own Cancel does not: " + [isClosedUnchanged, isAskedForFields, isKept, openCount()].join(" "));
+    }
+
+    // EXPORT of a table whose first page did not come: its columns are not known, so the button is not there
+    const missing = await WindowCheck.openTable("no_such_table");
+    WindowCheck.expect(missing.lblError.visible == 1 && missing.btnExport.visible == 0 && view.btnExport.visible == 1, "a table that did not load has no Export, one that did has it");
+    closeTab(findTableTab("shop", "no_such_table"));
 };
 
 // A NEW DATABASE AND ITS END: made from the button over the tree, a table made in it, then dropped by its name with
@@ -1375,11 +1459,27 @@ WindowCheck.run = async function () {
     const sortedNumbers = query.resultTable.shownRows.map(function (item) { return item.data[0]; }).join();
     WindowCheck.expect(sortedNumbers == "5,9007199254740992,9007199254740993", "a result is sorted by all the digits of a number: " + sortedNumbers);
 
+    // FIND AND REPLACE in the editor: ⌘↵ in its field changes every found text, it does not run the query
+    const runBefore = query.lastRun;
+    query.editor.setValue("SELECT 1 AS one, 1 AS two;");
+    query.editor.openFind(1);
+    query.editor.findField.setValue("1");
+    query.editor.replaceField.setValue("2");
+    query.editor.replaceField.inputElement.focus();
+    WindowCheck.pressKey("Enter", true);
+    await WindowCheck.waitAWhile();
+    WindowCheck.expect(query.lastRun == runBefore && !query.isRunning && query.editor.getValue() == "SELECT 2 AS one, 2 AS two;", "⌘↵ in the field of replace changes every found text and runs nothing: " + query.editor.getValue());
+    query.editor.closeFind();
+
     // SAFE UPDATES: an UPDATE that may change every row stops before it runs, and runs after a yes
     query.editor.setValue("UPDATE products SET stock = stock;");
     await query.run();
     await WindowCheck.until(function () { return Dialog.getTop() != null; }, "the question before an UPDATE of every row");
     WindowCheck.expect(query.lastRun.everyRow && query.lastRun.results.length == 0, "an UPDATE without a key in its WHERE stops before it runs: " + query.lastRun.error);
+    // (it asked once more, and two yeses ran the UPDATE twice)
+    WindowCheck.pressKey("Enter", true);
+    await WindowCheck.waitAWhile();
+    WindowCheck.expect(Dialog.stack.length == 1 && !query.isRunning, "⌘↵ under the question does not ask a second time: " + Dialog.stack.length + " open");
     WindowCheck.pressDialogButton("Cancel");
     await WindowCheck.until(function () { return Dialog.getTop() == null; }, "the question closes");
     WindowCheck.expect(query.lblSummary.elem.textContent.startsWith("Error 1175"), "Cancel leaves it not run: " + query.lblSummary.elem.textContent);
@@ -1684,6 +1784,7 @@ WindowCheck.run = async function () {
     WindowCheck.pressDialogButton("Drop the table");
     await WindowCheck.until(function () { return findTableTab("shop", schemaTable) == null && !(App.tablesOf.get("shop") || []).some(function (item) { return item.name == schemaTable; }); }, "the table goes");
     WindowCheck.expect(true, "Drop the table: its tab closes, the tree has it no more");
+    await WindowCheck.checkTextIsKept();
     await WindowCheck.checkDatabases();
     await WindowCheck.checkDatabaseExport();
 

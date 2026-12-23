@@ -135,6 +135,8 @@ SchemaDialog.open = function (params) {
             },
         ],
     });
+    // WHY not a drop: all there is to write is the name of the thing that goes
+    if (!params.danger) askBeforeFieldsAreLost(fields.dialog);
     showStatement();
 };
 
