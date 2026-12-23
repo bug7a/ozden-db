@@ -1382,6 +1382,20 @@ WindowCheck.run = async function () {
     const oddSql = query.editor.getValue();
     await query.run();
     WindowCheck.expect(oddSql == "SELECT * FROM `odd ``name`" && !query.lastRun.error, "completion: a name that needs quotes is written in them, and runs: " + oddSql + " " + (query.lastRun.error || ""));
+    // A HELD ⌘↵ / Ctrl + Enter runs once: its repeats after a short run would run the statement again
+    const heldKey = function (isRepeat) {
+        const keys = { key: "Enter", metaKey: IS_MAC, ctrlKey: !IS_MAC, repeat: isRepeat, bubbles: true, cancelable: true };
+        const event = new KeyboardEvent("keydown", keys);
+        query.editor.textareaElem.dispatchEvent(event);
+        return event.defaultPrevented;
+    };
+    query.editor.setValue("SELECT 1 AS held");
+    const runBeforeHeld = query.runNumber;
+    const isRepeatTaken = heldKey(true);
+    const runOfRepeat = query.runNumber;
+    heldKey(false);
+    await WindowCheck.until(function () { return !query.isRunning && query.lastSql == "SELECT 1 AS held"; }, "the run of the first press");
+    WindowCheck.expect(isRepeatTaken && runOfRepeat == runBeforeHeld && query.runNumber == runBeforeHeld + 1 && query.editor.getValue() == "SELECT 1 AS held", "a held " + MOD_KEY_NAME + "↵ runs once, and its repeats write nothing: " + (query.runNumber - runBeforeHeld));
     // JOIN ... ON: a space typed right after "JOIN customers c ON" opens the list by itself, the condition of the
     // foreign key first (both ways: from orders to customers and from order_items to orders); Enter writes it
     const typeJoinOn = function (text) {
@@ -1441,10 +1455,10 @@ WindowCheck.run = async function () {
     WindowCheck.expect(millis < WindowCheck.STOP_LIMIT && Boolean(query.lastRun.error), "Stop ends the query in " + millis + " ms: " + query.lastRun.error);
 
     // THE HISTORY: every run, the newest first (history.json of the folder of the check; the oldest: Open as SQL)
-    const history = await WindowCheck.historyWith(4);
+    const history = await WindowCheck.historyWith(6);
     const firstWords = history.map(function (item) { return item.sql.replace(/\s+/g, " ").slice(0, 16); }).join(" | ");
-    const isInOrder = history[0].sql.startsWith("SELECT SLEEP(5)") && history[1].sql.startsWith("-- the cities") && history[3].sql.startsWith("SELECT *\nFROM `shop`.`customers`");
-    WindowCheck.expect(history.length == 4 && isInOrder, "History: the 4 runs, the newest first: " + firstWords);
+    const isInOrder = history[0].sql.startsWith("SELECT SLEEP(5)") && history[1].sql.startsWith("-- the cities") && history[5].sql.startsWith("SELECT *\nFROM `shop`.`customers`");
+    WindowCheck.expect(history.length == 6 && isInOrder, "History: the 6 runs, the newest first: " + firstWords);
     const isSecretKept = await Backend.addHistory(App.open.connection.id, "shop", "CREATE USER 'a'@'%' IDENTIFIED BY 'secret'");
     WindowCheck.expect(isSecretKept === false, "a query with a password is not kept in the history");
     WindowCheck.expect(makeHistoryMenuItems(history).length == history.length + 2, "the menu of the history: the queries, then Clear");
