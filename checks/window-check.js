@@ -1463,9 +1463,10 @@ WindowCheck.run = async function () {
     const runBefore = query.lastRun;
     query.editor.setValue("SELECT 1 AS one, 1 AS two;");
     query.editor.openFind(1);
-    query.editor.findField.setValue("1");
-    query.editor.replaceField.setValue("2");
+    query.editor.findField.inputElement.focus();
+    document.execCommand("insertText", false, "1");
     query.editor.replaceField.inputElement.focus();
+    document.execCommand("insertText", false, "2");
     WindowCheck.pressKey("Enter", true);
     await WindowCheck.waitAWhile();
     WindowCheck.expect(query.lastRun == runBefore && !query.isRunning && query.editor.getValue() == "SELECT 2 AS one, 2 AS two;", "⌘↵ in the field of replace changes every found text and runs nothing: " + query.editor.getValue());
