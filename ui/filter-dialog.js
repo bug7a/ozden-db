@@ -131,6 +131,17 @@ FilterDialog.createDialog = function (filter) {
     });
     FilterDialog.drawConditions(filter);
     FilterDialog.refresh(filter);
+    const openedConditions = FilterDialog.describeConditions(filter);
+    askBeforeTextIsLost(filter.dialog, function () { return FilterDialog.describeConditions(filter) != openedConditions; }, confirmFieldsLost);
+};
+
+// The conditions as one text, to see whether they were changed. WHY not the empty ones: a condition added and left with
+// no column is nothing written
+FilterDialog.describeConditions = function (filter) {
+    const written = filter.conditions.filter(function (condition) { return condition.column || (condition.ask == "sql" && condition.values[0]); });
+    return JSON.stringify(written.map(function (condition) {
+        return [condition.isOr, condition.column, condition.ask, condition.values, condition.withNull];
+    }));
 };
 
 FilterDialog.forget = function (filter) {

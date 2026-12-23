@@ -299,8 +299,6 @@ const DOUBT_ACTS = {
         user.note("(in doubt) " + way);
         if (way == "F5") await user.key("F5");
         else await user.pressButton("btnDiscard");
-        // WHY: F5 reads the list of the tables too, and a long text of its error (Windows in Turkish) opens over the question
-        if (way == "F5" && user.isCut) await user.closeError();
         const seen = await user.screen();
         user.expect(seen.dialog.startsWith("Let the changes go?"), "the changes in doubt go without their question: " + JSON.stringify(seen.dialog));
         const isLeft = user.chance(0.5);

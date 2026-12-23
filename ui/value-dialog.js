@@ -109,7 +109,11 @@ ValueDialog.addKeys = function (state) {
         if (isInFindBar(state.field.editor, event.target)) return;
         event.preventDefault();
         event.stopPropagation();
-        if (!event.repeat) btnApply.press();
+        if (event.repeat) return;
+        // WHY the focus, as a click gives it: the name of a column still being written goes into the table when its field
+        // loses the focus. The editor of Text keeps its own, to go on writing when the text is refused
+        if (state.view == "table") btnApply.elem.focus();
+        btnApply.press();
     }, true);
     dialog.listenTo(dialog.elem, "keydown", function (self, event) {
         const isInCode = state.isCode && event.target == state.field.editor.textareaElem;

@@ -295,6 +295,42 @@ WindowCheck.checkTextIsKept = async function () {
     WindowCheck.expect(openCount() == 0 && view.getChangeCount() == 1, "JSON: ⌘↵ in the editor applies");
     TableTab.discardChanges(view);
 
+    TableTab.openValue(view, 0, columnOf("preferences"));
+    const namedWindow = ValueDialog.current;
+    namedWindow.field.editor.setValue('[{"oldName": 1}]');
+    namedWindow.viewTabs.setValue("table");
+    namedWindow.table.elem.querySelector('[role=button][aria-label="' + namedWindow.table.texts.columnMenu + '"]').click();
+    await WindowCheck.until(function () { return WindowCheck.menuItem("Rename") != null; }, "the menu of a column of the JSON table");
+    WindowCheck.menuItem("Rename").click();
+    await WindowCheck.until(function () { return document.activeElement.value == "oldName"; }, "the field of the name of a column");
+    document.execCommand("insertText", false, "newName");
+    WindowCheck.pressKey("Enter", true);
+    const renamed = String(TableTab.getCellValue(view, 0, columnOf("preferences")));
+    WindowCheck.expect(openCount() == 0 && renamed.includes("newName") && !renamed.includes("oldName"), "JSON as a table: ⌘↵ in the new name of a column applies it: " + renamed);
+    TableTab.discardChanges(view);
+
+    // The window of the conditions
+    const openConditions = async function () {
+        FilterDialog.open(view);
+        await WindowCheck.until(function () { return FilterDialog.opened != null; }, "the window of the conditions");
+        return FilterDialog.opened;
+    };
+    await openConditions();
+    await pressEscape();
+    const isClosedAsItWas = openCount() == 0;
+    const written = await openConditions();
+    FilterDialog.chooseColumn(written, written.conditions[0], "city");
+    await WindowCheck.waitAWhile();
+    document.execCommand("insertText", false, "Ankara");
+    await pressEscape();
+    const isAskedForConditions = openCount() == 2 && WindowCheck.dialogText().includes("Close without");
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.waitAWhile();
+    const areConditionsKept = FilterDialog.opened == written && written.conditions[0].values[0] == "Ankara";
+    WindowCheck.pressDialogButton("Cancel");
+    await WindowCheck.waitAWhile();
+    WindowCheck.expect(isClosedAsItWas && isAskedForConditions && areConditionsKept && openCount() == 0 && FilterDialog.opened == null, "The conditions: Escape asks once something is written, its own Cancel does not: " + [isClosedAsItWas, isAskedForConditions, areConditionsKept, openCount()].join(" "));
+
     const windows = [
         ["New table", function () { SchemaDialog.createTable("shop"); }],
         ["New connection", function () { ConnectionDialog.open(null); }],

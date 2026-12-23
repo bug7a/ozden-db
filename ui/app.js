@@ -810,7 +810,7 @@ const loadDatabases = async function () {
         const database = getDefaultDatabase();
         if (database && App.databases.includes(database)) App.tree.expand(databaseKey(database));
     } catch (error) {
-        showError(error);
+        showListError(error);
     }
 };
 
@@ -829,7 +829,7 @@ const loadTables = async function (database) {
         if (getTreeFilter()) fillTree();
         else App.tree.setChildren(databaseKey(database), App.tablesOf.get(database).map(function (item) { return makeTableNode(database, item); }));
     } catch (error) {
-        showError(error);
+        showListError(error);
     }
 };
 
@@ -2014,6 +2014,13 @@ const showError = function (error) {
     const text = String(error);
     setStatus(text, "error");
     if (text.length > SHORT_ERROR_LENGTH) Dialog.alert({ styleName: STYLE_NAME, titleText: "Error", messageText: text });
+};
+
+// The error of the list on the left. WHY not a window over an open one: with the server away Refresh asks "Let the
+// changes go?", and the error of the list that is read at the same time covered the question
+const showListError = function (error) {
+    if (Dialog.getTop()) setStatus(String(error), "error");
+    else showError(error);
 };
 
 // ⌘ on a Mac, Ctrl on the others
