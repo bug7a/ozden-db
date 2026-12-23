@@ -1460,6 +1460,7 @@ WindowCheck.run = async function () {
     WindowCheck.expect(sortedNumbers == "5,9007199254740992,9007199254740993", "a result is sorted by all the digits of a number: " + sortedNumbers);
 
     // FIND AND REPLACE in the editor: ⌘↵ in its field changes every found text, it does not run the query
+    showTab(queryTab.key); // (a query of the history opened in a tab of its own)
     const runBefore = query.lastRun;
     query.editor.setValue("SELECT 1 AS one, 1 AS two;");
     query.editor.openFind(1);
@@ -1467,9 +1468,10 @@ WindowCheck.run = async function () {
     document.execCommand("insertText", false, "1");
     query.editor.replaceField.inputElement.focus();
     document.execCommand("insertText", false, "2");
+    const replaceTexts = [query.editor.findField.text, query.editor.replaceField.text].join(" → ");
     WindowCheck.pressKey("Enter", true);
     await WindowCheck.waitAWhile();
-    WindowCheck.expect(query.lastRun == runBefore && !query.isRunning && query.editor.getValue() == "SELECT 2 AS one, 2 AS two;", "⌘↵ in the field of replace changes every found text and runs nothing: " + query.editor.getValue());
+    WindowCheck.expect(query.lastRun == runBefore && !query.isRunning && query.editor.getValue() == "SELECT 2 AS one, 2 AS two;", "⌘↵ in the field of replace changes every found text and runs nothing: " + replaceTexts + ", " + query.editor.getValue());
     query.editor.closeFind();
 
     // SAFE UPDATES: an UPDATE that may change every row stops before it runs, and runs after a yes
@@ -2606,7 +2608,7 @@ WindowCheck.run = async function () {
     const goneRow = Array.from(App.selConnection.panel.elem.querySelectorAll("[role=option]")).find(function (row) { return row.textContent.startsWith("gone"); });
     const goneRowText = goneRow ? goneRow.textContent : "";
     App.selConnection.close();
-    WindowCheck.expect(goneRowText.includes("SQLite") && goneRowText.endsWith("gone.sqlite") && (measureText(goneFile, SIZE.small) <= CONNECTION_LIST.addressWidth || goneRowText.includes("…/")), "the list of the connections: the name, the kind and the end of the path: " + goneRowText);
+    WindowCheck.expect(goneRowText.includes("SQLite") && goneRowText.endsWith("gone.sqlite") && (measureText(goneFile, SIZE.small) <= CONNECTION_LIST.addressWidth || /…[\\/]/.test(goneRowText)), "the list of the connections: the name, the kind and the end of the path: " + goneRowText);
     await Backend.deleteConnection(goneSaved.id);
     await onConnectionDeleted(goneSaved.id);
     WindowCheck.expect(!App.notOpened && App.notOpenedView.visible == 0 && !findConnection(goneSaved.id), "the connection that did not open is deleted");
