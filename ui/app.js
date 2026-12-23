@@ -2053,7 +2053,8 @@ const onShortcutKey = function (event) {
         if (isInFindBar(tab.view.editor, event.target)) return;
         event.preventDefault();
         event.stopPropagation();
-        runActiveQuery();
+        // WHY not the repeats of a held key: each one after a short run would run the statement again
+        if (!event.repeat) runActiveQuery();
         return;
     }
     if (letter == "s" && tab && tab.kind == "table") {
